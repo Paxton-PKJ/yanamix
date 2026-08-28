@@ -25,6 +25,7 @@ Accepted（2026-08-27）
 - `CachedMediaItem.type`、媒体/媒体库/题材图片 `kind` 非空但无法解析时，完整快照判 `Corrupt`；禁止默认成 `Unknown` / `Primary`，也禁止只丢坏图片返回部分成功。
 - endpoint family 退休记录脱敏 identity、退休 key 数与受影响媒体候选数；reference-safe scope GC 只记录清理动作与脱敏 scope identity，不把刷新输入条数伪装成实际删除量。session fingerprint 拒绝日志补齐 refresh intent，与协调器同 trace 下的 generation/coordination 日志关联。
 - `RealDataChangeBus` 继续使用 `replay=0 + extraBufferCapacity=64 + DROP_OLDEST` 和非挂起 `tryEmit`。该 API 不暴露被覆盖旧元素，禁止将 `tryEmit` 返回值伪造为精确 dropped-count；若未来必须观测，需另立显式可计数队列设计。
+- `CachingMediaRepository` 内部以仓储级写 mutex 保护共享 `YanamixCache` 的 SQL transaction。该锁只覆盖写入临界区；不同 cache identity 的 datasource 回源仍并发，避免把请求协调错误地扩大为网络全局串行。
 
 ## 后果
 
@@ -46,3 +47,4 @@ Accepted（2026-08-27）
 ## 修订记录
 
 - 2026-08-27：修订 WatchHistory 图片 ownership。原“WatchHistory 永不拥有图片完整集合”过度收窄，导致仅由 WatchHistory 首次返回的图片在缓存往返中丢失；现改为“空响应保留既有贡献，非空响应替换该条目自身贡献”，并明确该来源不参与 canonical 图片优先级。
+- 2026-08-27：补充共享 driver 写入约束。不同 source/query identity 的网络与计算继续并发，但 `CachingMediaRepository` 写入同一 `YanamixCache` 时必须通过仓储级 mutex 串行 transaction，避免 JDBC `cannot start a transaction within a transaction`。

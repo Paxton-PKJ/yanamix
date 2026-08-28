@@ -1,7 +1,9 @@
 package me.paxton.yanamix.appshell.image
 
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpSend
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.plugin
 import kotlin.coroutines.cancellation.CancellationException
 import me.paxton.yanamix.data.image.ServerTokenResolver
@@ -28,6 +30,24 @@ fun createImageHttpClient(
     logger: AppLogger? = null,
 ): HttpClient = HttpClient {
     expectSuccess = false
+    // 与 EmbyHttpClient 同一处修复：此前本客户端也没装 HttpTimeout，超时落到 OkHttp 引擎默认的
+    // 10s read timeout。图片请求量远大于 API（一屏 rail 数十张），故某服务器 307 跳到慢 CDN 后
+    // 成片失败在图片侧更明显。两处必须同时配，只改 API 侧会留下同一根因的另一半。
+    //
+    // 触发条件 / 影响范围 / 风险与 EmbyHttpClient 的同名配置一致，数值也刻意保持一致——
+    // 同一台服务器、同一条 CDN 链路，两个客户端用不同上限只会让故障表现不一致、更难排查。
+    // 同样**不设 requestTimeoutMillis**：大图下载耗时长是正常的，不得因此判失败。
+    install(HttpTimeout) {
+        connectTimeoutMillis = ImageConnectTimeoutMillis
+        socketTimeoutMillis = ImageSocketTimeoutMillis
+    }
+    // 显式装 HttpRedirect，与 EmbyHttpClient 对齐。
+    //
+    // 图片请求都是 GET，Ktor 默认本就跟随重定向，故本次不改变任何实际行为；显式写出是为消除
+    // 对引擎/插件默认值的隐式依赖——上面那个 10s 超时正是「依赖隐式默认值」造成的缺陷，
+    // 同一客户端里不该再留第二处同类隐式依赖。checkHttpMethod 保持默认 true：
+    // 图片无 POST，不需要 EmbyHttpClient 那条为登录 POST 放开方法校验的例外。
+    install(HttpRedirect)
 }.also { client ->
     client.plugin(HttpSend).intercept { request ->
         val url = request.url.toString()
@@ -81,6 +101,21 @@ fun createImageHttpClient(
 }
 
 private const val imageHttpLogTag = "ImageHttpClient"
+
+/**
+ * TCP 连接建立上限。与 `EmbyHttpClient.ConnectTimeoutMillis` 同值：同一台服务器、同一条链路，
+ * 两个客户端用不同上限只会让故障表现不一致、更难排查。
+ */
+private const val ImageConnectTimeoutMillis: Long = 15_000L
+
+/**
+ * 单次 socket 读空闲上限，与 `EmbyHttpClient.SocketTimeoutMillis` 同值。
+ *
+ * 60s 是按「跨域 CDN 回源」量级估的**估计值**，客观依据只到「引擎默认的 10s 不够」为止
+ * （实机证据见 [createImageHttpClient] 内说明）。约束的是「空闲多久没有任何字节」，
+ * 不是「整张图允许下载多久」——后者刻意不设。
+ */
+private const val ImageSocketTimeoutMillis: Long = 60_000L
 
 
 internal suspend fun resolveEmbyTokenToAppend(

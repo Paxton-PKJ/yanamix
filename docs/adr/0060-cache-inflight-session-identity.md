@@ -19,6 +19,7 @@ Accepted（2026-08-27）
 - registry 只在无 producer 且无参与调用者时确定性移除，不引入时间、容量或条数阈值。
 - `SqlCacheLifecycle.invalidateUser(serverId, userId)` 提供用户级全表清理，和 server/global 清理一样使用单事务；logout 是否调用它仍由产品 retention 策略决定。
 - `CachedContentRefreshed` 增加可选 `userId`。生产缓存仓储始终填写真实用户，旧测试/兼容事件可为 null；消费者可在具备用户上下文时执行精确过滤。
+- `CacheInFlightCoordinator` 的 identity 并行不等于 SQL driver 可并行写入。`CachingMediaRepository` 另以仓储级 `Mutex` 串行共享 `YanamixCache` 的写事务，网络回源与不同 identity 的计算仍保持并发。
 
 ## Consequences
 
@@ -42,3 +43,7 @@ Accepted（2026-08-27）
 - `:shared:data:allTests` 275 项通过。
 - `:shared:data:verifySqlDelightMigration --no-configuration-cache` 通过。
 - `:shared:data:compileAndroidMain` 通过。
+
+## 修订记录
+
+- 2026-08-27：补充共享 SQLDelight/JDBC driver 的跨 identity 写事务约束。媒体库 fan-out 实测触发 `cannot start a transaction within a transaction`；修复为 `CachingMediaRepository` 写临界区互斥，不改变网络并发或 identity 协调粒度。

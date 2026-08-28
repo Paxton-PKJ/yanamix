@@ -1,5 +1,35 @@
 # Stage 8 UI Navigation History
 
+## v1.270：媒体库局部请求 latest-wins 与重复刷新防重（2026-08-28）
+
+状态：实现与自动化验证完成。继续观看脏重读不再持有请求启动时的 `Content/Partial` 快照到提交阶段，而是在 generation 校验后读取最新内容态，仅合并继续观看、推荐与对应错误；因此同代期间先完成的静默 Browse 缓存更新不会被回退。内容态 `isRefreshing=true` 时再次触发 `forceRefresh()` 直接 no-op，保持 request-ownership 对同一可见内容的防重契约。Emby `HttpSend` 同步补齐取消分流，`CancellationException` 直接重新抛出、不记录为网络失败 Warning。
+
+证据：新增继续观看局部重读与 Browse 静默重读交错测试、刷新中重复触发调用次数测试；媒体库修订见 ADR-0062 v1.2，取消日志分流见 fix-report `emby-http-redirect-socket-timeout.md`。该修订不改变缓存策略、页面状态模型或 15s/60s 已授权网络 timeout 数值。
+
+## v1.269：媒体库内容态稳定渲染与失败提示补全（2026-08-28）
+
+状态：实现与自动化验证完成。`LibraryUiState.Content` / `Partial` 先归一为同一内容快照，再由单一 `LibraryContent` 调用点渲染，避免刷新成功或失败时因跨 `when` 分支重建整棵 Compose 子树而丢失滚动、图片与布局状态。分区只要进入 `Degraded` 就在标题旁提供重试入口；静默缓存重读按库独立替换命中快照、保留未命中分区及既有错误，全部加载失败与继续观看重读失败也会保留旧内容并进入可见的 `Partial` 提示。
+
+证据：`LibraryStateHolderTest` 100 个模块用例通过，其中新增静默重读部分命中、错误保留、继续观看失败提示与成功撤销错误等回归；结构性修正见 ADR-0062 v1.1。真机刷新闪烁、胶囊与等高占位观感仍按 ADR-0062 Verification 记录为未验证。
+
+## v1.268：媒体库部分刷新失败保留本地内容（2026-08-28）
+
+状态：实现与自动化验证完成。`LibrarySection` 增加与 `items` 正交的 `SectionStatus`；分区刷新失败时按偏好顺序保留上一轮 items 并标记 `Degraded`，只在所有分区都没有任何可保留内容时进入整页 `Error`。页面顶部错误文本撤除，失败事实收敛到刷新按钮旁的胶囊；分区与继续观看的内容、空态和失败无内容使用与真实卡片构成一致的等高 rail，占位不写死总高度。该版本在媒体库页取代 ADR-0043 的“刷新失败静默”语义，详见 ADR-0062 v1.0。
+
+证据：新增刷新失败保留旧 section 的回归测试，并修正并发失败与部分失败测试以断言失败分区仍存在且状态为 `Degraded`；受影响模块 Desktop 编译与测试通过。三端真机提示和不同字体缩放下占位一致性仍未验证。
+
+## v1.267：媒体库并发缓存写事务互斥（2026-08-27）
+
+状态：实现与自动化验证完成。v1.266 的多个不同 browse identity 会并发进入 `CachingMediaRepository`；它们的网络请求应保持并行，但最终共享同一个 `YanamixCache` / SQLDelight `JdbcSqliteDriver`。真实 JDBC 双线程回归稳定复现 `Media repository storage failure`，底层 cause 为 `[SQLITE_ERROR] cannot start a transaction within a transaction`。
+
+当前在 `CachingMediaRepository` 内增加仓储级 cache 写 mutex：`commitRefresh` 的列表快照事务以及收藏状态、详情、人物详情、归属缓存写入共享同一写临界区；网络回源、不同 identity 的 datasource 调用和 Holder fan-out 仍并发。不新增 timeout、重试或并发数量上限。见 `docs/fix-reports/stage-8-library-storage-concurrency-failure.md`、ADR-0060 修订。
+
+## v1.266：媒体库首次进入结构化并发加载与 attribution 计划校准（2026-08-27）
+
+状态：实现与自动化验证完成。`LibraryStateHolder.load()` 的 `watchHistory` 与完整 `libraries → preference/reconcile → browse` 链已改为同一 `loadJob` 内结构化并发；慢 history 不阻塞 browse 启动。各库 `browse` 同时启动，并按 `reconciled.orderedLibraries` 的输入顺序归约，网络完成顺序不进入 sections、错误或推荐顺序。library 分支在汇合前只返回局部快照；attribution 同样先返回局部映射，generation 校验通过后才合并共享归属 map。测试 fake 增加独立 start signal / gate，并覆盖双入口并发、完整链推进、三库乱序完成、错误顺序、旧 generation fan-out 与 attribution 迟到写入隔离。
+
+原计划 Phase 2“当前无隐藏分类时跳过 attribution”已废弃 / Superseded。变异验证发现分类弹窗允许在同一次加载后纯本地隐藏分类；若首载跳过未知归属解析，电影子文件夹归属和剧集 `seriesId` 归属无法在退出弹窗时过滤。联合测试中快速路径测试通过，但两条既有过滤测试失败，因此 attribution 继续留在最终原子提交前。详见 `docs/stages/changes/stage-8-library-first-entry-loading-optimization.md` v1.2。
+
 ## v1.265：继续观看图片缓存往返与横版选图修复（2026-08-27）
 
 状态：实现与定向回归测试完成。WatchHistory 返回非空图片时按条目保存自身图片贡献，缓存读取可在无其他来源时恢复图片；稀疏空图片刷新保留既有贡献。继续观看 16:9 卡片按类型选择：Movie 优先 `Backdrop → Thumbnail → Primary`，避免把 2:3 海报当横图裁切；Episode 保持本集 `Primary` 优先，避免误用整部剧背景。架构修订见 ADR-0061。

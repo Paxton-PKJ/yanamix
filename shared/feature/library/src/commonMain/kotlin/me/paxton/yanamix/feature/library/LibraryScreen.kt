@@ -84,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -131,7 +132,6 @@ import me.paxton.yanamix.ui.foundation.component.navigationOverlaySurface
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
-import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -221,24 +221,41 @@ fun LibraryScreen(
     val topInset = contentPadding.calculateTopPadding()
     val badgeTopPadding = if (topAnchor > 0.dp) topAnchor else topInset + spacingS
 
+    // ADR-0062 v1.1（缺陷二）：Content 与 Partial **必须共用同一个调用点**。
+    // 二者原先是 `when` 的两个分支，各自持有独立的 YanamixRefreshablePage + LibraryContent；
+    // Compose 按调用位置确定身份，跨分支切换会整棵子树销毁重建——LazyColumn 滚动位置、
+    // rememberLazyListState、rail 图片加载态全部丢失重来，这就是「刷新结束整页闪一下」。
+    // 刷新成功同样闪，因为 Partial → Content 也是跨分支。归一取出内容字段后单点渲染即可消除。
+    val content: LibraryContentSnapshot? = when (state) {
+        is LibraryUiState.Content -> LibraryContentSnapshot(
+            latestItems = state.latestItems,
+            watchHistoryItems = state.watchHistoryItems,
+            sections = state.sections,
+            errors = emptyList(),
+            isRefreshing = state.isRefreshing,
+        )
+        is LibraryUiState.Partial -> LibraryContentSnapshot(
+            latestItems = state.latestItems,
+            watchHistoryItems = state.watchHistoryItems,
+            sections = state.sections,
+            errors = state.errors,
+            isRefreshing = state.isRefreshing,
+        )
+        else -> null
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        when (state) {
-            is LibraryUiState.Loading -> LoadingState(
-                message = "正在加载媒体库…",
-                visibilityDelay = PageEntryLoadingIndicatorDelay,
-            )
-            is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-            is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
-            is LibraryUiState.Content -> YanamixRefreshablePage(
-                isRefreshing = state.isRefreshing,
+        if (content != null) {
+            YanamixRefreshablePage(
+                isRefreshing = content.isRefreshing,
                 onRefresh = onRefresh,
                 // 刷新按钮改由 ServerBadge 内嵌为胶囊右侧分区（ADR-0043 v1.1），抑制默认右上角浮层。
                 showOverlayButton = false,
             ) {
                 LibraryContent(
-                    latestItems = state.latestItems,
-                    watchHistoryItems = state.watchHistoryItems,
-                    sections = state.sections,
+                    latestItems = content.latestItems,
+                    watchHistoryItems = content.watchHistoryItems,
+                    sections = content.sections,
                     onMediaClick = onMediaClick,
                     onWatchHistoryClick = onWatchHistoryClick,
                     onLibraryClick = onLibraryClick,
@@ -246,48 +263,28 @@ fun LibraryScreen(
                         onCategorySheetOpen()
                         showCategorySheet = true
                     },
+                    onSectionRetry = onRefresh,
+                    watchHistoryFailed = content.errors.any {
+                        it.source == LibraryLoadFailureSource.WatchHistory
+                    },
                     contentPadding = contentPadding,
                     frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                     onPageBackdropChange = onPageBackdropChange,
                     onCurrentIndexChanged = onCurrentIndexChanged,
                     onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
-                    isRefreshing = state.isRefreshing,
+                    isRefreshing = content.isRefreshing,
                 )
             }
-            is LibraryUiState.Partial -> YanamixRefreshablePage(
-                isRefreshing = state.isRefreshing,
-                onRefresh = onRefresh,
-                showOverlayButton = false,
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (state.errors.isNotEmpty()) {
-                        Text(
-                            text = state.errors.joinToString("; ") { it.displayText() },
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
-                        )
-                    }
-                    LibraryContent(
-                        modifier = Modifier.weight(1f),
-                        latestItems = state.latestItems,
-                        watchHistoryItems = state.watchHistoryItems,
-                        sections = state.sections,
-                        onMediaClick = onMediaClick,
-                        onWatchHistoryClick = onWatchHistoryClick,
-                        onLibraryClick = onLibraryClick,
-                        onManageCategories = {
-                            onCategorySheetOpen()
-                            showCategorySheet = true
-                        },
-                        contentPadding = contentPadding,
-                        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
-                        onPageBackdropChange = onPageBackdropChange,
-                        onCurrentIndexChanged = onCurrentIndexChanged,
-                        onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
-                        isRefreshing = state.isRefreshing,
-                    )
-                }
+        } else {
+            when (state) {
+                is LibraryUiState.Loading -> LoadingState(
+                    message = "正在加载媒体库…",
+                    visibilityDelay = PageEntryLoadingIndicatorDelay,
+                )
+                is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+                is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
+                // Content / Partial 已由上面的单点分支处理，不会走到这里。
+                is LibraryUiState.Content, is LibraryUiState.Partial -> Unit
             }
         }
 
@@ -308,6 +305,9 @@ fun LibraryScreen(
                     showCategorySheet = true
                 },
                 onRefresh = onRefresh,
+                // ADR-0062：本轮有数据源失败时在胶囊内给一处非侵入提示。Partial 即「本轮有失败」，
+                // 不区分是哪个库、也不展开原因——具体失败分区由该分区自己的 SectionStatus 就地表达。
+                hasPartialFailure = state is LibraryUiState.Partial,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = topStartInset + spacingS, top = badgeTopPadding)
@@ -330,16 +330,64 @@ fun LibraryScreen(
     }
 }
 
-private fun LibraryLoadFailure.displayText(): String =
+/**
+ * [LibraryScreen] 内容态的归一快照（ADR-0062 v1.1，缺陷二）。
+ *
+ * Content 与 Partial 携带的字段几乎相同，差别只在 Partial 多一个 [errors]。二者原先是 `when` 的
+ * 两个分支、各持有独立的 [LibraryContent] 调用点；Compose 据调用位置确定身份，跨分支切换即整棵
+ * 子树销毁重建（LazyColumn 滚动位置、rail 图片加载态全部丢失）——那正是「刷新结束整页闪一下」。
+ * 归一到本类型后由**单一调用点**渲染，两态互转只是入参变化，子树保持存活。
+ *
+ * [errors] 为空等价于原 Content 态；非空表示本轮有数据源失败（胶囊据此给一处非侵入提示）。
+ */
+private data class LibraryContentSnapshot(
+    val latestItems: List<MediaItem>,
+    val watchHistoryItems: List<MediaItem>,
+    val sections: List<LibrarySection>,
+    val errors: List<LibraryLoadFailure>,
+    val isRefreshing: Boolean,
+)
+
+/**
+ * 分区/继续观看在「本地也没有内容」时的 rail 占位文案，以及空态文案（ADR-0062）。
+ *
+ * 刷新失败但本地有旧内容时**不使用**这些文案——那种情况 rail 照常渲染旧内容、位置零提示，
+ * 仅由左上角胶囊给一处非侵入提示（[libraryPartialFailureNotice]）。
+ */
+private data class LibraryRailPlaceholderStrings(
+    val sectionEmpty: String,
+    val sectionFailed: String,
+    val watchHistoryFailed: String,
+    val retry: String,
+)
+
+@Composable
+private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
     when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> when (source) {
-            LibraryLoadFailureSource.WatchHistory -> "继续观看加载失败：$message"
-            LibraryLoadFailureSource.LibrarySection -> "${libraryName.orEmpty()}加载失败：$message"
-        }
-        else -> when (source) {
-            LibraryLoadFailureSource.WatchHistory -> "Failed to load continue watching: $message"
-            LibraryLoadFailureSource.LibrarySection -> "Failed to load ${libraryName.orEmpty()}: $message"
-        }
+        AppDisplayLanguage.SimplifiedChinese -> LibraryRailPlaceholderStrings(
+            sectionEmpty = "此媒体库中没有内容",
+            sectionFailed = "此媒体库加载失败",
+            watchHistoryFailed = "继续观看加载失败",
+            retry = "重试",
+        )
+        else -> LibraryRailPlaceholderStrings(
+            sectionEmpty = "No content in this library",
+            sectionFailed = "Failed to load this library",
+            watchHistoryFailed = "Failed to load continue watching",
+            retry = "Retry",
+        )
+    }
+
+/**
+ * 胶囊上的部分失败提示文案（ADR-0062）：只说明「有内容没刷新成功」，
+ * **刻意不列**哪个库、也不列错误原因——用户明确要求提示保持非侵入且不展开细节。
+ * 具体失败分区由该分区自己的 [SectionStatus] 就地表达。
+ */
+@Composable
+private fun libraryPartialFailureNotice(): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "部分内容刷新失败"
+        else -> "Some content failed to refresh"
     }
 
 @Composable
@@ -353,6 +401,22 @@ private fun LibraryContent(
     onLibraryClick: (LibrarySummary) -> Unit,
     // 「媒体库」分类 rail 标题（含 chevron）点击入口：打开分类管理弹窗，与服务器胶囊左分区同路径。
     onManageCategories: () -> Unit,
+    /**
+     * 分区级重试（ADR-0062 v1.1）：**任一 [SectionStatus.Degraded] 分区**都在 [SectionHeader] 的
+     * chevron 之后渲染重试按钮，不要求本地也没有内容——「刷新失败但本地有旧内容」是最常见的场景，
+     * 那时按钮既是「是这个库失败了」的定位标记（呼应胶囊那句无处落地的提示），也是就地重试入口。
+     * 语义等同整页手动刷新（媒体库的分区加载没有独立的单库重试入口，一次刷新会重读全部分区）。
+     * 为空表示调用方不提供重试入口，不渲染任何按钮。
+     */
+    onSectionRetry: (() -> Unit)? = null,
+    /**
+     * 本轮继续观看是否加载失败（ADR-0062）。与 [watchHistoryItems] 正交，同 [SectionStatus] 的思路：
+     * 失败但仍有旧内容时照常渲染 rail、位置零提示；失败且无内容时渲染等高占位 + 重试。
+     *
+     * 之所以需要这个独立信号：继续观看「成功但为空」（用户没有在看的内容）与「失败且无内容」
+     * 在 UI 上必须区分——前者本就不该出现该区块，后者要显式暴露失败，不能伪造成空。
+     */
+    watchHistoryFailed: Boolean = false,
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
     onPageBackdropChange: (String?) -> Unit,
@@ -499,6 +563,8 @@ private fun LibraryContent(
         // （ADR-0050）；毛玻璃关闭时原样返回 onSurface。
         val sectionTitleStyle = MaterialTheme.typography.titleLarge
         val sectionTitleColor = readableOnPageBackground(MaterialTheme.colorScheme.onSurface)
+        // rail 占位与重试按钮的文案（ADR-0062）。在 LazyColumn 外取一次，避免每个 item 各自解析。
+        val placeholderStrings = libraryRailPlaceholderStrings()
 
         // 推荐区纵向视差：hero 被滚过的像素（内容层位移）；背景层用 50% 做错位滚动。
         val pagerHeightPx = with(density) { pagerHeight.roundToPx() }
@@ -611,13 +677,29 @@ private fun LibraryContent(
         // 退出分类管理弹窗、偏好净变化时，状态持有方一次性本地重组 watchHistoryItems；当隐藏某库使继续观看
         // 由「有内容」变为「空」（或反之），LazyColumn 据稳定 key 识别本项的增删，animateItem 驱动整块淡入淡出，
         // 而非硬切。header+row 合并进同一 keyed item，确保二者作为整体一起过渡、不被拆散。
-        if (watchHistoryItems.isNotEmpty()) {
+        // ADR-0062：失败且无内容时该区块仍须出现（渲染等高占位 + 重试），否则失败被伪造成「没有在看的内容」。
+        // 「成功但为空」照旧不出现本区块——那是真的没有在看的内容，不是错误。
+        val watchHistoryDegradedWithoutContent = watchHistoryFailed && watchHistoryItems.isEmpty()
+        if (watchHistoryItems.isNotEmpty() || watchHistoryDegradedWithoutContent) {
             item(key = WATCH_HISTORY_RAIL_UNIT_KEY) {
                 Column(modifier = Modifier.animateItem()) {
                     SectionHeader(
                         title = watchHistorySectionTitle(),
                         titleStyle = sectionTitleStyle,
                         titleColor = sectionTitleColor,
+                        // 与分区同一约定（ADR-0062 v1.1 / 缺陷一）：只要本轮继续观看失败就给重试入口，
+                        // 不再要求「无内容」。有旧内容时用户看到胶囊提示后，需要知道是哪一块失败并能就地重试。
+                        afterTitle = if (watchHistoryFailed && onSectionRetry != null) {
+                            {
+                                YanamixRefreshButton(
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = onSectionRetry,
+                                    contentDescription = placeholderStrings.retry,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         modifier = Modifier.padding(
                             start = startInset + spacingL,
                             top = 8.dp,
@@ -625,16 +707,28 @@ private fun LibraryContent(
                         ),
                     )
                     Spacer(modifier = Modifier.height(spacingS))
-                    WatchHistoryRow(
-                        items = watchHistoryItems,
-                        onWatchHistoryClick = onWatchHistoryClick,
-                        contentPadding = PaddingValues(
-                            start = startInset + spacingL,
-                            end = endInset + spacingL,
-                        ),
-                        onVisibleRequestsChanged = { visibleRequestsByUnit[WATCH_HISTORY_RAIL_UNIT_KEY] = it },
-                        onVisibleRequestResult = ::reportVisibleResult,
+                    val historyPadding = PaddingValues(
+                        start = startInset + spacingL,
+                        end = endInset + spacingL,
                     )
+                    if (watchHistoryDegradedWithoutContent) {
+                        // 占位尺寸走继续观看卡自己的约定（横版 16:9），不能套海报卡的 posterHeight。
+                        LibraryRailPlaceholder(
+                            message = placeholderStrings.watchHistoryFailed,
+                            contentPadding = historyPadding,
+                            cardWidth = continueWatchingCardWidth,
+                            imageHeight = continueWatchingCardImageHeight,
+                            titleStyle = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        WatchHistoryRow(
+                            items = watchHistoryItems,
+                            onWatchHistoryClick = onWatchHistoryClick,
+                            contentPadding = historyPadding,
+                            onVisibleRequestsChanged = { visibleRequestsByUnit[WATCH_HISTORY_RAIL_UNIT_KEY] = it },
+                            onVisibleRequestResult = ::reportVisibleResult,
+                        )
+                    }
                 }
             }
         }
@@ -649,6 +743,9 @@ private fun LibraryContent(
             key = { mediaRailUnitKey(sections[it].library.id.value) },
         ) { index ->
             val section = sections[index]
+            // ADR-0062：rail 三态。items 与 status 正交，故「有内容」与「失败」可以同时成立——
+            // 刷新失败但本地有旧内容时走第一支，rail 照常渲染、位置零提示（提示只在胶囊上）。
+            val degradedWithoutContent = section.status is SectionStatus.Degraded && section.items.isEmpty()
             Column(modifier = Modifier.animateItem()) {
                 // 分区标题可点：进入对应库全览，与分类 rail 卡片 onLibraryClick 同路径；无 ripple/选中/悬浮动画。
                 // showChevron 在标题右侧渲染可点击进入的 `>` 提示，与标题同属点击区。
@@ -658,6 +755,21 @@ private fun LibraryContent(
                     titleColor = sectionTitleColor,
                     onTitleClick = { onLibraryClick(section.library) },
                     showChevron = true,
+                    // ADR-0062 v1.1（缺陷一）：**只要该分区 Degraded 就给重试入口**，不再要求本地也没有内容。
+                    // 初版把它门控在 degradedWithoutContent 上，于是「刷新失败但本地有旧内容」这一最常见的场景
+                    // 反而没有按钮——用户看到胶囊说「部分内容刷新失败」，却无从知道是哪个库、也无法就地重试。
+                    // 有旧内容时按钮同样出现：它既是「是这个库失败了」的定位标记，也是该库的重试入口。
+                    afterTitle = if (section.status is SectionStatus.Degraded && onSectionRetry != null) {
+                        {
+                            YanamixRefreshButton(
+                                isRefreshing = isRefreshing,
+                                onRefresh = onSectionRetry,
+                                contentDescription = placeholderStrings.retry,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.padding(
                         start = startInset + spacingL,
                         top = 8.dp,
@@ -665,16 +777,31 @@ private fun LibraryContent(
                     ),
                 )
                 Spacer(modifier = Modifier.height(spacingS))
-                MediaRow(
-                    items = section.items,
-                    onMediaClick = onMediaClick,
-                    contentPadding = PaddingValues(
-                        start = startInset + spacingL,
-                        end = endInset + spacingL,
-                    ),
-                    onVisibleRequestsChanged = { visibleRequestsByUnit[mediaRailUnitKey(section.library.id.value)] = it },
-                    onVisibleRequestResult = ::reportVisibleResult,
+                val railPadding = PaddingValues(
+                    start = startInset + spacingL,
+                    end = endInset + spacingL,
                 )
+                when {
+                    // 失败且本地无内容 / 本就没有内容：两种都用等高占位，与真实卡片行高一致（不跳变）。
+                    degradedWithoutContent || section.items.isEmpty() -> LibraryRailPlaceholder(
+                        message = if (degradedWithoutContent) {
+                            placeholderStrings.sectionFailed
+                        } else {
+                            placeholderStrings.sectionEmpty
+                        },
+                        contentPadding = railPadding,
+                        cardWidth = posterWidth,
+                        imageHeight = posterHeight,
+                        titleStyle = MaterialTheme.typography.titleSmall,
+                    )
+                    else -> MediaRow(
+                        items = section.items,
+                        onMediaClick = onMediaClick,
+                        contentPadding = railPadding,
+                        onVisibleRequestsChanged = { visibleRequestsByUnit[mediaRailUnitKey(section.library.id.value)] = it },
+                        onVisibleRequestResult = ::reportVisibleResult,
+                    )
+                }
             }
         }
     }
@@ -694,6 +821,14 @@ private fun ServerBadge(
     onManageClick: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * 本轮加载有数据源失败（ADR-0062）。为 true 时在刷新按钮一侧显示一处非侵入提示，
+     * **只说明有内容没刷新成功**，不列哪个库、不列错误原因（用户明确要求）。
+     *
+     * 放在胶囊里而不是页面顶部：顶部文本行会挤压布局、令失败瞬间整页上移；
+     * 胶囊是浮层，加了提示也不改变内容区布局。
+     */
+    hasPartialFailure: Boolean = false,
 ) {
     val iconSource = serverCardIconSource(server)
     val strings = libraryCategoryEntryStrings()
@@ -746,6 +881,20 @@ private fun ServerBadge(
                 .width(1.dp)
                 .background(MaterialTheme.colorScheme.outlineVariant),
         )
+        // 部分失败提示（ADR-0062）：紧贴刷新按钮左侧，是全页唯一一处失败提示。
+        // 放在胶囊内而非页面内容区，使「有几个分区失败」完全不影响页面布局——这正是取代
+        // 原先内容区顶部错误文本行的理由（那行会挤压布局、令失败瞬间整页上移）。
+        // 刻意不列库名与错误原因：具体失败分区由该分区自己的 SectionStatus 就地表达。
+        if (hasPartialFailure) {
+            Text(
+                text = libraryPartialFailureNotice(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = spacingS),
+            )
+        }
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
         // 图标默认取 LocalContentColor（本胶囊未被 Surface 设置，会固定为黑色，不随动态主题明暗切换）；
         // 显式将内容色设为与胶囊文字一致的色值，使刷新图标随主题明暗切换（与服务器名同步）。
@@ -2459,6 +2608,63 @@ private fun WatchHistoryRow(
     }
 }
 
+/**
+ * rail 位置的等高占位（ADR-0062）：用于「本媒体库没有内容」与「加载失败且本地也没有内容」两种情形。
+ *
+ * **高度不写死 dp**，而是用与真实卡片**完全相同的构成**搭出来：
+ * `cardHighlightPadding` + 图片区 [imageHeight] + 标题行（[titleStyle]，1 行）+ 副标题行（`bodySmall`，1 行）
+ * + `cardHighlightPadding`。真实卡片（[LibraryMediaPosterCard] / [ContinueWatchingCard]）就是这么叠的，
+ * 故三种状态（有内容 / 空 / 失败）行高天然一致，进出这些状态时页面不跳变。
+ *
+ * 之所以不能写死一个总高：标题/副标题行高来自字体度量，随主题字体与显示密度变化，
+ * 写死必然与真实卡片错位——那正是本次要修掉的跳变。
+ *
+ * 两行文本占位用 `" "`（而非省略）：与 [ContinueWatchingCard] 副标题「始终占位」同一手法，
+ * 保证无论真实卡片是否有副标题，占位高度都对得上。
+ */
+@Composable
+private fun LibraryRailPlaceholder(
+    message: String,
+    contentPadding: PaddingValues,
+    cardWidth: Dp,
+    imageHeight: Dp,
+    titleStyle: TextStyle,
+) {
+    Row(modifier = Modifier.fillMaxWidth().padding(contentPadding)) {
+        Column(modifier = Modifier.padding(cardHighlightPadding).width(cardWidth)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(imageHeight)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = spacingS),
+                )
+            }
+            // 以下两行只为对齐真实卡片的文字区高度，不承载信息。
+            Text(
+                text = " ",
+                style = titleStyle,
+                maxLines = 1,
+                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+            )
+            Text(
+                text = " ",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
 @Composable
 private fun MediaRow(
     items: List<MediaItem>,
@@ -2467,17 +2673,6 @@ private fun MediaRow(
     onVisibleRequestsChanged: (Set<String>) -> Unit,
     onVisibleRequestResult: (String, Boolean) -> Unit,
 ) {
-    if (items.isEmpty()) {
-        Text(
-            text = "此媒体库中没有内容",
-            style = MaterialTheme.typography.bodyMedium,
-            // 空态文案直接坐在页面背景上，按真实背景对比度自适应（ADR-0050）。
-            color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
-            modifier = Modifier.padding(contentPadding).padding(vertical = 8.dp),
-        )
-        return
-    }
-
     val railState = rememberLazyListState()
     val loadState = rememberRailImageLoadState(
         items = items,
