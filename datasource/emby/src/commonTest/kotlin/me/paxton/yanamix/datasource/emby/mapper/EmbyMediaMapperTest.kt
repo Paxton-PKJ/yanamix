@@ -11,6 +11,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.playback.WatchStatus
 
 class EmbyMediaMapperTest {
     @Test
@@ -108,6 +109,54 @@ class EmbyMediaMapperTest {
             false,
             requireNotNull(missingUserData.toEpisodeSummary(ServerId("s"), UserId("u"), imageUrlFactory, chapterImageUrlFactory)).isFavorite,
         )
+    }
+
+    @Test
+    fun mapsSeasonUserDataFromPlayedFavoriteAndUnplayedCount() {
+        val serverId = ServerId("s")
+        val userId = UserId("u")
+        val watched = requireNotNull(
+            EmbyBaseItemDto(
+                id = "season-1",
+                name = "Season 1",
+                type = "Season",
+                userData = EmbyUserItemDataDto(
+                    played = true,
+                    playCount = 0,
+                    isFavorite = true,
+                    unplayedItemCount = 0,
+                ),
+            ).toSeasonSummary(serverId, userId, imageUrlFactory),
+        )
+        val unwatched = requireNotNull(
+            EmbyBaseItemDto(
+                id = "season-2",
+                name = "Season 2",
+                type = "Season",
+                userData = EmbyUserItemDataDto(
+                    played = false,
+                    playCount = 8,
+                    isFavorite = false,
+                    unplayedItemCount = 3,
+                ),
+            ).toSeasonSummary(serverId, userId, imageUrlFactory),
+        )
+        val missingPlayed = requireNotNull(
+            EmbyBaseItemDto(
+                id = "season-3",
+                name = "Season 3",
+                type = "Season",
+                userData = EmbyUserItemDataDto(unplayedItemCount = 2),
+            ).toSeasonSummary(serverId, userId, imageUrlFactory),
+        )
+
+        assertEquals(WatchStatus.Watched, watched.watchedState?.status)
+        assertTrue(watched.isFavorite)
+        assertEquals(0, watched.unplayedItemCount)
+        assertEquals(WatchStatus.Unwatched, unwatched.watchedState?.status)
+        assertEquals(3, unwatched.unplayedItemCount)
+        assertNull(missingPlayed.watchedState)
+        assertEquals(2, missingPlayed.unplayedItemCount)
     }
 
     private companion object {

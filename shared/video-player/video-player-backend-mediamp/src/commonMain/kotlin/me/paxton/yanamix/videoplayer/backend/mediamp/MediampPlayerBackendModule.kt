@@ -2,6 +2,9 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import org.koin.core.module.Module
 import org.koin.dsl.bind
@@ -16,7 +19,7 @@ import org.koin.dsl.module
  */
 fun mediampPlayerBackendModule(): Module = module {
     single {
-        platformMediampMediaPlayerFactory(cacheSettings = null, logSink = MpvLogSink.Noop)
+        platformMediampMediaPlayerFactory(cacheSettings = null, engineSettings = PlayerEngineSettings(), engineSettingsFlow = emptyFlow(), logSink = MpvLogSink.Noop)
     } bind MediaPlayerFactory::class
 }
 
@@ -33,10 +36,14 @@ fun mediampPlayerBackendModule(): Module = module {
  */
 fun mediampMediaPlayerFactory(
     cacheSettings: PlayerCacheSettings? = null,
+    engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
+    engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     logSink: MpvLogSink = MpvLogSink.Noop,
-): MediaPlayerFactory = platformMediampMediaPlayerFactory(cacheSettings, logSink)
+): MediaPlayerFactory = platformMediampMediaPlayerFactory(cacheSettings, engineSettings, engineSettingsFlow, logSink)
 
 internal expect fun platformMediampMediaPlayerFactory(
     cacheSettings: PlayerCacheSettings?,
+    engineSettings: PlayerEngineSettings,
+    engineSettingsFlow: Flow<PlayerEngineSettings>,
     logSink: MpvLogSink,
 ): MediaPlayerFactory

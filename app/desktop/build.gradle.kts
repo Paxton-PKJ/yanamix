@@ -59,9 +59,30 @@ tasks.withType<JavaExec>().configureEach {
     // 缺省走 main.kt 的默认（mediamp）。providers.gradleProperty 为配置缓存友好写法（属性值
     // 变化会正确失效缓存），argument provider 在执行期求值。
     val backendProperty = providers.gradleProperty("yanamix.player.backend")
+    // 临时性能实验透传（缺陷 ④ blur 单变量 A/B/C）：
+    // `gradlew :app:desktop:run -Pyanamix.experiment.blurDp=0`。不传即完全不覆盖生产取值。
+    // 与上面 backend 同一写法（配置缓存友好，执行期求值）。实验结束后连同 BlurExperiment 一起删除。
+    // 逐站点 blur 覆盖：名字与 BlurExperiment.BlurSite.propertySuffix 一一对应。
+    val experimentProperties = listOf(
+        "yanamix.experiment.blurDp",
+        "yanamix.experiment.blurDp.shell",
+        "yanamix.experiment.blurDp.libraryHero",
+        "yanamix.experiment.blurDp.personPhoto",
+        "yanamix.experiment.solidContent",
+        // 缺陷 C2 归因（CardRenderExperiment）：卡片级离屏合成开关 + 按路由停图。
+        "yanamix.experiment.noImages",
+        "yanamix.experiment.imageFilter",
+        // ADR-0051 A/B（StorageDispatcherExperiment）：仓储读写复原到调用方（主线程）调度器。
+        "yanamix.experiment.storageMainThread",
+    ).map { name -> name to providers.gradleProperty(name) }
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
-            backendProperty.orNull?.let { listOf("-Dyanamix.player.backend=$it") } ?: emptyList()
+            buildList {
+                backendProperty.orNull?.let { add("-Dyanamix.player.backend=$it") }
+                experimentProperties.forEach { (name, provider) ->
+                    provider.orNull?.let { add("-D$name=$it") }
+                }
+            }
         },
     )
     environment(

@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
@@ -78,12 +79,13 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -113,6 +115,9 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
@@ -127,7 +132,6 @@ import me.paxton.yanamix.ui.foundation.component.navigationOverlaySurface
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
-import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -155,13 +159,25 @@ import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
+import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
+import me.paxton.yanamix.ui.foundation.theme.pageOverlayTextShadow
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
+import me.paxton.yanamix.ui.foundation.theme.readableOnOverlayBackground
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
+import kotlin.time.Duration.Companion.milliseconds
+
+// 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
+// 命中本地缓存（SQLite，零网络），首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
+// 沿用 ServerManagementScreen 已有的同类约定与同一数值（见 ServerManagementLoadingIndicatorDelay）——
+// 这不是新造阈值。**只延迟视觉指示器**：数据加载、错误与超时语义完全不变，慢加载照常显示转圈。
+private val PageEntryLoadingIndicatorDelay = 150.milliseconds
 
 @Composable
 fun LibraryScreen(
@@ -194,7 +210,7 @@ fun LibraryScreen(
 
     // 非 Content 态（加载 / 错误 / 空）或关闭毛玻璃时无背景图可上报：上报 null，导航壳回退纯色底。
     // Content 态由 LibraryContent 依主导页上报当前背景图 URL。
-    if (!frostedPageBackgroundEnabled || state !is LibraryUiState.Content) {
+    if (!frostedPageBackgroundEnabled || (state !is LibraryUiState.Content && state !is LibraryUiState.Partial)) {
         LaunchedEffect(frostedPageBackgroundEnabled, state::class) {
             onPageBackdropChange(null)
         }
@@ -205,21 +221,41 @@ fun LibraryScreen(
     val topInset = contentPadding.calculateTopPadding()
     val badgeTopPadding = if (topAnchor > 0.dp) topAnchor else topInset + spacingS
 
+    // ADR-0062 v1.1（缺陷二）：Content 与 Partial **必须共用同一个调用点**。
+    // 二者原先是 `when` 的两个分支，各自持有独立的 YanamixRefreshablePage + LibraryContent；
+    // Compose 按调用位置确定身份，跨分支切换会整棵子树销毁重建——LazyColumn 滚动位置、
+    // rememberLazyListState、rail 图片加载态全部丢失重来，这就是「刷新结束整页闪一下」。
+    // 刷新成功同样闪，因为 Partial → Content 也是跨分支。归一取出内容字段后单点渲染即可消除。
+    val content: LibraryContentSnapshot? = when (state) {
+        is LibraryUiState.Content -> LibraryContentSnapshot(
+            latestItems = state.latestItems,
+            watchHistoryItems = state.watchHistoryItems,
+            sections = state.sections,
+            errors = emptyList(),
+            isRefreshing = state.isRefreshing,
+        )
+        is LibraryUiState.Partial -> LibraryContentSnapshot(
+            latestItems = state.latestItems,
+            watchHistoryItems = state.watchHistoryItems,
+            sections = state.sections,
+            errors = state.errors,
+            isRefreshing = state.isRefreshing,
+        )
+        else -> null
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        when (state) {
-            is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
-            is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-            is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
-            is LibraryUiState.Content -> YanamixRefreshablePage(
-                isRefreshing = state.isRefreshing,
+        if (content != null) {
+            YanamixRefreshablePage(
+                isRefreshing = content.isRefreshing,
                 onRefresh = onRefresh,
                 // 刷新按钮改由 ServerBadge 内嵌为胶囊右侧分区（ADR-0043 v1.1），抑制默认右上角浮层。
                 showOverlayButton = false,
             ) {
                 LibraryContent(
-                    latestItems = state.latestItems,
-                    watchHistoryItems = state.watchHistoryItems,
-                    sections = state.sections,
+                    latestItems = content.latestItems,
+                    watchHistoryItems = content.watchHistoryItems,
+                    sections = content.sections,
                     onMediaClick = onMediaClick,
                     onWatchHistoryClick = onWatchHistoryClick,
                     onLibraryClick = onLibraryClick,
@@ -227,29 +263,51 @@ fun LibraryScreen(
                         onCategorySheetOpen()
                         showCategorySheet = true
                     },
+                    onSectionRetry = onRefresh,
+                    watchHistoryFailed = content.errors.any {
+                        it.source == LibraryLoadFailureSource.WatchHistory
+                    },
                     contentPadding = contentPadding,
                     frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                     onPageBackdropChange = onPageBackdropChange,
                     onCurrentIndexChanged = onCurrentIndexChanged,
                     onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
-                    isRefreshing = state.isRefreshing,
+                    isRefreshing = content.isRefreshing,
                 )
+            }
+        } else {
+            when (state) {
+                is LibraryUiState.Loading -> LoadingState(
+                    message = "正在加载媒体库…",
+                    visibilityDelay = PageEntryLoadingIndicatorDelay,
+                )
+                is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+                is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
+                // Content / Partial 已由上面的单点分支处理，不会走到这里。
+                is LibraryUiState.Content, is LibraryUiState.Partial -> Unit
             }
         }
 
         // 胶囊悬浮在内容区左上角，点击打开分类管理弹窗。
         // Content 与 Empty 两态都展示：即使用户隐藏了全部分类使页面落到 Empty，
         // 仍能通过胶囊重新打开管理器勾选恢复分类（避免无出口的死角）。
-        if (state is LibraryUiState.Content || state is LibraryUiState.Empty) {
+        if (state is LibraryUiState.Content || state is LibraryUiState.Partial || state is LibraryUiState.Empty) {
             ServerBadge(
                 server = server,
                 // 刷新态仅 Content 携带；Empty 态无内容可刷新叠加，取 false（刷新入口仍可用）。
-                isRefreshing = (state as? LibraryUiState.Content)?.isRefreshing == true,
+                isRefreshing = when (state) {
+                    is LibraryUiState.Content -> state.isRefreshing
+                    is LibraryUiState.Partial -> state.isRefreshing
+                    else -> false
+                },
                 onManageClick = {
                     onCategorySheetOpen()
                     showCategorySheet = true
                 },
                 onRefresh = onRefresh,
+                // ADR-0062：本轮有数据源失败时在胶囊内给一处非侵入提示。Partial 即「本轮有失败」，
+                // 不区分是哪个库、也不展开原因——具体失败分区由该分区自己的 SectionStatus 就地表达。
+                hasPartialFailure = state is LibraryUiState.Partial,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = topStartInset + spacingS, top = badgeTopPadding)
@@ -272,8 +330,69 @@ fun LibraryScreen(
     }
 }
 
+/**
+ * [LibraryScreen] 内容态的归一快照（ADR-0062 v1.1，缺陷二）。
+ *
+ * Content 与 Partial 携带的字段几乎相同，差别只在 Partial 多一个 [errors]。二者原先是 `when` 的
+ * 两个分支、各持有独立的 [LibraryContent] 调用点；Compose 据调用位置确定身份，跨分支切换即整棵
+ * 子树销毁重建（LazyColumn 滚动位置、rail 图片加载态全部丢失）——那正是「刷新结束整页闪一下」。
+ * 归一到本类型后由**单一调用点**渲染，两态互转只是入参变化，子树保持存活。
+ *
+ * [errors] 为空等价于原 Content 态；非空表示本轮有数据源失败（胶囊据此给一处非侵入提示）。
+ */
+private data class LibraryContentSnapshot(
+    val latestItems: List<MediaItem>,
+    val watchHistoryItems: List<MediaItem>,
+    val sections: List<LibrarySection>,
+    val errors: List<LibraryLoadFailure>,
+    val isRefreshing: Boolean,
+)
+
+/**
+ * 分区/继续观看在「本地也没有内容」时的 rail 占位文案，以及空态文案（ADR-0062）。
+ *
+ * 刷新失败但本地有旧内容时**不使用**这些文案——那种情况 rail 照常渲染旧内容、位置零提示，
+ * 仅由左上角胶囊给一处非侵入提示（[libraryPartialFailureNotice]）。
+ */
+private data class LibraryRailPlaceholderStrings(
+    val sectionEmpty: String,
+    val sectionFailed: String,
+    val watchHistoryFailed: String,
+    val retry: String,
+)
+
+@Composable
+private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> LibraryRailPlaceholderStrings(
+            sectionEmpty = "此媒体库中没有内容",
+            sectionFailed = "此媒体库加载失败",
+            watchHistoryFailed = "继续观看加载失败",
+            retry = "重试",
+        )
+        else -> LibraryRailPlaceholderStrings(
+            sectionEmpty = "No content in this library",
+            sectionFailed = "Failed to load this library",
+            watchHistoryFailed = "Failed to load continue watching",
+            retry = "Retry",
+        )
+    }
+
+/**
+ * 胶囊上的部分失败提示文案（ADR-0062）：只说明「有内容没刷新成功」，
+ * **刻意不列**哪个库、也不列错误原因——用户明确要求提示保持非侵入且不展开细节。
+ * 具体失败分区由该分区自己的 [SectionStatus] 就地表达。
+ */
+@Composable
+private fun libraryPartialFailureNotice(): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "部分内容刷新失败"
+        else -> "Some content failed to refresh"
+    }
+
 @Composable
 private fun LibraryContent(
+    modifier: Modifier = Modifier,
     latestItems: List<MediaItem>,
     watchHistoryItems: List<MediaItem>,
     sections: List<LibrarySection>,
@@ -282,6 +401,22 @@ private fun LibraryContent(
     onLibraryClick: (LibrarySummary) -> Unit,
     // 「媒体库」分类 rail 标题（含 chevron）点击入口：打开分类管理弹窗，与服务器胶囊左分区同路径。
     onManageCategories: () -> Unit,
+    /**
+     * 分区级重试（ADR-0062 v1.1）：**任一 [SectionStatus.Degraded] 分区**都在 [SectionHeader] 的
+     * chevron 之后渲染重试按钮，不要求本地也没有内容——「刷新失败但本地有旧内容」是最常见的场景，
+     * 那时按钮既是「是这个库失败了」的定位标记（呼应胶囊那句无处落地的提示），也是就地重试入口。
+     * 语义等同整页手动刷新（媒体库的分区加载没有独立的单库重试入口，一次刷新会重读全部分区）。
+     * 为空表示调用方不提供重试入口，不渲染任何按钮。
+     */
+    onSectionRetry: (() -> Unit)? = null,
+    /**
+     * 本轮继续观看是否加载失败（ADR-0062）。与 [watchHistoryItems] 正交，同 [SectionStatus] 的思路：
+     * 失败但仍有旧内容时照常渲染 rail、位置零提示；失败且无内容时渲染等高占位 + 重试。
+     *
+     * 之所以需要这个独立信号：继续观看「成功但为空」（用户没有在看的内容）与「失败且无内容」
+     * 在 UI 上必须区分——前者本就不该出现该区块，后者要显式暴露失败，不能伪造成空。
+     */
+    watchHistoryFailed: Boolean = false,
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
     onPageBackdropChange: (String?) -> Unit,
@@ -367,7 +502,8 @@ private fun LibraryContent(
     }
 
     // 整页毛玻璃图源索引：与主题色切换同一时机——视觉主导页（过渡过半 / 含拖动，ADR-0031 §4.3）。
-    var pageBackdropDominantIndex by remember { mutableIntStateOf(0) }
+    // 与页码同用 rememberSaveable：返回本页时首帧即指向恢复页的背景图，不闪一帧第 0 页的毛玻璃底。
+    var pageBackdropDominantIndex by rememberSaveable { mutableIntStateOf(0) }
     val pageBackdropUrl = remember(latestItems, pageBackdropDominantIndex) {
         latestItems.getOrNull(pageBackdropDominantIndex)?.let(::recommendationPageBackdropUrl)
     }
@@ -379,8 +515,14 @@ private fun LibraryContent(
 
     // 推荐页索引/mediaId 提升到 LazyColumn 外：滚走回收 item 再滚回时不重置到第 0 页。
     // mediaId 用于 latestItems 过滤重组后重定位（与 ADR-0035 / Pager 内逻辑一致）。
-    var recommendationPageIndex by remember { mutableIntStateOf(0) }
-    var recommendationPageMediaId by remember { mutableStateOf<String?>(null) }
+    //
+    // 用 rememberSaveable 而非 remember：进子页（详情 / 分区浏览）或切顶层标签时，本页所在 NavEntry
+    // 会离开组合，普通 remember 随之丢弃、回来必然重置到第 0 页。壳层已为此备好状态保存通道——
+    // NavDisplay 内建 SaveableStateHolder 保存栈内条目、App 侧 tabSaveableStateHolder 按标签保存离屏
+    // 子树（ADR-0033 D2）——界面位置只要走 rememberSaveable 就能被保存并在返回时恢复，与同页
+    // LazyColumn 滚动位置（rememberLazyListState 本身即 saveable）同一机制。
+    var recommendationPageIndex by rememberSaveable { mutableIntStateOf(0) }
+    var recommendationPageMediaId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(latestItems) {
         if (latestItems.isEmpty()) {
             recommendationPageIndex = 0
@@ -403,7 +545,7 @@ private fun LibraryContent(
 
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // 顶停布局：推荐区加高，使「推荐 + 分类区版式预留」≈ 视口高度。
         // 预留是常量估算，不测量 / 不绑定 CategoryRail；无分类 sections 时预留为 0，推荐铺满视口。
         // 短窗触底下限后不再压扁推荐区，分类与更下方 rail 随缩放逐渐移出可视区。
@@ -417,8 +559,12 @@ private fun LibraryContent(
         )
         // 分区标题统一：黑色（onSurface）+ 更大字号；「媒体库」不再作页面标题，
         // 与继续观看 / 各库分区同级，仅作为分类 rail 的区块标题。
+        // 毛玻璃开启时标题直接坐在「模糊图 + 用户可调遮罩」的合成背景上，故按真实背景对比度自适应
+        // （ADR-0050）；毛玻璃关闭时原样返回 onSurface。
         val sectionTitleStyle = MaterialTheme.typography.titleLarge
-        val sectionTitleColor = MaterialTheme.colorScheme.onSurface
+        val sectionTitleColor = readableOnPageBackground(MaterialTheme.colorScheme.onSurface)
+        // rail 占位与重试按钮的文案（ADR-0062）。在 LazyColumn 外取一次，避免每个 item 各自解析。
+        val placeholderStrings = libraryRailPlaceholderStrings()
 
         // 推荐区纵向视差：hero 被滚过的像素（内容层位移）；背景层用 50% 做错位滚动。
         val pagerHeightPx = with(density) { pagerHeight.roundToPx() }
@@ -531,13 +677,29 @@ private fun LibraryContent(
         // 退出分类管理弹窗、偏好净变化时，状态持有方一次性本地重组 watchHistoryItems；当隐藏某库使继续观看
         // 由「有内容」变为「空」（或反之），LazyColumn 据稳定 key 识别本项的增删，animateItem 驱动整块淡入淡出，
         // 而非硬切。header+row 合并进同一 keyed item，确保二者作为整体一起过渡、不被拆散。
-        if (watchHistoryItems.isNotEmpty()) {
+        // ADR-0062：失败且无内容时该区块仍须出现（渲染等高占位 + 重试），否则失败被伪造成「没有在看的内容」。
+        // 「成功但为空」照旧不出现本区块——那是真的没有在看的内容，不是错误。
+        val watchHistoryDegradedWithoutContent = watchHistoryFailed && watchHistoryItems.isEmpty()
+        if (watchHistoryItems.isNotEmpty() || watchHistoryDegradedWithoutContent) {
             item(key = WATCH_HISTORY_RAIL_UNIT_KEY) {
                 Column(modifier = Modifier.animateItem()) {
                     SectionHeader(
                         title = watchHistorySectionTitle(),
                         titleStyle = sectionTitleStyle,
                         titleColor = sectionTitleColor,
+                        // 与分区同一约定（ADR-0062 v1.1 / 缺陷一）：只要本轮继续观看失败就给重试入口，
+                        // 不再要求「无内容」。有旧内容时用户看到胶囊提示后，需要知道是哪一块失败并能就地重试。
+                        afterTitle = if (watchHistoryFailed && onSectionRetry != null) {
+                            {
+                                YanamixRefreshButton(
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = onSectionRetry,
+                                    contentDescription = placeholderStrings.retry,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         modifier = Modifier.padding(
                             start = startInset + spacingL,
                             top = 8.dp,
@@ -545,16 +707,28 @@ private fun LibraryContent(
                         ),
                     )
                     Spacer(modifier = Modifier.height(spacingS))
-                    WatchHistoryRow(
-                        items = watchHistoryItems,
-                        onWatchHistoryClick = onWatchHistoryClick,
-                        contentPadding = PaddingValues(
-                            start = startInset + spacingL,
-                            end = endInset + spacingL,
-                        ),
-                        onVisibleRequestsChanged = { visibleRequestsByUnit[WATCH_HISTORY_RAIL_UNIT_KEY] = it },
-                        onVisibleRequestResult = ::reportVisibleResult,
+                    val historyPadding = PaddingValues(
+                        start = startInset + spacingL,
+                        end = endInset + spacingL,
                     )
+                    if (watchHistoryDegradedWithoutContent) {
+                        // 占位尺寸走继续观看卡自己的约定（横版 16:9），不能套海报卡的 posterHeight。
+                        LibraryRailPlaceholder(
+                            message = placeholderStrings.watchHistoryFailed,
+                            contentPadding = historyPadding,
+                            cardWidth = continueWatchingCardWidth,
+                            imageHeight = continueWatchingCardImageHeight,
+                            titleStyle = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        WatchHistoryRow(
+                            items = watchHistoryItems,
+                            onWatchHistoryClick = onWatchHistoryClick,
+                            contentPadding = historyPadding,
+                            onVisibleRequestsChanged = { visibleRequestsByUnit[WATCH_HISTORY_RAIL_UNIT_KEY] = it },
+                            onVisibleRequestResult = ::reportVisibleResult,
+                        )
+                    }
                 }
             }
         }
@@ -569,6 +743,9 @@ private fun LibraryContent(
             key = { mediaRailUnitKey(sections[it].library.id.value) },
         ) { index ->
             val section = sections[index]
+            // ADR-0062：rail 三态。items 与 status 正交，故「有内容」与「失败」可以同时成立——
+            // 刷新失败但本地有旧内容时走第一支，rail 照常渲染、位置零提示（提示只在胶囊上）。
+            val degradedWithoutContent = section.status is SectionStatus.Degraded && section.items.isEmpty()
             Column(modifier = Modifier.animateItem()) {
                 // 分区标题可点：进入对应库全览，与分类 rail 卡片 onLibraryClick 同路径；无 ripple/选中/悬浮动画。
                 // showChevron 在标题右侧渲染可点击进入的 `>` 提示，与标题同属点击区。
@@ -578,6 +755,21 @@ private fun LibraryContent(
                     titleColor = sectionTitleColor,
                     onTitleClick = { onLibraryClick(section.library) },
                     showChevron = true,
+                    // ADR-0062 v1.1（缺陷一）：**只要该分区 Degraded 就给重试入口**，不再要求本地也没有内容。
+                    // 初版把它门控在 degradedWithoutContent 上，于是「刷新失败但本地有旧内容」这一最常见的场景
+                    // 反而没有按钮——用户看到胶囊说「部分内容刷新失败」，却无从知道是哪个库、也无法就地重试。
+                    // 有旧内容时按钮同样出现：它既是「是这个库失败了」的定位标记，也是该库的重试入口。
+                    afterTitle = if (section.status is SectionStatus.Degraded && onSectionRetry != null) {
+                        {
+                            YanamixRefreshButton(
+                                isRefreshing = isRefreshing,
+                                onRefresh = onSectionRetry,
+                                contentDescription = placeholderStrings.retry,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.padding(
                         start = startInset + spacingL,
                         top = 8.dp,
@@ -585,16 +777,31 @@ private fun LibraryContent(
                     ),
                 )
                 Spacer(modifier = Modifier.height(spacingS))
-                MediaRow(
-                    items = section.items,
-                    onMediaClick = onMediaClick,
-                    contentPadding = PaddingValues(
-                        start = startInset + spacingL,
-                        end = endInset + spacingL,
-                    ),
-                    onVisibleRequestsChanged = { visibleRequestsByUnit[mediaRailUnitKey(section.library.id.value)] = it },
-                    onVisibleRequestResult = ::reportVisibleResult,
+                val railPadding = PaddingValues(
+                    start = startInset + spacingL,
+                    end = endInset + spacingL,
                 )
+                when {
+                    // 失败且本地无内容 / 本就没有内容：两种都用等高占位，与真实卡片行高一致（不跳变）。
+                    degradedWithoutContent || section.items.isEmpty() -> LibraryRailPlaceholder(
+                        message = if (degradedWithoutContent) {
+                            placeholderStrings.sectionFailed
+                        } else {
+                            placeholderStrings.sectionEmpty
+                        },
+                        contentPadding = railPadding,
+                        cardWidth = posterWidth,
+                        imageHeight = posterHeight,
+                        titleStyle = MaterialTheme.typography.titleSmall,
+                    )
+                    else -> MediaRow(
+                        items = section.items,
+                        onMediaClick = onMediaClick,
+                        contentPadding = railPadding,
+                        onVisibleRequestsChanged = { visibleRequestsByUnit[mediaRailUnitKey(section.library.id.value)] = it },
+                        onVisibleRequestResult = ::reportVisibleResult,
+                    )
+                }
             }
         }
     }
@@ -614,9 +821,20 @@ private fun ServerBadge(
     onManageClick: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * 本轮加载有数据源失败（ADR-0062）。为 true 时在刷新按钮一侧显示一处非侵入提示，
+     * **只说明有内容没刷新成功**，不列哪个库、不列错误原因（用户明确要求）。
+     *
+     * 放在胶囊里而不是页面顶部：顶部文本行会挤压布局、令失败瞬间整页上移；
+     * 胶囊是浮层，加了提示也不改变内容区布局。
+     */
+    hasPartialFailure: Boolean = false,
 ) {
     val iconSource = serverCardIconSource(server)
     val strings = libraryCategoryEntryStrings()
+    // 胶囊内容色：胶囊底在毛玻璃态会淡出为透明 + 叠磨砂遮罩，文字实际压在「内容区合成背景 + 胶囊底 +
+    // 侧边栏遮罩」之上，故用浮层版判定（ADR-0050）；非毛玻璃态原样返回 onSurface（不透明胶囊底）。
+    val pillContentColor = readableOnOverlayBackground(MaterialTheme.colorScheme.onSurface)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         // 胶囊悬浮在推荐区 hero 封面大图 / 整窗毛玻璃背景之上，而非页面纯色背景之上。
@@ -650,7 +868,7 @@ private fun ServerBadge(
             Text(
                 text = server.name,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = pillContentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -663,11 +881,25 @@ private fun ServerBadge(
                 .width(1.dp)
                 .background(MaterialTheme.colorScheme.outlineVariant),
         )
+        // 部分失败提示（ADR-0062）：紧贴刷新按钮左侧，是全页唯一一处失败提示。
+        // 放在胶囊内而非页面内容区，使「有几个分区失败」完全不影响页面布局——这正是取代
+        // 原先内容区顶部错误文本行的理由（那行会挤压布局、令失败瞬间整页上移）。
+        // 刻意不列库名与错误原因：具体失败分区由该分区自己的 SectionStatus 就地表达。
+        if (hasPartialFailure) {
+            Text(
+                text = libraryPartialFailureNotice(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = spacingS),
+            )
+        }
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
         // 图标默认取 LocalContentColor（本胶囊未被 Surface 设置，会固定为黑色，不随动态主题明暗切换）；
-        // 显式将内容色设为与胶囊文字一致的 onSurface，使刷新图标随主题明暗切换（与服务器名同步）。
+        // 显式将内容色设为与胶囊文字一致的色值，使刷新图标随主题明暗切换（与服务器名同步）。
         CompositionLocalProvider(
-            LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+            LocalContentColor provides pillContentColor,
         ) {
             YanamixRefreshButton(
                 isRefreshing = isRefreshing,
@@ -800,6 +1032,9 @@ internal const val RecommendationPreloadConcurrency: Int = 3
 // 简介固定行数：超出 ellipsis，缺失以 minLines 保留等高空行，翻页信息不跳动。纯呈现参数。
 internal const val RecommendationOverviewLines: Int = 3
 
+/** 推荐区 hero 背景模糊半径（dp）。原为调用点内联字面量 32dp，提为常量以便单变量实验引用。 */
+internal const val RecommendationBackdropBlurDp: Float = 32f
+
 // Logo 显示预算（占 hero 宽/高比例）。
 // - maxHeight 给竖条/方形贴高放大（旧 0.22 竖条过小）。
 // - maxWidth 专收横条：过宽会使横条在 Fit 后视觉过大；竖条/方通常先触高度上限，收宽不伤它们。
@@ -921,8 +1156,9 @@ private fun RecommendationPager(
     onMediaClick: (MediaRef) -> Unit,
     modifier: Modifier = Modifier,
     /**
-     * 进入组合时的起始页。LazyColumn 滚走会 dispose 本组件，滚回时用外层保存的页码恢复，
-     * 避免重置到第 0 页。仅用于首次 remember 初始化，挂载期间由内部 state 驱动。
+     * 进入组合时的起始页。LazyColumn 滚走会 dispose 本组件，滚回时用外层保存的页码恢复；
+     * 进子页 / 切标签使整个 NavEntry 离开组合时，外层页码经 `rememberSaveable` 保存并在返回时恢复。
+     * 两种情形都避免重置到第 0 页。仅用于首次 remember 初始化，挂载期间由内部 state 驱动。
      */
     initialIndex: Int = 0,
     /** 推荐 hero 已被列表滚过的像素（≥0）；背景层按 [RecommendationVerticalParallaxFactor] 错位。 */
@@ -1261,6 +1497,7 @@ private fun RecommendationPager(
                             progress = placement.progress,
                             pageWidthPx = pageWidthPx,
                             loadImages = placement.index in imageLoadIndexes,
+                            frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                             onPrimaryImageTerminal = { markPrimaryTerminal(placement.index) },
                             onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
                                 { image -> onPrimaryImageLoaded(placement.index, image) }
@@ -1371,6 +1608,7 @@ private fun RecommendationStageBackgroundLayer(
     progress: Float,
     pageWidthPx: Float,
     loadImages: Boolean,
+    frostedPageBackgroundEnabled: Boolean,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -1380,6 +1618,17 @@ private fun RecommendationStageBackgroundLayer(
     } else {
         RecommendationRevealBounds(leftFraction = 0f, rightFraction = 1f)
     }
+    // 图片未就绪时占位底是否必须不透明。
+    //
+    // 只有**入场层**需要：它要盖住下层离场页，以及离场页视差左移在右侧露出的容器缝——这正是 §四
+    // 「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量的前提（入场层透明会退回旧实现那种「上一页仍占大部分
+    // + 右侧露缝 + 闪现铺满」）。静止页与离场层下方没有需要遮挡的东西。
+    //
+    // 故毛玻璃开启时，静止页与离场层改用透明占位：其下方就是导航壳铺满整窗的毛玻璃底，图片未就绪时
+    // 直接透出，切库 / 切服务器不再闪一块纯色 surfaceVariant。毛玻璃关闭时页面自绘纯色 background，
+    // 占位与之同色本就不突兀，保持原行为不变。
+    val opaquePlaceholder =
+        !frostedPageBackgroundEnabled || role == RecommendationStageRole.Incoming
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1404,6 +1653,7 @@ private fun RecommendationStageBackgroundLayer(
         RecommendationPageBackground(
             media = media,
             loadImages = loadImages,
+            opaquePlaceholder = opaquePlaceholder,
             onPrimaryImageTerminal = onPrimaryImageTerminal,
             onPrimaryImageLoaded = onPrimaryImageLoaded,
         )
@@ -1424,9 +1674,12 @@ private fun RecommendationStageContentLayer(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val heroHeight = maxHeight
         val heroWidth = maxWidth
-        val gradientColor = MaterialTheme.colorScheme.background
-        val useLightLogo = gradientColor.luminance() < 0.5f
-        val onHeroColor = if (useLightLogo) Color.White else Color.Black
+        // hero 底边在毛玻璃态会淡出溶入整页毛玻璃底（见 recommendationHeroBottomFadeModifier），
+        // 而 logo / 信息行正落在该淡出带内，故明暗判定走「真实页面背景」而非主题 background（ADR-0050）。
+        // logo 素材变体是「换一张图」，只能阶跃（且必须与预热侧同判据），故用原始布尔；
+        // hero 前景文字色可缓动，走与顶部按钮同节奏的 neutralPageForegroundColor（ADR-0050 v1.3）。
+        val useLightLogo = isNeutralPageForegroundLight()
+        val onHeroColor = neutralPageForegroundColor()
 
         RecommendationPageContent(
             media = media,
@@ -1485,6 +1738,8 @@ private fun RecommendationHeroEdgeGradient(
  */
 private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
     this
+        // 离屏 layer（整个内容面板）：显式 Offscreen，与上方 blur 层叠加。仅实验期上报尺寸。
+        .reportLayerSize("library-hero-bottom-fade")
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
@@ -1504,6 +1759,8 @@ private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
 private fun RecommendationPageBackground(
     media: MediaItem,
     loadImages: Boolean,
+    /** 见 [RecommendationStageBackgroundLayer] 内的同名说明：仅入场层与纯色页需要不透明占位底。 */
+    opaquePlaceholder: Boolean,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
@@ -1513,25 +1770,48 @@ private fun RecommendationPageBackground(
     val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.fullSizeUrl
     val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
-    // 不透明占位底：页背景恒为不透明 surfaceVariant（与 AsyncMediaImage 内部 ImagePlaceholder 同色），
-    // 亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入期间，避免入场层半透明
-    // 而透出下层旧页或翻页容器的半透明黑（Color.Black 0.85），并覆盖离场页视差左移在右侧露出的容器缝——
-    // 使「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
+    // 不透明占位底（[opaquePlaceholder] 为真时）：页背景铺不透明 surfaceVariant（与 AsyncMediaImage 内部
+    // ImagePlaceholder 同色），亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入
+    // 期间，避免入场层半透明而透出下层旧页，并覆盖离场页视差左移在右侧露出的容器缝——使
+    // 「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
     // 入场层不透明，旧实现未保证，故出现「上一页仍占大部分 + 右侧纯深色 + 闪现铺满」）。
+    //
+    // 为假时（毛玻璃态的静止页 / 离场层）整层不画底：外层不铺 surfaceVariant，内层图片的加载 / 错误占位
+    // 也换成空槽——AsyncMediaImage 默认占位同样是不透明 surfaceVariant，只改外层会被它盖住，等于没改。
     // 底边渐变见 [RecommendationHeroEdgeGradient]（固定层，不随纵向视差位移）。
-    Box(modifier = Modifier
-        .fillMaxSize()
-        .background(MaterialTheme.colorScheme.surfaceVariant)) {
+    val imageSlot: (@Composable () -> Unit)? = if (opaquePlaceholder) null else TransparentImageSlot
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (opaquePlaceholder) {
+                    Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
         if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
             // 无任何背景图 URL：仍把 primary 标记为终态，避免可见资源就绪门控永远挂起（§二 安全降级 / §八）。
             LaunchedEffect(media.ref) { onPrimaryImageTerminal() }
         }
+        BlurExperiment.reportNote(
+            key = "hero图源",
+            value = when {
+                backdropUrl != null -> "Backdrop"
+                thumbUrl != null -> "Thumbnail"
+                primaryUrl != null -> "Primary兜底"
+                else -> "无图"
+            },
+        )
         when {
             !loadImages -> Unit
             backdropUrl != null -> RecommendationBackdropImage(
+                // 有横版剧照：hero 本就不模糊，P1 与本页无关。实验期记录以免误读数据。
                 url = backdropUrl,
                 contentDescription = media.title,
                 blurred = false,
+                imageSlot = imageSlot,
                 onPrimaryImageTerminal = onPrimaryImageTerminal,
                 onPrimaryImageLoaded = onPrimaryImageLoaded,
             )
@@ -1539,14 +1819,24 @@ private fun RecommendationPageBackground(
                 url = thumbUrl,
                 contentDescription = media.title,
                 blurred = false,
+                imageSlot = imageSlot,
                 onPrimaryImageTerminal = onPrimaryImageTerminal,
                 onPrimaryImageLoaded = onPrimaryImageLoaded,
             )
             primaryUrl != null -> {
+                // 竖版海报兜底（无 Backdrop 也无 Thumbnail）：拉满 hero 作模糊铺底 + 清晰海报居中。
+                //
+                // 曾尝试「毛玻璃态下跳过这层模糊、直接透出整窗那层」以避开「一帧内两个整页级
+                // RenderEffect 层共存」，**已回退**（ADR-0050 v1.5 → v1.6 Superseded）：它引入了 UI 缺陷，
+                // 且真机实测收益不足以让那条路径进入帧预算（p50 47.55 → 16.31ms，仍 89% 掉帧），
+                // 也完全不改善用户主诉的媒体库↔详情路径（那条路的动画期本就贴地板，停顿属缺陷 C）。
+                // 不要重新引入该改动；如需重接这个方向，先读
+                // docs/fix-reports/stage-8-page-transition-jank-ledger.md 的 P1 小节。
                 RecommendationBackdropImage(
                     url = primaryUrl,
                     contentDescription = "",
                     blurred = true,
+                    imageSlot = imageSlot,
                     onPrimaryImageTerminal = onPrimaryImageTerminal,
                     onPrimaryImageLoaded = onPrimaryImageLoaded,
                 )
@@ -1558,6 +1848,8 @@ private fun RecommendationPageBackground(
                         .fillMaxSize(0.4f),
                     contentScale = ContentScale.Fit,
                     placeholderLabel = null,
+                    loadingContent = imageSlot,
+                    errorContent = imageSlot,
                     transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
                     fullSize = true,
                 )
@@ -1566,11 +1858,19 @@ private fun RecommendationPageBackground(
     }
 }
 
+/**
+ * 透明占位槽：交给 [AsyncMediaImage] 的 loading / error 内容，使其在图片未就绪时**什么都不画**。
+ * 默认占位是不透明 `surfaceVariant`，在整窗毛玻璃态下会盖住毛玻璃底、切库时闪成一块纯色。
+ */
+private val TransparentImageSlot: @Composable () -> Unit = {}
+
 @Composable
 private fun RecommendationBackdropImage(
     url: String,
     contentDescription: String,
     blurred: Boolean,
+    /** 非空时替换 [AsyncMediaImage] 的默认不透明占位；为 null 保留默认占位。 */
+    imageSlot: (@Composable () -> Unit)?,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
@@ -1579,9 +1879,14 @@ private fun RecommendationBackdropImage(
         contentDescription = contentDescription,
         modifier = Modifier
             .fillMaxSize()
-            .then(if (blurred) Modifier.blur(32.dp) else Modifier),
+            // 离屏 layer #2（整个内容面板：hero 高度 = maxHeight）：BlurEffect。
+            // 实验期经 BlurExperiment 覆盖半径，未设覆盖时等价于原 `Modifier.blur(32.dp)`。
+            .reportLayerSize("library-hero-blur")
+            .then(if (blurred) Modifier.experimentalBlur(BlurExperiment.BlurSite.LibraryHero, RecommendationBackdropBlurDp) else Modifier),
         contentScale = ContentScale.Crop,
         placeholderLabel = null,
+        loadingContent = imageSlot,
+        errorContent = imageSlot,
         transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
         fullSize = true,
         // 仅在真正成功或重试彻底失败时标终态；瞬时错误交由 FailedImageRegistry 重试，不提前放行门控（§三/§八）。
@@ -1649,7 +1954,16 @@ private fun RecommendationPageContent(
             ) {
                 Text(
                     text = metaText,
-                    style = MaterialTheme.typography.bodySmall,
+                    // 字号与阴影与详情页 hero 文本同口径（bodyMedium + pageOverlayTextShadow）：
+                    // 两页的顶部大图文本本是同一类元素，此前媒体库用 bodySmall 且无 halo，压在明度不定的
+                    // 封面上偏小偏糊。halo 色与 onHeroColor 共用同一明暗结论与缓动，不会互相抵消。
+                    // 字重在 bodyMedium 的 Normal(400) 之上提到 SemiBold(600)：halo + 对比度校正只解决
+                    // 「整体明暗」，笔画本身在高频花纹封面上仍会被背景细节切断，加粗是直接加厚笔画。
+                    // MiSans 四个字重均有原生字形文件（见 Typography.kt），不会触发合成加粗变形。
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        shadow = pageOverlayTextShadow(),
+                    ),
                     color = onHeroColor.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1668,7 +1982,16 @@ private fun RecommendationPageContent(
         ) {
             Text(
                 text = overviewText,
-                style = MaterialTheme.typography.bodySmall,
+                // 同信息行：bodyMedium + 与详情页共享的 halo。lineHeight 16sp→20sp 使本行三行槽位
+                // 由 48dp 增至 60dp，整个内容列在推荐区底部对齐、向上生长；推荐区高度下限 480dp
+                // （LibraryRecommendationAbsoluteMinHeight）下内容列约 318dp，仍有余量，故不加高度守卫。
+                // 字重取 Medium(500) 而非信息行的 SemiBold：这里是三行成段的正文，整段 600 会显糊成一块、
+                // 反而更难扫读；只需比 Normal 厚一档即可在花纹封面上稳住笔画。字重不改变字号与行高，
+                // 三行槽位高度不变。
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    shadow = pageOverlayTextShadow(),
+                ),
                 color = onHeroColor.copy(alpha = 0.7f),
                 minLines = RecommendationOverviewLines,
                 maxLines = RecommendationOverviewLines,
@@ -1752,8 +2075,9 @@ private fun RecommendationBackgroundFirstPreloader(
     onSlotTerminal: (RecommendationPreloadSlot) -> Unit,
 ) {
     if (items.size <= 1) return
-    // 预热的 Logo 变体与渲染侧一致（同 useLightLogo 判据），保证预热命中的正是渲染将用的那张。
-    val preferLightLogo = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // 预热的 Logo 变体必须与渲染侧同判据（isNeutralPageForegroundLight，ADR-0050），
+    // 否则预热的是另一张、渲染时反而不命中缓存；毛玻璃关闭时等价于改动前行为。
+    val preferLightLogo = isNeutralPageForegroundLight()
     val queue = remember(items, currentIndex) { recommendationPreloadQueue(items.size, currentIndex) }
     val activeSlots = recommendationPreloadActiveSlots(
         queue = queue,
@@ -2076,6 +2400,9 @@ private fun RecommendationLogoText(title: String, color: Color) {
         text = title,
         style = MaterialTheme.typography.titleLarge,
         color = color,
+        // 无 logo 素材时本文本就是推荐位的主标题，压在整张封面上。字重与详情页 DetailsLogoText
+        // 同口径取 Bold（titleLarge 自带 Medium 不足以在花纹封面上立住），使两页的「标题回退」一致。
+        fontWeight = FontWeight.Bold,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
@@ -2089,10 +2416,10 @@ private fun PagerIndicator(
     /** 非空时圆点可点跳页并启用悬浮选中动画（Pointer 模式）；Touch 传 null 避免误触。静止态尺寸/间距不变。 */
     onDotClick: ((Int) -> Unit)? = null,
 ) {
-    // 指示器落在 hero 底部渐变到 colorScheme.background 的区域：
-    // 暗色主题用白点；亮色主题若仍用白点会几乎不可见，改为黑点并略提高未选中对比。
-    val isDarkChrome = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val activeColor = if (isDarkChrome) Color.White else Color.Black
+    // 指示器落在 hero 底部渐变到页面背景的区域，与该处文本共用同一明暗结论（ADR-0050）：
+    // 需要白点时用白，否则黑点并略提高未选中对比。
+    val isDarkChrome = isNeutralPageForegroundLight()
+    val activeColor = neutralPageForegroundColor()
     val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
     val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "跳到第"
@@ -2281,6 +2608,63 @@ private fun WatchHistoryRow(
     }
 }
 
+/**
+ * rail 位置的等高占位（ADR-0062）：用于「本媒体库没有内容」与「加载失败且本地也没有内容」两种情形。
+ *
+ * **高度不写死 dp**，而是用与真实卡片**完全相同的构成**搭出来：
+ * `cardHighlightPadding` + 图片区 [imageHeight] + 标题行（[titleStyle]，1 行）+ 副标题行（`bodySmall`，1 行）
+ * + `cardHighlightPadding`。真实卡片（[LibraryMediaPosterCard] / [ContinueWatchingCard]）就是这么叠的，
+ * 故三种状态（有内容 / 空 / 失败）行高天然一致，进出这些状态时页面不跳变。
+ *
+ * 之所以不能写死一个总高：标题/副标题行高来自字体度量，随主题字体与显示密度变化，
+ * 写死必然与真实卡片错位——那正是本次要修掉的跳变。
+ *
+ * 两行文本占位用 `" "`（而非省略）：与 [ContinueWatchingCard] 副标题「始终占位」同一手法，
+ * 保证无论真实卡片是否有副标题，占位高度都对得上。
+ */
+@Composable
+private fun LibraryRailPlaceholder(
+    message: String,
+    contentPadding: PaddingValues,
+    cardWidth: Dp,
+    imageHeight: Dp,
+    titleStyle: TextStyle,
+) {
+    Row(modifier = Modifier.fillMaxWidth().padding(contentPadding)) {
+        Column(modifier = Modifier.padding(cardHighlightPadding).width(cardWidth)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(imageHeight)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = spacingS),
+                )
+            }
+            // 以下两行只为对齐真实卡片的文字区高度，不承载信息。
+            Text(
+                text = " ",
+                style = titleStyle,
+                maxLines = 1,
+                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+            )
+            Text(
+                text = " ",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
 @Composable
 private fun MediaRow(
     items: List<MediaItem>,
@@ -2289,16 +2673,6 @@ private fun MediaRow(
     onVisibleRequestsChanged: (Set<String>) -> Unit,
     onVisibleRequestResult: (String, Boolean) -> Unit,
 ) {
-    if (items.isEmpty()) {
-        Text(
-            text = "此媒体库中没有内容",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(contentPadding).padding(vertical = 8.dp),
-        )
-        return
-    }
-
     val railState = rememberLazyListState()
     val loadState = rememberRailImageLoadState(
         items = items,

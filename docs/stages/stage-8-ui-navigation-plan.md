@@ -16,6 +16,41 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.234: 顶层 tab fade 与全色板动画错峰（中变更，见 ADR-0031 v1.12 / ADR-0033 v1.6）：旧“顶层过渡期立即使用目标页 seed 启动主题动画”规则已废弃 / Superseded。合并 dev 时因 v1.228-v1.233 已占用而顺延编号，不改变功能语义。 -->
 顶层标签切换当前由 app-shell 显式持有的同一个 `Transition<NavTab?>` 同时驱动 300ms `AnimatedContent` fade 与场景主题目标门控：transition running 时保持切换开始前已提交主题目标，不让 480ms 全 `ColorScheme` 逐帧动画同时作用于来源页/目标页两棵 live 页面树；只有 transition 真正 idle、来源页退出后，才把当时最新的 scene target 提交给现有 `animateColorSchemeAsState`。运行期中间目标不排队、不补播。该门控仅作用于平级顶层 tab fade；同一 tab 内媒体库推荐图/详情封面 seed 变化、NavDisplay 栈内 push/pop、sceneSeed 加载态与取色失败保留规则均不变。保留 300ms/480ms 视觉节奏、毛玻璃、动态主题和全部设置，不使用 delay、超时、轮询或静默回退。
 
+<!-- v1.247: 缓存并发、媒体聚合根与生命周期全面优化大变更，见 change proposal 与 ADR-0060；第一子任务并发协调已完成。 -->
+Stage 8 缓存优化按三个有序子任务执行：① MISS/SWR/ForceRefresh 统一按 `serverId + userId + kind + cacheKey` 协调，单次 SessionSnapshot 贯穿请求与写入，generation/session guard 决定唯一提交权；② 将共享 `CachedMediaItem` 的整行覆盖重构为媒体聚合根、媒体子资源和独立用户状态；③ 治理 endpoint family/version、user/server/global 生命周期、刷新事件隔离和结构化可观测性。前三项的代码实现、自动化测试与 Windows 构建门均已完成；`MutableSharedFlow(DROP_OLDEST)` 的精确 dropped-count 受现有 API 限制，已明确不伪造，若未来需要需另立可观测队列设计。页面性能真实基线不属于本缓存优化实施范围。详见 `docs/stages/changes/stage-8-cache-entity-concurrency-redesign.md`。
+
+<!-- v1.248: 媒体聚合根首个切片校准：撤回未经验证的来源 rank，保留稀疏响应非破坏性合并；完整来源 ownership 另行设计。 -->
+
+<!-- v1.249: 缓存生命周期首个切片：新增 user-scope 清理与刷新事件 user identity；endpoint family/version 退休与观测仍在后续子任务。 -->
+
+<!-- v1.250: 媒体用户状态拆分：新增 CachedMediaUserState，资料与用户状态分离；完整媒体子资源 ownership 仍在后续。 -->
+
+<!-- v1.251: CachedGenre 绑定精确 cache_key，纳入版本退休，修复旧题材快照绕过 metadata 的问题。 -->
+
+<!-- v1.252: 缓存协调结构化观测：记录 identity 摘要、intent、generation、producer/join/supersede 与提交拒绝；不伪造 SharedFlow overflow 计数。 -->
+<!-- v1.253: 独立用户状态收藏未知态：非权威资料来源不再把默认 false 固化为用户真值；兼容迁移旧 NOT NULL 表。 -->
+<!-- v1.254: 普通媒体资料字段空值非破坏性合并：Latest/Browse/Favorites 交错写入不清空已有 canonical 值；非空新值仍可更新。 -->
+<!-- v1.255: 图片实体 ownership 第一阶段：CachedMediaImage 以 owner_kind + owner_id 隔离 Media/Library/Genre 命名空间；旧裸 ID 表定向失效。 -->
+<!-- v1.256: 图片 query contribution ownership：按 source_key 保存完整集合，query 读取精确贡献，来源级替换/退休不删除其他快照。 -->
+<!-- v1.257: WatchHistory 稀疏响应不建立/删除图片 contribution，仅更新观看态并保留既有图片集合。 -->
+<!-- v1.258: 单服务器缓存刷新事件按 Server→User 身份快照精确过滤；旧 null 事件保持兼容，聚合 user map 另行推进。 -->
+<!-- v1.259: 聚合收藏/历史接入每服务器 UserId 快照，非空用户事件精确过滤；旧 null 事件保持兼容。 -->
+<!-- v1.260: 播放轨道文件 ownership 与并发提交：mediaSourceId 作为 source_key，完整 source set 原子替换；同媒体 PlaybackInfo single-flight + session guard；旧三元表定向失效。见 ADR-0057 v1.1 / ADR-0061。 -->
+<!-- v1.261: 播放轨道同 source_key 变体归并显式优先 direct，并校验 schema 全部生成列；见 ADR-0057 v1.2。 -->
+<!-- v1.262: CachedMediaItem.type 与所有 CachedMediaImage.kind 损坏时完整快照 Corrupt，禁止默认 Unknown/Primary 或返回部分图片。见 ADR-0061。 -->
+<!-- v1.263: 普通媒体资料按 source_key 保存 contribution，canonical root 逐字段投影；来源退休可回退，旧共享根定向失效，跨端点 INSERT OR REPLACE 移除。见 ADR-0061。 -->
+<!-- v1.264: 缓存生命周期与观测收口：browse family 退休、commit GC、family_key 迁移测试；retirement/reference GC/session rejection 结构化日志。SharedFlow 精确 dropped-count 不伪造。 -->
+<!-- v1.265: 修复 WatchHistory 图片缓存往返与横版图片选型：非空 WatchHistory 图片按条目保存自身 source contribution，空响应保留既有贡献；Movie 优先 Backdrop/Thumbnail，Episode 保持本集 Primary 优先，避免电影海报误裁切或剧集误用整部背景。见 ADR-0061 修订记录。 -->
+<!-- v1.266: 媒体库首次进入结构化并发加载实施：watchHistory/libraries 与逐库 browse 并发，保持原子提交、顺序与 generation 所有权；原无隐藏分类 attribution 快速路径因破坏同次加载后的本地隐藏过滤而废弃。 -->
+<!-- v1.267: 修复结构化并发暴露的共享 SQLDelight/JDBC driver 事务重叠：CachingMediaRepository 写临界区互斥，网络 fan-out 保持并发。见 fix report。 -->
+<!-- v1.268: 媒体库部分刷新失败不再丢弃本地已有内容：LibrarySection 增 status 正交轴，失败分区保留上一轮 items；顶部错误文本行改为胶囊单处提示；rail 三态（有内容/空/失败无内容）等高，顺带修掉既有空态跳变。ADR-0043 的「刷新失败静默」在本页被取代，见 ADR-0062。 -->
+<!-- v1.269: 修正 v1.268 遗留的四个缺陷：Content/Partial 归一到单一 LibraryContent 调用点（消除跨分支子树重建导致的刷新闪烁）；分区重试按钮门控放宽为「只要 Degraded 就出现」；静默缓存重读改为逐库独立替换且不清 errors；全部失败与继续观看重读失败均落到 Partial 使胶囊有提示。见 ADR-0062 v1.1。 -->
+<!-- v1.270: 合并质量检查修复局部请求归属：继续观看重读按提交时最新内容态合并，避免覆盖同代静默缓存 rail 更新；内容态已刷新时重复 forceRefresh no-op，见 ADR-0062 v1.2。Emby HttpSend 对 CancellationException 直接重抛、不误记网络失败，见 fix-report `emby-http-redirect-socket-timeout.md`。 -->
+<!-- v1.271: 详情页 Season UserData 收藏/观看与剩余未观看数（中变更，见 ADR-0063）：Season.UserData.Played/UnplayedItemCount 为唯一显示真值；Season ID 单次 POST/DELETE 后重读完整详情并保持有效选择；客户端不逐集写入。 -->
+<!-- v1.272: 修复详情页集/季角标点击后的焦点粘滞（小变更）：点击事件完成后的下一 Compose 帧把焦点归还所属卡片，后续异步 favorite/watched 状态重组保持该焦点，避免角标持续认领 nested highlight；见 ADR-0047 v1.1 / ADR-0063 v1.3。 -->
+详情页 Season 卡片当前使用 Season item 自身 UserData：左上收藏只修改 Season `IsFavorite`；右上观看态只读取 `Played`，点击仅对 Season ID 发送一次 PlayedItems POST/DELETE，由 Emby Server 级联 Episodes。写成功后通过现有完整详情链路重新获取 Seasons/Episodes 并更新 `CachedMediaDetail`，以服务端返回的 Season played、UnplayedItemCount 和 Episode watched 为最终真值；仍存在的当前选季、选集与播放目标保持不跳动。操作期间全部季观看按钮禁用、目标季显示加载；写成功但重读失败保留旧内容并显式报错，后续只重试读取。原总集数圆标废弃，右下圆角矩形仅在未观看且 `UnplayedItemCount > 0` 时显示剩余数；左下评分保持。客户端不得遍历 Episode 写入，也不在本任务预建本地优先同步队列。
+集/季卡片角标点击后不保留角标焦点：共享角标控件在点击事件后的下一 Compose 帧请求所属卡片焦点，不等待网络写入完成；favorite/watched 的同步 loading 或异步成功状态重组继续复用父卡片焦点。这样按钮 hover 时仍独占 nested highlight，动作完成后键盘/DPAD 导航锚点回到卡片，用户无需再点击页面其他组件解除角标高亮。
+
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
 <!-- v1.223: List/Grid 同卡片共享边界变形（小变更）：v1.222 的整页 fade-through 已废弃 / Superseded；按稳定 server id 插值卡片位置与尺寸，页面容器不做整体透明度切换。 -->
@@ -662,6 +697,14 @@ Stage 8 统一图片加载体验，作为 v1.76 媒体库图片可见顺序加�
 <!-- v1.98: 新增主题系统改造任务段，见 ADR-0031。 -->
 本段为 Stage 8 追加的主题系统改造任务，完整分层决策、平台抽象边界、设置持久化方案与新依赖选型见 ADR-0031。当前有效方案：
 
+<!-- v1.235: 毛玻璃页面文本按 WCAG AA 对比度自适应（中变更，见 ADR-0050）。 -->
+> **v1.235（2026-08-21）毛玻璃页面文本对比度自适应（中变更，见 ADR-0050）**：媒体库 / 详情页在开启「毛玻璃页面背景」时不自绘页面底色，文本实际压在「模糊背景图 + 用户可调遮罩」的合成背景上，而两页原有的可读性判定只看主题 `background`，故亮色模式遇暗背景图（或反之）会让文本与背景同色。新增 `ui/foundation` 的 `FrostedPageBackground`（导航壳提供的合成上下文）+ `FrostedBackdropSampler`（背景图平均色采样），把判定输入从主题背景改为**真实合成背景**，并按 WCAG 2.1 AA（4.5:1）决定文本是否换到纯黑 / 纯白。毛玻璃关闭时全部消费入口原样返回主题色，行为与改动前一致。不改毛玻璃既有视觉参数（220ms 进出、480ms 换图、默认 48dp / 0.52 / 0.55），不改设置键、不新增用户可见文本、不新增 route 或导航状态。动画量以 `State` 持有并经 `derivedStateOf` 求阶跃结果，避免逐帧 CompositionLocal 更新（与 ADR-0031 v1.12 / ADR-0033 v1.6 的性能结论一致）。侧边栏 / 底部导航栏不在本次范围，见 `docs/stage-follow-ups.md`。
+<!-- v1.237: v1.236 的「不并入」表述已部分废弃 / Superseded，见 ADR-0050 v1.2。 -->
+> **v1.236（2026-08-21，已部分废弃 / Superseded）**：详情页顶部返回 / 刷新按钮经评估**不并入**上述文本机制。
+> **v1.237（2026-08-21）一页只保留一套明暗规则（中变更，见 ADR-0050 §5b / v1.2）**：v1.236 只统一了判定**输入**、未统一判定**规则**——按钮走 `luminance() < 0.5`、页面文本走 WCAG 对比度门控，中间调下会出现「按钮白、分区标题黑」。现新增 `neutralForegroundIsLight` / `isNeutralPageForegroundLight`（与 `readableColorOnBackground` 共用判据的二值版，测试锁定恒等），并**删除** `isPageBackgroundDark()`；顶部按钮滚出 hero 后的分支、明 / 暗 logo 素材变体（含媒体库预热侧）、指示器圆点、文本阴影 halo、错误红成对色统一走该规则。仅 hero 原图上的按钮仍用 `analyzeTopRegion` 局部采样（该处无遮罩无模糊，局部采样严格更准）。
+> **v1.238（2026-08-21）前景变色改为缓动（小变更，见 ADR-0050 §4 / v1.3）**：ADR-0050 v1.0 的「文本色阶跃不插值」已废弃 / Superseded。新增 `PageForegroundTransitionMillis = 300`（FastOutSlowIn）并由页面文本与详情页顶部按钮 tint **共用同一常量**；中性黑白前景与深 / 浅成对色直接对结果色缓动，主题色前景只对「校正差量」缓动以免滞后于 480ms 全色板动画；logo 素材变体与媒体库预热侧判据刻意保持阶跃。
+> **v1.239（2026-08-21）hero 文本阴影上提共享 + 媒体库推荐文本加大（小变更，见 ADR-0050 v1.4）**：详情页私有 `rememberDetailsOverlayTextShadow` 上提为 `ui/foundation` 的 `pageOverlayTextShadow()`，详情页三处调用点改用共享实现、私有副本删除；媒体库推荐区信息行与简介行 `bodySmall`→`bodyMedium` 并接入同一 halo。简介三行槽位由 48dp 增至 60dp，推荐区高度下限 480dp 下内容列约 318dp 仍有余量，故不加高度守卫。
+
 #### 5.8.1 范围与目标
 
 引入四类主题能力：
@@ -794,6 +837,44 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-29 | v1.272 |
+| 2026-08-28 | v1.271 |
+| 2026-08-28 | v1.270 |
+| 2026-08-28 | v1.269 |
+| 2026-08-28 | v1.268 |
+| 2026-08-27 | v1.267 |
+| 2026-08-27 | v1.266 |
+| 2026-08-27 | v1.265 |
+| 2026-08-27 | v1.264 |
+| 2026-08-27 | v1.263 |
+| 2026-08-27 | v1.262 |
+| 2026-08-27 | v1.261 |
+| 2026-08-27 | v1.260 |
+| 2026-08-27 | v1.252 |
+| 2026-08-27 | v1.253 |
+| 2026-08-27 | v1.254 |
+| 2026-08-27 | v1.255 |
+| 2026-08-27 | v1.256 |
+| 2026-08-27 | v1.257 |
+| 2026-08-27 | v1.258 |
+| 2026-08-27 | v1.259 |
+| 2026-08-27 | v1.251 |
+| 2026-08-27 | v1.250 |
+| 2026-08-27 | v1.249 |
+| 2026-08-27 | v1.248 |
+| 2026-08-27 | v1.247 |
+| 2026-08-26 | v1.246 |
+| 2026-08-26 | v1.245 |
+| 2026-08-26 | v1.244 |
+| 2026-08-26 | v1.243 |
+| 2026-08-25 | v1.242 |
+| 2026-08-25 | v1.241 |
+| 2026-08-25 | v1.240 |
+| 2026-08-21 | v1.239 |
+| 2026-08-21 | v1.238 |
+| 2026-08-21 | v1.237 |
+| 2026-08-21 | v1.236 |
+| 2026-08-21 | v1.235 |
 | 2026-08-19 | v1.234 |
 | 2026-08-19 | v1.233 |
 | 2026-08-19 | v1.232 |

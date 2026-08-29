@@ -26,6 +26,7 @@ import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
@@ -54,9 +55,14 @@ fun MediaPoster(
 
     Column(modifier = modifier.width(width)) {
         Box(
-            // 悬浮缩放（scaleX/Y=imageScale）与圆角 clip 放在同一 graphicsLayer 内，并启用
-            // CompositingStrategy.Offscreen：内容先渲染到离屏缓冲，圆角以带抗锯齿的 alpha 蒙版合成，
-            // 消除「缩放图层内圆角边缘抗锯齿丢失」导致的悬浮锯齿。与详情页 hero 既有做法一致。
+            // 悬浮缩放（scaleX/Y=imageScale）与圆角 clip 放在同一 graphicsLayer 内。
+            //
+            // 离屏合成**只在缩放态挂**（ADR-0030 v1.13）：v1.10 引入 CompositingStrategy.Offscreen 是为了
+            // 「消除缩放图层内圆角边缘抗锯齿丢失」，并明确写了「仅悬浮态一次离屏合成开销，常态不受影响」——
+            // 但当时是无条件设置的，于是**每张卡片在静止态也一直持有离屏缓冲**，与该断言不符。
+            // 真机实测（台账 §一之四）：整窗网格首次绘制时这笔常态开销约 28ms。
+            // 改为按 imageScale 门控后行为与 v1.10 的原意一致：静止态圆角走普通 clip（不缩放、不丢抗锯齿），
+            // 缩放态照旧离屏合成；整窗网格里同时只有一张卡片处于缩放态，故峰值开销恒为 1 份。
             modifier = Modifier
                 .width(width)
                 .then(
@@ -67,7 +73,11 @@ fun MediaPoster(
                     scaleY = imageScale
                     shape = RoundedCornerShape(cornerRadiusM)
                     clip = true
-                    compositingStrategy = CompositingStrategy.Offscreen
+                    compositingStrategy = if (imageScale != 1f) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
                 }
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
@@ -108,7 +118,9 @@ fun MediaPoster(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 副标题与标题一样坐在页面背景上，但显式指定了低强调色，故同样按真实背景自适应（ADR-0050）；
+                // 标题走 LocalContentColor，已由 YanamixHighlightableCard 统一处理。
+                color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,

@@ -1,8 +1,19 @@
 package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -17,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -28,6 +40,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
 
 /**
  * 平台特定的播放器 Surface 内容实现
@@ -111,6 +125,7 @@ fun VideoPlayerUi(
     // rememberCoroutineScope() 的组合作用域里，拿不到 entryHolder 的自动注入。
     // null=宿主未提供（假数据装配 / 预览）→ 不上报，行为与既有实现完全一致。
     onTrackSwitched: (suspend (PlayerTrackSwitch) -> Unit)? = null,
+    onVideoEnhancementModeChanged: (VideoEnhancementMode) -> Unit = {},
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -278,12 +293,13 @@ fun VideoPlayerUi(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        when {
-            media == null -> EmptyState(message = "未准备播放媒体")
-            playerState == PlayerState.Error -> ErrorState(
-                message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
-            )
-            else -> PlatformPlayerSurfaceContent(
+        Box(Modifier.fillMaxSize()) {
+            when {
+                media == null -> EmptyState(message = "未准备播放媒体")
+                playerState == PlayerState.Error -> ErrorState(
+                    message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
+                )
+                else -> PlatformPlayerSurfaceContent(
                 player = player,
                 media = media,
                 state = playerState,
@@ -362,7 +378,63 @@ fun VideoPlayerUi(
                     null
                 },
                 videoSurface = videoSurface,
+                )
+            }
+            Anime4kModeMenu(
+                player = player,
+                onModeSelected = onVideoEnhancementModeChanged,
+                modifier = Modifier.align(Alignment.TopEnd),
             )
+        }
+    }
+}
+
+@Composable
+private fun Anime4kModeMenu(
+    player: MediaPlayer,
+    onModeSelected: (VideoEnhancementMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val support = player as? VideoEnhancementSupport ?: return
+    var expanded by remember { mutableStateOf(false) }
+    var selected by remember(player) { mutableStateOf(support.videoEnhancementMode) }
+    Box(
+        modifier = modifier
+            .padding(12.dp),
+    ) {
+        IconButton(
+            onClick = { expanded = true },
+            enabled = player.state.value != PlayerState.Released,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.AutoAwesome,
+                contentDescription = localizedAppText("Anime4K画质增强", "Anime4K enhancement"),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            VideoEnhancementMode.entries.forEach { mode ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            when (mode) {
+                                VideoEnhancementMode.Off -> localizedAppText("关闭", "Off")
+                                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
+                                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
+                            },
+                        )
+                    },
+                    onClick = {
+                        selected = mode
+                        support.setVideoEnhancementMode(mode)
+                        onModeSelected(mode)
+                        expanded = false
+                    },
+                    trailingIcon = if (selected == mode) {
+                        { Text("✓") }
+                    } else null,
+                )
+            }
         }
     }
 }

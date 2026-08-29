@@ -51,6 +51,7 @@ class ServerManagementStateHolderTest {
             serverRepo = serverRepository,
             mediaRepo = FakeMediaRepository(),
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = {
                 if (persistedBackground == true) {
@@ -96,6 +97,7 @@ class ServerManagementStateHolderTest {
             serverRepo = serverRepository,
             mediaRepo = FakeMediaRepository(),
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -142,6 +144,7 @@ class ServerManagementStateHolderTest {
             serverRepo = serverRepository,
             mediaRepo = FakeMediaRepository(),
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -288,6 +291,7 @@ class ServerManagementStateHolderTest {
         serverRepo = repository,
         mediaRepo = FakeMediaRepository(),
         categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+        cacheStore = MemoryServerCardDetailsCacheStore(),
         scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext()),
         readIconPresentation = { ServerIconPresentation.Leading },
         writeIconPresentation = {},
@@ -301,6 +305,22 @@ class ServerManagementStateHolderTest {
         baseUrl = "https://$id.example.test",
         type = ServerType.Emby,
     )
+
+    // 卡片详情缓存的内存假实现：初始为空 = 缓存未命中，走与引入缓存前一致的真实拉取路径。
+    // 只做 map 读写，不复制过期判定等生产逻辑，避免测试依赖缓存策略细节。
+    private class MemoryServerCardDetailsCacheStore : ServerCardDetailsCacheStore {
+        private val entries = mutableMapOf<String, ServerCardDetailsCache>()
+
+        override suspend fun read(serverId: ServerId): ServerCardDetailsCache? = entries[serverId.value]
+
+        override suspend fun write(cache: ServerCardDetailsCache) {
+            entries[cache.serverId] = cache
+        }
+
+        override suspend fun delete(serverId: ServerId) {
+            entries.remove(serverId.value)
+        }
+    }
 
     private class MemoryServerRepository(
         initialServers: List<ServerProfile> = emptyList(),
@@ -522,6 +542,7 @@ class ServerManagementStateHolderTest {
             serverRepo = MemoryServerRepository(listOf(target)),
             mediaRepo = FakeMediaRepository(librariesByServer = mapOf(target.id to libraries)),
             categoryPreferenceRepo = preferenceRepo,
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -557,6 +578,7 @@ class ServerManagementStateHolderTest {
                 librariesError = DomainError.ExternalFailure("未登录，无法读取媒体库"),
             ),
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -588,6 +610,7 @@ class ServerManagementStateHolderTest {
             serverRepo = MemoryServerRepository(listOf(target)),
             mediaRepo = FakeMediaRepository(librariesByServer = mapOf(target.id to libraries)),
             categoryPreferenceRepo = preferenceRepo,
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -632,6 +655,7 @@ class ServerManagementStateHolderTest {
             serverRepo = MemoryServerRepository(listOf(target)),
             mediaRepo = FakeMediaRepository(librariesByServer = mapOf(target.id to libraries)),
             categoryPreferenceRepo = preferenceRepo,
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -671,6 +695,7 @@ class ServerManagementStateHolderTest {
                 librariesByServer = mapOf(target.id to listOf(librarySummary("lib-a", "电影"))),
             ),
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -714,6 +739,7 @@ class ServerManagementStateHolderTest {
             serverRepo = serverRepository,
             mediaRepo = mediaRepository,
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -769,6 +795,7 @@ class ServerManagementStateHolderTest {
             serverRepo = serverRepository,
             mediaRepo = mediaRepository,
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -795,6 +822,7 @@ class ServerManagementStateHolderTest {
             serverRepo = MemoryServerRepository(listOf(first, second)),
             mediaRepo = FakeMediaRepository(),
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -833,6 +861,7 @@ class ServerManagementStateHolderTest {
             serverRepo = MemoryServerRepository(listOf(first, second)),
             mediaRepo = FakeMediaRepository(),
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
@@ -874,6 +903,7 @@ class ServerManagementStateHolderTest {
             serverRepo = MemoryServerRepository(listOf(target)),
             mediaRepo = FakeMediaRepository(),
             categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},

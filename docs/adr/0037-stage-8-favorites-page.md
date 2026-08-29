@@ -85,6 +85,13 @@ Add `favorites(query: MediaQuery): DomainResult<List<SearchResult>>` with a defa
 implementation. Both `RealMediaRepository` and `CachingMediaRepository` forward to the datasource
 (direct passthrough, no caching — same as `searchResults`), unwrapping `PagedResult.items`.
 
+> **Superseded 2026-08-25（ADR-0054）for the media path only** — `CachingMediaRepository.favorites`
+> now routes 电影/剧集/集/季 through `cachedLoad(kind = Favorites, maxAgeMs = 0)`（「缓存 + 永远
+> 重新校验」，与 `watchHistory` 同口径）so the favorites page can paint its first frame from the local
+> snapshot instead of waiting a full round trip. **The 演员 path (`favoritePeople = true`) is still a
+> direct passthrough** — it returns `SearchResult.Person`, which the cache tables cannot express.
+> `RealMediaRepository` and `searchResults` are unchanged. See ADR-0054 Decision 2.
+
 ### 3. Navigation registration
 
 - `AppRoute.Favorites` marker route (no params; reads active server like Library/Search).

@@ -14,6 +14,7 @@ kotlin {
         commonMain.dependencies {
             implementation(projects.shared.domain)
             implementation(projects.shared.data)
+            implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(projects.shared.danmaku.danmakuApi)
             implementation(projects.shared.ui.foundation)
             implementation(projects.shared.ui.adaptive)

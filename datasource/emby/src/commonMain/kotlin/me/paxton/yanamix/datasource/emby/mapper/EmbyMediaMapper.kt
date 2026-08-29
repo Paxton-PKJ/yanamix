@@ -159,11 +159,14 @@ internal fun EmbyBaseItemDto.toMediaDetail(
 }
 
 internal fun EmbyBaseItemDto.toSeasonSummary(
+    serverId: ServerId,
+    userId: UserId,
     imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): SeasonSummary? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    val mediaId = MediaId(itemId)
     return SeasonSummary(
-        id = MediaId(itemId),
+        id = mediaId,
         title = name?.takeIf { it.isNotBlank() } ?: itemId,
         seasonNumber = indexNumber,
         episodeCount = childCount,
@@ -171,6 +174,9 @@ internal fun EmbyBaseItemDto.toSeasonSummary(
         overview = overview,
         externalLinks = externalUrls.toExternalLinks(),
         images = primaryImageOnly(itemId, imageUrlFactory),
+        watchedState = userData?.toSeasonWatchedState(serverId, userId, mediaId),
+        isFavorite = userData?.isFavorite ?: false,
+        unplayedItemCount = userData?.unplayedItemCount,
     )
 }
 
@@ -468,6 +474,21 @@ private fun EmbyUserItemDataDto.toWatchedState(
             // Emby UserData.LastPlayedDate 是 ISO-8601 时间戳；解析失败时按缺失处理，不伪造时间。
             runCatching { Instant.parse(raw) }.getOrNull()
         },
+    )
+}
+
+/** Season 的 watched 只消费 UserData.Played；不得让 PlayCount/resume 改写 Season 状态。 */
+private fun EmbyUserItemDataDto.toSeasonWatchedState(
+    serverId: ServerId,
+    userId: UserId,
+    mediaId: MediaId,
+): WatchedState? {
+    val playedValue = played ?: return null
+    return WatchedState(
+        serverId = serverId,
+        userId = userId,
+        mediaId = mediaId,
+        status = if (playedValue) WatchStatus.Watched else WatchStatus.Unwatched,
     )
 }
 

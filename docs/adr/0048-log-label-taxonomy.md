@@ -609,7 +609,7 @@ this == baseUrl || startsWith("$baseUrl/") || startsWith("$baseUrl?")
 - 按域/层筛选日志（当前只能按等级筛选）。数据侧枚举已就位，UI 侧留待后续。
 - 日志导出/落盘功能（决策 9 的前提）。有了它之后可重新考虑「取消日志记入导出、不在查看器显示」的分层。
 - `ServerTokenResolver.serverIdForUrl` 与 `resolveAll` 全项目零调用方（决策 23 走的是 `resolveRequest` 这条既有路径），未清理。
-- ~~mpv / mediamp 后端裸日志（`System.err` / logcat）未迁入 `AppLogger`；日志查看器的「后端日志」切换选项未做（决策 27f，用户已裁定为后续单独一项）。~~ **已由 ADR-0050 实施**（仅 MediaMP 后端；自构建 mpv 后端按用户要求仍未接入）。注意最终形态与 27f 的措辞略有不同：mpv 日志**没有**迁入 `AppLogger`/`InMemoryLogStorage`，而是另立独立数据源（`MpvLogStore`）——27f 要求的「不并入应用日志时间线」由此更彻底地成立。
+- ~~mpv / mediamp 后端裸日志（`System.err` / logcat）未迁入 `AppLogger`；日志查看器的「后端日志」切换选项未做（决策 27f，用户已裁定为后续单独一项）。~~ **已由 ADR-0064 实施**（仅 MediaMP 后端；自构建 mpv 后端按用户要求仍未接入）。注意最终形态与 27f 的措辞略有不同：mpv 日志**没有**迁入 `AppLogger`/`InMemoryLogStorage`，而是另立独立数据源（`MpvLogStore`）——27f 要求的「不并入应用日志时间线」由此更彻底地成立。
 - 轨道切换之外的播放器命令（`onSourceSelected` / 播放 / 暂停 / seek / 停止 / 倍速 / 统计浮层）未接入观测插槽（本轮范围严格限于轨道切换）。
 
 ## 附带修复：`CachingMediaRepositoryTest` 既有 flaky

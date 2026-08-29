@@ -45,6 +45,14 @@ fun SectionHeader(
      * 与标题同属点击区。用于「标题即入口」的可点 rail 标题（如媒体库分类 rail）。
      */
     showChevron: Boolean = false,
+    /**
+     * 紧跟标题（及 [showChevron] 的 `>`）之后的插槽，**不并入标题点击区**（ADR-0062）。
+     *
+     * 与 [actionLabel] / [onAction] 的区别：后者渲染在行尾最右端（标题 `weight` 之后），
+     * 用于「查看全部」这类行级操作；本插槽紧贴标题左对齐，用于挂该分区自己的重试按钮——
+     * 位置需与标题相邻才能表达「是这个分区失败了」。
+     */
+    afterTitle: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
@@ -98,10 +106,17 @@ fun SectionHeader(
                             indication = null,
                             onClick = onTitleClick,
                         )
+                } else if (afterTitle != null) {
+                    // 有紧邻插槽时不吃满剩余行宽，否则插槽会被推到行尾、失去「紧贴标题」的语义。
+                    Modifier.weight(weight = 1f, fill = false)
                 } else {
                     Modifier.weight(1f)
                 },
             )
+        }
+        if (afterTitle != null) {
+            Spacer(modifier = Modifier.width(spacingXS))
+            afterTitle()
         }
         if (actionLabel != null && onAction != null) {
             Spacer(modifier = Modifier.width(spacingS))

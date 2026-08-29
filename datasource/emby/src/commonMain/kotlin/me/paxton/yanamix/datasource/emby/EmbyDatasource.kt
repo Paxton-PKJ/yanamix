@@ -1,5 +1,7 @@
 package me.paxton.yanamix.datasource.emby
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
@@ -1213,37 +1215,48 @@ internal class EmbyDatasource(
                         DatasourceError.ResponseFailure("Emby detail response is missing item id."),
                     )
                 val isSeries = detailItem.type == "Series"
-                val seasons = if (isSeries) {
-                    when (val seasonsResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
-                        request = EmbyRequest.get(
-                            endpoint = EmbyEndpoint.seasons(ref.mediaId.value),
-                            queryParameters = seriesChildQueryParameters(session.user.id.value, "Season"),
-                        ),
-                        authContext = context,
-                    )) {
-                        is DatasourceResult.Success -> seasonsResult.value.items.mapNotNull {
-                            it.toSeasonSummary(client::imageUrl)
+                // 季与集**并发**取（ADR-0056）：两者只依赖 mediaId + userId，互不依赖，此前却是串行——
+                // 剧集详情因此要等 3 个往返（本体 → 季 → 集），是详情页下半页迟到的直接原因。
+                // 本体请求仍必须先返回：`isSeries` 只有它能回答，不知类型就发这两个请求会给电影白发两次。
+                // 失败语义不变：任一失败即整份失败（缺季或缺集的详情页会把「还没到」显示成「没有」）。
+                val children = if (isSeries) {
+                    coroutineScope {
+                        val seasonsDeferred = async {
+                            client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                                request = EmbyRequest.get(
+                                    endpoint = EmbyEndpoint.seasons(ref.mediaId.value),
+                                    queryParameters = seriesChildQueryParameters(session.user.id.value, "Season"),
+                                ),
+                                authContext = context,
+                            )
                         }
-                        is DatasourceResult.Failure -> return seasonsResult
+                        val episodesDeferred = async {
+                            client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                                request = EmbyRequest.get(
+                                    endpoint = EmbyEndpoint.episodes(ref.mediaId.value),
+                                    queryParameters = seriesChildQueryParameters(session.user.id.value, "Episode"),
+                                ),
+                                authContext = context,
+                            )
+                        }
+                        seasonsDeferred.await() to episodesDeferred.await()
                     }
                 } else {
-                    emptyList()
+                    null
                 }
-                val episodes = if (isSeries) {
-                    when (val episodesResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
-                        request = EmbyRequest.get(
-                            endpoint = EmbyEndpoint.episodes(ref.mediaId.value),
-                            queryParameters = seriesChildQueryParameters(session.user.id.value, "Episode"),
-                        ),
-                        authContext = context,
-                    )) {
-                        is DatasourceResult.Success -> episodesResult.value.items.mapNotNull {
-                            it.toEpisodeSummary(ref.serverId, session.user.id, client::imageUrl, client::chapterImageUrl)
-                        }
-                        is DatasourceResult.Failure -> return episodesResult
+                val seasons = when (val seasonsResult = children?.first) {
+                    null -> emptyList()
+                    is DatasourceResult.Success -> seasonsResult.value.items.mapNotNull {
+                        it.toSeasonSummary(ref.serverId, session.user.id, client::imageUrl)
                     }
-                } else {
-                    emptyList()
+                    is DatasourceResult.Failure -> return seasonsResult
+                }
+                val episodes = when (val episodesResult = children?.second) {
+                    null -> emptyList()
+                    is DatasourceResult.Success -> episodesResult.value.items.mapNotNull {
+                        it.toEpisodeSummary(ref.serverId, session.user.id, client::imageUrl, client::chapterImageUrl)
+                    }
+                    is DatasourceResult.Failure -> return episodesResult
                 }
                 detailItem.toMediaDetail(
                     serverId = ref.serverId,
@@ -1264,26 +1277,37 @@ internal class EmbyDatasource(
     ): DatasourceResult<PersonDetail> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
-        // 人物详情：GET /Persons/{Name}?UserId=...，按返回的 BaseItemDto 映射 Overview / ProviderIds / ImageTags。
-        val personResult = client.send<EmbyBaseItemDto>(
-            request = EmbyRequest.get(
-                endpoint = EmbyEndpoint.person(ref.name),
-                queryParameters = personQueryParameters(session.user.id.value),
-            ),
-            authContext = context,
-        )
+        // 人物详情与参演作品**并发**取（ADR-0059 §8）。与 ADR-0056 对剧集季/集做的是同一件事，
+        // 但这里更简单：参演作品的参数只用 ref.personId（入参），**完全不依赖**人物详情的响应，
+        // 所以没有「本体必须先返回」那层约束，两个请求可以直接并发。冷路径由 2 个往返压到 1 个。
+        // 失败语义不变：任一失败即整份失败（缺人物或缺作品都会把「还没到」显示成「没有」）。
+        val (personResult, worksResult) = coroutineScope {
+            // 人物详情：GET /Persons/{Name}?UserId=...，按返回的 BaseItemDto 映射 Overview / ProviderIds / ImageTags。
+            val personDeferred = async {
+                client.send<EmbyBaseItemDto>(
+                    request = EmbyRequest.get(
+                        endpoint = EmbyEndpoint.person(ref.name),
+                        queryParameters = personQueryParameters(session.user.id.value),
+                    ),
+                    authContext = context,
+                )
+            }
+            // 参演作品：GET /Users/{UserId}/Items?Recursive=true&PersonIds={personId}&IncludeItemTypes=Movie,Series。
+            val worksDeferred = async {
+                client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                    request = EmbyRequest.get(
+                        endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                        queryParameters = personWorksQueryParameters(ref.personId.value),
+                    ),
+                    authContext = context,
+                )
+            }
+            personDeferred.await() to worksDeferred.await()
+        }
         val personItem = when (personResult) {
             is DatasourceResult.Success -> personResult.value
             is DatasourceResult.Failure -> return personResult
         }
-        // 参演作品：GET /Users/{UserId}/Items?Recursive=true&PersonIds={personId}&IncludeItemTypes=Movie,Series。
-        val worksResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
-            request = EmbyRequest.get(
-                endpoint = EmbyEndpoint.userItems(session.user.id.value),
-                queryParameters = personWorksQueryParameters(ref.personId.value),
-            ),
-            authContext = context,
-        )
         val works = when (worksResult) {
             is DatasourceResult.Success -> worksResult.value.items.mapNotNull { item ->
                 item.toMediaItem(

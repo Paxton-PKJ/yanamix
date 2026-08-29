@@ -37,6 +37,7 @@ import me.paxton.yanamix.ui.foundation.media.WatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
@@ -71,8 +72,8 @@ fun ContinueWatchingCard(
     ) {
         val cardShape = MaterialTheme.shapes.medium
         Box(
-            // 悬浮缩放 + 圆角 clip 同 graphicsLayer + Offscreen 合成：圆角以带抗锯齿 alpha 蒙版合成，
-            // 消除缩放图层内圆角边缘锯齿（与 MediaPoster / 详情页 hero 一致）。
+            // 悬浮缩放 + 圆角 clip 同 graphicsLayer；离屏合成只在缩放态挂（ADR-0030 v1.13），
+            // 静止态圆角走普通 clip（与 MediaPoster 一致）。
             modifier = Modifier
                 .fillMaxWidth()
                 .height(imageHeight)
@@ -81,7 +82,12 @@ fun ContinueWatchingCard(
                     scaleY = imageScale
                     shape = cardShape
                     clip = true
-                    compositingStrategy = CompositingStrategy.Offscreen
+                    // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                    compositingStrategy = if (imageScale != 1f) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
                 }
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
@@ -169,7 +175,8 @@ fun ContinueWatchingCard(
         Text(
             text = display.subtitle ?: " ",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // 与 MediaPoster 副标题同口径：显式低强调色需按真实页面背景自适应（ADR-0050）。
+            color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,

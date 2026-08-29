@@ -13,9 +13,12 @@ class RealResolvePlaybackTargetUseCase(
 ) : ResolvePlaybackTargetUseCase {
     override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
         when (val result = mediaRepository.details(ref)) {
-            is DomainResult.Success -> DomainResult.Success(result.value.resolveTargetRef(ref))
+            is DomainResult.Success -> DomainResult.Success(resolve(result.value, ref))
             is DomainResult.Failure -> result
         }
+
+    override fun resolve(detail: MediaDetail, seriesRef: MediaRef): MediaRef =
+        detail.resolveTargetRef(seriesRef)
 
     private fun MediaDetail.resolveTargetRef(seriesRef: MediaRef): MediaRef {
         if (type != MediaType.Series) return ref

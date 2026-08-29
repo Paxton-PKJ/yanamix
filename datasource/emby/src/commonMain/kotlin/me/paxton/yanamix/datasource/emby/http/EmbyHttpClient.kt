@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpSend
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.plugin
 import io.ktor.client.request.HttpRequestBuilder
@@ -138,10 +139,47 @@ internal class EmbyHttpClient(
     }
 
     companion object {
+        /**
+         * TCP 连接建立上限。取代引擎默认值，使「服务器地址填错 / 端口不通」这类真正连不上的情形
+         * 快速暴露，而不是与「已连上但响应慢」混在同一个上限里。
+         */
+        private const val ConnectTimeoutMillis: Long = 15_000L
+
+        /**
+         * 单次 socket 读空闲上限。**这是本次修复的核心数值**：此前无配置、落到 OkHttp 默认 10s，
+         * 使跨域 CDN 的慢首字节被误判为故障（见 [createDefaultKtorClient] 内的实机证据）。
+         *
+         * 60s 是按「跨域 CDN 回源」量级估的**估计值**，客观依据只到「10s 不够」为止；
+         * 提为单点常量即为便于后续按实测调整。它约束的是「空闲多久没有任何字节」，
+         * 不是「整个请求允许多久」——后者刻意不设，见调用处说明。
+         */
+        private const val SocketTimeoutMillis: Long = 60_000L
+
         fun createDefaultKtorClient(logger: AppLogger? = null): HttpClient = HttpClient {
             expectSuccess = false
             install(ContentNegotiation) {
                 json(embyJson)
+            }
+            // 显式接管超时，取代引擎默认值。
+            //
+            // 为什么必须有这层配置（不是「看起来更稳」的兜底，而是纠正一个隐式默认值）：此前本客户端
+            // 完全没装 HttpTimeout，超时落到 OkHttp 引擎默认的 **10s read timeout**——那个值不是任何
+            // 人的决策，是引擎默认。实机证据：某服务器入口 `media.nijigem.by` 秒回 307 跳到 CDN
+            // `ct.cdn.bgp.yt` 后，CDN 首字节超过 10s，请求稳定失败（日志 15:19:07.256 收到 307 →
+            // 15:19:17.270 SocketTimeoutException，间隔正好 10.0s）。异常消息里的
+            // `socket_timeout=unknown` 正是「插件未装」的指纹——Ktor 要打印配置值，没装就渲染成 unknown。
+            // 一次媒体库加载会并发发 N 条 browse，全部撞同一上限，故表现为成片失败而非偶发。
+            //
+            // 触发条件：单次 socket 读空闲超过 60s，或 TCP 连接建立超过 15s。
+            // 影响范围：仅 Emby API 请求；成功路径不变（正常首字节为秒级，触不到该上限）。
+            // 风险：CDN 冷启动回源若超过 60s 仍会失败——60s 是按「跨域 CDN 回源」量级估的，
+            // 客观依据只到「10s 不够」为止，故留作单点常量便于后续调整。
+            install(HttpTimeout) {
+                connectTimeoutMillis = ConnectTimeoutMillis
+                // **刻意不设 requestTimeoutMillis**：那是「整个请求的总时长上限」，会让长响应本身
+                // 变成故障。AGENTS 明令禁止因「等待较久」擅自中断——要处理的是真正无响应
+                // （socket 空闲，由 socketTimeoutMillis 覆盖），不是耗时长本身。
+                socketTimeoutMillis = SocketTimeoutMillis
             }
             // 许多 Emby 部署会把入口地址（如 http→https、裸域名→/emby 子路径、反向代理统一入口）
             // 通过 307/308 重定向到真实服务地址。Ktor 的 HttpRedirect 默认 checkHttpMethod=true，
@@ -169,6 +207,8 @@ internal class EmbyHttpClient(
                     // 失败无 HTTP 状态码，故不写 extras[EXTRA_HTTP_STATUS]（展示层不渲染状态码 chip，符合事实）。
                     val call = try {
                         execute(requestBuilder)
+                    } catch (error: CancellationException) {
+                        throw error
                     } catch (error: Throwable) {
                         logger.log(
                             LogLevel.Warning,

@@ -30,6 +30,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
+import me.paxton.yanamix.videoplayer.api.extractMpvOptionsForBackend
 
 internal class WindowsMpvEngineFactory(
     private val nativeApiProvider: WindowsMpvNativeApiProvider = JnaWindowsMpvNativeApiProvider(),
@@ -37,9 +38,10 @@ internal class WindowsMpvEngineFactory(
 ) : MpvEngineFactory {
     override val runtimeProfile: MpvRuntimeProfile = windowsMpvRuntimeProfile()
 
-    override fun createEngine(): MpvEngine = WindowsMpvEngine(
+    override fun createEngine(settings: me.paxton.yanamix.videoplayer.api.PlayerEngineSettings): MpvEngine = WindowsMpvEngine(
         nativeApiProvider = nativeApiProvider,
         hwndProvider = hwndProvider,
+        engineSettings = settings,
     )
 }
 
@@ -69,6 +71,7 @@ internal class WindowsMpvEngine(
     private val hwndProvider: WindowsHwndProvider = JnaWindowsHwndProvider(),
     private val logSink: WindowsMpvLogSink = WindowsMpvLogSink.stderr,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val engineSettings: me.paxton.yanamix.videoplayer.api.PlayerEngineSettings = me.paxton.yanamix.videoplayer.api.PlayerEngineSettings(),
 ) : MpvEngine {
     private val eventFlow = MutableSharedFlow<MpvEngineEvent>()
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
@@ -132,6 +135,13 @@ internal class WindowsMpvEngine(
         handle = createdHandle
         for ((name, value) in windowsMpvInitialOptions()) {
             val result = setOptionStringLocked(MpvEngineOperation.Initialize, name, value)
+            if (result is MpvEngineResult.Failure) {
+                destroyFailedInitializationLocked(api, createdHandle)
+                return@withLock result
+            }
+        }
+        for (option in extractMpvOptionsForBackend(engineSettings.mpvOptionsText)) {
+            val result = setOptionStringLocked(MpvEngineOperation.Initialize, option.name, option.value)
             if (result is MpvEngineResult.Failure) {
                 destroyFailedInitializationLocked(api, createdHandle)
                 return@withLock result

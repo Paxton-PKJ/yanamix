@@ -1,6 +1,730 @@
 # Stage 8 UI Navigation History
 
+## v1.272：详情页集/季角标点击后归还卡片焦点（2026-08-29）
+
+状态：实现与自动化验证完成。集卡片与季卡片的收藏、watched 角标点击后，不再让子按钮长期持有 Compose focus；共享角标控件在点击事件完成后的下一 Compose 帧请求所属卡片焦点，不等待服务端 mutation 完成。按钮 hover/focus/press 时原有 nested highlight 独占语义不变，后续同步 loading 或异步 favorite/watched 成功重组继续保持父卡片焦点，卡片可立即重新进入聚焦态。
+
+根因：角标 `clickable` 与 `rememberNestedControlScale` 共用 `MutableInteractionSource`，点击取得的 focused interaction 会持续认领父卡片 highlight；favorite 图标切换与 Season watched 的 disabled/loading 重组都复用同一稳定节点，因此仅靠重组不会释放焦点。直接在点击回调内立即请求父焦点仍可能早于 Desktop 指针系统最终提交点击焦点，故使用下一 Compose 帧这一明确 UI 边界，不引入固定 delay、timeout 或轮询。
+
+验证：新增生产 `DetailsScreen` Desktop 鼠标用例，覆盖 Episode/Season 的 favorite 与 watched 四个调用点；favorite 和 Episode watched 先完成点击焦点归还、再模拟异步服务端成功后的延迟重组，Season watched 同时覆盖即时 loading/disabled。所有路径均断言所属卡片最终获焦，仍可聚焦的子按钮明确失焦。见 ADR-0047 v1.1、ADR-0063 v1.3。
+
+## v1.271：详情页 Season 用户数据、观看级联与未观看数量（2026-08-28）
+
+状态：实现与自动化验证完成。详情页 Season 卡片复用 EpisodeCard 的整卡/角标交互；左上收藏只写 Season item，右上 watched 只读取 `Season.UserData.Played`。原右上总集数圆标已废弃，改为右下圆角矩形展示 `Season.UserData.UnplayedItemCount`，仅未观看且数值大于 0 时显示。
+
+观看切换只对 Season ID 调一次 PlayedItems POST/DELETE，由 Emby Server 级联 Episodes；客户端禁止逐集写入。写成功后复用完整 `details()` 链路重读 Seasons/Episodes、更新 `CachedMediaDetail`，保留仍有效的当前选季/选集/播放目标，以服务端返回的 Season/Episode UserData 为最终真值。任一操作期间全 rail 的季观看按钮禁用、目标季显示 spinner。写成功但重读失败保留旧内容、显式区分刷新失败并置脏，后续只重试读取。
+
+本项为影响 domain/datasource/cache/feature 的中变更，见 ADR-0063 与 Trellis task `08-28-season-card-user-state`。官方公开 API 文档未写明 Season 子项级联保证；用户明确将其作为产品契约，调查事实与产品决策分别保留。全应用“本地数据库优先 + 待同步队列”另记 follow-up，不在本项预建。
+
+验证：Emby/data/details 三模块 `allTests`、三模块 Android `compileAndroidMain` 全部通过；生产 `DetailsScreen` Desktop 截图已保存并人工核验，Season 评分与剩余数分居左右下角，watched/null/0 均不显示剩余数，角标无重叠。
+
+## v1.270：媒体库局部请求 latest-wins 与重复刷新防重（2026-08-28）
+
+状态：实现与自动化验证完成。继续观看脏重读不再持有请求启动时的 `Content/Partial` 快照到提交阶段，而是在 generation 校验后读取最新内容态，仅合并继续观看、推荐与对应错误；因此同代期间先完成的静默 Browse 缓存更新不会被回退。内容态 `isRefreshing=true` 时再次触发 `forceRefresh()` 直接 no-op，保持 request-ownership 对同一可见内容的防重契约。Emby `HttpSend` 同步补齐取消分流，`CancellationException` 直接重新抛出、不记录为网络失败 Warning。
+
+证据：新增继续观看局部重读与 Browse 静默重读交错测试、刷新中重复触发调用次数测试；媒体库修订见 ADR-0062 v1.2，取消日志分流见 fix-report `emby-http-redirect-socket-timeout.md`。该修订不改变缓存策略、页面状态模型或 15s/60s 已授权网络 timeout 数值。
+
+## v1.269：媒体库内容态稳定渲染与失败提示补全（2026-08-28）
+
+状态：实现与自动化验证完成。`LibraryUiState.Content` / `Partial` 先归一为同一内容快照，再由单一 `LibraryContent` 调用点渲染，避免刷新成功或失败时因跨 `when` 分支重建整棵 Compose 子树而丢失滚动、图片与布局状态。分区只要进入 `Degraded` 就在标题旁提供重试入口；静默缓存重读按库独立替换命中快照、保留未命中分区及既有错误，全部加载失败与继续观看重读失败也会保留旧内容并进入可见的 `Partial` 提示。
+
+证据：`LibraryStateHolderTest` 100 个模块用例通过，其中新增静默重读部分命中、错误保留、继续观看失败提示与成功撤销错误等回归；结构性修正见 ADR-0062 v1.1。真机刷新闪烁、胶囊与等高占位观感仍按 ADR-0062 Verification 记录为未验证。
+
+## v1.268：媒体库部分刷新失败保留本地内容（2026-08-28）
+
+状态：实现与自动化验证完成。`LibrarySection` 增加与 `items` 正交的 `SectionStatus`；分区刷新失败时按偏好顺序保留上一轮 items 并标记 `Degraded`，只在所有分区都没有任何可保留内容时进入整页 `Error`。页面顶部错误文本撤除，失败事实收敛到刷新按钮旁的胶囊；分区与继续观看的内容、空态和失败无内容使用与真实卡片构成一致的等高 rail，占位不写死总高度。该版本在媒体库页取代 ADR-0043 的“刷新失败静默”语义，详见 ADR-0062 v1.0。
+
+证据：新增刷新失败保留旧 section 的回归测试，并修正并发失败与部分失败测试以断言失败分区仍存在且状态为 `Degraded`；受影响模块 Desktop 编译与测试通过。三端真机提示和不同字体缩放下占位一致性仍未验证。
+
+## v1.267：媒体库并发缓存写事务互斥（2026-08-27）
+
+状态：实现与自动化验证完成。v1.266 的多个不同 browse identity 会并发进入 `CachingMediaRepository`；它们的网络请求应保持并行，但最终共享同一个 `YanamixCache` / SQLDelight `JdbcSqliteDriver`。真实 JDBC 双线程回归稳定复现 `Media repository storage failure`，底层 cause 为 `[SQLITE_ERROR] cannot start a transaction within a transaction`。
+
+当前在 `CachingMediaRepository` 内增加仓储级 cache 写 mutex：`commitRefresh` 的列表快照事务以及收藏状态、详情、人物详情、归属缓存写入共享同一写临界区；网络回源、不同 identity 的 datasource 调用和 Holder fan-out 仍并发。不新增 timeout、重试或并发数量上限。见 `docs/fix-reports/stage-8-library-storage-concurrency-failure.md`、ADR-0060 修订。
+
+## v1.266：媒体库首次进入结构化并发加载与 attribution 计划校准（2026-08-27）
+
+状态：实现与自动化验证完成。`LibraryStateHolder.load()` 的 `watchHistory` 与完整 `libraries → preference/reconcile → browse` 链已改为同一 `loadJob` 内结构化并发；慢 history 不阻塞 browse 启动。各库 `browse` 同时启动，并按 `reconciled.orderedLibraries` 的输入顺序归约，网络完成顺序不进入 sections、错误或推荐顺序。library 分支在汇合前只返回局部快照；attribution 同样先返回局部映射，generation 校验通过后才合并共享归属 map。测试 fake 增加独立 start signal / gate，并覆盖双入口并发、完整链推进、三库乱序完成、错误顺序、旧 generation fan-out 与 attribution 迟到写入隔离。
+
+原计划 Phase 2“当前无隐藏分类时跳过 attribution”已废弃 / Superseded。变异验证发现分类弹窗允许在同一次加载后纯本地隐藏分类；若首载跳过未知归属解析，电影子文件夹归属和剧集 `seriesId` 归属无法在退出弹窗时过滤。联合测试中快速路径测试通过，但两条既有过滤测试失败，因此 attribution 继续留在最终原子提交前。详见 `docs/stages/changes/stage-8-library-first-entry-loading-optimization.md` v1.2。
+
+## v1.265：继续观看图片缓存往返与横版选图修复（2026-08-27）
+
+状态：实现与定向回归测试完成。WatchHistory 返回非空图片时按条目保存自身图片贡献，缓存读取可在无其他来源时恢复图片；稀疏空图片刷新保留既有贡献。继续观看 16:9 卡片按类型选择：Movie 优先 `Backdrop → Thumbnail → Primary`，避免把 2:3 海报当横图裁切；Episode 保持本集 `Primary` 优先，避免误用整部剧背景。架构修订见 ADR-0061。
+
+证据：`CachingMediaRepositoryTest.watchHistoryCacheRoundTripPreservesItsOwnImagesWhenNoCanonicalSourceExists`、`removingWatchHistoryItemDeletesOnlyItsOwnImageContribution`、`WatchHistoryCardDisplayTest.movieLandscapeCardPrefersBackdropOverPortraitPrimary`、`episodeLandscapeCardKeepsItsOwnPrimaryAheadOfSeriesBackdrop`；相关 `desktopTest` 通过。
+
+## v1.264：缓存生命周期、版本退休与结构化观测收口（2026-08-27）
+
+状态：实现与自动化验证完成。新增 browse endpoint family 旧版本端到端退休测试，覆盖同 scope 旧 metadata/query/image/profile contribution/commit 删除、当前 key 保留与其它用户隔离；`CacheMetadata.family_key` 旧 schema 采用 nullable ADD COLUMN 幂等迁移。`CacheLifecycleTest` 直接验证 server/user 清理仅回收孤儿 contribution commit，global 清理清空 commit 表。
+
+endpoint family retirement 现在记录脱敏 identity、退休 key 数与受影响媒体候选数；reference-safe scope GC 只记录清理动作与脱敏 scope identity，不伪造 SQLite affected rows；session fingerprint 拒绝补齐 refresh intent，并与同 trace 的 generation/coordination 日志关联。
+
+事件总线保持 `replay=0 + extraBufferCapacity=64 + DROP_OLDEST` 和非挂起 `tryEmit`。由于 `MutableSharedFlow` 不暴露被覆盖旧元素，本阶段明确不伪造精确 dropped-count；若未来必须提供，需要独立的显式可计数队列设计。
+
+证据：`successfulBrowseWriteRetiresOlderFamilyVersionWithinTheSameUserScope`、`legacyCacheMetadataAddsNullableFamilyKeyInPlaceAndRemainsIdempotent`、`CacheLifecycleTest` 三类清理及结构化日志断言；`:shared:data:allTests`、Android 编译与 SQLDelight migration aggregate task 通过。见 ADR-0061。
+
+## v1.263：媒体资料 source contribution 与 canonical 聚合根（2026-08-27）
+
+状态：实现与自动化测试完成。新增 `CachedMediaItemContribution` 与数据库 commit sequence：Browse/Latest/Favorites/WatchHistory 各 query 按完整 `cacheKey` 保存自身资料 patch，刷新、空集合和版本退休只删除自身 contribution。`CachedMediaItem` 改为版本化 canonical root，逐字段选择最近成功提交的非空普通来源值，缺口才回退 WatchHistory；来源撤销后从仍存活 contribution 重投影。未引入静态 source-rank，也未让写入时间表达端点权威等级。
+
+旧共享 `CachedMediaItem` 无法证明来源，启动维护发现缺 `aggregate_version/projected_commit_id` 时只重建 canonical root，不猜测迁移；新 root 使用 `INSERT OR IGNORE + UPDATE` 兼容 SQLDelight SQLite 3.18 方言，彻底移除跨端点 `INSERT OR REPLACE`。server/user/global 生命周期、版本退休与引用安全 GC 同步覆盖 contribution/commit 表。
+
+证据：`retiringAProfileContributionReprojectsFromTheRemainingSource`、既有 sparse WatchHistory/Latest/Favorites 交错写入测试、`legacySharedMediaRootIsInvalidatedWithoutGuessingContributionSource`、`staleAggregateProjectionVersionFailsSnapshotInsteadOfReturningUnverifiedRoot`、`CacheLifecycleTest`；定向 repository/schema/lifecycle 测试通过。见 ADR-0061。
+
+## v1.262：缓存媒体类型与图片类型损坏显式失败（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaItem.type` 与 `CachedMediaImage.kind` 非空但不属于当前枚举时，不再分别默认成 `MediaType.Unknown` / `MediaImageKind.Primary`。媒体、媒体库、题材任一图片行损坏都会使对应完整快照判 `CacheRead.Corrupt`；CacheOnly 显式返回 `NotFound` 且零网络，不使用 `mapNotNull` 丢弃坏成员，不返回部分成功。
+
+证据：`CachingMediaRepositoryTest.corruptMediaTypeFailsSnapshotInsteadOfDefaultingToUnknown`、`corruptImageKindFailsSnapshotInsteadOfDefaultingToPrimary` 先在旧实现下复现失败，修复后转绿；`:shared:data:allTests`、Android 编译与 migration aggregate task 通过。见 ADR-0061。
+
+## v1.261：播放轨道 owner 归并规则与 schema 校验加固（2026-08-27）
+
+状态：实现与自动化测试完成。针对同一 `mediaSourceId` 同时返回 direct/transcoded 且两变体资料不一致的情况，缓存写入按 `PlaybackDelivery.Direct` 显式选择文件固有属性，只有没有 direct 时才使用首个变体，不再依赖 PlaybackInfo 返回顺序。`CacheSchemaMaintenance` 现在同时校验 `CachedPlaybackTracks` 的四元主键与生成查询依赖的全部列；缺列或主键不符时仅重建该可丢弃缓存表。
+
+证据：`PlaybackTracksCacheStoreTest.sameFileDirectAndTranscodedVariantsShareOneCacheOwner` 使用 transcoded 先返回且容器不同的 fixture，断言最终保留 direct 的 `mkv`；`CacheSchemaMaintenanceTest.legacyPlaybackTracksTableIsRebuiltWithoutGuessingSourceIdentity` 验证旧三元表定向失效；定向 desktopTest 通过。见 ADR-0057 v1.2。
+
+## v1.260：播放轨道文件 ownership 与并发提交（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedPlaybackTracks` 从每媒体一行整份 sources blob 改为按 `serverId + userId + mediaId + sourceKey` 保存文件 owner；`sourceKey` 取 datasource 已证明的 `mediaSourceId`，不使用 `PlayerMediaSource.id` 的 `:direct/:transcoded` 协商变体。同一 PlaybackInfo 的完整 source set 在单事务内替换并保留响应顺序；旧三元主键表无法证明文件 identity，启动维护时仅定向失效该表，不猜测迁移。
+
+并发方面，`resolvePlayback()` 按 `(server,user,media)` 复用现有 `CacheInFlightCoordinator`：同 identity 并发调用共享一个 PlaybackInfo/resolver 生产者，不同 identity 继续并行；缓存提交前再比较 generation 与 session fingerprint，账号切换或登出后的旧响应只返回给原调用者，不写入磁盘。没有新增 timeout、重试、容量或截断规则。
+
+证据：`PlaybackTracksCacheStoreTest` 覆盖 direct/transcoded 同文件归并、不同文件共存与完整集合退休、未知 source identity 不破坏旧缓存、敏感/会话字段不落盘；`RealPlaybackUseCaseTest` 覆盖同媒体并发 single-flight、账号切换与登出拒绝旧提交；`CacheSchemaMaintenanceTest` 覆盖旧表定向失效和四元主键；相关定向 desktopTest 通过。架构决策见 ADR-0057 v1.1、ADR-0061。
+
+## v1.259：聚合页多服务器用户身份事件隔离（2026-08-27）
+
+状态：实现与自动化测试完成。App-shell 在聚合模式开启时异步读取参与聚合且已登录服务器的当前 `UserId`，形成同步可读的服务器用户映射。聚合收藏与聚合历史 Holder 对 `CachedContentRefreshed` 的非空 `userId` 做服务器级精确匹配；映射缺失时拒绝非空用户事件，`userId=null` 旧事件继续兼容。事件消费不执行 suspend 查询。
+
+证据：`AggregateFavoritesStateTest.cachedRefreshFiltersByServerUserAndAcceptsLegacyNullUserId`、`AggregateHistoryStateTest.cachedRefreshFiltersByServerUserAndAcceptsLegacyNullUserId`；聚合模块定向 desktopTest 与 App-shell Desktop 编译通过。架构决策见 ADR-0061。
+
+## v1.258：单服务器缓存刷新事件用户隔离（2026-08-27）
+
+状态：实现与自动化测试完成。App-shell 在活动服务器登录态变化时异步预热当前 `UserId` 快照，Library、LibraryBrowser、MediaList、Favorites Holder 对非空 `CachedContentRefreshed.userId` 执行精确匹配；旧 `userId=null` 事件继续兼容。事件消费不发起 suspend 查询，活动用户变化会随 Holder `remember` key 重建。聚合收藏/历史的多服务器 user map 尚未接入。
+
+证据：`LibraryStateHolderTest.cachedRefreshIgnoresAnotherUserButAcceptsLegacyNullUserId`、`FavoritesStateTest.cachedRefreshIgnoresAnotherUserButAcceptsLegacyNullUserId`；四模块生产编译与 Library/Favorites allTests 通过。架构决策见 ADR-0061。
+
+## v1.257：WatchHistory 稀疏图片贡献语义修复（2026-08-27）
+
+状态：实现与自动化测试完成。修正图片 contribution 写入：WatchHistory 是稀疏观看态端点，不拥有图片完整集合，因此刷新时不删除或写入 Media sourceKey contribution；已有 Browse/Latest/Favorites 图片贡献保持不变。新增重复稀疏 WatchHistory 刷新测试，验证观看态更新与图片保留同时成立。
+
+证据：`CachingMediaRepositoryTest.repeatedSparseWatchHistoryRefreshKeepsItsExistingImageContribution`、`CachingMediaRepositoryTest.sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages`、`:shared:data:desktopTest` 定向测试通过。
+
+## v1.256：图片 query contribution ownership 与来源级完整集合替换（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaImage` 新增 `source_key/source_kind/cached_at_epoch_ms`，主键包含精确 cacheKey；Library、Media、Genre 每次刷新只删除并重建自身 sourceKey 的完整图片集合。query CacheOnly 读取绑定精确 sourceKey，同一媒体的 Browse/Latest/Favorites/WatchHistory 图片贡献可并存，清空或退休一个来源不会删除其他来源。`cachedSummary(ref)` 没有 query identity，因此从仍存活贡献中选择一个完整集合：存在非 WatchHistory 来源时不让稀疏 WatchHistory 抢占，否则按成功写入时间与 cacheKey 确定性选择；不按 kind 拼接多个来源，也未引入 source-rank。
+
+证据：`CachingMediaRepositoryTest.differentMediaCacheKeysKeepTheirOwnCompleteImageSets`、`mediaSnapshotRefreshReplacesImageKinds`、`sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages`；旧 schema 由 v1.255 的 owner/source 列门禁定向失效。完整 data/Android/migration 验证见本次提交。
+
+## v1.255：图片实体类型 ownership 与旧表定向失效（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaImage` 主键从裸 `media_id` 改为 `owner_kind + owner_id`，Media、Library、Genre 即使使用相同字符串 ID 也不会互相覆盖、读取或 GC。三类仓储读写都显式传 owner kind；引用安全清理按 owner kind 查询对应实体表。旧图片行没有实体类型，无法安全推导来源，因此 schema maintenance 触发可丢弃缓存表定向重建，不将旧行猜成任一类型。
+
+证据：`CacheSchemaMaintenanceTest.imageOwnerKindSeparatesSameRawIdAcrossMediaLibraryAndGenre`、legacy rebuild 与 `CacheLifecycleTest`；`:shared:data:allTests` 通过。同一 Media 在不同 cacheKey 下的图片贡献 ownership 与完整集合删除仍未完成。
+
+## v1.254：普通媒体资料空值非破坏性合并（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaItem` 的普通资料合并对 `title`、`overview`、`contentRating`、`seriesTitle` 采用非空白值优先；Latest/Browse/Favorites 的稀疏响应不会以空字符串覆盖已有 canonical 值，后续非空响应仍可更新字段。未引入 source-rank，也未改变图片整集合替换边界；图片/轨道 ownership 仍待后续独立切片。
+
+证据：`CachingMediaRepositoryTest.sparseLatestAndFavoritesPreserveCanonicalFieldsWhileNewValuesStillReplaceThem`、`CachingMediaRepositoryTest.sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages`；`:shared:data:desktopTest` 定向测试通过。
+
+## v1.253：用户状态收藏未知态与旧表约束迁移（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaUserState.is_favorite` 改为可空：`NULL` 表示该来源尚未建立权威收藏值；Favorites 与显式 `setFavorite` 仍写入明确 0/1，普通资料来源保留既有用户状态，否则写入 NULL。`CacheMappers` 在独立状态未知时回退 legacy `CachedMediaItem.is_favorite`，两处均未知仍判 `CacheRead.Corrupt`。旧版本 `NOT NULL` 表通过事务重建为 nullable，保留既有行和值并保证幂等。
+
+证据：`CacheSchemaMaintenanceTest.userStateFavoriteConstraintIsMigratedToNullableWithoutLosingRows`、`CachingMediaRepositoryTest.nonFavoriteSourceLeavesIndependentFavoriteStateUnknownWhenNoAuthoritativeValueExists`、`CachingMediaRepositoryTest.unknownIndependentFavoriteStateFallsBackToLegacyFavoriteValue`；`:shared:data:allTests`、`:shared:data:verifySqlDelightMigration` 与 Android compile 通过。
+
+## v1.249：缓存用户级生命周期与刷新事件身份隔离（2026-08-27）
+
+状态：实现与自动化测试完成。SQL cache 新增 `invalidateUser(serverId, userId)`，单事务清理 11 张缓存表；`CachedContentRefreshed` 生产事件携带真实 user identity，兼容旧测试事件的 null 默认值。endpoint family/version 退休、GC 指标和运行时观测仍未完成。
+
+证据：`CacheLifecycleTest.invalidateUserRemovesOnlyTargetUserWithinTheServer`；`:shared:data:desktopTest` 相关测试与 Android compile 通过。
+
+## v1.250：媒体用户状态拆分（2026-08-27）
+
+状态：实现与自动化测试完成。新增 `CachedMediaUserState` 独立保存 watched/resume/favorite，媒体资料端点不再覆盖已有用户状态；读取优先新表、旧列仅作兼容回退，显式收藏写入同步更新新表。媒体图片/关系/轨道来源 ownership 与完整迁移仍未完成。
+
+证据：`:shared:data:allTests`、`:shared:data:verifySqlDelightMigration`；`CachingMediaRepositoryTest` 损坏 legacy fallback 用例通过。
+
+## v1.251：题材快照绑定精确缓存身份（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedGenre` 增加 `cache_key`，题材读取、替换、版本退休和 user/server/global 清理均与完整 query identity 对齐，旧 `genres:vN` 不再绕过 metadata 直读。
+
+证据：`CachingMediaRepositoryTest.genreSnapshotsAreBoundToTheirExactCacheKey`；`:shared:data:allTests` 与 migration verification 通过。
+
+## v1.252：缓存协调与提交拒绝结构化观测（2026-08-27）
+
+状态：实现与自动化测试完成。`CacheInFlightCoordinator` 通过 observer 上报 producer/join/superseded、generation 和 commit rejection；日志使用不可逆 identity 摘要、intent、kind 与拒绝原因，不记录完整 cache key、token 或用户原始标识。无法由 `MutableSharedFlow(DROP_OLDEST)` 准确推导 dropped_count，故不伪造该指标。
+
+证据：`CacheInFlightCoordinatorTest` producer/join/generation/rejection 断言；`:shared:data:allTests`、Android compile 与 migration verification 通过。
+
+## v1.248：媒体缓存首个聚合切片——稀疏响应非破坏性合并（2026-08-27）
+
+状态：首个切片实现与自动化测试完成。`WatchHistory` 等稀疏响应不再用空字段清除已有媒体资料；同一查询快照的图片替换语义保持不变。曾尝试的来源 rank 与跨来源图片整集合替换方案因旧行来源不可证明、低 rank 非空冲突和图片 ownership 不完整而撤回。完整媒体聚合根、来源优先级、图片/轨道子资源和迁移另行推进。
+
+证据：`CachingMediaRepositoryTest.sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages`；`:shared:data:allTests` 通过。
+
+## v1.247：缓存同身份并发协调与会话提交守卫（2026-08-27）
+
+状态：实现与自动化验证完成。MISS、SWR、ForceRefresh 统一按完整 cache identity single-flight；ForceRefresh 取得新 generation 后旧请求不能提交。回源使用单次 SessionSnapshot，账号/服务器变化、登出或删除会撤销旧提交权。被拒绝结果显式失败，不广播 `CachedContentRefreshed`，也不记录“缓存已更新”。媒体聚合根与生命周期观测仍按 change proposal 分两个子任务继续。
+
+证据：ADR-0060、fix report `stage-8-cache-inflight-session-identity.md`；`:shared:data:allTests` 275 项、migration verification 与 Android compile 通过。
+
+## v1.246：首屏失败语义收敛——媒体库 Partial 与聚合分区保留（2026-08-26）
+
+状态：实现与自动化测试完成。媒体库多库加载在部分 `browse` 失败时进入 `LibraryUiState.Partial`，保留已成功 rail 并显式展示错误；全部分区失败仍为整页 `Error`。聚合收藏与聚合历史在分区进入 `Loading` / `Degraded` 且更新结果为空时沿用既有 items，避免缓存命中内容被失败结果清空。详情页和人物详情的无缓存全失败仍保持整页 `Error`；详情的主体成功而季/集子请求失败属于 datasource 全有/全无契约，另行立项。
+
+证据：`LibraryStateHolderTest.failedLibrarySectionKeepsSuccessfulSectionsAndExposesPartialState`、`AggregateFavoritesStateTest.degradedPartitionRetainsCachedItemsWhileExposingFailure`、`AggregateHistoryStateTest.degradedPartitionRetainsCachedItemsWhileExposingFailure`；Windows Desktop 相关模块 `allTests` 全绿。
+
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
+
+## v1.245：修 v1.244/v1.243 引入的在架缺陷——选轨字段归选轨轴所有（2026-08-26）
+
+状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:feature:details` 88 例全绿，
+含 4 例新增；desktop 与 `compileAndroidMain` 均通过）。Stage 8 中变更，见 **ADR-0058**。
+
+### 起点：用户报「进详情页时选轨胶囊有时会二次加载，即使内容没更新」
+
+这是我在 v1.243（ADR-0056）/ v1.244（ADR-0057）里自己引入的缺陷，两个症状同源。
+
+`load()` 在真详情到达后调 `projectContent()` **从默认值重建** `Content`，而选轨轴的七个字段
+（`tracks` / `sources` / `cachedSources` / `trackPreviewState` / `tracksError` / `selectedTracks` /
+`persistedTrackSelection`）也在那份构造里 ⇒ 每次详情提交都把选轨轴已经算出来的结果抹平一次，
+**即使详情内容逐字节相同**。
+
+「有时候」取决于 `resolvePlayback()` 与 `details()` 谁先返回：
+
+| 到达顺序 | 症状 | 多余请求 |
+|---|---|---|
+| 详情先到 | 胶囊从真值退回三段占位，空转到协商回来 | 0（纯视觉倒退） |
+| 协商先回 | 同上，且 `shouldResolveTracks` 读到被抹平的 `tracks == null` ⇒ 真的再发一次 | **1** |
+
+### ⚠️ 一道我自己加的门，被放在错误的位置上
+
+ADR-0056 §6.1 的 `shouldResolveTracks` 本来就是为防重复协商而加的，但它被调用在**抹平之后**、
+且读 `_state`。于是最后一行 `tracks == null` 恒真，整道门只剩「job 还活着」一条实际有效——
+那恰好就是上表两行的分水岭。**加了门却没关上**，因为判据读的是已经被自己污染的状态。
+
+### 一处比首次进入更常被撞到的路径
+
+不止首屏。`onVisible()` 携脏重读（从播放器返回）与 `forceRefresh()` 都跳过 cache-first 首屏块，
+但照样走到那次提交 ⇒ 看完一集返回详情页，必然命中「协商先回」那一行，重新协商一次并转圈。
+用户更容易察觉，因为此前胶囊已经稳定显示很久。
+
+### 落地：所有权分离 + 手动刷新按用户选定的 A 口径
+
+`projectContent` 增 `inheritTracksFrom`，**目标一致**（`playbackTargetRef` 相等）才继承那七个字段；
+目标变了（切季切集、缓存陈旧导致续播集不同、变成 null）照旧清空重解析——继承一份属于别的集的
+轨道比多转一圈严重得多。`shouldResolveTracks` 改收即将提交的 `content` 而非读 `_state`。
+
+手动刷新用户明确选了 **A**：`renegotiateTracks = true` 显式重协商，但期间保持当前真值可见可点。
+理由是胶囊停在 `Unavailable` 时，B 口径会让刷新按钮对那一栏毫无作用——而那正是用户最想靠刷新
+救回来的东西。四个加载意图里只有它为 true。
+
+### 三次红检，一次把我自己的测试判为不合格
+
+- 断继承（`inherited = null`）⇒ 3 例转红，正是三条「不得倒退」断言。
+- 撤 `renegotiateTracks` ⇒ 只有手动刷新那一例转红。
+- **把继承改成无条件（不校验目标）⇒ 全绿**。我的反向门用例当时只断言 `resolveCount == 2`，
+  而目标变更这条路早已被 `activeTargetRef != targetRef` 挡住、两种实现都会重协商 ⇒ 断言分不出。
+  改为断言**继承窗口内的字段**（`sources` 不得是前一集那份、`tracks` 必须清空）后才真正钉住。
+
+### 本轮未做
+
+1. **真机验收未做**：本修复改的是可见节奏（胶囊不再倒退、少一次请求），需人工确认。
+2. `selectSeason` / `selectEpisode` 仍在自己的 `copy` 里手写那七个字段的清空。它们目标确实变了、
+   语义正确，但与 `projectContent` 各写一遍同一套规则，属重复知识点，已登记 follow-up。
+
+## v1.244：选轨胶囊 / 媒体信息栏的文件固有属性入缓存（2026-08-26）
+
+状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:data` 261 例、
+`:shared:feature:details` 84 例、`:datasource:emby` 86 例、`:shared:playback:playback-resolver`
+8 例全绿；`:shared:data:verifySqlDelightMigration` 通过；六个模块 `compileAndroidMain` 通过）。
+Stage 8 中变更，见 **ADR-0057**。
+
+### 起点：v1.243 自己记下的那笔欠账
+
+v1.243 把选轨胶囊 / 媒体信息栏列为「未做」，理由是 `PlaybackInfo` 每次会话协商。同一条里已经
+更正过一次口径：页面消费的字段（codec / 语言 / 声道 / 分辨率 / 容器 / 文件大小）全部来自
+`MediaSources[].MediaStreams`，是**文件固有属性**，故可缓存。本轮就是把这条落地。
+
+### 用户在设计岔路上定的方向
+
+v1.243 记的落地约束里有一条「缓存键必须带 DeviceProfile 指纹」。摊开两个选项后用户选了 **1**：
+
+- **选项 1（采纳）**：只缓存文件固有字段，`delivery`（直放 / 转码）不入库，读回即为 null = 未知，
+  等本次真协商到达后补上。**因此本表不需要 profile 指纹列**——存的东西与 profile 无关。
+- 选项 2（否决）：把 DeviceProfile 指纹编进缓存键，连 delivery 一起缓存。profile 随播放器构建变化
+  ⇒ 每次构建变更全表失效，且要为「指纹怎么算」再立一套契约。
+
+这一选择把 v1.243 记的那条约束**消解**掉了，而不是实现它。
+
+### 落地
+
+新表 `CachedPlaybackTracks`（blob + `payload_version`，与 `CachedMediaDetail` 同一范式）。
+`resolvePlayback()` 成功后写入，语义不变、仍每次真协商。读走新接口 `CachedPlaybackTracksSource`
+（放在 **data** 层而非 domain：domain 看不见播放器类型）。
+
+关键的一处类型设计：新增 `MediaSourceInfo` 接口，`PlayerMediaSource`（可播）与
+`CachedPlaybackSource`（只可展示、无 uri）都实现它，展示侧统一面向接口。理由是
+`PlayerMediaSource.uri` **非空** ⇒ 把缓存塞回那个类型就得编一个空串，造出「看着能播、一播就错」
+的对象，正是 AGENTS.md 禁止的埋雷式默认值。
+
+会话字段（`uri` / `requiredHttpHeaders` / `PlaySessionId` / `delivery` / 字幕 `url` /
+`selectedTracks`）在**写入侧**就丢掉，让它们在磁盘上根本不存在，而不是靠注释约定。
+`neverPersistsSessionBoundFieldsBecauseTheyExpireWithTheSession` 断言的是**磁盘上的原始 JSON**，
+故日后有人给 `CachedPlaybackSource` 加回 `uri` 字段这条测试仍然成立。
+
+缓存态的三段文案是**真值但不可点**（`trackSelectionEnabled`）：一次选择会写 `preferredSourceId`
+并影响真实播放，而缓存里的 source id 可能已不在服务器上（换过文件 / 转码档变了）。
+可点就等于允许用户对陈旧数据下决定。
+
+`sources` 与 `cachedSources` 刻意保持两个字段而不合并：`EvaluateCrossServerEpisodeCopiesUseCase`
+读的是真实 `delivery`，而缓存里那一项恒为未知。
+
+### 一次红检
+
+`payloadVersionMismatchReadsAsMissRatherThanCorruption`——删掉 `PlaybackTracksCacheStore.read()`
+里的版本闸后，8 例中**恰好**该例转红；闸恢复后确认全文只此一处、无残留标记。
+
+### 本轮**未做**的部分
+
+1. **holder / UI 层无测试**：只有 `PlaybackTracksCacheStoreTest`（8 例）覆盖存储读写。
+   `commitCachedTracks` 的提交时机、`CapsulePhase.CachedPreview` 的相位推导、
+   「真协商到达后清空 `cachedSources`」这三处靠编译期类型与人工核对，无自动化钉子。
+2. **真机验收未做**：本轮改的是详情页可见内容（选轨胶囊与媒体信息栏首帧就有文案）。
+3. **v1.243 的另一条 follow-up 仍未做**：详情缓存**未命中**时，电影 / 单集的选轨依然等 `details()`
+   ——`commitCachedSummary` 其实已经知道它们的播放目标就是自身。
+
+## v1.243：详情页剩余等待项——跨服判同改手动、详情整份入缓存、剧集季/集并发（2026-08-26）
+
+状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:feature:details` 84 例、
+`:datasource:emby` 61 例全绿；`:shared:data` 253 例仅剩既有 flaky
+`staleConsumersShareOneBackgroundRefreshPerCacheKey`（隔离跑通过）；
+`:shared:data:verifySqlDelightMigration` 通过）。Stage 8 中变更，见 **ADR-0055**、**ADR-0056**。
+
+### 起点：用户追问「详情页还有什么在等」
+
+ADR-0053 让详情页首屏不再必然转圈（摘要垫上半页），但下半页仍在等。逐项核对后**三类**是
+「本地真的没有」、两项是「本来就能提前」：
+
+| 还在等什么 | 为什么 | 本轮 |
+|---|---|---|
+| 季 / 集 rail / 演职人员 / 章节 / 外部链接 | `details` 端点从未入缓存 | ✅ ADR-0056 |
+| 选轨胶囊 / 媒体信息栏 | `PlaybackInfo` 每次会话协商 | ⏸ 见下方「未做」 |
+| 跨服务器同一部 | 每台服务器各一次搜索 | ✅ ADR-0055 改手动 |
+| 图片像素 | URL ≠ 位图，仍需解码 | 用户认可，不动 |
+
+### ⚠️ 一处被我引用后才发现站不住的旧理由
+
+ADR-0053 Alternatives 2 用「**帮不到首次进入**」否决了缓存 `MediaDetail`。用户直接指出这条双标：
+cache-first 这一整条线（ADR-0052 / 0053 / 0054）做的都是「后续进入」。该理由本轮作废。
+
+另一半理由「`shared/domain` 全树零 `@Serializable`」也不成立——**不需要**给 domain 加注解，
+在 data 层写镜像 DTO 即可，而 `shared/data` 早已挂 `yanamix.serialization` 插件。
+
+### 我说错、被用户当场纠正的一处
+
+我最初把选轨胶囊整体判为「过期即废、不可缓存」。逐字段核对后**不成立**：详情页消费的只有
+`media.tracks` 与 `state.sources`，全部来自 `MediaSources[].MediaStreams`，是**文件固有属性**；
+会话性的 `PlaySessionId` / `TranscodingUrl` / `RequiredHttpHeaders` 由播放器经 `prepare()` 消费，
+details 模块 grep 零命中。故它**可缓存**，只是键要带 DeviceProfile 指纹（`SupportsDirectPlay` /
+`TranscodingReasons` 确实取决于请求里带的 profile）。已登记 follow-up，本轮未做。
+
+### 三项落地
+
+**① 跨服判同改手动（ADR-0055）**：新增 `CrossServerMatchState.Idle` + `crossServerLookupRequested`。
+新 `Content` 的初始状态统一由 `initialCrossServerState()` 给出——聚合关 ⇒ `Hidden`（唯一隐藏入口不变）、
+没点过 ⇒ `Idle`（零请求）、点过 ⇒ `Loading` 并重新扇出。最后一条是关键：不记这一位，
+一次 `forceRefresh()` 就会把用户显式要来的结果打回一个按钮。
+
+**② 详情整份入缓存（ADR-0056）**：新表 `CachedMediaDetail`（blob + `payload_version`），
+`details()` 成功即写、`cachedDetail()` 零网络读。首屏变两级：详情缓存 → 摘要缓存 → Loading。
+详情是摘要的严格超集，故顺序不能反。`DetailProvenance` 加 `CachedDetail`，并把散落的
+`== Server` / `== CachedSummary` 判断收敛成 `isFromCache` / `hasFullDetailFields` 两个语义谓词。
+
+**③ 剧集季 / 集并发（ADR-0056 §5）**：`loadDetails` 里两个子请求改 `async` 并发，剧集详情
+3 个串行往返 → 2 个。本体请求仍必须先返回（`isSeries` 只有它能回答，否则电影白发两次）。
+
+### 四次红检，两次把我自己的测试判为不合格
+
+- **`manualRefreshKeeps...`（ADR-0055）**：删掉 `crossServerLookupRequested -> Loading` 分支后
+  **测试仍全绿**。根因：`FindMatches` 用 `flowOf` 同一轮就提交 `Ready`，中间状态不可观察。
+  新增 `GateFindMatches`（每次扇出各自一道闸）后该分支才真正被钉住。
+- **`detailPayloadVersionMismatch...`（ADR-0056）**：删掉版本门后**仍全绿**。根因：装置写的
+  `payload = "{}"` 两条路径都解不出来，`Miss` 与 `Corrupt` 无从区分。改成「**有效** payload +
+  版本号 +1」后才成立。
+- 另两次（缓存两级顺序、季/集并发）一次到位：前者反转顺序即红，后者退回串行即红。
+
+并发那一例的装置刻意做成**互相等待**而非计时：串行实现会直接挂死超时，不存在「快慢阈值」。
+（首版还踩了 `runTest` 虚拟时钟——测试调度器空闲即把虚拟时间推到超时点，连并发实现也判超时；
+改为 `withContext(Dispatchers.Default)` 走真实时间。）
+
+### 本轮**未做**的部分
+
+1. **选轨 / 媒体信息栏仍等一次 `PlaybackInfo`**：文件固有属性可缓存（见上），但缓存键要带
+   DeviceProfile 指纹，且 `EpisodeQualitySummary` 里 `delivery` 一项确实随 profile 变。已登记 follow-up。
+2. **电影 / 单集的选轨没提前**：详情缓存命中时播放目标首帧即定、选轨随之提前一个往返；
+   但**未命中**时仍等 `details()`。`commitCachedSummary` 明明已经知道电影/单集的目标就是自身
+   （ADR-0053 的「摘要没有集列表」只对剧集成立）。已登记 follow-up。
+3. **真机验收未做**：三项都改了详情页可见行为（尤其 ① 是用户可见的交互变更）。
+
+## v1.242：收藏 / 聚合收藏 / 聚合历史三页 cache-first + 缓存补齐集归属（2026-08-25）
+
+状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:feature:favorites` 32 例、
+`:shared:feature:aggregate-history` 12 例、`:shared:feature:search` 20 例、`:shared:feature:library` 85 例、
+`:shared:feature:details` 74 例全绿；`:shared:data` 247 例仅剩既有 flaky
+`staleConsumersShareOneBackgroundRefreshPerCacheKey`（隔离跑通过）；
+`:shared:data:verifySqlDelightMigration` 通过；`:shared:data` / `favorites` /
+`aggregate-history` / `app-shell` 四个 `compileAndroidMain` 通过）。Stage 8 中变更，见 **ADR-0054**。
+
+### 起点：三页的缺口各不相同
+
+用户 2026-08-25 追加点名收藏页 / 聚合收藏页 / 聚合历史页。调研先厘清三者起点：
+
+| 页面 | 首屏「先显示本地已有内容」 | 「刷新完成后更新页面」 |
+|---|---|---|
+| 收藏页 | ❌ 端点无缓存（ADR-0037 §2 直连透传） | ❌ |
+| 聚合收藏页 | ❌ 同上 | ❌ |
+| 聚合历史页 | ✅ **ADR-0052 已间接给到**（`watchHistory` 已是缓存端点） | ❌ 事件分支被显式忽略，注释还写着「实时端点」 |
+
+### ⚠️ 调研中发现两处 ADR-0052（`42fa108b`）引入的在架缺陷，本轮一并修掉
+
+两处都只在**第二次进入**（缓存已写）才显现——首次进入是 MISS 走网络，数据正确——
+所以上一轮真机验收没抓到。
+
+**缺陷 A：缓存丢掉集归属，继续观看卡说错标题、点错页。**
+`CachedMediaItem` 缺 `series_id` / `series_title` / `season_number` / `episode_number`，
+`CacheMappers.toDomain()` 让这四个字段落回 `null`。ADR-0052 之前无害（Episode 从不经缓存往返），之后：
+
+- `watchHistoryTitle()`（`WatchHistoryCardDisplay.kt:93`）取 `seriesTitle` ⇒ 主标题显示**集标题**而非剧名
+- `watchHistorySubtitle()`（`:97-98`）取季/集号 ⇒ 副标题退化成与主标题相同的一串
+- `toWatchHistoryNavigation()`（`:76-78`）靠 `seriesRef` 决定跳转 ⇒ 点击目标指向**集自身**、
+  `playbackTargetRef` 为 null，进的是「集型详情页」而不是「剧集页 + 续播定位」——正是用户说
+  「按我的设计本身不存在」的那种页面
+
+受影响三处渲染点：`LibraryScreen.kt:2363`、`LibraryBrowserScreen.kt:702`、`AggregateHistoryRoute.kt:528`。
+
+**缺陷 B：聚合链路没有 `CachePolicy` 通道，刷新按钮刷不到东西。**
+`AggregateContentUseCase` 的 `continueWatching()` / `continueWatchingPartition(server)` 都不接
+`CachePolicy`，内部一律用默认 `Default`。`watchHistory` 变成 TTL=0 缓存端点后，`Default` 命中即
+**立刻返回本地快照** ⇒ 聚合历史页的页级手动刷新（ADR-0043）、每分区刷新按钮
+（`AggregateHistoryRoute.kt:448`，常态即可见）、脏标记重读三条路径全都拿缓存冒充刷新成功，
+且脏位被无真值地清掉。`LibraryStateHolder` 当时**做对了**（`reloadWatchHistory` 显式传
+`ForceRefresh` 并写明理由），只是聚合链路没有可传参的地方。
+
+### 放行信号：收藏与 browse 的 Emby Fields 逐字相同
+
+`CachedMediaItem` 的行按 `(server_id, user_id, media_id)` 在所有快照间共享，「谁最后写谁说话」。
+核对后 `favorites`（`EmbyDatasource.kt:1484`）与 `browse`（`:1455`）的 Fields **逐字相同**
+⇒ 收藏快照写行不会把 browse 填好的评分 / 分级 / 集数抹成 null。`isFavorite` 亦安全：它来自
+`UserData.IsFavorite`，两端点都走用户作用域的 `/Users/{uid}/Items`，`UserData` 不是 Fields 门控字段。
+
+### 改动
+
+| 层 | 改动 |
+|---|---|
+| schema | `CachedMediaItem` 补集归属四列。与 `is_favorite`（ADR-0053）**相反**，这里 **NULL 是合法值**（非集条目本就没有），不判损坏；旧行靠 `watchHistory` 键 v1→**v2** 失效后重拉 |
+| mapper | `toDomain` 补 `seriesRef` / `seriesTitle` / `seasonNumber` / `episodeNumber`，四者不参与损坏判定 |
+| 仓储 | `favorites` 媒体路径接 `cachedLoad(kind = Favorites, maxAgeMs = **0**)`（与 watchHistory 同口径）；**演员路径仍直连**，但**必须尊重 `CacheOnly` 的零网络保证**（返回显式 `NotFound`） |
+| domain | 新增 `CachedContentKind.Favorites` |
+| use case | `AggregateContentUseCase` 四方法透传 `CachePolicy`，**无默认值**；一路传到 `libraries`（可见分类过滤的输入） |
+| feature | 三个 Holder 接**四条路径四种策略**（下表）；`FavoritesStateHolder` 同批补请求归属 |
+| UI | 三处进页面 spinner 加 `visibilityDelay = 150ms`（沿用 `LibraryBrowserScreen` 同名常量与同一数值，非新造阈值） |
+
+**四条路径四种策略**：
+
+| 路径 | 策略 | 理由 |
+|---|---|---|
+| 首屏 / 首次切页签 / 错误重试 | `Default` | cache-first，主诉前半句 |
+| 手动刷新 / 分区刷新按钮 / 分区自动重试 | `ForceRefresh` | 否则拿缓存冒充刷新成功（违反 ADR-0043） |
+| 脏标记重读（`onVisible` / 切到脏页签） | `ForceRefresh` | 脏位契约是「只有取得服务器真值才清」 |
+| `CachedContentRefreshed` 静默重读 | `CacheOnly` | 零网络、不进 Loading、不置 `isRefreshing` |
+
+**静默重读的四条收窄**：① 只重读当前可见页签 / 事件所属那一个分区；② 演员页签整条跳过；
+③ 读失败或分区带 `Degraded` 即不提交、保留旧内容（ADR-0041 §4.5）；④ 保留用户当前的筛选选择。
+收敛靠每（页签, 服务器）一个在途 job 的「已在重读中就不再启动」，
+**不引入时间阈值 / 次数上限 / 节流**（AGENTS.md 禁止）。
+
+### 为什么 TTL 取 0 而不是 12h
+
+收藏集合的成员由用户在任意客户端增删。现有 SWR **在新鲜命中时根本不刷新**，12h TTL 会让
+「刚在手机上取消收藏」在这一端最长半天不更正——那正是 ADR-0041 当初把收藏列为实时端点所要避免的。
+**0 不是阈值**，是「不设新鲜窗口」，不引入任何可调时间常数。
+
+### 同批补齐的欠账
+
+`FavoritesStateHolder` 此前 5 个加载入口各自裸 `scope.launch { load() }`、**无请求归属**
+（`.trellis/spec/frontend/request-ownership.md`）。本轮统一经 `startLoad()` / `startReload()`
+自增 `loadGeneration` 并取消上一个 `loadJob`——与 ADR-0052 给 `LibraryStateHolder`、
+ADR-0053 给 `DetailsStateHolder` 补的是同一范式。
+
+另修正 `AggregateHistoryStateTest.TestDataChangeBus` 的 `extraBufferCapacity`（原为 0，
+`tryEmit` 会在订阅者未就绪时静默丢事件，使任何依赖投递的用例假绿）——与 ADR-0052 轮次在
+`LibraryStateHolderTest` 修的是同一处。
+
+### 验证
+
+见 ADR-0054 §Verification。三处红检确认被钉住：`seriesRef` 映射、`loadGeneration` 校验、
+`Degraded` 不提交。另有一处**自捉**：`favoritePeoplePathStaysUncachedBecauseThereIsNoPersonTable`
+写完先红了一次，暴露出「演员路径原本会无视 `CacheOnly` 照常联网」，随后修掉。
+
+### 已知未覆盖
+
+① 演员页签仍必转圈（`SearchResult.Person` 缓存表无表达）；② 首次进某台聚合服务器仍 MISS；
+③ 搜索页 / 聚合搜索页未动；④ `watchHistory` 的 Fields 比 browse 少，会把共享行的评分 / 分级 / 集数
+抹成 null（当前不构成假状态）；⑤ 三页的失败语义未动。均已登记 `docs/stage-follow-ups.md`。
+
+⇒ 至此六个内容页都做到了「先显示本地已有内容，再在刷新完成后更新页面」，**未做的只剩搜索一线**。
+
+## v1.241：媒体详情页首屏先画本地缓存摘要 + 条目级收藏标记入缓存（2026-08-25）
+
+状态：**实现、自动化测试与真机验收均完成**（`:shared:data` 与 `:shared:feature:details`
+desktop 全绿——详情模块 74 例含新增 11 例；`:shared:data:verifySqlDelightMigration` 通过
+（`--rerun-tasks` 确认任务真的执行）；`:shared:data` / `:shared:feature:details` / `:shared:app-shell`
+三个 `compileAndroidMain` 通过；**2026-08-25 用户人工测试确认通过**）。Stage 8 中变更，见 **ADR-0053**。
+
+调研台账：`docs/fix-reports/stage-8-page-entry-loading-state-investigation.md` §八之六。
+
+根因（承接用户主诉点名的第三个页面）：`DetailsStateHolder.load()` 的第一个 await 就是
+`mediaRepo.details(ref)`，而 `details` 无缓存（`CachingMediaRepository.kt` 直连 datasource），
+电影 1 个 HTTP、剧集 3 个串行 HTTP。在这之前页面只有 `DetailsUiState.Loading` ⇒ 一进详情页必然转圈。
+
+**推翻了台账 §4 当初的判断**：「媒体详情页压根没有本地缓存可显示」不成立。`details` 端点确实仍不缓存，
+但 `CachedMediaItem`（主键 `(server_id, user_id, media_id)`）里就有这个条目的**摘要行**——用户进详情页
+的前一步几乎总是在某个已缓存列表里点了一张卡，那张卡的行就躺在这张表里。缺的只是**读入口**：
+`selectByIds` 的唯一生产调用点必须先经查询快照拿 id 列表。
+
+**关键放行信号**：ADR-0052 Context 2 记过「先画一部分、后补齐会让 `coverSeed` 变化并触发 480ms
+全色板动画（缺陷 B-2 一族）」。这个陷阱**在详情页不成立**，两条独立理由：
+① 详情页的场景种子来自**图片本身**（`DetailsRoute.kt` 的 `onCoverImageLoaded` → `CoverColorExtractor`），
+不是数据；加载期间 `coverSeed` 为 null 时 app-shell 保留上一场景色作底（ADR-0031 v1.7），
+取色只在图片加载完成时发生一次。
+② 列表映射与详情映射**共用同一个** `toMediaImages`（`EmbyMediaMapper.kt:361`，调用点 `:104` / `:151`），
+6 种图同条件同顺序，`fullSizeUrl` 不带尺寸参数；而 hero 与整窗毛玻璃都走 `detailsPageBackdropUrl`
+= `Backdrop.fullSizeUrl ?: Thumbnail ?: Primary`（`DetailsScreen.kt:611-615`）⇒ 同一条目，摘要算出的
+URL 与真详情**逐字节相同**，不换图、不重跑整窗 blur、不二次取色。
+
+**为什么不走「路由带摘要」**（`stage-follow-ups.md` 曾并列登记的候选 (a)）：① App.kt 里 15 处调用点
+全是 `onMediaClick = { ref -> … }`，(a) 要改 8 个 feature 模块的公开回调签名；② 摘要一旦进
+`AppRoute.Details` 的 data class 就参与 `equals`/`hashCode`，同一条目从不同入口进入会裂成两个回退栈
+条目与两个 holder。而两者换来的信息量相同（都只有摘要字段）。
+
+改动：
+
+| 层 | 改动 |
+|---|---|
+| schema | `CachedMediaItem` 补 `is_favorite INTEGER`（`CacheSchemaMaintenance.ensureCachedMediaItemFavoriteColumn`，探列 + `ALTER TABLE ADD COLUMN`，仅补列不删表） |
+| mapper | `is_favorite` 为 NULL ⇒ 判该行损坏。收藏是 Boolean、**没有「无记录」态**，NULL 只能表示「本行早于该列」；且条目级读绕过查询快照，**递增缓存键管不到那种行** ⇒ 防线必须落在映射层 |
+| 缓存键 | **不递增**（与 ADR-0052 §3 的做法不同，理由同上）。旧行第一次被读到即判损坏 → 回源 → 同主键改写带上 0/1，一次性自愈 |
+| domain | 新增窄接口 `CachedMediaSummarySource.cachedSummary(ref)`：按主键直取、零网络、未命中或损坏返回 `NotFound` |
+| 仓储 | `CachingMediaRepository` 实现该接口；Koin 两个 data module 各 `binds arrayOf(MediaRepository::class, CachedMediaSummarySource::class)`；fake 分支恒返回 `NotFound`（fake 背后确实没有 SQL 缓存） |
+| feature | `load()` 在 `details()` 之前先 `commitCachedSummary()`；`DetailsUiState.Content` 加 `provenance`（`CachedSummary` / `Server`）；新增纯函数投影 `DetailsSummaryProjection` |
+| UI | `PlaybackButtonState.resolving` + `PlayButton` 进行中指示；外部链接栏摘要态不渲染 |
+
+**两处不得说假话的地方，显式建模**：剧集摘要态没有集列表 ⇒ 播放按钮置 `resolving`，
+**不得复用 `playbackButtonState(null)`**（它返回「暂无可播放剧集」，对一部有集的剧集是假话）；
+外部链接栏在 `links.isEmpty()` 时会显示「暂无外部链接」（`DetailsScreen.kt:2860`），
+摘要态那是「已确认没有」的假陈述 ⇒ 整栏不渲染。其余区块（剧集 rail / 章节 / 季 / 演职人员 /
+媒体信息）本来就「非空才渲染」或自带 Loading 相位，摘要态自然缺席、后到即补，**零改动零假状态**。
+
+反过来，影片/单集的播放按钮、以及收藏与已看两个按钮在摘要态都能给**真值**（观看态 ADR-0052 已入缓存、
+收藏位本轮补上）⇒ 摘要态即可点播、按钮态无弹入。
+
+**顺带修掉一个潜在缺口**：缓存此前静默丢弃 `MediaItem.isFavorite`（表里没有这一位），
+命中缓存后恒为 false。当前尚无受害消费者（唯一读点 `SearchRoute.kt:1764` 的 `favoriteOnly` 走不缓存的
+搜索），但详情页 hero 的收藏按钮直接读它。
+
+**同批补齐的欠账**：`DetailsStateHolder` 此前 4 个加载入口（init / retry / forceRefresh /
+onVisible 携脏重读）各自裸 `scope.launch { load() }`，**零代号零 job 追踪**
+（`.trellis/spec/frontend/request-ownership.md` §2）。本轮统一经 `startLoad()` 自增 `loadGeneration`
+并取消上一个 `loadJob`，代号透传到每个提交点——与 v1.240 给 `LibraryStateHolder` 补的是同一范式。
+
+测试：数据层 5 例（收藏 round-trip、NULL 判损坏、条目级读命中零网络、未命中 NotFound、损坏 NotFound）
++ 迁移 3 例（v8 fixture 补 `is_favorite` 不丢行、v7 fixture 一次补两批列、幂等）
++ holder 6 例（摘要先画后替换、剧集 resolving、影片即可点播、未命中停在 Loading、
+回源失败保留摘要态、superseded 不覆盖新意图）+ 投影纯函数 5 例。
+**红检**两处：注释掉 `if (generation != loadGeneration) return` 后只有 superseded 那例转红；
+把映射改成 `is_favorite ?: 0L` 后只有 NULL 判损坏那例转红（另一例失败是既有 flaky
+`staleConsumersShareOneBackgroundRefreshPerCacheKey`）。
+
+全套 desktop 回归 777 例、4 例失败，**已用 `git stash` 在原始 HEAD 上逐一复现证明全为既有失败**：
+`DanmakuHostStateTest.rolling_danmaku_entersOnDifferentTracks`、
+`AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`，
+以及既有 flaky 的 `CachingMediaRepositoryTest.staleConsumers…` / `staleHitBackgroundRefreshInheritsParentTraceId`
+（另有 `ResolveColorSchemeTest` 4 例为上一轮已证明的既有失败、本轮未重跑）。
+
+已知未覆盖：① 无缓存条目（搜索结果 / 收藏页点进）仍走 Loading——真实情况，不伪造；
+② 集型详情页 hero logo 会换一次图（详情请求带 `ParentLogoImageTag`、九处列表请求都不带），
+不动取色也不动毛玻璃，按用户判断记为已知项；③ 收藏页 / 搜索页自身的进页面加载态未动；
+④ 详情页失败语义只覆盖到「有摘要可保留」的情形。均已登记 `docs/stage-follow-ups.md`。
+
+⇒ 用户主诉点名的三个页面（媒体库页 / 媒体库详情页 / 媒体详情页）至此全部做到
+「先显示本地已有内容，再在刷新完成后更新页面」。
+
+## v1.240：进页面加载态治理收尾——观看历史入缓存 + 媒体库页请求归属（2026-08-25）
+
+状态：**实现、自动化测试与真机验收均完成**（`:shared:data` 235 例、`:shared:feature:library` 85 例、
+`ui/foundation` 新增 `MediaPlaybackFilterTest` 2 例，desktop 全绿；`:shared:data:verifySqlDelightMigration`
+通过；Android / desktop 编译通过；**2026-08-25 用户人工测试确认通过**）。Stage 8 中变更，见 **ADR-0052**。
+
+调研台账：`docs/fix-reports/stage-8-page-entry-loading-state-investigation.md` §八之五。
+提案：`docs/stages/changes/stage-8-page-entry-cache-first-first-paint.md`。
+
+根因（承接 ④ Option 1 未覆盖的最后一条）：`LibraryStateHolder.load()` 的**第一个 await 是不缓存的
+`watchHistory`**。因此即使 `libraries` 与全部 `browse` 分区都命中本地缓存，整页仍必须等一次网络往返
+才离开 `Loading`。这是 cache-first 落地后**唯一还会让用户看到整页转圈**的路径。
+
+为什么不能只挪继续观看行：`watchHistory` 下游挂着
+`resolveAttribution → buildRecommendationDraft → 推荐轮播/hero → coverSeed → 场景主题种子`，
+而推荐池的构成**取决于有没有继续观看数据**。先按「无继续观看」算一遍再重算 ⇒ 轮播跳变 ⇒ hero 换图 ⇒
+`coverSeed` 变 ⇒ **480ms 全色板动画起跑**，正是本分支耗时最久才结案的缺陷 B-2 一族（ADR-0033 v1.8）。
+⇒ 放弃「分片渲染」，改为让整条链的输入**同时可得**。
+
+当前计划（已实现）：
+
+- `CachedMediaItem` 补 4 个可空列承载 `WatchedState`（`watched_status` / `playback_position_ms` /
+  `playback_duration_ms` / `last_played_epoch_ms`）。迁移沿用本仓既有手写维护
+  （`PRAGMA table_info` 探列 + `ALTER TABLE ADD COLUMN`），**仅补列、不删表、不迁移业务值**。
+  不变式：**四列全 null ⇔ `watchedState == null`**，保住「无观看记录」与「有记录但 Unwatched」的区分。
+- `CacheMappers.toDomain` 改为**可空返回**：`watched_status` 非空但无法解析 ⇒ `CacheRead.Corrupt`，
+  **不得默认成 `Unwatched`**（`network-retry-cache-governance.md` §3 明禁 default-to-false）。
+- `watchHistory` 接 `cachedLoad`，`maxAgeMs = **0**`（永远重新校验）。0 不是阈值，是「不设新鲜窗口」——
+  不引入任何可调时间常数。语义 = 命中即刻返回本地快照 + **无条件**后台刷新 + 成功后经
+  `CachedContentRefreshed(WatchHistory)` 回传。
+- `browse` cacheKey v7→**v8**、`latest` v10→**v11**（旧行无观看态数据，命中会让筛选继续错判）。
+- `LibraryStateHolder` 静默重读改为把**每库 rail 与继续观看当作同一份快照一起读回、一起提交**
+  （原「静默路径不碰 watchHistory」的收窄随之作废）；`LibraryBrowserStateHolder` 的「继续播放」页签
+  映射到 `CachedContentKind.WatchHistory`。
+- `LibraryStateHolder` 补 `loadJob` / `loadGeneration`（`.trellis/spec/frontend/request-ownership.md`）：
+  该页此前有 4 个各自 `scope.launch` 的加载入口而**无请求归属**。新意图自增代号并取消上一个主加载 job，
+  `load` 把代号透传到每个提交点；静默缓存重读与脏观看历史重读**不自增代号但校验代号**，
+  被取代时不提交、且**不清脏**。
+
+顺带修掉一个现存缺陷：`CacheMappers` 此前无条件写 `watchedState = null`，导致分区浏览页
+「播放状态」筛选**只有首次（走网络）正确**，此后 12h 内命中缓存则所有条目都判为未观看
+（筛「已观看」空列表、筛「未观看」全都在），静默错误、不抛异常。
+
+文档决策：新增 **ADR-0052**（supersedes ADR-0041 §Context 中**仅关于观看历史**的「属实时端点」那一句；
+收藏 / 详情 / 搜索不变）。导航 route、参数、目的地与 backstack 均未改动。
+
+遗留：① **缓存未命中的那一步**若网络也失败，仍整页 `Error`、把已从缓存读到的其它分区一起丢掉
+（命中缓存时后台刷新失败走 `launchBackgroundRefresh`、不触发 `fail()`，故本项范围已收窄为
+「首次安装 / 缓存键升级失效 / 新增库」等无缓存场景；需「部分内容」状态形态，④ Phase 2）；
+② 媒体详情页加载态仍未解决（实时端点、本地无缓存）；
+③ `CacheMappers` 的 `type` / `kind` 两处仍在用 spec §7 明列为 Wrong 的
+`runCatching{...}.getOrDefault(默认值)`，改它们会改变既有降级行为，需独立论证。
+以上三条均已登记 `docs/stage-follow-ups.md`。
+
+## v1.235：毛玻璃页面文本按对比度自适应（2026-08-21）
+
+状态：**实现与自动化测试完成（`FrostedPageBackgroundTest` 13 用例，desktop 全绿）；Android / desktop 编译通过。真机 / 真实窗口目视验收未做，见下方遗留。Stage 8 中变更，见 ADR-0050。**
+
+根因：媒体库 / 详情页在毛玻璃开启时不自绘页面底色（`LibraryScreen.kt` / `DetailsScreen.kt` 只在关闭时铺 `background`），
+内容区背景由导航壳分层合成 —— 模糊背景图 + `background @ frostedContentScrimAlpha`（用户可调 0.1..0.95，默认 0.52）。
+而两页全部可读性判定都写作 `MaterialTheme.colorScheme.background.luminance() < 0.5f`（详情页 11 处）或直接取 `onSurface`，
+**从不看真正落在文本下方的那张模糊图**。于是亮色模式 + 暗背景图 + 低遮罩时，判定仍认为背景是亮的、继续用近黑字。
+这是判定输入错误，不是缺少兜底。
+
+当前计划：
+
+- `ui/foundation` 新增 `theme/FrostedPageBackground.kt`：`FrostedPageBackground`（导航壳提供的合成上下文）+
+  纯函数 `contrastRatio` / `readableColorOnBackground` / `frostedContentBackground` / `frostedOverlayBackground` +
+  三个消费入口 `readableOnPageBackground` / `readableOnOverlayBackground` / `isPageBackgroundDark`。
+- `ui/foundation` 新增 `image/FrostedBackdropSampler.kt`（expect + android/desktop actual）：背景图 **平均色** 采样，
+  缩放到最长边 256px，与 `HeroImageLuminanceAnalyzer` 同口径。取平均色而非平均亮度——合成须逐通道在 sRGB 空间做。
+- `YanamixNavigationScaffold` 在 `NavigationFrostedBackdrop` 内经 `onImageLoaded` 上报（url, image），采样后按导航壳
+  真实绘制顺序逐层 `compositeOver` 得到内容区 / 浮层实际背景色，经 `LocalFrostedPageBackground` 下发。
+- 变色规则：对比度达 WCAG 2.1 AA（4.5:1）不变色；未达则换纯黑 / 纯白中对比更高者，保留原 alpha。
+- `YanamixHighlightableCard` 在 `color` 完全透明时对 `contentColor` 做同样校正，一处覆盖所有透明卡的继承色文本；
+  底板不透明的卡（跨服务器海报卡等）不校正。`MediaPoster` / `ContinueWatchingCard` 的显式副标题色单独校正。
+- 排除项：`surfaceVariant` / `surface` 实底容器内的文本、`primary` 类按钮与角标、弹窗 / 菜单 / BottomSheet、
+  侧边栏与底部导航栏（已有自己的分档机制，且用户诉求限定「页面文本」）。
+
+性能约束：`FrostedPageBackground` 以 `State` 持有两个动画量（背景图平均色 480ms、`frostedAlpha` 220ms），
+三个消费入口一律经 `derivedStateOf` 求**阶跃**结果，逐帧只重算不通知；CompositionLocal 用 `compositionLocalOf`
+（动态）而非 `staticCompositionLocalOf`。目的：不让「换背景图」变成整页逐帧重组——那正是 ADR-0033 v1.6 /
+ADR-0031 v1.12 归档调查确认的乘法成本模式。
+
+测试阶段修正：初版给变色规则加了一道「仅当替代色更优才替换」的守卫，依据是「默认 0.52 遮罩 + 纯黑图时主题近黑字
+4.41 优于白字 3.90」。新增用例 `flipsEvenWhenNeitherPolarityReachesAaBecauseBlackAndWhiteBracketAnyPreferredColor`
+抓出该守卫错误：那种情形的真正对手是**纯黑**（4.58）而非白字，仍优于近黑主题色。纯黑 / 纯白是相对亮度端点，
+`max(白, 黑) >= preferred` 是可证不变式，故该守卫是不可达分支且会让「未达 AA 却不改进」成为可能，已删除。
+
+媒体库推荐文本加大 + hero 阴影共享（第四轮追加，ADR-0050 v1.4）：用户要求媒体库顶部推荐的信息行与简介行
+加大字号并加文本阴影、阴影实现参考详情页。做法是把详情页私有的 `rememberDetailsOverlayTextShadow`
+上提到 `ui/foundation` 为 `pageOverlayTextShadow()`（而非复制一份——offset 0,1 / blurRadius 6 一旦分叉，
+两页观感就会漂移），详情页三处调用点改用共享实现、私有副本删除；媒体库信息行与简介行
+`bodySmall`(12sp/16sp) → `bodyMedium`(14sp/20sp) 并接入同一 halo。
+
+halo 色继续经 `pageForegroundPairColor` 得出，因此与 `onHeroColor` 共用同一明暗结论与同一 300ms 缓动，
+不会出现「白字配白 halo」互相抵消。
+
+版面核算（未加高度守卫的依据）：简介固定三行，lineHeight 16sp→20sp 使该槽位由 48dp 增至 60dp，
+内容列合计约 318dp；推荐区高度下限 `LibraryRecommendationAbsoluteMinHeight` 实为 480dp
+（= 最小窗 480 − reserve + headroom，headroom = reserve 故相消），余量充足，且内容列在推荐区底部对齐、
+向上生长，不会顶到 logo 槽位（logo 上限为 heroHeight 的 38%）。
+
+前景变色缓动（第三轮追加，ADR-0050 v1.3）：用户反馈纯阶跃变色「过于生硬」，要求参考详情页顶部返回 / 刷新
+按钮的过渡动画。该按钮 tint 早就是 `animateColorAsState(tween(300, FastOutSlowInEasing))`，说明 v1.0 里
+「阶跃以免文字穿过中灰、那一刻对比度最低」的顾虑是未经观感验证的理论推断，其代价小于阶跃的突兀感，故推翻。
+
+落法：新增 `PageForegroundTransitionMillis = 300`，`PageBackTopBar` 的 `buttonTint` 改读该常量——
+「按钮与页面文本同一变色节奏」由代码保证而非注释约定。缓动分两类以免引入新滞后：
+中性黑白前景与深 / 浅成对色两端都是常量，直接对结果色 `animateColorAsState`
+（`neutralPageForegroundColor` / `pageForegroundPairColor`）；而 `readableOnPageBackground` 的 `preferred`
+是随场景动态主题 480ms 全色板动画逐帧变化的主题色，整体套一层 300ms 跟随动画会让文本明显滞后于同页其它元素，
+故只对「校正引入的差量」用 0→1 进度插值（`animateForegroundCorrection`），稳态返回精确端点、主题动画直通。
+
+刻意不缓动：明 / 暗 logo **素材变体**（换图无法插值）与媒体库推荐图**预热侧**判据（必须与渲染侧逐帧一致，
+否则预热的不是渲染要用的那张），二者继续用原始布尔；顶部按钮的 `useLightButtons: Boolean?` 协议同理保持二值，
+缓动由其下游 `buttonTint` 承担。
+
+详情页顶部按钮（追加评估两轮，ADR-0050 v1.1 → v1.2）：
+
+第一轮（v1.1）结论「不并入」**只对 hero 原图上的分支成立**，已被第二轮部分推翻 / Superseded。
+第二轮（v1.2）由用户指出「hero 滚走后按钮与页面文本同处一个背景，理应同色」——复核确认 v1.1 只统一了
+判定**输入**（都看真实背景）、没统一判定**规则**：按钮走 `luminance() < 0.5f`、页面文本走 WCAG 对比度门控。
+两套阈值在中间调必然分歧：亮色主题 + 默认 0.52 遮罩 + 暗背景图，合成亮度 ≈0.22 → 亮度阈值判「深背景 → 白按钮」
+（白字 3.9），对比度判据正确保持黑字（5.4），于是同背景上按钮白、分区标题黑，且白的更难读。
+
+修法是把规则收敛成一套并删掉另一套：新增 `neutralForegroundIsLight(themePrefersLight, background)`
+（与 `readableColorOnBackground` 共用判据的二值版）+ `isNeutralPageForegroundLight()`，
+**删除** `isPageBackgroundDark()`（不留着不用——两个语义近似入口只是等下一次挑错那个）。
+统一改用该规则的点：顶部按钮滚出 hero 后的分支、明 / 暗 logo 素材变体（含媒体库预热侧，两侧不同判据会导致
+预热的不是渲染要用的那张）、推荐区指示器圆点与 `onHeroColor`、文本阴影 halo（取前景反色，若各判一次会出现
+「白字配白 halo」互相抵消）、深 / 浅成对错误红。`detailsNeutralForeground` 改为直接由布尔驱动，
+不再外套 `readableOnPageBackground`——否则主文本与 0.85 alpha 的次要文本各判一次，可能落到相反极性。
+
+仅保留 hero 原图上的局部采样判据（`HeroImageLuminanceAnalyzer.analyzeTopRegion`）：按钮压在 hero 原图顶部区域，
+hero 画在内容区遮罩**之上**、底边淡出只影响底部，故该位置既无遮罩也无模糊，整页合成模型不成立；
+hero 与背景层虽同 URL，但顶部 25% 局部采样严格优于整张图平均（整体偏暗而顶部有亮天空的横图，
+整页平均会判暗、给白按钮、白图标压亮天空不可读）。
+
+不变式由测试锁定：`FrostedPageBackgroundTest.neutralForegroundIsLightAgreesWithReadableColor` 遍历
+遮罩全区间 × 7 种背景图 × 明暗主题，断言二值版与颜色版结论恒等；
+`DetailsTopButtonThemeTest.pageForegroundBranchMirrorsPageTextExactly` 断言滚出 hero 后按钮结论 == 页面文本结论。
+
+另修：hero 原图判不出来时（非内容态、图未就绪）原一律回退主题默认 `onSurface`，而此时 hero 区透出的正是
+毛玻璃合成背景（app-shell 的 `onPageBackdropChange` 忽略 null，加载中保留上一图源），改为毛玻璃生效时按真实背景、
+否则保留 `null`；顺带更正 `DetailsScreen` 一处与该 null 处理不符的旧注释。判据抽为纯函数
+`detailsTopButtonUseLightButtons`，`DetailsTopButtonThemeTest` 共 7 用例。
+
+（以下为第一轮原始记录，保留备查）：**不并入**本机制。按钮压在 hero 原图顶部区域，
+那里既无内容区遮罩（hero 画在遮罩之上）也无模糊（模糊只在导航壳背景层），本机制的「整页模糊平均色 + 遮罩」
+合成模型在该位置不成立；hero 与背景层虽用同一 URL，但「顶部区域局部采样」严格优于「整张图平均」——
+整体偏暗而顶部有亮天空的横图，整页平均会判暗、给白按钮、白图标压亮天空不可读。
+但评估暴露并修掉两处同属本轮缺陷类的判定输入错误：①按钮滚出 hero 区后原取主题 `background`，改 `isPageBackgroundDark()`；
+②hero 原图判不出来时（非内容态、图未加载完）原一律回退主题默认 `onSurface`，而此时 hero 区透出的正是毛玻璃合成背景
+（app-shell 的 `onPageBackdropChange` 忽略 null，加载中保留上一图源），改为毛玻璃生效时按真实背景、否则保留 `null`。
+顺带更正了 `DetailsScreen` 一处与该 null 处理不符的旧注释。判据抽为纯函数 `detailsTopButtonUseLightButtons`，
+新增 `DetailsTopButtonThemeTest` 6 用例。
+
+遗留（未纳入本轮）：侧边栏 / 底部导航栏 / 竖屏抽屉的同类判定、整页单一平均色的分区近似复查，均已记入
+`docs/stage-follow-ups.md` 待分配阶段。真机 / 真实窗口目视验收（四种主题 × 遮罩上下限 × 亮暗背景图）未做。
+
+文档决策：新增 ADR-0050；ADR-0031 追加 v1.13 记录可读性判定输入的收窄。导航 route、参数、目的地与 backstack
+未改变，故未修改导航地图。
 
 ## v1.234：顶层 tab fade 与全色板动画错峰（2026-08-19）
 

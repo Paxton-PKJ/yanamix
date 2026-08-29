@@ -1,7 +1,7 @@
 你作为一个编程助手，以下规范和要求你必须不折不扣严格执行
 
 <!-- TRELLIS:START -->
-# Trellis Instructions
+## Trellis Instructions
 
 These instructions are for AI assistants working in this project.
 
@@ -340,71 +340,6 @@ docs/stage-follow-ups.md
 - 无理由修改阶段外模块
 - 无理由新增抽象层
 
-## Java / Gradle 构建规则
-
-当前 Agent 可能运行在 WSL、PowerShell 或 Windows cmd 环境中，但本项目的 Gradle 构建必须使用 **Windows 侧的 Java 和 Gradle Wrapper**。
-
-Windows Java 路径：
-
-```text
-C:\Program Files\Android\Android Studio\jbr
-```
-
-禁止使用：
-
-- `./gradlew`
-- `bash gradlew`
-- `JAVA_HOME=/mnt/c/... ./gradlew`
-- 直接把 `/mnt/c/.../java.exe` 当 Linux Java 用
-- `/tmp/.../bin/java` 这类临时 Java shim
-- WSL Bash Gradle + Windows java.exe 的混合方式
-
-所有 Gradle 命令必须通过 Windows `gradlew.bat` 执行。
-
-### 如果当前在 Windows / PowerShell 中
-
-使用 PowerShell 语法执行：
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-.\gradlew.bat <tasks>
-```
-
-示例：
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-.\gradlew.bat --version
-```
-
-### 如果当前在 WSL / Bash 中
-
-不要运行 `./gradlew`。
-
-必须先把当前 WSL 路径转换成 Windows 路径：
-
-```bash
-WIN_PWD=$(wslpath -w "$PWD")
-```
-
-然后通过 `cmd.exe` 调用 Windows `gradlew.bat`：
-
-```bash
-cmd.exe /S /C "cd /d \"$WIN_PWD\" && set \"JAVA_HOME=C:\Program Files\Android\Android Studio\jbr\" && set \"PATH=%JAVA_HOME%\bin;%PATH%\" && gradlew.bat <tasks>"
-```
-
-示例：
-
-```bash
-WIN_PWD=$(wslpath -w "$PWD")
-cmd.exe /S /C "cd /d \"$WIN_PWD\" && set \"JAVA_HOME=C:\Program Files\Android\Android Studio\jbr\" && set \"PATH=%JAVA_HOME%\bin;%PATH%\" && gradlew.bat --version"
-```
-
-如果 Gradle 命令失败，不要改用 Linux `./gradlew`。应修正 Windows `cmd.exe` / `gradlew.bat` 调用。
-
-
 ## 终端与构建规则
 
 ### 终端命令调用指南
@@ -474,35 +409,56 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 #### WSL / Bash 下执行 Gradle
 
-即使当前运行在 WSL / Bash 中，也必须通过 **`cmd.exe + gradlew.bat + Windows JAVA_HOME`** 执行 Gradle。
+即使当前运行在 WSL / Bash 中，也必须走 **Windows 侧的 `gradlew.bat` + Windows JAVA_HOME**。
+调用外壳统一用 `powershell.exe -Command`，外层单引号包裹，确保 `$env:` 不被 bash 展开。
 
-推荐命令格式：
-
-```bash
-cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat <tasks>'
-```
-
-版本检查示例：
+强制命令格式（同时满足「真实执行」与「实时进度」两个要求）：
 
 ```bash
-cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat --version'
+powershell.exe -Command '$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"; $env:PATH="$env:JAVA_HOME\bin;$env:PATH"; Set-Location "<worktree 的 Windows 路径>"; .\gradlew.bat <tasks> *> build.log; Write-Output "GRADLE_EXIT=$LASTEXITCODE"'
 ```
 
-测试示例：
+要点：
+
+- `*>` 是 **PowerShell 内部**重定向，逐步落盘，`build.log` 在构建进行中即可读（2026-08-27 实测：真实 Gradle 任务下 3s/6s/15s 分别为 1180 / 7412 / 7632 字节）。
+- 结尾必须回显 `GRADLE_EXIT=$LASTEXITCODE`。它是唯一可靠的成败判据，能把「真失败」与「被中断」区分开。
+- 长任务配 `run_in_background: true`，再按需读 `build.log` 尾部看进度。
+
+**`cmd.exe` 形态：必须带 MSYS 前缀，否则假绿。** 从 Git Bash 调用 `cmd.exe` 时，
+MSYS 会把命令里的 `/d`、`/C` 等参数和 `D:\...` 路径当成 POSIX 路径去转换，`&&` 链因此被拆坏、
+被 cmd 当成交互输入 —— 结果只打印 Windows 版本横幅和一个交互提示符 `D:\...>` 就挂住，
+gradle 从未启动，既不刷新 build 产物也不写日志。据此判「通过」会得到**假绿**，且进程需手动 kill。
 
 ```bash
-cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat :shared:video-player:video-player-backend-mediamp:allTests :shared:playback:playback-resolver:allTests --rerun-tasks'
+# 反例：无 MSYS 前缀，30s 后日志仅 127 字节，停在交互提示符，gradle 未执行
+cmd.exe /D /C 'cd /d D:\... && set "JAVA_HOME=..." && call gradlew.bat --version'
+
+# 正确：加 MSYS 前缀后正常执行
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /D /C 'cd /d D:\... && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && call .\gradlew.bat --version'
 ```
 
-注意事项：
+2026-08-27 单变量实测：两条命令仅差前缀，无前缀 127 字节挂死，有前缀正常输出 Gradle 9.1.0。
+本节推荐的 `powershell.exe` 形态不受此影响（不经 cmd 参数转换），且能直接给出实时进度与
+`GRADLE_EXIT`，故仍以 PowerShell 为首选；若沿用仓库历史记录里的 cmd 形态，**前缀不可省**。
 
-- 使用 `cmd.exe /D /C`，不要优先使用复杂的 `/S /C` 引号格式。
-- 调用时使用 `call gradlew.bat`。
-- 直接写完整 Java bin 路径 `C:\Program Files\Android\Android Studio\jbr\bin`，**不要**在同一条 `cmd /C` 命令里写 `set "PATH=%JAVA_HOME%\bin;%PATH%"`（同条命令内变量展开不可靠）。
+其它禁止项：
+
 - 不要使用 `./gradlew`。
 - 不要使用 `JAVA_HOME=/mnt/c/... ./gradlew`。
 - 不要创建 `/tmp/.../bin/java` shim。
-- 如需动态获取当前目录对应的 Windows 路径，可用 `wslpath -w "$PWD"` 替换上面命令中的硬编码路径。
+- 如需动态获取当前目录对应的 Windows 路径，可用 `wslpath -w "$PWD"`。
+
+#### 观察构建进度
+
+- **不要用「日志 0 字节」判断构建卡死。** 若在 bash 侧接了 `| tail -N`，`tail` 按语义必须等到流结束才能确定「最后 N 行」，因此**全程 0 字节属于正常现象**，与构建是否卡死无关。要实时进度就用上面的 `*>` 形态，不要接 `tail`。
+- 日志确实不动时，看累计 CPU 秒判进度，涨即在编译：
+
+```bash
+powershell.exe -Command 'Get-Process java | Select-Object Id,@{n="CPU_s";e={[int]$_.CPU}}'
+```
+
+- **多 worktree 并行构建会共用同一个 Gradle daemon 与 `~/.gradle`**，被阻塞的一侧可能长时间静默。此时**禁止** `gradlew --stop`、`gradle gc`、`git worktree prune` —— 会掐掉其它 worktree 里正在进行的构建。
+- 构建被中断不等于失败。重跑看目标任务是否 `UP-TO-DATE` 即可判断上次是否已编完。
 
 ### Git Worktree 注意事项
 
@@ -531,6 +487,291 @@ cat /mnt/d/code/Yanamix/.git/worktrees/attempt-fix-stageplan/HEAD
 ```
 
 **禁止因为 Git 命令在 WSL 下路径不兼容而直接假设仓库损坏。**
+
+## Git Commit 撰写规范
+
+你正在以一位经验丰富的开源维护者撰写 git commit。
+
+**语言规则（新增）：**
+
+- commit **标题中的**  **`<type>(<scope>)`**  **头部标识**（如 `feat`、`fix`、`refactor`、`perf`、`docs`、`style`、`test`、`chore` 等）**必须保持英文**，这是 Conventional Commits 的标准约定，便于工具链解析（changelog 生成、CI 规则匹配等）。
+- 标题中冒号后的**技术摘要，以及正文全部内容（包括各级标题、段落、列表项），一律使用中文**书写。
+- 代码标识符、API 名称、库名、文件路径、变量名、类名等技术专有名词保持原文（英文），不要强行翻译，避免产生歧义或与代码库不一致。
+- git trailer 保持标准英文格式，这是 git 工具链识别的固定字段，不应翻译
+
+---
+
+### 1. Commit 标题（Subject）
+
+- 使用 Conventional Commits 格式：`<type>(<scope>): <简洁的技术摘要（中文）>`
+- `<type>` 和 `<scope>` 使用英文，摘要使用中文，祈使语气（例如"新增""修复""重构"，而不是"新增了""修复了"）。
+- 标题聚焦于**架构层面的改动**，而不是表面症状。
+- 有明确子系统归属时必须写 scope。
+- 避免"更新""修复问题""若干改动"这类空泛描述。
+- 优先使用精确的名词和技术术语。
+
+**示例：**
+
+- `feat(log-viewer): 将 mpv 后端日志接入为独立数据源`
+- `fix(player): 等待视频输出就绪后再挂载渲染器`
+- `refactor(cache): 将存储策略与缓冲区生命周期解耦`
+
+---
+
+### 2. Commit 正文（Body）
+
+对于非平凡改动，撰写详细的工程说明，内容包括：
+
+- 背景 / 问题
+- 架构决策
+- 实现细节
+- 权衡取舍
+- 验证结果
+
+#### 正文结构（各级标题均使用中文）：
+
+**概述：** 说明这次改动为什么存在，以及对用户/开发者的影响。
+
+**决策与设计：** 说明重要的设计选择及被否决的替代方案。若有相关 ADR 或既有架构约束，一并提及。
+
+**实现：** 描述：
+
+- 新增的抽象/组件
+- 模块边界
+- 数据流
+- 生命周期管理
+- 并发考量
+- 兼容性考量
+
+避免简单罗列改动了哪些文件，重点说明结构背后的推理过程。
+
+---
+
+### 3. 技术深度要求
+
+- 面向未来的维护者写作，而不只是当前的 reviewer。
+- 保留重要的实现动机（rationale）。
+- 明确指出调查过程中发现的约束条件。
+- 解释为什么看似显而易见的替代方案被否决了。
+
+**推荐写法：**
+
+> "选择创建独立的模型，而不是复用 LogEntry，因为两者的数据语义不同。"
+
+**避免写法：**
+
+> "新增了 LogEntry2 类。"
+
+---
+
+### 4. 调查记录（Investigation notes）
+
+当改动涉及调查/排查过程时：
+
+- 只记录**已核实的事实**，不得编造调查结论或凭空生成"看似真实"的排查过程。
+- 若某个结论未经实际验证（如未运行测试、未实际读取相关源码），必须明确标注为"推测"或"待确认"，不得以确定语气陈述。
+- 提及使用的工具或方法（如有意义）。
+- 严格区分"事实"与"假设"。
+
+**示例：**
+
+> "经排查确认，该原生回调是进程级别的，且不携带时间戳，因此会话边界必须在适配层（adapter layer）进行分配。"
+
+> 若未实际排查，应写成： "推测该回调可能是进程级别的（未实际验证），如后续确认，需要在适配层补充会话边界分配逻辑。"
+
+---
+
+#### 特定场景补充说明（按需选用）
+
+以下第 5～13 节均为**按改动类型选用**的补充说明，不要求每次 commit 都全部包含——只填写与本次改动实际相关的部分。哪怕一次改动只涉及其中一两类（例如只是依赖升级，或只是新增日志埋点），也应该按对应小节的要求写清楚，而不是省略掉。
+
+---
+
+### 5. 架构决策记录
+
+始终记录：
+
+- 模块归属决策
+- 依赖方向
+- 生命周期边界
+- 并发保证
+- 兼容性策略
+
+**要说明"为什么"，而不仅仅是"做了什么"。**
+
+**示例：**
+
+> "将诊断相关的数据模型放置在叶子契约模块中，以避免让 video-player 反过来依赖应用层的日志门面（logging facade）。"
+
+---
+
+### 6. 并发与性能
+
+涉及线程、IO、事件或流式处理的系统改动，需明确描述：
+
+- 线程约束
+- 阻塞 / 非阻塞行为
+- 缓冲策略
+- 背压（backpressure）处理
+- 顺序保证
+- 数据丢失策略
+
+**示例：**
+
+> "write() 仅执行 trySend，以避免阻塞 mpv 的事件线程。批量消费（batch draining）在保证到达顺序的前提下降低了锁竞争。"
+
+---
+
+### 7. 数据与存储
+
+涉及数据库 schema、持久化格式或数据迁移的改动，需说明：
+
+- 迁移脚本的设计（是否可逆、是否需要停机）
+- 新旧数据格式的兼容策略（双写、渐进式迁移、一次性回填）
+- 回填（backfill）策略与预估影响范围（数据量、耗时、锁表风险）
+- 迁移失败时的回滚路径
+
+**示例：**
+
+> "迁移采用双写策略：新字段先以可空方式写入，待历史数据回填完成后再收紧约束，避免上线期间产生不可回滚的 schema 变更。"
+
+---
+
+### 8. 安全性
+
+涉及权限、鉴权、敏感数据处理或攻击面变化的改动，需说明：
+
+- 权限模型的变化（新增/收紧/放宽了哪些权限）
+- 攻击面变化（新增的输入面、信任边界的调整）
+- 密钥、凭证、敏感字段的处理方式
+- 是否需要安全评审或有已知的遗留风险
+
+**示例：**
+
+> "将 API Key 校验从请求头下沉到中间件统一处理，避免各个 handler 各自实现校验逻辑导致遗漏。旧的分散校验逻辑已同步移除。"
+
+---
+
+### 9. API / 接口兼容性
+
+涉及对外接口（HTTP API、SDK、公共函数签名等）的改动，需说明：
+
+- 是否为破坏性变更（breaking change），以及破坏范围
+- 废弃（deprecation）策略：旧接口保留多久、如何提示调用方迁移
+- 版本号语义（是否需要 major/minor 版本变更）
+- 向后兼容的过渡方案（如适配层、参数默认值）
+
+**示例：**
+
+> "新增 `timeout` 可选参数，默认值保持旧行为不变，因此不构成破坏性变更；旧的 `deadline` 参数标记为废弃，计划在下一个 major 版本移除。"
+
+---
+
+### 10. 依赖变更
+
+新增、升级、替换或移除依赖时，需说明：
+
+- 变更动机（修复漏洞、性能提升、维护成本、许可证问题等），而不仅仅是"升级到最新版本"
+- semver 风险：是否为 major 升级、是否有已知的破坏性变更需要适配
+- 间接依赖（传递依赖）的影响，尤其是版本冲突或体积变化
+- 是否评估过替代方案及否决原因
+
+**示例：**
+
+> "将 X 库从 2.x 升级到 3.x，因为 2.x 分支已停止维护且存在已披露的反序列化漏洞（CVE-xxxx）。3.x 的 API 签名有变化，已同步调整调用点。"
+
+---
+
+### 11. 可观测性
+
+新增或修改日志、指标（metrics）、链路追踪（tracing）时，需说明：
+
+- 新增了哪些日志/指标，采集的目的是什么（排障、容量规划、业务分析）
+- 日志级别与采样策略，是否可能影响性能或产生噪音
+- 指标的命名空间、维度（label/tag）设计
+- 是否移除或替换了旧的可观测性埋点，替换原因是什么
+
+**示例：**
+
+> "新增 `request_latency_ms` 直方图指标，按 `route` 和 `status_code` 维度打标，用于定位慢请求集中在哪些接口。原有的粗粒度总耗时日志予以保留作为过渡。"
+
+---
+
+### 12. 配置与部署
+
+涉及配置项、feature flag、灰度发布或部署方式变化时，需说明：
+
+- 新增/修改的配置项含义、默认值、是否向后兼容旧配置
+- feature flag 的用途、默认开关状态、清理计划（何时移除 flag）
+- 灰度/发布策略（是否分阶段上线、面向哪些用户）
+- 回滚方案：如果上线后出问题，如何快速回退
+
+**示例：**
+
+> "改动置于 `enable_new_cache_layer` feature flag 之后，默认关闭。计划先在内部环境验证一周后逐步放量，若出现缓存命中率异常可直接关闭 flag 回退，无需回滚代码。"
+
+---
+
+### 13. UI 改动
+
+描述行为和信息架构，而不只是视觉细节。
+
+需包含：
+
+- 数据层级关系
+- 过滤模型
+- 排序规则
+- 状态/生命周期行为
+- 交互设计动机
+
+**示例：**
+
+> "模块 chip 是从过滤后的结果动态派生的，但与模块选择本身相互独立，以避免筛选条件"消失"的问题。"
+
+---
+
+### 14. 测试部分
+
+始终包含验证信息：
+
+- 新增了哪些测试
+- 已有哪些测试保持通过
+- 变异测试（mutation testing）结果（如有）
+- 验证过的构建目标/平台
+- 已知局限
+
+**格式：**
+
+测试：
+
+- 新增 X 个测试，覆盖 ...
+- 现有 Y 个测试保持通过。
+- 已验证平台：...
+- 未验证：...
+
+---
+
+### 15. 文档说明
+
+需提及：
+
+- ADR 更新
+- 设计文档
+- 后续待办事项（follow-up）
+- 已知/被跟踪的局限
+
+---
+
+### 16. 写作风格
+
+- 专业的工程语气。
+- 不使用营销式语言。
+- 不使用表情符号。
+- 不使用不必要的溢美之词。
+- 不使用"进行了各种改进"这类空泛表达。
+- 优先使用精确的技术性陈述。
+- 用"因为""因此""以避免"来解释决策动机。
+- Commit 应读起来像一份面向未来维护者的设计记录。
 
 ## 总结环节
 

@@ -38,6 +38,7 @@ class RealServerRepository(
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
     private val invalidateServerCache: (ServerId) -> Unit,
+    private val invalidateInFlightCache: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
     private val sidebarStorageMutex = Mutex()
 
@@ -330,6 +331,9 @@ class RealServerRepository(
             }
         }
 
+        // logout 保留磁盘缓存，但旧会话发起的在途请求不得在本地登录态清除后继续写入或广播。
+        invalidateInFlightCache(serverId)
+
         sidebarStorageMutex.withLock {
             val currentRecords = readRecords()
             val currentRecord = currentRecords.find { it.id == serverId.value }
@@ -367,6 +371,9 @@ class RealServerRepository(
     }
 
     override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
+        // 先撤销该服务器所有在途缓存提交权。即使后续本地删除失败，最多只是让调用方重新发起请求，
+        // 不会丢失持久数据；反过来若延后，旧请求可能在 SQL 清空之后把已删除服务器的数据写回来。
+        invalidateInFlightCache(serverId)
         var remoteLogoutSession: DatasourceAuthSession? = null
         val localResult = sidebarStorageMutex.withLock {
             val initialRecords = readRecords()

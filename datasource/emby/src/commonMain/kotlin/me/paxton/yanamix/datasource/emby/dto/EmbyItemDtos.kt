@@ -81,6 +81,7 @@ internal data class EmbyUserItemDataDto(
     @SerialName("PlayCount") val playCount: Int? = null,
     @SerialName("IsFavorite") val isFavorite: Boolean? = null,
     @SerialName("Played") val played: Boolean? = null,
+    @SerialName("UnplayedItemCount") val unplayedItemCount: Int? = null,
     @SerialName("PlayedPercentage") val playedPercentage: Double? = null,
     @SerialName("LastPlayedDate") val lastPlayedDate: String? = null,
 )

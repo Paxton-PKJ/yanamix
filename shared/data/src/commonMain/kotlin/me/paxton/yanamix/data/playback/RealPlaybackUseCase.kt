@@ -1,6 +1,9 @@
 package me.paxton.yanamix.data.playback
 
 import kotlin.time.Duration
+import me.paxton.yanamix.data.media.CacheIdentity
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
+import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -31,6 +34,7 @@ import me.paxton.yanamix.playback.session.PlaybackSessionPrepareRequest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
+import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
 import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
@@ -45,7 +49,13 @@ class RealPlaybackUseCase(
     private val sessionManager: PlaybackSessionManager,
     private val playerFactory: MediaPlayerFactory,
     private val trackSelectionRepository: TrackSelectionRepository,
-) : PlaybackUseCase {
+    /**
+     * 播放信息文件固有部分的缓存（ADR-0057）。null = 本环境没有 SQL 缓存（fake 仓库 / 未注入的测试），
+     * 此时 [resolvePlayback] 行为与本轮改动前完全一致：不读、不写，照旧每次真协商。
+     */
+    private val playbackTracksCache: PlaybackTracksCache? = null,
+    private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
+) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
         val playbackRequest = DatasourcePlaybackRequest(
@@ -112,32 +122,78 @@ class RealPlaybackUseCase(
         }
     }
 
+    /**
+     * 播放解析仍**每次都真协商**（ADR-0057 不改本方法的实时语义）：`uri` / `PlaySessionId` /
+     * delivery 都是本次会话的产物，缓存不得替代它。本轮新增的只是「成功后把文件固有部分写进缓存」，
+     * 供下次进详情页时 [cachedPlaybackTracks] 垫首屏。
+     */
     override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> = withStorageErrorMapping {
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
-        val playbackRequest = DatasourcePlaybackRequest(
-            ref = ref,
-            profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
+        val sessionFingerprint = session.cacheFingerprint()
+        val identity = CacheIdentity(
+            serverId = ref.serverId.value,
+            userId = session.user.id.value,
+            kind = playbackTracksCacheKind,
+            cacheKey = ref.mediaId.value,
         )
-        val playback = when (val result = datasource.playback(session, playbackRequest)) {
-            is DatasourceResult.Success -> result.value
-            is DatasourceResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
-        }
-        val userSelection = when (val result = trackSelectionRepository.get(ref)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
-        }
-        when (
-            val result = resolver.resolve(
-                playback = playback,
-                preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
-                capabilities = playerFactory.capabilities,
-                userSelection = userSelection,
+        playbackCacheCoordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { commitIfCurrent ->
+            val playbackRequest = DatasourcePlaybackRequest(
+                ref = ref,
+                profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
             )
-        ) {
-            is DomainResult.Success -> DomainResult.Success(result.value)
-            is DomainResult.Failure -> DomainResult.Failure(result.error.toResolverPlaybackError())
+            val playback = when (val result = datasource.playback(session, playbackRequest)) {
+                is DatasourceResult.Success -> result.value
+                is DatasourceResult.Failure -> return@execute DomainResult.Failure(result.error.toPlaybackError())
+            }
+            val userSelection = when (val result = trackSelectionRepository.get(ref)) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> return@execute DomainResult.Failure(result.error.toResolverPlaybackError())
+            }
+            when (
+                val result = resolver.resolve(
+                    playback = playback,
+                    preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
+                    capabilities = playerFactory.capabilities,
+                    userSelection = userSelection,
+                )
+            ) {
+                is DomainResult.Success -> {
+                    if (playbackTracksCache != null) {
+                        commitIfCurrent {
+                            val currentSession = readSession(ref.serverId)
+                            if (currentSession?.cacheFingerprint() != sessionFingerprint) {
+                                false
+                            } else {
+                                playbackTracksCache.write(ref, session.user.id, playback, result.value)
+                                true
+                            }
+                        }
+                    }
+                    DomainResult.Success(result.value)
+                }
+                is DomainResult.Failure -> DomainResult.Failure(result.error.toResolverPlaybackError())
+            }
         }
     }
+
+    /**
+     * 文件固有部分的零网络读（ADR-0057）。命中即让详情页的选轨胶囊与媒体信息栏首帧就位，
+     * 比真协商早整整一个往返。
+     *
+     * 未命中（无缓存源 / 行不存在 / payload 版本不认 / 解不出来）一律 [DomainError.NotFound]：
+     * 本地确实没有，调用方照旧等真协商。**不回源**——回源是 [resolvePlayback] 自己的事。
+     */
+    override suspend fun cachedPlaybackTracks(ref: MediaRef): DomainResult<List<CachedPlaybackSource>> =
+        withStorageErrorMapping {
+            val cache = playbackTracksCache
+                ?: return@withStorageErrorMapping DomainResult.Failure(
+                    DomainError.NotFound("No local playback cache in this environment"),
+                )
+            val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+            cache.read(ref, session.user.id)
+                ?.let { DomainResult.Success(it) }
+                ?: DomainResult.Failure(DomainError.NotFound("No cached playback tracks for this item"))
+        }
 
     // Builds the sibling-episode context for an episode by fetching its series detail (one extra call,
     // only for episodes). Returns null for movies, when the series id is unknown, or when the series
@@ -276,8 +332,20 @@ class RealPlaybackUseCase(
     }
 
     private companion object {
+        const val playbackTracksCacheKind = "PlaybackTracks"
     }
 }
+
+private data class PlaybackCacheSessionFingerprint(
+    val sessionId: String,
+    val serverUrl: String,
+    val userId: UserId,
+    val authState: me.paxton.yanamix.datasource.api.DatasourceAuthState,
+    val accessToken: String?,
+)
+
+private fun DatasourceAuthSession.cacheFingerprint(): PlaybackCacheSessionFingerprint =
+    PlaybackCacheSessionFingerprint(sessionId, serverUrl, user.id, authState, accessToken)
 
 // Overlay logo for the player top-left. Prefers the standard (dark) logo, falling back to the light
 // variant so a media with only one variant still shows one. Null when neither exists.

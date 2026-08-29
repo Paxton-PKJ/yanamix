@@ -25,3 +25,10 @@ interface MediaPlayer {
     suspend fun unbindSurface(handle: PlayerSurfaceHandle): PlayerResult<Unit>
     suspend fun release(): PlayerResult<Unit>
 }
+
+interface VideoEnhancementSupport {
+    val videoEnhancementMode: VideoEnhancementMode
+    fun setVideoEnhancementViewport(width: Int, height: Int)
+    fun setVideoEnhancementVideoSize(width: Int?, height: Int?)
+    fun setVideoEnhancementMode(mode: VideoEnhancementMode)
+}

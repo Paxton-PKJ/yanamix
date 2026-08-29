@@ -100,6 +100,13 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
+import kotlin.time.Duration.Companion.milliseconds
+
+// 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
+// 命中本地缓存（SQLite，零网络），首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
+// 沿用 ServerManagementScreen 已有的同类约定与同一数值（见 ServerManagementLoadingIndicatorDelay）——
+// 这不是新造阈值。**只延迟视觉指示器**：数据加载、错误与超时语义完全不变，慢加载照常显示转圈。
+private val PageEntryLoadingIndicatorDelay = 150.milliseconds
 
 @Composable
 fun LibraryBrowserScreen(
@@ -118,7 +125,7 @@ fun LibraryBrowserScreen(
 ) {
     val strings = libraryBrowserStrings()
     when (state) {
-        is LibraryBrowserUiState.Loading -> LoadingState(message = strings.loading)
+        is LibraryBrowserUiState.Loading -> LoadingState(message = strings.loading, visibilityDelay = PageEntryLoadingIndicatorDelay)
         is LibraryBrowserUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is LibraryBrowserUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.content.isRefreshing,
@@ -154,7 +161,7 @@ fun MediaListScreen(
 ) {
     val strings = libraryBrowserStrings()
     when (state) {
-        is MediaListUiState.Loading -> LoadingState(message = strings.loading)
+        is MediaListUiState.Loading -> LoadingState(message = strings.loading, visibilityDelay = PageEntryLoadingIndicatorDelay)
         is MediaListUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is MediaListUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
@@ -252,7 +259,7 @@ private fun LibraryBrowserBody(
             label = "libraryBrowserTabContent",
         ) { selectedTab ->
             if (content.loadingTab == selectedTab) {
-                LoadingState(message = strings.loading)
+                LoadingState(message = strings.loading, visibilityDelay = PageEntryLoadingIndicatorDelay)
                 return@AnimatedContent
             }
             when (selectedTab) {
@@ -607,7 +614,12 @@ private fun BrowserLandscapeCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,

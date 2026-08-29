@@ -17,12 +17,15 @@ import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.data.player.TempFileCacheLimit
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownSelectRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
+import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 
@@ -59,6 +62,10 @@ fun PlayerSettingsScreen(
     onBackwardCapacitySelected: (BackwardCacheCapacity) -> Unit,
     onStorageSelected: (PlayerCacheStorageChoice) -> Unit,
     onTempFileLimitSelected: (TempFileCacheLimit) -> Unit,
+    engineSettings: PlayerEngineSettings? = null,
+    showVideoEnhancement: Boolean = true,
+    onEnhancementSelected: (VideoEnhancementMode) -> Unit = {},
+    onMpvOptionsClick: () -> Unit = {},
 ) {
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -82,7 +89,7 @@ fun PlayerSettingsScreen(
                     ),
                 )
                 SettingsGroup {
-                    entry { pad ->
+                    if (showVideoEnhancement) entry { pad ->
                         YanamixSelectionRow(
                             title = localizedAppText(simplifiedChinese = "MediaMP（推荐）", english = "MediaMP (recommended)"),
                             summary = localizedAppText(
@@ -237,6 +244,48 @@ fun PlayerSettingsScreen(
                                 contentPadding = pad,
                             )
                         }
+                    }
+                }
+            }
+
+            if (engineSettings != null) {
+                SettingsSectionHeader(
+                    title = localizedAppText("画质与 mpv 参数", "Video quality and mpv options"),
+                )
+                SectionHint(localizedAppText("画质增强仅在视频小于播放区域时启用；参数在下次进入播放页时生效。", "Enhancement is enabled only when the video is smaller than the viewport; options apply next time you open the player."))
+                val defaultLabel = localizedAppText("关闭", "Off")
+                SettingsGroup {
+                    entry { pad ->
+                        YanamixDropdownSelectRow(
+                            title = localizedAppText("Anime4K画质增强", "Anime4K video enhancement"),
+                            summary = when (engineSettings.videoEnhancementMode) {
+                                VideoEnhancementMode.Off -> defaultLabel
+                                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
+                                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
+                            },
+                            options = VideoEnhancementMode.entries,
+                            selected = engineSettings.videoEnhancementMode,
+                            label = { mode -> when (mode) {
+                                VideoEnhancementMode.Off -> defaultLabel
+                                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
+                                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
+                            } },
+                            onSelected = onEnhancementSelected,
+                            containerColor = Color.Transparent,
+                            contentPadding = pad,
+                        )
+                    }
+                    entry { pad ->
+                        YanamixSettingsRow(
+                            title = localizedAppText("自定义 mpv 参数", "Custom mpv options"),
+                            summary = localizedAppText(
+                                "点击编辑已保存的文本参数",
+                                "Edit the saved text options",
+                            ),
+                            onClick = onMpvOptionsClick,
+                            containerColor = Color.Transparent,
+                            contentPadding = pad,
+                        )
                     }
                 }
             }

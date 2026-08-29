@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,11 +77,6 @@ internal fun rememberPlayerDanmakuController(
     val danmakuState = rememberDanmakuHostState(config)
     // 字体/粗体解析放在 danmakuContent lambda 内（见 lambda 处注释），不在此外层作用域解析。
     var resolvedDanmaku by remember { mutableStateOf<List<Danmaku>>(emptyList()) }
-    // 最近一次已知的播放位置（ms）。弹幕匹配是异步网络请求，完成时刻播放器可能已在续播位置 P（进入播放器即
-    // 续播、边加载边播放）。若此时仍按 0 重排，随后 syncPosition 会把弹幕时钟跳到 P，提示横幅（锚定在 ~0）
-    // 立即被判定滚出屏幕而清除、首条弹幕也不再从右侧滑入。故 repopulate 用此真实位置：提示与首条弹幕都相对
-    // 当前位置从右边缘入场。由 PositionChanged/SeekCompleted 更新，切集（Loading）重置为 0。
-    var lastKnownPositionMs by remember { mutableLongStateOf(0L) }
     // 弹幕全程发生在播放器内，故把播放器页面归属绑进本控制器的作用域，使弹幕链路（用例 → 弹幕源
     // client → HTTP）的日志自动带上「播放器」（ADR-0048 决策 15）。
     //
@@ -121,7 +115,7 @@ internal fun rememberPlayerDanmakuController(
                         // 按 P 重排使提示与首条弹幕都相对当前位置从右边缘入场（不被随后的 syncPosition 判过期）。
                         // enterFromRightEdge：首次加载/续播时不回补 P 之前的历史弹幕，全部从右边缘滑入（用户要求：
                         // 续播不在时间轴当前位置一次性铺满屏幕）。
-                        danmakuState.repopulate(outcome.danmaku, lastKnownPositionMs, enterFromRightEdge = true)
+                        danmakuState.repopulate(outcome.danmaku, danmakuState.currentPositionMs, enterFromRightEdge = true)
                         showLoadedNotice(outcome.danmaku.size)
                         panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
                         logger?.log(
@@ -159,12 +153,7 @@ internal fun rememberPlayerDanmakuController(
             return@LaunchedEffect
         }
         if (!config.enabled) {
-            logger?.log(
-                LogLevel.Info,
-                TAG,
-                "弹幕总开关已关闭，不加载弹幕。",
-                context = danmakuUiLogContext(),
-            )
+            logDanmakuAutoLoadSkipped(logger)
             return@LaunchedEffect
         }
         // 优先使用手动绑定（用户已手动选过的集）。绑定编码为 "providerId|episodeId"，解析后路由 fetch。
@@ -184,7 +173,7 @@ internal fun rememberPlayerDanmakuController(
                                 val outcome = result.value
                                 resolvedDanmaku = outcome.danmaku
                                 // 同上：按最近已知播放位置重排，续播场景下提示与首条弹幕从右边缘入场（不回补历史）。
-                                danmakuState.repopulate(outcome.danmaku, lastKnownPositionMs, enterFromRightEdge = true)
+                                danmakuState.repopulate(outcome.danmaku, danmakuState.currentPositionMs, enterFromRightEdge = true)
                                 showLoadedNotice(outcome.danmaku.size)
                                 panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
                                 logger?.log(
@@ -240,7 +229,6 @@ internal fun rememberPlayerDanmakuController(
             when (event) {
                 is PlayerEvent.PositionChanged -> {
                     val posMs = event.position.position.inWholeMilliseconds
-                    lastKnownPositionMs = posMs // 记录真实位置，供异步弹幕匹配完成时按当前位置重排（续播场景）。
                     danmakuState.syncPosition(
                         positionMs = posMs,
                         speed = clockSpeed,
@@ -269,7 +257,6 @@ internal fun rememberPlayerDanmakuController(
                             wantsPlay = false
                             firstFrameRendered = false
                             buffering = false
-                            lastKnownPositionMs = 0L
                             danmakuState.setPaused(true)
                             danmakuState.repopulate(emptyList(), 0L)
                         }
@@ -278,7 +265,6 @@ internal fun rememberPlayerDanmakuController(
                 }
                 is PlayerEvent.SeekCompleted -> {
                     val posMs = event.position.position.inWholeMilliseconds
-                    lastKnownPositionMs = posMs // 与 PositionChanged 同口径记录，供 seek 后异步匹配按当前位置重排。
                     danmakuState.repopulate(resolvedDanmaku, posMs)
                 }
                 is PlayerEvent.SpeedChanged -> {
@@ -310,9 +296,22 @@ internal fun rememberPlayerDanmakuController(
 
     // 配置即时下发 + 持久化
     val onConfigChange: (DanmakuConfig) -> Unit = { newConfig ->
+        val enabledChanged = panelState.config.enabled != newConfig.enabled
         panelState.updateConfig(newConfig)
         danmakuState.updateConfig(newConfig)
-        coroutineScope.launch { settingsRepository.setConfig(newConfig) }
+        if (enabledChanged) {
+            coroutineScope.launch {
+                try {
+                    settingsRepository.setConfig(newConfig)
+                    logDanmakuToggle(logger, newConfig.enabled)
+                } catch (error: Throwable) {
+                    logDanmakuToggle(logger, newConfig.enabled, error)
+                    throw error
+                }
+            }
+        } else {
+            coroutineScope.launch { settingsRepository.setConfig(newConfig) }
+        }
     }
 
     // 屏蔽词增删改：均写回同一持久化源（observeBlocklist 会驱动 blocklist 重组 → 谓词重编译 → 即时生效），
@@ -446,7 +445,7 @@ internal fun rememberPlayerDanmakuController(
                     is DomainResult.Success -> {
                         val outcome = fetchResult.value
                         resolvedDanmaku = outcome.danmaku
-                        danmakuState.repopulate(outcome.danmaku, lastKnownPositionMs, enterFromRightEdge = true)
+                        danmakuState.repopulate(outcome.danmaku, danmakuState.currentPositionMs, enterFromRightEdge = true)
                         showLoadedNotice(outcome.danmaku.size)
                         panelState.updateMatchInfo(outcome.sourceName ?: item.providerId, item.title, outcome.danmaku.size)
                         // 持久化绑定（编码 "providerId|episodeId"），下次播放同一集直接使用
