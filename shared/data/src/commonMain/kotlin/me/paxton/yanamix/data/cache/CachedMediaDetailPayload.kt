@@ -71,7 +71,7 @@ internal data class CachedMediaDetailPayload(
          * 本表只有一个 blob 列，没有可 ALTER 的业务列。
          */
         // Long 而非 Int：SQLDelight 把 INTEGER 列映射成 Long，写入与比较都在该类型上进行。
-        const val VERSION: Long = 1L
+        const val VERSION: Long = 2L
     }
 }
 
@@ -119,6 +119,9 @@ internal data class SeasonPayload(
     @SerialName("ov") val overview: String? = null,
     @SerialName("im") val images: List<ImagePayload> = emptyList(),
     @SerialName("xl") val externalLinks: List<LinkPayload> = emptyList(),
+    @SerialName("ws") val watchedState: WatchedStatePayload? = null,
+    @SerialName("fav") val isFavorite: Boolean = false,
+    @SerialName("uic") val unplayedItemCount: Int? = null,
 )
 
 @Serializable
@@ -203,6 +206,9 @@ private fun SeasonSummary.toPayload() = SeasonPayload(
     overview = overview,
     images = images.map { it.toPayload() },
     externalLinks = externalLinks.map { it.toPayload() },
+    watchedState = watchedState?.toPayload(),
+    isFavorite = isFavorite,
+    unplayedItemCount = unplayedItemCount,
 )
 
 private fun EpisodeSummary.toPayload() = EpisodePayload(
@@ -264,7 +270,7 @@ internal fun CachedMediaDetailPayload.toDomain(scope: CacheScope, mediaId: Media
         credits = credits.map { it.toDomain(scope) ?: return null },
         watchedState = restoredWatchedState,
         isFavorite = isFavorite,
-        seasons = seasons.map { it.toDomain() ?: return null },
+        seasons = seasons.map { it.toDomain(scope) ?: return null },
         episodes = restoredEpisodes,
         chapters = chapters.map { it.toDomain() },
     )
@@ -308,16 +314,22 @@ internal fun WatchedStatePayload.toDomain(scope: CacheScope): WatchedState? {
     )
 }
 
-private fun SeasonPayload.toDomain(): SeasonSummary? = SeasonSummary(
-    id = MediaId(id),
-    title = title,
-    seasonNumber = seasonNumber,
-    episodeCount = episodeCount,
-    communityRating = communityRating,
-    overview = overview,
-    images = images.map { it.toDomain() ?: return null },
-    externalLinks = externalLinks.map { it.toDomain() },
-)
+private fun SeasonPayload.toDomain(scope: CacheScope): SeasonSummary? {
+    val restoredWatchedState = watchedState?.let { it.toDomain(scope) ?: return null }
+    return SeasonSummary(
+        id = MediaId(id),
+        title = title,
+        seasonNumber = seasonNumber,
+        episodeCount = episodeCount,
+        communityRating = communityRating,
+        overview = overview,
+        images = images.map { it.toDomain() ?: return null },
+        externalLinks = externalLinks.map { it.toDomain() },
+        watchedState = restoredWatchedState,
+        isFavorite = isFavorite,
+        unplayedItemCount = unplayedItemCount,
+    )
+}
 
 private fun EpisodePayload.toDomain(scope: CacheScope): EpisodeSummary? {
     val restoredWatchedState = watchedState?.let { it.toDomain(scope) ?: return null }

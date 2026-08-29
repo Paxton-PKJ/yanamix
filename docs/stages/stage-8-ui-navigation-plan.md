@@ -46,6 +46,10 @@ Stage 8 缓存优化按三个有序子任务执行：① MISS/SWR/ForceRefresh �
 <!-- v1.268: 媒体库部分刷新失败不再丢弃本地已有内容：LibrarySection 增 status 正交轴，失败分区保留上一轮 items；顶部错误文本行改为胶囊单处提示；rail 三态（有内容/空/失败无内容）等高，顺带修掉既有空态跳变。ADR-0043 的「刷新失败静默」在本页被取代，见 ADR-0062。 -->
 <!-- v1.269: 修正 v1.268 遗留的四个缺陷：Content/Partial 归一到单一 LibraryContent 调用点（消除跨分支子树重建导致的刷新闪烁）；分区重试按钮门控放宽为「只要 Degraded 就出现」；静默缓存重读改为逐库独立替换且不清 errors；全部失败与继续观看重读失败均落到 Partial 使胶囊有提示。见 ADR-0062 v1.1。 -->
 <!-- v1.270: 合并质量检查修复局部请求归属：继续观看重读按提交时最新内容态合并，避免覆盖同代静默缓存 rail 更新；内容态已刷新时重复 forceRefresh no-op，见 ADR-0062 v1.2。Emby HttpSend 对 CancellationException 直接重抛、不误记网络失败，见 fix-report `emby-http-redirect-socket-timeout.md`。 -->
+<!-- v1.271: 详情页 Season UserData 收藏/观看与剩余未观看数（中变更，见 ADR-0063）：Season.UserData.Played/UnplayedItemCount 为唯一显示真值；Season ID 单次 POST/DELETE 后重读完整详情并保持有效选择；客户端不逐集写入。 -->
+<!-- v1.272: 修复详情页集/季角标点击后的焦点粘滞（小变更）：点击事件完成后的下一 Compose 帧把焦点归还所属卡片，后续异步 favorite/watched 状态重组保持该焦点，避免角标持续认领 nested highlight；见 ADR-0047 v1.1 / ADR-0063 v1.3。 -->
+详情页 Season 卡片当前使用 Season item 自身 UserData：左上收藏只修改 Season `IsFavorite`；右上观看态只读取 `Played`，点击仅对 Season ID 发送一次 PlayedItems POST/DELETE，由 Emby Server 级联 Episodes。写成功后通过现有完整详情链路重新获取 Seasons/Episodes 并更新 `CachedMediaDetail`，以服务端返回的 Season played、UnplayedItemCount 和 Episode watched 为最终真值；仍存在的当前选季、选集与播放目标保持不跳动。操作期间全部季观看按钮禁用、目标季显示加载；写成功但重读失败保留旧内容并显式报错，后续只重试读取。原总集数圆标废弃，右下圆角矩形仅在未观看且 `UnplayedItemCount > 0` 时显示剩余数；左下评分保持。客户端不得遍历 Episode 写入，也不在本任务预建本地优先同步队列。
+集/季卡片角标点击后不保留角标焦点：共享角标控件在点击事件后的下一 Compose 帧请求所属卡片焦点，不等待网络写入完成；favorite/watched 的同步 loading 或异步成功状态重组继续复用父卡片焦点。这样按钮 hover 时仍独占 nested highlight，动作完成后键盘/DPAD 导航锚点回到卡片，用户无需再点击页面其他组件解除角标高亮。
 
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
@@ -833,6 +837,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-29 | v1.272 |
+| 2026-08-28 | v1.271 |
 | 2026-08-28 | v1.270 |
 | 2026-08-28 | v1.269 |
 | 2026-08-28 | v1.268 |

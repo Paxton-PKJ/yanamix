@@ -1247,7 +1247,7 @@ internal class EmbyDatasource(
                 val seasons = when (val seasonsResult = children?.first) {
                     null -> emptyList()
                     is DatasourceResult.Success -> seasonsResult.value.items.mapNotNull {
-                        it.toSeasonSummary(client::imageUrl)
+                        it.toSeasonSummary(ref.serverId, session.user.id, client::imageUrl)
                     }
                     is DatasourceResult.Failure -> return seasonsResult
                 }

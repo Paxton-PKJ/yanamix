@@ -55,6 +55,10 @@ sealed interface DetailsUiState {
         val tracksError: String? = null,
         val favoriteError: String? = null,
         val watchedError: String? = null,
+        /** Season watched 写入成功、但随后详情真值重读失败。与写入失败共用一个 UI 错误区域。 */
+        val seasonWatchedRefreshError: String? = null,
+        /** 非空时表示一个 Season watched 写入 + 服务端真值重读正在进行。 */
+        val seasonWatchedInFlightId: MediaId? = null,
         /**
          * 本地乐观覆盖：标记已看/取消已看写回成功后，覆盖当前播放目标的已看状态。
          * 用于在没有 watchedState（未看过）的媒体上仍能即时反映「已看」按钮态，避免伪造 WatchedState。

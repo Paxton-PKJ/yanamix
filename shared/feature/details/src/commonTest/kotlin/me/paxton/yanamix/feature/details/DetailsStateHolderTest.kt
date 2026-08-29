@@ -473,6 +473,265 @@ class DetailsStateHolderTest {
     }
 
     @Test
+    fun toggleSeasonWatchedWritesSeasonRefThenCommitsServerSeasonAndEpisodeTruth() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val initial = seriesDetail(
+            seasons = listOf(season(1, status = WatchStatus.Unwatched, unplayedItemCount = 2)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched),
+                episode("e2", 1, 2, WatchStatus.Unwatched),
+            ),
+        )
+        val repo = MutableMediaRepository(initial)
+        val userData = RecordingMediaUserDataUseCase()
+        val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+        val callsBefore = repo.detailsCount
+        repo.detail = initial.copy(
+            seasons = listOf(season(1, status = WatchStatus.Watched, unplayedItemCount = 0)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Watched),
+                episode("e2", 1, 2, WatchStatus.Watched),
+            ),
+        )
+
+        holder.toggleSeasonWatched(MediaId("season-1"))
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(listOf(MediaRef(serverId, MediaId("season-1"))), userData.markedWatchedRefs)
+        assertTrue(userData.markedUnwatchedRefs.isEmpty(), "Season mark must not write Episode refs")
+        assertEquals(callsBefore + 1, repo.detailsCount)
+        assertEquals(WatchStatus.Watched, content.detail.seasons.single().watchedState?.status)
+        assertEquals(0, content.detail.seasons.single().unplayedItemCount)
+        assertTrue(content.detail.episodes.all { it.watchedState?.status == WatchStatus.Watched })
+        assertTrue(content.episodeWatchedOverrides.isEmpty(), "Server refresh is the watched source of truth")
+        assertNull(content.seasonWatchedInFlightId)
+    }
+
+    @Test
+    fun toggleSeasonWatchedUnmarksPlayedSeasonWithOneDelete() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val initial = seriesDetail(
+            seasons = listOf(season(1, status = WatchStatus.Watched, unplayedItemCount = 0)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Watched)),
+        )
+        val repo = MutableMediaRepository(initial)
+        val userData = RecordingMediaUserDataUseCase()
+        val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+        repo.detail = initial.copy(
+            seasons = listOf(season(1, status = WatchStatus.Unwatched, unplayedItemCount = 1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+
+        holder.toggleSeasonWatched(MediaId("season-1"))
+        scope.advanceUntilIdle()
+
+        assertEquals(listOf(MediaRef(serverId, MediaId("season-1"))), userData.markedUnwatchedRefs)
+        assertTrue(userData.markedWatchedRefs.isEmpty())
+        val season = assertIs<DetailsUiState.Content>(holder.state.value).detail.seasons.single()
+        assertEquals(WatchStatus.Unwatched, season.watchedState?.status)
+        assertEquals(1, season.unplayedItemCount)
+    }
+
+    @Test
+    fun seasonWatchedRefreshDisablesAllSeasonWritesAndShowsOnlyTargetInFlight() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val initial = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched),
+                episode("e2", 2, 1, WatchStatus.Unwatched),
+            ),
+        )
+        val repo = MutableMediaRepository(initial)
+        val userData = RecordingMediaUserDataUseCase()
+        val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+        repo.gate = CompletableDeferred()
+
+        holder.toggleSeasonWatched(MediaId("season-1"))
+        scope.runCurrent()
+        assertEquals(MediaId("season-1"), assertIs<DetailsUiState.Content>(holder.state.value).seasonWatchedInFlightId)
+
+        holder.toggleSeasonWatched(MediaId("season-2"))
+        holder.forceRefresh()
+        scope.runCurrent()
+        assertEquals(1, userData.markedWatchedRefs.size)
+        assertEquals(2, repo.detailsCount, "Manual refresh must not compete with the Season truth refresh")
+
+        repo.gate?.complete(Unit)
+        scope.advanceUntilIdle()
+        assertNull(assertIs<DetailsUiState.Content>(holder.state.value).seasonWatchedInFlightId)
+    }
+
+    @Test
+    fun seasonWatchedWriteSuccessRefreshFailureKeepsOldTruthAndRetriesOnlyRead() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val initial = seriesDetail(
+            seasons = listOf(season(1, status = WatchStatus.Unwatched, unplayedItemCount = 2)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val repo = MutableMediaRepository(initial)
+        val userData = RecordingMediaUserDataUseCase()
+        val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+        repo.failNext = true
+
+        holder.toggleSeasonWatched(MediaId("season-1"))
+        scope.advanceUntilIdle()
+
+        val failed = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(WatchStatus.Unwatched, failed.detail.seasons.single().watchedState?.status)
+        assertEquals("refresh failed", failed.seasonWatchedRefreshError)
+        assertNull(failed.seasonWatchedInFlightId)
+        assertEquals(1, userData.markedWatchedRefs.size)
+
+        repo.failNext = false
+        repo.detail = initial.copy(
+            seasons = listOf(season(1, status = WatchStatus.Watched, unplayedItemCount = 0)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Watched)),
+        )
+        holder.onVisible()
+        scope.advanceUntilIdle()
+
+        val recovered = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(WatchStatus.Watched, recovered.detail.seasons.single().watchedState?.status)
+        assertEquals(1, userData.markedWatchedRefs.size, "Dirty recovery must retry only the read")
+    }
+
+    @Test
+    fun seasonWatchedWriteFailureKeepsServerStateAndDoesNotRefreshDetails() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val initial = seriesDetail(
+            seasons = listOf(season(1, status = WatchStatus.Unwatched, unplayedItemCount = 2)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val repo = MutableMediaRepository(initial)
+        val userData = RecordingMediaUserDataUseCase(failWrites = true)
+        val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+        val callsBefore = repo.detailsCount
+
+        holder.toggleSeasonWatched(MediaId("season-1"))
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(WatchStatus.Unwatched, content.detail.seasons.single().watchedState?.status)
+        assertEquals("write failed", content.watchedError)
+        assertNull(content.seasonWatchedRefreshError)
+        assertNull(content.seasonWatchedInFlightId)
+        assertEquals(callsBefore, repo.detailsCount)
+    }
+
+    @Test
+    fun seasonWatchedRefreshMergesLatestSelectionAndConcurrentSeasonFavorite() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val initial = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched),
+                episode("e2", 2, 1, WatchStatus.Unwatched),
+            ),
+        )
+        val repo = MutableMediaRepository(initial)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        val refreshGate = CompletableDeferred<Unit>()
+        repo.gate = refreshGate
+        repo.detail = initial.copy(
+            seasons = listOf(
+                season(1, status = WatchStatus.Watched, unplayedItemCount = 0),
+                season(2, favorite = true),
+            ),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Watched),
+                episode("e2", 2, 1, WatchStatus.Unwatched),
+            ),
+        )
+
+        holder.toggleSeasonWatched(MediaId("season-1"))
+        scope.runCurrent()
+        holder.selectEpisode(MediaRef(serverId, MediaId("e2")))
+        holder.toggleSeasonFavorite(MediaId("season-2"))
+        scope.runCurrent()
+        holder.toggleSeasonFavorite(MediaId("season-2"))
+        scope.runCurrent()
+
+        refreshGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(2, content.selectedSeasonNumber)
+        assertEquals(MediaRef(serverId, MediaId("e2")), content.selectedEpisodeRef)
+        assertEquals(MediaRef(serverId, MediaId("e2")), content.playbackTargetRef)
+        assertEquals(false, content.detail.seasons.first { it.id == MediaId("season-2") }.isFavorite)
+        assertEquals(
+            listOf(
+                MediaRef(serverId, MediaId("season-2")) to true,
+                MediaRef(serverId, MediaId("season-2")) to false,
+            ),
+            repo.favoriteWrites,
+        )
+    }
+
+    @Test
+    fun seasonWatchedRefreshKeepsAnExplicitlySelectedSeasonWithoutEpisodes() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val initial = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val repo = MutableMediaRepository(initial)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        holder.selectSeason(2)
+        assertNull(assertIs<DetailsUiState.Content>(holder.state.value).playbackTargetRef)
+        repo.detail = initial.copy(
+            seasons = listOf(
+                season(1, status = WatchStatus.Watched, unplayedItemCount = 0),
+                season(2),
+            ),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Watched)),
+        )
+
+        holder.toggleSeasonWatched(MediaId("season-1"))
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(2, content.selectedSeasonNumber)
+        assertNull(content.playbackTargetRef)
+        assertTrue(content.seasonEpisodes.isEmpty())
+    }
+
+    @Test
+    fun toggleSeasonFavoriteWritesOnlyTheSeasonRef() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = seriesDetail(
+            seasons = listOf(season(1, favorite = false)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val repo = MutableMediaRepository(detail)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+
+        holder.toggleSeasonFavorite(MediaId("season-1"))
+        scope.advanceUntilIdle()
+
+        assertEquals(listOf(MediaRef(serverId, MediaId("season-1")) to true), repo.favoriteWrites)
+        assertTrue(assertIs<DetailsUiState.Content>(holder.state.value).detail.seasons.single().isFavorite)
+    }
+
+    @Test
     fun forceRefreshShowsRefreshingWhileReloadingThenClearsOnSuccess() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
@@ -1042,13 +1301,14 @@ class DetailsStateHolderTest {
         playbackUseCase: FakePlaybackUseCase = FakePlaybackUseCase(),
         resolveTargetUseCase: FakeResolvePlaybackTargetUseCase =
             FakeResolvePlaybackTargetUseCase(null, repo.detail.ref),
+        mediaUserDataUseCase: MediaUserDataUseCase = RecordingMediaUserDataUseCase(),
     ): DetailsStateHolder =
         DetailsStateHolder(
             mediaRepo = repo,
             playbackUseCase = playbackUseCase,
             resolvePlaybackTargetUseCase = resolveTargetUseCase,
             trackSelectionRepository = RecordingTrackSelectionRepository(),
-            mediaUserDataUseCase = RecordingMediaUserDataUseCase(),
+            mediaUserDataUseCase = mediaUserDataUseCase,
             dataChangeBus = dataChangeBus,
             ref = repo.detail.ref,
             requestedPlaybackTargetRef = null,
@@ -1131,6 +1391,7 @@ class DetailsStateHolderTest {
         var failNext: Boolean = failFirstLoad
         var detailsCount: Int = 0
         var gate: CompletableDeferred<Unit>? = null
+        val favoriteWrites = mutableListOf<Pair<MediaRef, Boolean>>()
         override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
         override suspend fun latest(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
         override suspend fun browse(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
@@ -1146,7 +1407,10 @@ class DetailsStateHolderTest {
             }
         }
         override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef) = error("not needed")
-        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = DomainResult.Success(Unit)
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> {
+            favoriteWrites += ref to favorite
+            return DomainResult.Success(Unit)
+        }
     }
 
     private fun holder(
@@ -1187,8 +1451,26 @@ class DetailsStateHolderTest {
         type = MediaType.Movie,
     )
 
-    private fun season(number: Int, overview: String? = null): SeasonSummary =
-        SeasonSummary(MediaId("season-$number"), "Season $number", seasonNumber = number, overview = overview)
+    private fun season(
+        number: Int,
+        overview: String? = null,
+        status: WatchStatus = WatchStatus.Unwatched,
+        unplayedItemCount: Int? = null,
+        favorite: Boolean = false,
+    ): SeasonSummary = SeasonSummary(
+        MediaId("season-$number"),
+        "Season $number",
+        seasonNumber = number,
+        overview = overview,
+        watchedState = WatchedState(
+            serverId = serverId,
+            userId = UserId("user-1"),
+            mediaId = MediaId("season-$number"),
+            status = status,
+        ),
+        isFavorite = favorite,
+        unplayedItemCount = unplayedItemCount,
+    )
 
     private fun episode(
         id: String,
@@ -1311,16 +1593,30 @@ class DetailsStateHolderTest {
             merge(flow { emit(storage[ref]) }, writes.filter { it == ref }.map { storage[ref] })
     }
 
-    private class RecordingMediaUserDataUseCase : MediaUserDataUseCase {
+    private class RecordingMediaUserDataUseCase(
+        private val failWrites: Boolean = false,
+    ) : MediaUserDataUseCase {
         var lastMarkedWatched: MediaRef? = null
         var lastMarkedUnwatched: MediaRef? = null
+        val markedWatchedRefs = mutableListOf<MediaRef>()
+        val markedUnwatchedRefs = mutableListOf<MediaRef>()
         override suspend fun markWatched(ref: MediaRef): DomainResult<Unit> {
             lastMarkedWatched = ref
-            return DomainResult.Success(Unit)
+            markedWatchedRefs += ref
+            return if (failWrites) {
+                DomainResult.Failure(DomainError.ExternalFailure("write failed"))
+            } else {
+                DomainResult.Success(Unit)
+            }
         }
         override suspend fun markUnwatched(ref: MediaRef): DomainResult<Unit> {
             lastMarkedUnwatched = ref
-            return DomainResult.Success(Unit)
+            markedUnwatchedRefs += ref
+            return if (failWrites) {
+                DomainResult.Failure(DomainError.ExternalFailure("write failed"))
+            } else {
+                DomainResult.Success(Unit)
+            }
         }
     }
 

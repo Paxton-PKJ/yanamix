@@ -36,6 +36,7 @@ Accepted（2026-08-01，用户确认「全做，含领域字段+ADR」，批准�
 - 波浪：`amplitude = { if (selected) 0.75f else 0f }`，焦点态起波、非焦点静态；未观看 track 恒为直线（组件天然行为，只有已观看进度段起波），满足「未观看部分不波浪」。
 - 角标按钮 `EpisodeCornerButton`：半透明黑圆形底衬 + 图标，保证任意缩略图上可辨识。左上收藏（`Favorite`/`FavoriteBorder`，收藏态红 `0xFFE53935`），右上已看（`CheckCircle` filled/outlined，已看态主色）。
 - 原右上角「已播放」文字角标由右上已看按钮取代（按钮的已看态即表达该语义）。
+- 角标点击完成后，在下一 Compose 帧把焦点归还所属 EpisodeCard。原因是角标与 nested highlight 共用 interaction source，若按钮保留 focused interaction，会持续阻止父卡片进入高亮态；下一帧用于跨过 Desktop 点击焦点的最终提交，不等待异步网络写入。后续 favorite/watched 成功重组复用稳定卡片节点并保持父焦点，不使用固定延时。
 
 ### 4. 国际化
 
@@ -44,3 +45,9 @@ Accepted（2026-08-01，用户确认「全做，含领域字段+ADR」，批准�
 ### 5. 不新增无依据限制
 
 不新增超时 / 长度上限 / 条数上限 / 重试上限 / 截断 / 静默降级。收藏 / 已看写失败显式暴露 error，不吞异常、不伪造成功。乐观覆盖仅本地即时反映，服务器真实态由重新加载驱动。
+
+## Revision History
+
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-08-29 | v1.1 | 集角标点击后于下一 Compose 帧归还 EpisodeCard 焦点，并补 Desktop 鼠标回归 | 修复 favorite/watched 状态重组后子按钮焦点持续认领 nested highlight、卡片无法重新聚焦 |

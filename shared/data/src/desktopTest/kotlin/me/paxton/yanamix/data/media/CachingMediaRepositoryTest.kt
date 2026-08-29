@@ -1684,6 +1684,10 @@ class CachingMediaRepositoryTest {
         assertEquals(MediaType.Series, cached.type)
         // 详情独有的几块
         assertEquals(listOf(1), cached.seasons.map { it.seasonNumber })
+        val cachedSeason = cached.seasons.single()
+        assertEquals(WatchStatus.Unwatched, assertNotNull(cachedSeason.watchedState).status)
+        assertEquals(true, cachedSeason.isFavorite)
+        assertEquals(2, cachedSeason.unplayedItemCount)
         assertEquals(listOf("Episode 1", "Episode 2"), cached.episodes.map { it.title })
         assertEquals(listOf("Lead Actor"), cached.credits.map { it.name })
         assertEquals(listOf("Opening"), cached.chapters.map { it.title })
@@ -2399,6 +2403,14 @@ class CachingMediaRepositoryTest {
                 overview = "Season overview",
                 images = listOf(MediaImage(url = "season-thumb", fullSizeUrl = "season-full")),
                 externalLinks = listOf(ExternalLink("TheMovieDb", "https://tmdb.example/s1")),
+                watchedState = WatchedState(
+                    serverId = serverId,
+                    userId = userId,
+                    mediaId = MediaId("season-1"),
+                    status = WatchStatus.Unwatched,
+                ),
+                isFavorite = true,
+                unplayedItemCount = 2,
             ),
         ),
         episodes = listOf(

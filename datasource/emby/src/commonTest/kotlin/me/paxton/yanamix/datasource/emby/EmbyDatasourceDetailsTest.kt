@@ -176,14 +176,30 @@ class EmbyDatasourceDetailsTest {
         assertEquals(1, detail.seasons[0].seasonNumber)
         assertEquals(2, detail.seasons[0].episodeCount)
         assertEquals(1, detail.seasons[1].episodeCount)
+        assertEquals(WatchStatus.Unwatched, detail.seasons[0].watchedState?.status)
+        assertTrue(detail.seasons[0].isFavorite)
+        assertEquals(2, detail.seasons[0].unplayedItemCount)
+        assertEquals(WatchStatus.Watched, detail.seasons[1].watchedState?.status)
+        assertEquals(0, detail.seasons[1].unplayedItemCount)
         assertEquals(3, detail.episodes.size)
         assertEquals("Pilot", detail.episodes[0].title)
         assertEquals(1, detail.episodes[0].seasonNumber)
         assertEquals(1, detail.episodes[0].episodeNumber)
         assertEquals(58, detail.episodes[0].runtime?.inWholeMinutes)
-        assertTrue(requestedUrls.any { it.contains("UserId=user-1") && it.contains("EnableUserData=true") })
-        assertTrue(requestedUrls.any { it.contains("/Shows/series-1/Seasons") && it.contains("IncludeItemTypes=Season") })
-        assertTrue(requestedUrls.any { it.contains("/Shows/series-1/Episodes") && it.contains("IncludeItemTypes=Episode") })
+        assertTrue(
+            requestedUrls.any {
+                it.contains("/Shows/series-1/Seasons") &&
+                    it.contains("IncludeItemTypes=Season") &&
+                    it.contains("EnableUserData=true")
+            },
+        )
+        assertTrue(
+            requestedUrls.any {
+                it.contains("/Shows/series-1/Episodes") &&
+                    it.contains("IncludeItemTypes=Episode") &&
+                    it.contains("EnableUserData=true")
+            },
+        )
     }
 
     @Test
@@ -399,8 +415,8 @@ class EmbyDatasourceDetailsTest {
         const val seasonsResponse = """
             {
               "Items": [
-                                { "Id": "season-1", "Name": "Season 1", "Type": "Season", "IndexNumber": 1, "ImageTags": { "Primary": "season-1-primary" } },
-                                { "Id": "season-2", "Name": "Season 2", "Type": "Season", "IndexNumber": 2 }
+                                { "Id": "season-1", "Name": "Season 1", "Type": "Season", "IndexNumber": 1, "ImageTags": { "Primary": "season-1-primary" }, "UserData": { "Played": false, "IsFavorite": true, "UnplayedItemCount": 2 } },
+                                { "Id": "season-2", "Name": "Season 2", "Type": "Season", "IndexNumber": 2, "UserData": { "Played": true, "IsFavorite": false, "UnplayedItemCount": 0 } }
               ],
               "TotalRecordCount": 2
             }

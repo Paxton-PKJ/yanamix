@@ -124,6 +124,8 @@ fun DetailsRoute(
         onClearWatchedError = { holder.clearWatchedError() },
         onToggleEpisodeFavorite = { holder.toggleEpisodeFavorite(it) },
         onToggleEpisodeWatched = { holder.toggleEpisodeWatched(it) },
+        onToggleSeasonFavorite = { holder.toggleSeasonFavorite(it) },
+        onToggleSeasonWatched = { holder.toggleSeasonWatched(it) },
         onBack = onBack,
         contentPadding = contentPadding,
         frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,

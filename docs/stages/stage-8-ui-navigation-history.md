@@ -1,5 +1,23 @@
 # Stage 8 UI Navigation History
 
+## v1.272：详情页集/季角标点击后归还卡片焦点（2026-08-29）
+
+状态：实现与自动化验证完成。集卡片与季卡片的收藏、watched 角标点击后，不再让子按钮长期持有 Compose focus；共享角标控件在点击事件完成后的下一 Compose 帧请求所属卡片焦点，不等待服务端 mutation 完成。按钮 hover/focus/press 时原有 nested highlight 独占语义不变，后续同步 loading 或异步 favorite/watched 成功重组继续保持父卡片焦点，卡片可立即重新进入聚焦态。
+
+根因：角标 `clickable` 与 `rememberNestedControlScale` 共用 `MutableInteractionSource`，点击取得的 focused interaction 会持续认领父卡片 highlight；favorite 图标切换与 Season watched 的 disabled/loading 重组都复用同一稳定节点，因此仅靠重组不会释放焦点。直接在点击回调内立即请求父焦点仍可能早于 Desktop 指针系统最终提交点击焦点，故使用下一 Compose 帧这一明确 UI 边界，不引入固定 delay、timeout 或轮询。
+
+验证：新增生产 `DetailsScreen` Desktop 鼠标用例，覆盖 Episode/Season 的 favorite 与 watched 四个调用点；favorite 和 Episode watched 先完成点击焦点归还、再模拟异步服务端成功后的延迟重组，Season watched 同时覆盖即时 loading/disabled。所有路径均断言所属卡片最终获焦，仍可聚焦的子按钮明确失焦。见 ADR-0047 v1.1、ADR-0063 v1.3。
+
+## v1.271：详情页 Season 用户数据、观看级联与未观看数量（2026-08-28）
+
+状态：实现与自动化验证完成。详情页 Season 卡片复用 EpisodeCard 的整卡/角标交互；左上收藏只写 Season item，右上 watched 只读取 `Season.UserData.Played`。原右上总集数圆标已废弃，改为右下圆角矩形展示 `Season.UserData.UnplayedItemCount`，仅未观看且数值大于 0 时显示。
+
+观看切换只对 Season ID 调一次 PlayedItems POST/DELETE，由 Emby Server 级联 Episodes；客户端禁止逐集写入。写成功后复用完整 `details()` 链路重读 Seasons/Episodes、更新 `CachedMediaDetail`，保留仍有效的当前选季/选集/播放目标，以服务端返回的 Season/Episode UserData 为最终真值。任一操作期间全 rail 的季观看按钮禁用、目标季显示 spinner。写成功但重读失败保留旧内容、显式区分刷新失败并置脏，后续只重试读取。
+
+本项为影响 domain/datasource/cache/feature 的中变更，见 ADR-0063 与 Trellis task `08-28-season-card-user-state`。官方公开 API 文档未写明 Season 子项级联保证；用户明确将其作为产品契约，调查事实与产品决策分别保留。全应用“本地数据库优先 + 待同步队列”另记 follow-up，不在本项预建。
+
+验证：Emby/data/details 三模块 `allTests`、三模块 Android `compileAndroidMain` 全部通过；生产 `DetailsScreen` Desktop 截图已保存并人工核验，Season 评分与剩余数分居左右下角，watched/null/0 均不显示剩余数，角标无重叠。
+
 ## v1.270：媒体库局部请求 latest-wins 与重复刷新防重（2026-08-28）
 
 状态：实现与自动化验证完成。继续观看脏重读不再持有请求启动时的 `Content/Partial` 快照到提交阶段，而是在 generation 校验后读取最新内容态，仅合并继续观看、推荐与对应错误；因此同代期间先完成的静默 Browse 缓存更新不会被回退。内容态 `isRefreshing=true` 时再次触发 `forceRefresh()` 直接 no-op，保持 request-ownership 对同一可见内容的防重契约。Emby `HttpSend` 同步补齐取消分流，`CancellationException` 直接重新抛出、不记录为网络失败 Warning。

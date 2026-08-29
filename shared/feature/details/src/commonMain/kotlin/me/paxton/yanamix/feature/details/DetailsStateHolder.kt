@@ -24,11 +24,14 @@ import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.aggregation.replacePartition
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
@@ -118,6 +121,11 @@ class DetailsStateHolder(
     // 没有归属的话，一次慢的旧加载能在新意图已经画好之后把页面推回旧内容。
     private var loadJob: Job? = null
     private var loadGeneration: Long = 0L
+    private var seasonWatchedJob: Job? = null
+    private var favoriteMutationSequence: Long = 0L
+    private val favoriteMutationVersions = mutableMapOf<MediaId?, Long>()
+    private var watchedMutationSequence: Long = 0L
+    private val watchedMutationVersions = mutableMapOf<MediaId, Long>()
 
     init {
         startLoad()
@@ -179,6 +187,10 @@ class DetailsStateHolder(
         if (!dirty) return
         dirty = false
         val current = _state.value as? DetailsUiState.Content
+        if (current?.seasonWatchedInFlightId != null) {
+            dirty = true
+            return
+        }
         if (current?.isRefreshing == true) return
         if (current == null) {
             startLoad()
@@ -347,7 +359,7 @@ class DetailsStateHolder(
     fun forceRefresh() {
         val current = _state.value
         if (current is DetailsUiState.Content) {
-            if (current.isRefreshing) return
+            if (current.isRefreshing || current.seasonWatchedInFlightId != null) return
             _state.value = current.copy(isRefreshing = true)
             startLoad(preserveOnError = current, renegotiateTracks = true)
         } else {
@@ -408,10 +420,15 @@ class DetailsStateHolder(
         val newFavorite = !current.detail.isFavorite
         scope.launch {
             when (val result = mediaRepo.setFavorite(ref, newFavorite)) {
-                is DomainResult.Success ->
-                    _state.value = current.copy(detail = current.detail.copy(isFavorite = newFavorite))
-                is DomainResult.Failure ->
-                    _state.value = current.copy(favoriteError = result.error.message)
+                is DomainResult.Success -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    favoriteMutationVersions[null] = ++favoriteMutationSequence
+                    _state.value = latest.copy(detail = latest.detail.copy(isFavorite = newFavorite))
+                }
+                is DomainResult.Failure -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    _state.value = latest.copy(favoriteError = result.error.message)
+                }
             }
         }
     }
@@ -438,16 +455,120 @@ class DetailsStateHolder(
                 mediaUserDataUseCase.markWatched(targetRef)
             }
             when (result) {
-                is DomainResult.Success -> _state.value = current.withTargetWatched(!currentlyWatched)
-                is DomainResult.Failure -> _state.value = current.copy(watchedError = result.error.message)
+                is DomainResult.Success -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    watchedMutationVersions[targetRef.mediaId] = ++watchedMutationSequence
+                    _state.value = latest.withTargetWatched(!currentlyWatched)
+                }
+                is DomainResult.Failure -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    _state.value = latest.copy(watchedError = result.error.message)
+                }
             }
         }
     }
 
     fun clearWatchedError() {
         val current = _state.value
-        if (current is DetailsUiState.Content && current.watchedError != null) {
-            _state.value = current.copy(watchedError = null)
+        if (current is DetailsUiState.Content &&
+            (current.watchedError != null || current.seasonWatchedRefreshError != null)
+        ) {
+            _state.value = current.copy(watchedError = null, seasonWatchedRefreshError = null)
+        }
+    }
+
+    fun toggleSeasonFavorite(seasonId: MediaId) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val season = current.detail.seasons.firstOrNull { it.id == seasonId } ?: return
+        val newFavorite = !season.isFavorite
+        val seasonRef = MediaRef(ref.serverId, seasonId)
+        scope.launch {
+            when (val result = mediaRepo.setFavorite(seasonRef, newFavorite)) {
+                is DomainResult.Success -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    favoriteMutationVersions[seasonId] = ++favoriteMutationSequence
+                    _state.value = latest.updateSeason(seasonId) { it.copy(isFavorite = newFavorite) }
+                }
+                is DomainResult.Failure -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    _state.value = latest.copy(favoriteError = result.error.message)
+                }
+            }
+        }
+    }
+
+    fun toggleSeasonWatched(seasonId: MediaId) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        if (current.isRefreshing || seasonWatchedJob?.isActive == true || current.seasonWatchedInFlightId != null) return
+        val season = current.detail.seasons.firstOrNull { it.id == seasonId } ?: return
+        val currentlyWatched = season.watchedState?.status == WatchStatus.Watched
+        val seasonRef = MediaRef(ref.serverId, seasonId)
+        val favoriteSnapshot = FavoriteSnapshot(favoriteMutationVersions.toMap())
+        val watchedVersionsSnapshot = watchedMutationVersions.toMap()
+
+        ++loadGeneration
+        loadJob?.cancel()
+        _state.value = current.copy(
+            watchedError = null,
+            seasonWatchedRefreshError = null,
+            seasonWatchedInFlightId = seasonId,
+        )
+        seasonWatchedJob = scope.launch {
+            val writeResult = if (currentlyWatched) {
+                mediaUserDataUseCase.markUnwatched(seasonRef)
+            } else {
+                mediaUserDataUseCase.markWatched(seasonRef)
+            }
+            if (writeResult is DomainResult.Failure) {
+                val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                _state.value = latest.copy(
+                    watchedError = writeResult.error.message,
+                    seasonWatchedInFlightId = null,
+                )
+                return@launch
+            }
+
+            val refreshed = when (val result = mediaRepo.details(ref)) {
+                is DomainResult.Success -> result.value.withResolvedLibraryId()
+                is DomainResult.Failure -> {
+                    dirty = true
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    _state.value = latest.copy(
+                        seasonWatchedRefreshError = result.error.message,
+                        seasonWatchedInFlightId = null,
+                    )
+                    return@launch
+                }
+            }
+
+            val latest = _state.value as? DetailsUiState.Content ?: return@launch
+            val mergedDetail = refreshed.mergeFavoriteChangesSince(favoriteSnapshot, latest)
+            val next = projectContent(
+                detail = mergedDetail,
+                provenance = DetailProvenance.Server,
+                inheritTracksFrom = latest,
+                preserveSelectionFrom = latest,
+                preserveCrossServerFrom = latest,
+            )
+            val concurrentEpisodeOverrides = latest.episodeWatchedOverrides.filter { (id, _) ->
+                watchedMutationVersions[id] != watchedVersionsSnapshot[id]
+            }
+            val latestTargetId = (latest.playbackTargetRef ?: latest.detail.ref).mediaId
+            val concurrentTargetOverride = latest.localTargetWatchedOverride.takeIf {
+                watchedMutationVersions[latestTargetId] != watchedVersionsSnapshot[latestTargetId]
+            }
+            val targetChanged = next.playbackTargetRef != latest.playbackTargetRef
+            val committed = next.copy(
+                favoriteError = latest.favoriteError,
+                watchedError = null,
+                seasonWatchedRefreshError = null,
+                seasonWatchedInFlightId = null,
+                episodeWatchedOverrides = concurrentEpisodeOverrides,
+                localTargetWatchedOverride = concurrentTargetOverride,
+            )
+            _state.value = committed
+            if (targetChanged && shouldResolveTracks(committed)) resolveTracksFor(committed.playbackTargetRef)
+            if (targetChanged && crossServerLookupRequested && aggregationActive) resolveCrossServerMatches()
         }
     }
 
@@ -462,10 +583,15 @@ class DetailsStateHolder(
         val newFavorite = !episode.isFavorite
         scope.launch {
             when (val result = mediaRepo.setFavorite(episodeRef, newFavorite)) {
-                is DomainResult.Success ->
-                    _state.value = current.updateEpisode(episodeRef.mediaId) { it.copy(isFavorite = newFavorite) }
-                is DomainResult.Failure ->
-                    _state.value = current.copy(favoriteError = result.error.message)
+                is DomainResult.Success -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    favoriteMutationVersions[episodeRef.mediaId] = ++favoriteMutationSequence
+                    _state.value = latest.updateEpisode(episodeRef.mediaId) { it.copy(isFavorite = newFavorite) }
+                }
+                is DomainResult.Failure -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    _state.value = latest.copy(favoriteError = result.error.message)
+                }
             }
         }
     }
@@ -495,11 +621,17 @@ class DetailsStateHolder(
                 is DomainResult.Success ->
                     // 乐观覆盖该集已看态；不伪造 WatchedState（缺 userId），与 localTargetWatchedOverride 同思路，
                     // 下次重新加载由服务器真实数据驱动。
-                    _state.value = current.copy(
-                        episodeWatchedOverrides = current.episodeWatchedOverrides + (episodeRef.mediaId to !currentlyWatched),
-                    )
-                is DomainResult.Failure ->
-                    _state.value = current.copy(watchedError = result.error.message)
+                    (_state.value as? DetailsUiState.Content)?.let { latest ->
+                        watchedMutationVersions[episodeRef.mediaId] = ++watchedMutationSequence
+                        _state.value = latest.copy(
+                            episodeWatchedOverrides = latest.episodeWatchedOverrides +
+                                (episodeRef.mediaId to !currentlyWatched),
+                        )
+                    }
+                is DomainResult.Failure -> {
+                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                    _state.value = latest.copy(watchedError = result.error.message)
+                }
             }
         }
     }
@@ -601,14 +733,35 @@ class DetailsStateHolder(
         detail: MediaDetail,
         provenance: DetailProvenance,
         inheritTracksFrom: DetailsUiState.Content? = null,
+        preserveSelectionFrom: DetailsUiState.Content? = null,
+        preserveCrossServerFrom: DetailsUiState.Content? = null,
     ): DetailsUiState.Content {
         val initialTarget = resolveInitialTarget(detail)
-        val selectedSeason = initialTarget.playbackTargetRef?.let { detail.seasonNumberOf(it) }
+        val preservedSeasonId = preserveSelectionFrom?.let { previous ->
+            previous.detail.seasons.firstOrNull { it.seasonNumber == previous.selectedSeasonNumber }?.id
+        }
+        val preservedSeasonNumber = preservedSeasonId?.let { id ->
+            detail.seasons.firstOrNull { it.id == id }?.seasonNumber
+        }
+        val preservedSelectedEpisodeRef = preserveSelectionFrom?.selectedEpisodeRef?.takeIf { selected ->
+            detail.episodes.any { it.id == selected.mediaId }
+        }
+        val preservedTargetRef = preserveSelectionFrom?.playbackTargetRef?.takeIf { target ->
+            target == detail.ref || detail.episodes.any { it.id == target.mediaId }
+        }
+        val selectedEpisodeRef = preservedSelectedEpisodeRef ?: initialTarget.selectedEpisodeRef
+        val targetCandidate = preservedTargetRef ?: initialTarget.playbackTargetRef.takeIf {
+            preservedSeasonNumber == null && preservedSelectedEpisodeRef == null
+        }
+        val selectedSeason = selectedEpisodeRef?.let { detail.seasonNumberOf(it) }
+            ?: targetCandidate?.let { detail.seasonNumberOf(it) }
+            ?: preservedSeasonNumber
+            ?: initialTarget.playbackTargetRef?.let { detail.seasonNumberOf(it) }
             ?: detail.defaultSeasonNumber()
         val episodes = detail.episodesForSeason(selectedSeason)
-        val targetRef = initialTarget.playbackTargetRef
+        val targetRef = targetCandidate
             ?: episodes.firstPlayableEpisode()?.let { MediaRef(ref.serverId, it.id) }
-        val overview = initialTarget.selectedEpisodeRef?.let { detail.overviewForEpisode(it) }
+        val overview = selectedEpisodeRef?.let { detail.overviewForEpisode(it) }
             ?: detail.overviewForSeason(selectedSeason)
         // 只有目标一致才继承。null 目标不参与：那种情况下选轨轴本就无事可做（Idle）。
         val inherited = inheritTracksFrom?.takeIf { targetRef != null && it.playbackTargetRef == targetRef }
@@ -618,7 +771,7 @@ class DetailsStateHolder(
             seasonEpisodes = episodes,
             overview = overview,
             playbackTargetRef = targetRef,
-            selectedEpisodeRef = initialTarget.selectedEpisodeRef,
+            selectedEpisodeRef = selectedEpisodeRef,
             playbackButton = detail.playbackButtonState(targetRef),
             // ↓ 选轨轴的七个字段。inherited 为 null 时全部落回默认（= 本次要重新解析）。
             tracks = inherited?.tracks,
@@ -633,7 +786,10 @@ class DetailsStateHolder(
                 ?: if (targetRef == null) TrackPreviewState.Idle else TrackPreviewState.Loading,
             // 卡片区不再随进页面自动扇出（ADR-0055）：聚合关 ⇒ Hidden；聚合开且本次访问还没点过查找
             // ⇒ Idle（渲染按钮、零请求）；已点过 ⇒ Loading 并由调用方重新发起，使手动刷新不丢已有结果。
-            crossServer = initialCrossServerState(),
+            crossServer = preserveCrossServerFrom
+                ?.takeIf { it.playbackTargetRef == targetRef }
+                ?.crossServer
+                ?: initialCrossServerState(),
             provenance = provenance,
         )
     }
@@ -1123,6 +1279,53 @@ class DetailsStateHolder(
             seasonEpisodes = seasonEpisodes.map { if (it.id == mediaId) transform(it) else it },
         )
     }
+
+    private fun DetailsUiState.Content.updateSeason(
+        mediaId: MediaId,
+        transform: (SeasonSummary) -> SeasonSummary,
+    ): DetailsUiState.Content = copy(
+        detail = detail.copy(
+            seasons = detail.seasons.map { if (it.id == mediaId) transform(it) else it },
+        ),
+    )
+
+    private fun MediaDetail.mergeFavoriteChangesSince(
+        snapshot: FavoriteSnapshot,
+        latest: DetailsUiState.Content,
+    ): MediaDetail {
+        val latestSeasonFavorites = latest.detail.seasons.associate { it.id to it.isFavorite }
+        val latestEpisodeFavorites = latest.detail.episodes.associate { it.id to it.isFavorite }
+        val mergedSeasons = seasons.map { season ->
+            val current = latestSeasonFavorites[season.id]
+            if (current != null && favoriteMutationVersions[season.id] != snapshot.versions[season.id]) {
+                season.copy(isFavorite = current)
+            } else {
+                season
+            }
+        }
+        val mergedEpisodes = episodes.map { episode ->
+            val current = latestEpisodeFavorites[episode.id]
+            if (current != null && favoriteMutationVersions[episode.id] != snapshot.versions[episode.id]) {
+                episode.copy(isFavorite = current)
+            } else {
+                episode
+            }
+        }
+        val mergedDetailFavorite = if (favoriteMutationVersions[null] != snapshot.versions[null]) {
+            latest.detail.isFavorite
+        } else {
+            isFavorite
+        }
+        return copy(
+            isFavorite = mergedDetailFavorite,
+            seasons = mergedSeasons,
+            episodes = mergedEpisodes,
+        )
+    }
+
+    private data class FavoriteSnapshot(
+        val versions: Map<MediaId?, Long>,
+    )
 
     private data class InitialPlaybackTarget(
         val playbackTargetRef: MediaRef?,

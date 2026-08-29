@@ -85,6 +85,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -99,6 +100,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -173,6 +176,7 @@ import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.iconSizeLarge
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
@@ -223,6 +227,8 @@ fun DetailsScreen(
     onClearWatchedError: () -> Unit,
     onToggleEpisodeFavorite: (MediaRef) -> Unit = {},
     onToggleEpisodeWatched: (MediaRef) -> Unit = {},
+    onToggleSeasonFavorite: (me.paxton.yanamix.domain.id.MediaId) -> Unit = {},
+    onToggleSeasonWatched: (me.paxton.yanamix.domain.id.MediaId) -> Unit = {},
     onBack: () -> Unit,
     onCrossServerMatchClick: (MediaRef) -> Unit = {},
     onCrossServerPartitionRetry: (ServerProfile) -> Unit = {},
@@ -284,6 +290,8 @@ fun DetailsScreen(
                 onToggleWatched = onToggleWatched,
                 onToggleEpisodeFavorite = onToggleEpisodeFavorite,
                 onToggleEpisodeWatched = onToggleEpisodeWatched,
+                onToggleSeasonFavorite = onToggleSeasonFavorite,
+                onToggleSeasonWatched = onToggleSeasonWatched,
                 onCrossServerMatchClick = onCrossServerMatchClick,
                 onCrossServerPartitionRetry = onCrossServerPartitionRetry,
                 onFindSameMediaAcrossServers = onFindSameMediaAcrossServers,
@@ -313,6 +321,8 @@ private fun DetailsContent(
     onToggleWatched: () -> Unit,
     onToggleEpisodeFavorite: (MediaRef) -> Unit,
     onToggleEpisodeWatched: (MediaRef) -> Unit,
+    onToggleSeasonFavorite: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
+    onToggleSeasonWatched: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
     onCrossServerMatchClick: (MediaRef) -> Unit,
     onCrossServerPartitionRetry: (ServerProfile) -> Unit,
     onFindSameMediaAcrossServers: () -> Unit,
@@ -470,7 +480,7 @@ private fun DetailsContent(
                 )
             }
 
-            state.watchedError?.let { message ->
+            (state.seasonWatchedRefreshError ?: state.watchedError)?.let { message ->
                 Spacer(Modifier.height(spacingS))
                 // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论与同一缓动（ADR-0050）。
                 // #FFB4AB 是配深背景的浅变体、#B3261E 是配浅背景的深变体。
@@ -479,7 +489,11 @@ private fun DetailsContent(
                     whenForegroundDark = Color(0xFFB3261E),
                 )
                 Text(
-                    text = watchedErrorLabel(appDisplayLanguage, message),
+                    text = if (state.seasonWatchedRefreshError != null) {
+                        seasonWatchedRefreshErrorLabel(appDisplayLanguage, message)
+                    } else {
+                        watchedErrorLabel(appDisplayLanguage, message)
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = errorColor,
                     modifier = horizontal,
@@ -539,7 +553,12 @@ private fun DetailsContent(
                 SeasonRail(
                     seasons = detail.seasons,
                     selectedSeasonNumber = state.selectedSeasonNumber,
+                    watchedOperationSeasonId = state.seasonWatchedInFlightId,
+                    watchedButtonsEnabled = !state.isRefreshing,
                     onSelectSeason = onSelectSeason,
+                    onToggleSeasonFavorite = onToggleSeasonFavorite,
+                    onToggleSeasonWatched = onToggleSeasonWatched,
+                    appDisplayLanguage = appDisplayLanguage,
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
@@ -1654,6 +1673,12 @@ private fun watchedErrorLabel(appDisplayLanguage: AppDisplayLanguage, message: S
         else -> "Failed to update watched: $message"
     }
 
+private fun seasonWatchedRefreshErrorLabel(appDisplayLanguage: AppDisplayLanguage, message: String): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "观看状态已提交，但刷新失败：$message"
+        else -> "Watched state was submitted, but refresh failed: $message"
+    }
+
 private fun trackUnavailableLabel(appDisplayLanguage: AppDisplayLanguage): String =
     when (appDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "不可用"
@@ -1701,16 +1726,19 @@ private fun EpisodeCard(
     appDisplayLanguage: AppDisplayLanguage,
 ) {
     val thumbUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    val cardFocusRequester = remember { FocusRequester() }
     YanamixHighlightableCard(
         onClick = onClick,
-        modifier = Modifier.width(200.dp),
+        modifier = Modifier
+            .width(200.dp)
+            .focusRequester(cardFocusRequester),
         contentDescription = episode.title,
         // 常态透明；悬停半透明阴影（与媒体库同口径，避免毛玻璃页常亮底板）。
         color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         contentPadding = PaddingValues(cardHighlightPadding),
-        // 图上两个角标按钮各自独立放大，并在激活时让本卡片退回非高亮态（见 EpisodeCornerButton）。
+        // 图上两个角标按钮各自独立放大，并在激活时让本卡片退回非高亮态（见 DetailsCardCornerButton）。
         allowNestedHighlightClaim = true,
     ) {
         val isHighlighted = LocalCardHighlighted.current
@@ -1747,8 +1775,9 @@ private fun EpisodeCard(
                     )
                 }
                 // 左上角：集收藏按钮；右上角：集已看按钮。半透明圆形底衬保证在任意缩略图上可辨识。
-                EpisodeCornerButton(
+                DetailsCardCornerButton(
                     onClick = onToggleFavorite,
+                    focusReturnRequester = cardFocusRequester,
                     contentDescription = if (episode.isFavorite) {
                         episodeCardLabel(appDisplayLanguage, EpisodeCardKey.Favorited)
                     } else {
@@ -1758,8 +1787,9 @@ private fun EpisodeCard(
                     tint = if (episode.isFavorite) Color(0xFFE53935) else Color.White,
                     modifier = Modifier.align(Alignment.TopStart),
                 )
-                EpisodeCornerButton(
+                DetailsCardCornerButton(
                     onClick = onToggleWatched,
+                    focusReturnRequester = cardFocusRequester,
                     contentDescription = if (watched) {
                         episodeCardLabel(appDisplayLanguage, EpisodeCardKey.Watched)
                     } else {
@@ -1816,21 +1846,32 @@ private fun EpisodeCard(
 }
 
 /**
- * 集卡片图片角标按钮：半透明圆形底衬 + 图标，供左上收藏 / 右上已看复用，保证任意缩略图上都可辨识。
+ * 详情卡片图片角标按钮：半透明圆形底衬 + 图标，供集/季卡片的收藏与已看操作复用。
  *
- * 自带独立的聚焦 / 悬停放大动画，并在激活时向外层集卡片认领高亮，使卡片本身退回非高亮态
+ * 自带独立的聚焦 / 悬停放大动画，并在激活时向所属卡片认领高亮，使卡片本身退回非高亮态
  * （不显示高亮底板、缩略图不放大）——指针压在角标上时焦点语义归该按钮，见 [rememberNestedControlScale]。
  */
 @Composable
-private fun EpisodeCornerButton(
+private fun DetailsCardCornerButton(
     onClick: () -> Unit,
+    focusReturnRequester: FocusRequester,
     contentDescription: String,
     icon: ImageVector,
     tint: Color,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val scale = rememberNestedControlScale(interactionSource)
+    var focusReturnRequest by remember { mutableStateOf(0L) }
+    LaunchedEffect(focusReturnRequest) {
+        if (focusReturnRequest > 0L) {
+            // Desktop 会在点击回调后最终提交指针焦点；跨一帧再归还，避免子按钮重新成为最终焦点。
+            withFrameNanos {}
+            focusReturnRequester.requestFocus()
+        }
+    }
     Box(
         modifier = modifier
             .padding(spacingXS)
@@ -1844,21 +1885,33 @@ private fun EpisodeCornerButton(
             .background(Color.Black.copy(alpha = 0.4f))
             // hoverable + clickable 共用同一 interactionSource，保证认领与实际交互同步；
             // indication = null 沿用本项目卡片/角标一律自绘反馈、不用默认涟漪的既有约定。
-            .hoverable(interactionSource)
+            .hoverable(interactionSource, enabled = enabled && !loading)
             .clickable(
+                enabled = enabled && !loading,
                 interactionSource = interactionSource,
                 indication = null,
-                onClick = onClick,
+                onClick = {
+                    onClick()
+                    focusReturnRequest++
+                },
             )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(iconSizeSmall),
-        )
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = tint,
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(iconSizeSmall),
+            )
+        }
     }
 }
 
@@ -2147,7 +2200,12 @@ private fun CreditCard(
 private fun SeasonRail(
     seasons: List<SeasonSummary>,
     selectedSeasonNumber: Int?,
+    watchedOperationSeasonId: me.paxton.yanamix.domain.id.MediaId?,
+    watchedButtonsEnabled: Boolean,
     onSelectSeason: (Int?) -> Unit,
+    onToggleSeasonFavorite: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
+    onToggleSeasonWatched: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
+    appDisplayLanguage: AppDisplayLanguage,
     contentPadding: PaddingValues,
 ) {
     LazyRow(
@@ -2160,6 +2218,11 @@ private fun SeasonRail(
                 season = season,
                 selected = season.seasonNumber == selectedSeasonNumber,
                 onClick = { onSelectSeason(season.seasonNumber) },
+                onToggleFavorite = { onToggleSeasonFavorite(season.id) },
+                onToggleWatched = { onToggleSeasonWatched(season.id) },
+                watchedOperationSeasonId = watchedOperationSeasonId,
+                watchedButtonEnabled = watchedButtonsEnabled,
+                appDisplayLanguage = appDisplayLanguage,
             )
         }
     }
@@ -2170,15 +2233,23 @@ private fun SeasonCard(
     season: SeasonSummary,
     selected: Boolean,
     onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onToggleWatched: () -> Unit,
+    watchedOperationSeasonId: me.paxton.yanamix.domain.id.MediaId?,
+    watchedButtonEnabled: Boolean,
+    appDisplayLanguage: AppDisplayLanguage,
 ) {
     val posterUrl = season.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
     val defaultTextColor = detailsNeutralForeground()
+    val cardFocusRequester = remember { FocusRequester() }
     YanamixHighlightableCard(
         onClick = onClick,
+        modifier = Modifier.focusRequester(cardFocusRequester),
         contentDescription = season.title,
         color = Color.Transparent,
         contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
         contentPadding = PaddingValues(cardHighlightPadding),
+        allowNestedHighlightClaim = true,
     ) {
         val isHighlighted = LocalCardHighlighted.current
         val imageScale by animateFloatAsState(
@@ -2216,9 +2287,44 @@ private fun SeasonCard(
                         contentScale = ContentScale.Crop,
                     )
                 }
-                // 季卡片角标：集数（该季集数）+ 评分（季评分）。
+                val watched = season.watchedState?.status == WatchStatus.Watched
+                val explicitlyUnwatched = season.watchedState?.status == WatchStatus.Unwatched
+                DetailsCardCornerButton(
+                    onClick = onToggleFavorite,
+                    focusReturnRequester = cardFocusRequester,
+                    contentDescription = if (season.isFavorite) {
+                        seasonCardLabel(appDisplayLanguage, SeasonCardKey.Favorited, season.title)
+                    } else {
+                        seasonCardLabel(appDisplayLanguage, SeasonCardKey.Favorite, season.title)
+                    },
+                    icon = if (season.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    tint = if (season.isFavorite) Color(0xFFE53935) else Color.White,
+                    modifier = Modifier.align(Alignment.TopStart),
+                )
+                DetailsCardCornerButton(
+                    onClick = onToggleWatched,
+                    focusReturnRequester = cardFocusRequester,
+                    contentDescription = if (watched) {
+                        seasonCardLabel(appDisplayLanguage, SeasonCardKey.Watched, season.title)
+                    } else {
+                        seasonCardLabel(appDisplayLanguage, SeasonCardKey.MarkWatched, season.title)
+                    },
+                    icon = if (watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                    tint = if (watched) MaterialTheme.colorScheme.primary else Color.White,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                    enabled = watchedButtonEnabled && watchedOperationSeasonId == null,
+                    loading = watchedOperationSeasonId == season.id,
+                )
+                val unplayedCount = season.unplayedItemCount
+                if (explicitlyUnwatched && unplayedCount != null && unplayedCount > 0) {
+                    SeasonUnplayedCountBadge(
+                        count = unplayedCount,
+                        contentDescription = seasonUnplayedCountLabel(appDisplayLanguage, unplayedCount),
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                }
                 MediaPosterBadges(
-                    episodeCount = season.episodeCount,
+                    episodeCount = null,
                     communityRating = season.communityRating,
                 )
             }
@@ -2232,6 +2338,60 @@ private fun SeasonCard(
                 modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
             )
         }
+    }
+}
+
+private enum class SeasonCardKey { Favorite, Favorited, MarkWatched, Watched }
+
+private fun seasonCardLabel(
+    appDisplayLanguage: AppDisplayLanguage,
+    key: SeasonCardKey,
+    seasonTitle: String,
+): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when (key) {
+            SeasonCardKey.Favorite -> "收藏此季：$seasonTitle"
+            SeasonCardKey.Favorited -> "已收藏此季：$seasonTitle"
+            SeasonCardKey.MarkWatched -> "标记此季已看：$seasonTitle"
+            SeasonCardKey.Watched -> "此季已看，点击取消标记：$seasonTitle"
+        }
+        else -> when (key) {
+            SeasonCardKey.Favorite -> "Favorite season: $seasonTitle"
+            SeasonCardKey.Favorited -> "Season favorited: $seasonTitle"
+            SeasonCardKey.MarkWatched -> "Mark season as watched: $seasonTitle"
+            SeasonCardKey.Watched -> "Season watched — tap to clear: $seasonTitle"
+        }
+    }
+
+private fun seasonUnplayedCountLabel(appDisplayLanguage: AppDisplayLanguage, count: Int): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "剩余 $count 集未观看"
+        else -> "$count episodes unwatched"
+    }
+
+@Composable
+private fun SeasonUnplayedCountBadge(
+    count: Int,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .padding(spacingXS)
+            .height(24.dp)
+            .widthIn(min = 28.dp)
+            .clip(RoundedCornerShape(cornerRadiusS))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = spacingS)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+            maxLines = 1,
+        )
     }
 }
 
