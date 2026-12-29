@@ -140,6 +140,7 @@ kotlin {
         namespace = "me.paxton.yanamix.videoplayer.backend.mpv"
         compileSdk = libs.versions.android.compileSdk.get().toInt()
         minSdk = libs.versions.android.minSdk.get().toInt()
+        withHostTest {}
     }
 
     sourceSets {
