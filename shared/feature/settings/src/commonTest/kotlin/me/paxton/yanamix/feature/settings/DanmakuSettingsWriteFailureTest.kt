@@ -101,8 +101,8 @@ class DanmakuSettingsWriteFailureTest {
         holder.saveDandanplayCredentials("app", "secret")
         advanceUntilIdle()
 
-        assertEquals(List(10) { failure }, reported)
-        assertEquals(reported, logged)
+        assertEquals<List<Throwable>>(List(10) { failure }, reported)
+        assertEquals<List<Throwable?>>(reported, logged)
         assertFalse(holder.state.value.enabled, "失败后保留更新的乐观状态，并经统一出口提示")
     }
 

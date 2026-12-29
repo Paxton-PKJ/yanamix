@@ -54,7 +54,7 @@ class PlayerDanmakuSettingsWriterTest {
             onSettingsWriteFailure = { _, error -> reported += error })
         loader.manualSelect(ManualSelectItem("provider", "episode", "Show"), testRef("server", "media"))
         advanceUntilIdle()
-        assertEquals(listOf(failure), reported)
+        assertEquals<List<Throwable>>(listOf(failure), reported)
         assertEquals("binding denied", panel.manualFetchError)
         assertFalse(panel.manualFetchLoading)
         assertTrue(target.loadedIds.isEmpty())
@@ -112,7 +112,7 @@ class PlayerDanmakuSettingsWriterTest {
         writer.updateConfig { it.copy(speed = 2f) }
         writer.addBlocklistEntry("bad", false)
         advanceUntilIdle()
-        assertEquals(listOf(failure, failure), reported)
+        assertEquals<List<Throwable>>(listOf(failure, failure), reported)
         assertEquals(2f, delegate.getConfig().speed)
         assertTrue(delegate.getBlocklist().isEmpty())
     }

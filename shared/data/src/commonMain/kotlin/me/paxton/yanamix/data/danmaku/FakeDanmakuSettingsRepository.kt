@@ -1,10 +1,8 @@
 package me.paxton.yanamix.data.danmaku
 
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
@@ -23,10 +21,10 @@ class FakeDanmakuSettingsRepository(
     private var fonts = initialFonts.toMutableList()
     private val bindings = mutableMapOf<String, String>()
 
-    private val configWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
-    private val sourcesWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
-    private val blocklistWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
-    private val fontsWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    private val configWrites = MutableStateFlow(0L)
+    private val sourcesWrites = MutableStateFlow(0L)
+    private val blocklistWrites = MutableStateFlow(0L)
+    private val fontsWrites = MutableStateFlow(0L)
     private val writes = Mutex()
 
     override suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig = writes.withLock {
@@ -51,13 +49,11 @@ class FakeDanmakuSettingsRepository(
 
     private fun writeConfig(config: DanmakuConfig) {
         this.config = config
-        configWrites.tryEmit(Unit)
+        configWrites.value += 1L
     }
 
     override fun observeConfig(): Flow<DanmakuConfig> {
-        val current = flow { emit(getConfig()) }
-        val onWrite = configWrites.map { getConfig() }
-        return merge(current, onWrite)
+        return configWrites.map { getConfig() }
     }
 
     override suspend fun getSources(): List<DanmakuSourceEntry> = sources.toList()
@@ -66,13 +62,11 @@ class FakeDanmakuSettingsRepository(
 
     private fun writeSources(sources: List<DanmakuSourceEntry>) {
         this.sources = sources.toMutableList()
-        sourcesWrites.tryEmit(Unit)
+        sourcesWrites.value += 1L
     }
 
     override fun observeSources(): Flow<List<DanmakuSourceEntry>> {
-        val current = flow { emit(getSources()) }
-        val onWrite = sourcesWrites.map { getSources() }
-        return merge(current, onWrite)
+        return sourcesWrites.map { getSources() }
     }
 
     override suspend fun isProviderEnabled(providerId: String): Boolean {
@@ -86,13 +80,11 @@ class FakeDanmakuSettingsRepository(
 
     private fun writeBlocklist(blocklist: List<BlocklistEntry>) {
         this.blocklist = blocklist.toMutableList()
-        blocklistWrites.tryEmit(Unit)
+        blocklistWrites.value += 1L
     }
 
     override fun observeBlocklist(): Flow<List<BlocklistEntry>> {
-        val current = flow { emit(getBlocklist()) }
-        val onWrite = blocklistWrites.map { getBlocklist() }
-        return merge(current, onWrite)
+        return blocklistWrites.map { getBlocklist() }
     }
 
     override suspend fun getFonts(): List<DanmakuFontEntry> = fonts.toList()
@@ -101,13 +93,11 @@ class FakeDanmakuSettingsRepository(
 
     private fun writeFonts(fonts: List<DanmakuFontEntry>) {
         this.fonts = fonts.toMutableList()
-        fontsWrites.tryEmit(Unit)
+        fontsWrites.value += 1L
     }
 
     override fun observeFonts(): Flow<List<DanmakuFontEntry>> {
-        val current = flow { emit(getFonts()) }
-        val onWrite = fontsWrites.map { getFonts() }
-        return merge(current, onWrite)
+        return fontsWrites.map { getFonts() }
     }
 
     override suspend fun getBinding(serverId: String, mediaId: String): String? {
