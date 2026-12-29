@@ -47,6 +47,11 @@ jobs:
         shell: pwsh
         run: |
           $tasks = if ('${{ matrix.target }}' -eq 'desktop') {
+            # build-native.ps1 runs in Windows PowerShell 5.1. It must load its own
+            # Microsoft.PowerShell.Utility, not the module inherited from pwsh 7.
+            $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+            powershell.exe -NoProfile -Command '$null = Get-Command Get-FileHash -ErrorAction Stop'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             'desktopTest', ':app:desktop:test'
           } else {
             ':shared:platform:android:testAndroidHostTest',
