@@ -1,14 +1,11 @@
 plugins {
     id("yanamix.kotlin.multiplatform")
     id("yanamix.compose.multiplatform")
+    id("yanamix.compose.desktop-test")
 }
 
 kotlin {
     androidLibrary {
-        namespace = "me.paxton.yanamix.feature.details"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
-
         // AGP 9 + com.android.kotlin.multiplatform.library 默认关闭 Android 资源处理，
         // 导致 Compose Multiplatform 的 composeResources（此处的品牌 logo 矢量图）不会被打进
         // Android assets，运行时抛 MissingResourceException（见 JetBrains CMP-9547）。
@@ -35,12 +32,10 @@ kotlin {
             implementation(libs.coil.core)
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
         }
         desktopTest.dependencies {
             implementation(compose.desktop.currentOs)
-            implementation("org.jetbrains.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
         }
     }
 }

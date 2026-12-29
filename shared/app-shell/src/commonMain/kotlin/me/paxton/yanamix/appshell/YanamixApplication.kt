@@ -3,9 +3,6 @@ package me.paxton.yanamix.appshell
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.remember
-import me.paxton.yanamix.appshell.di.platformFakeModule
-import me.paxton.yanamix.data.dataFakeModule
-import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.danmaku.danmakuModule
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.playerBackendSettingsModule
@@ -27,13 +24,14 @@ import org.koin.dsl.module
 
 /** The platform entry owns this container. No Activity or composition belongs in its modules. */
 fun createYanamixApplication(
-    platformModule: Module = platformFakeModule,
-    datasourceModule: Module? = null,
-    playerBackendModule: Module = fakePlayerBackendModule,
+    platformModule: Module,
+    dataModule: Module,
+    datasourceModule: Module?,
+    playerBackendModule: Module,
     uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
 ): KoinApplication {
     val definitions = listOfNotNull(
-        if (datasourceModule != null) dataRealServerModule else dataFakeModule,
+        dataModule,
         platformModule,
         playerBackendModule,
         datasourceModule,

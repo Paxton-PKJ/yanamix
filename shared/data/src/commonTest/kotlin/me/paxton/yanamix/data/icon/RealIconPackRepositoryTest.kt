@@ -23,13 +23,157 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.fake.FakeServerRepository
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.icon.IconPack
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class RealIconPackRepositoryTest {
+    @Test
+    fun cacheBatchLogsOneSummaryWithoutIconUrlsNamesOrPaths() = runTest {
+        val logger = RecordingLogger()
+        val client = iconPackHttpClient(
+            packJson = { packJson("private-first" to firstIconUrl, "private-second" to secondIconUrl) },
+            imageBytes = mapOf(firstIconUrl to byteArrayOf(1), secondIconUrl to byteArrayOf(2)),
+        )
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val cached = assertSuccess<IconPack>(
+                repository.cacheIcons(pack.id, listOf(firstIconUrl, secondIconUrl, firstIconUrl)),
+            )
+
+            assertTrue(cached.icons.all { it.localFilePath.isNotBlank() })
+            val entry = logger.entries.single()
+            assertEquals(LogLevel.Debug, entry.level)
+            assertTrue(entry.message.contains("cache_icons; status=success; requested=2"))
+            assertTrue(entry.message.contains("pack_icons=2; cached_icons=2"))
+            assertEquals(LogDomain.Image, entry.context?.domain)
+            logger.assertPrivate(firstIconUrl, secondIconUrl, "private-first", "private-second", pack.id.value, "/cache")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun downloadFailureLogsActualHttpStatusWithoutSignedUrl() = runTest {
+        val privateUrl = "https://cdn.example.test/private.png?token=secret-token"
+        val logger = RecordingLogger()
+        val client = HttpClient(MockEngine { request ->
+            if (request.url.toString() == rawPackUrl) {
+                respond(packJson("private-icon" to privateUrl), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respondError(HttpStatusCode.Forbidden)
+            }
+        })
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(privateUrl)))
+
+            assertEquals(2, logger.entries.size)
+            assertTrue(logger.entries.any { it.message.contains("download_icon; status=failed; http_status=403") })
+            assertTrue(logger.entries.any { it.message.contains("cache_icons; status=failed") })
+            assertTrue(logger.entries.all { it.level == LogLevel.Warning })
+            logger.assertPrivate(privateUrl, "secret-token", "private-icon", "/cache")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun transportFailureKeepsExceptionTypesButDoesNotLogSensitiveMessages() = runTest {
+        checkTransportFailure(wrapOriginal = false)
+    }
+
+    @Test
+    fun sameTypeTransportWrapperDoesNotHideTheUnderlyingCauseType() = runTest {
+        checkTransportFailure(wrapOriginal = true)
+    }
+
+    private suspend fun checkTransportFailure(wrapOriginal: Boolean) {
+        val privateDetail = "https://private.example.test/icon?token=secret-token Z:\\fixture\\private\\cache.png"
+        val logger = RecordingLogger()
+        val client = HttpClient(MockEngine { request ->
+            if (request.url.toString() == rawPackUrl) {
+                respond(packJson("first" to firstIconUrl), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                val original = IllegalStateException(privateDetail, IllegalArgumentException("secret-cause"))
+                throw if (wrapOriginal) IllegalStateException(privateDetail, original) else original
+            }
+        })
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val failure = assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
+
+            // Keep the existing error result for the UI; only the log representation changes.
+            assertTrue(assertIs<DomainError.ExternalFailure>(failure.error).cause.orEmpty().contains(privateDetail))
+            logger.assertPrivate(firstIconUrl, privateDetail, "secret-token", "secret-cause", "Z:\\fixture", "/cache")
+            assertTrue(logger.entries.any {
+                it.message.contains("download_icon; status=failed; exception_type=IllegalStateException; cause_type=IllegalArgumentException")
+            }, "Expected transport and distinct cause types; wrapped=$wrapOriginal")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun cacheCancellationPropagatesAndIsNotReportedAsFailure() = runTest {
+        val logger = RecordingLogger()
+        val client = HttpClient(MockEngine { request ->
+            if (request.url.toString() == rawPackUrl) {
+                respond(packJson("first" to firstIconUrl), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                throw CancellationException("private-cancellation-token")
+            }
+        })
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            assertFailsWith<CancellationException> { repository.cacheIcons(pack.id, listOf(firstIconUrl)) }
+
+            val entry = logger.entries.single()
+            assertEquals(LogLevel.Verbose, entry.level)
+            assertTrue(entry.message.contains("cache_icons; status=cancelled"))
+            logger.assertPrivate(firstIconUrl, "private-cancellation-token")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun pickFailureLogsResultWithoutServerIdentityOrCachedPath() = runTest {
+        val logger = RecordingLogger()
+        val client = iconPackHttpClient(packJson = { packJson("private-icon" to firstIconUrl) }, imageBytes = emptyMap())
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val icon = pack.icons.single().copy(localFilePath = "/private/cache/icon.png")
+
+            val failure = assertIs<DomainResult.Failure>(repository.setServerIcon(ServerId("private-server-token"), icon))
+
+            assertIs<DomainError.NotFound>(failure.error)
+            val entry = logger.entries.single()
+            assertEquals(LogLevel.Warning, entry.level)
+            assertTrue(entry.message.contains("set_server_icon; status=failed; cached=true; error_type=NotFound"))
+            logger.assertPrivate("private-server-token", "private-icon", icon.localFilePath, firstIconUrl, pack.id.value)
+        } finally {
+            client.close()
+        }
+    }
+
     @Test
     fun closingRepositoryKeepsAnInjectedSharedClientUsable() = runTest {
         val client = iconPackHttpClient(packJson = { packJson("first" to firstIconUrl) }, imageBytes = emptyMap())
@@ -147,6 +291,7 @@ class RealIconPackRepositoryTest {
     fun cacheIconsRollsBackStagedFilesWhenMetadataWriteFails() = runTest {
         val settingsStore = MemorySettingsStore()
         val fileSystem = MemoryFileSystem()
+        val logger = RecordingLogger()
         val repository = repository(
             settingsStore = settingsStore,
             fileSystem = fileSystem,
@@ -154,6 +299,7 @@ class RealIconPackRepositoryTest {
                 packJson = { packJson("first" to firstIconUrl) },
                 imageBytes = mapOf(firstIconUrl to byteArrayOf(1, 2, 3)),
             ),
+            logger = logger,
         )
         val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
         settingsStore.failNextStringWrite = true
@@ -164,6 +310,11 @@ class RealIconPackRepositoryTest {
         assertTrue(fileSystem.filePaths().isEmpty())
         val stored = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
         assertEquals("", stored.icons.single().localFilePath)
+        assertTrue(logger.entries.any {
+            it.message.contains("local_storage; status=failed; exception_type=IllegalStateException")
+        })
+        assertTrue(logger.entries.any { it.message.contains("cache_icons; status=failed") })
+        logger.assertPrivate(firstIconUrl, "/cache", "injected settings write failure")
     }
 
     @Test
@@ -335,11 +486,13 @@ class RealIconPackRepositoryTest {
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
         httpClient: HttpClient,
+        logger: AppLogger? = null,
     ): RealIconPackRepository = RealIconPackRepository(
         settingsStore = settingsStore,
         fileSystem = fileSystem,
         serverRepository = FakeServerRepository(),
         httpClient = httpClient,
+        logger = logger,
     )
 
     private fun iconPackHttpClient(
@@ -385,6 +538,26 @@ class RealIconPackRepositoryTest {
           ]
         }
     """.trimIndent()
+
+    private class RecordingLogger : AppLogger {
+        data class Entry(val level: LogLevel, val message: String, val cause: Throwable?, val context: LogContext?)
+
+        val entries = mutableListOf<Entry>()
+
+        override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+            assertEquals("RealIconPackRepository", tag)
+            entries += Entry(level, message, cause, context)
+        }
+
+        fun assertPrivate(vararg secrets: String) {
+            assertTrue(entries.isNotEmpty())
+            entries.forEach { entry ->
+                assertEquals(null, entry.cause)
+                val rendered = "${entry.message} ${entry.context}"
+                secrets.forEach { secret -> assertFalse(rendered.contains(secret), "Sensitive value appeared in log") }
+            }
+        }
+    }
 
     private class MemorySettingsStore : SettingsStore {
         private val strings = mutableMapOf<String, String>()

@@ -10,7 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
-import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -23,9 +23,7 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
-import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.media.CachingMediaRepository
-import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.media.SharedScopeMediaGc
@@ -103,25 +101,6 @@ import org.koin.dsl.koinApplication
 
 class DataModuleTest {
     @Test
-    fun independentDataApplicationsDoNotShareOrCloseEachOthersSettings() {
-        // A top-level stored Module shares SingleInstanceFactory caches between applications.
-        // Before the fix the second application resolves the first application's repository.
-        val first = koinApplication { modules(productionSupportModule(), dataFakeModule) }
-        val second = koinApplication { modules(productionSupportModule(), dataFakeModule) }
-        try {
-            val firstSettings = first.koin.get<SettingsRepository>()
-            val secondSettings = second.koin.get<SettingsRepository>()
-            assertNotSame(firstSettings, secondSettings)
-            first.close()
-            assertSame(secondSettings, second.koin.get<SettingsRepository>())
-            assertTrue(second.koin.get<DataResources>().scope.coroutineContext[kotlinx.coroutines.Job]!!.isActive)
-        } finally {
-            first.close()
-            second.close()
-        }
-    }
-
-    @Test
     fun closingProductionApplicationStopsTheConsumerWithoutClosingAnInjectedDriver() {
         val (driver, cache) = inMemoryCache()
         val application = koinApplication {
@@ -196,23 +175,13 @@ class DataModuleTest {
     }
 
     @Test
-    fun fakeDataModuleUsesFakeMediaRepositoryWithoutDatasource() {
-        val koin = startKoin { modules(dataFakeModule) }.koin
-        try {
-            assertIs<FakeMediaRepository>(koin.get<MediaRepository>())
-            assertIs<FakeMediaUserDataUseCase>(koin.get<MediaUserDataUseCase>())
-        } finally {
-            stopKoin()
-        }
-    }
-
-    @Test
     fun realServerModuleUsesRealMediaRepositoryWhenPlatformAndDatasourceAreProvided() {
         val koin = startKoin { modules(productionSupportModule(), dataRealServerModule) }.koin
         try {
             assertIs<CachingMediaRepository>(koin.get<MediaRepository>())
             assertIs<RealMediaUserDataUseCase>(koin.get<MediaUserDataUseCase>())
             assertIs<RealPlaybackUseCase>(koin.get<me.paxton.yanamix.data.playback.PlaybackUseCase>())
+            assertNull(koin.getOrNull<me.paxton.yanamix.domain.repository.PlaybackHistoryRepository>())
         } finally {
             stopKoin()
         }

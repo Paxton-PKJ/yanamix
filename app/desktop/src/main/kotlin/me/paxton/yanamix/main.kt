@@ -28,6 +28,7 @@ import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
 import me.paxton.yanamix.appshell.createYanamixApplication
+import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.appshell.diagnostics.DesktopLibraryStartupProbe
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
@@ -207,22 +208,27 @@ private fun launchDesktopApp(
     var activeBackend by mutableStateOf(backendOverride ?: PlayerBackendChoice.Mediamp)
     val playerDiskCacheDirectory = desktopDiskCacheDir()
     val datasourceModule = embyDatasourceModule(version = yanamixAppVersion)
+    val platformModule = desktopPlatformModule()
+    val dataModule = dataRealServerModule
     val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val mpvLogStore = MpvLogStore(scope = processScope)
+    val playerBackendModule: org.koin.core.module.Module
     val container = try {
+        playerBackendModule = settingsDrivenMediaPlayerModule(
+            diskCacheDir = playerDiskCacheDirectory,
+            mediampFactoryFor = { settings, engineSettings, settingsFlow ->
+                mediampMediaPlayerFactory(settings, engineSettings, settingsFlow, logSink = mpvLogStore)
+            },
+            mpvFactory = { settings -> MpvMediaPlayerFactory(settings) },
+            overrideChoice = backendOverride,
+            onBackendActivated = { activeBackend = it },
+            observeScope = processScope,
+        )
         createYanamixApplication(
-            platformModule = desktopPlatformModule(),
+            platformModule = platformModule,
+            dataModule = dataModule,
             datasourceModule = datasourceModule,
-            playerBackendModule = settingsDrivenMediaPlayerModule(
-                diskCacheDir = playerDiskCacheDirectory,
-                mediampFactoryFor = { settings, engineSettings, settingsFlow ->
-                    mediampMediaPlayerFactory(settings, engineSettings, settingsFlow, logSink = mpvLogStore)
-                },
-                mpvFactory = { settings -> MpvMediaPlayerFactory(settings) },
-                overrideChoice = backendOverride,
-                onBackendActivated = { activeBackend = it },
-                observeScope = processScope,
-            ),
+            playerBackendModule = playerBackendModule,
             uiFormFactor = UiFormFactor.Desktop,
         )
     } catch (failure: Throwable) {
@@ -363,7 +369,10 @@ private fun launchDesktopApp(
         ) {
         YanamixApp(
             application = container,
+            platformModule = platformModule,
+            dataModule = dataModule,
             datasourceModule = datasourceModule,
+            playerBackendModule = playerBackendModule,
             playerBackendDiagnosticsConfig = playerBackendDiagnostics,
             startupProbe = startupProbe,
             playerDiskCacheDirectoryPath = playerDiskCacheDirectory,

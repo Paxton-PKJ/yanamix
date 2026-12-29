@@ -138,8 +138,6 @@ val syncAndroidMpvJniLibs by tasks.registering(Sync::class) {
 kotlin {
     androidLibrary {
         namespace = "me.paxton.yanamix.videoplayer.backend.mpv"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
         withHostTest {}
     }
 
@@ -150,7 +148,6 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
             implementation(libs.kotlin.testJunit)
             implementation(libs.kotlinx.coroutines.test)
         }

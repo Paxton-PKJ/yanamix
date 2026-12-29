@@ -1,15 +1,10 @@
 plugins {
     id("yanamix.kotlin.multiplatform")
     id("yanamix.compose.multiplatform")
+    id("yanamix.compose.desktop-test")
 }
 
 kotlin {
-    androidLibrary {
-        namespace = "me.paxton.yanamix.feature.library"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
-    }
-
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)
@@ -24,13 +19,11 @@ kotlin {
             implementation(libs.coil.core)
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
         }
 
         desktopTest.dependencies {
             implementation(compose.desktop.currentOs)
-            implementation("org.jetbrains.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
         }
     }
 }

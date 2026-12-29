@@ -10,8 +10,6 @@ plugins {
 kotlin {
     androidLibrary {
         namespace = "me.paxton.yanamix.videoplayer.backend.mediamp"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
     }
 
     sourceSets {
@@ -25,7 +23,6 @@ kotlin {
             implementation(libs.compose.runtime)
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
             implementation(libs.kotlin.testJunit)
             implementation(libs.kotlinx.coroutines.test)
         }

@@ -4,12 +4,6 @@ plugins {
 }
 
 kotlin {
-    androidLibrary {
-        namespace = "me.paxton.yanamix.feature.player"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
-    }
-
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)
@@ -29,8 +23,8 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
         }
         commonTest.dependencies {
+            implementation(projects.shared.dataTesting)
             implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
-            implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
         }
         // 截图默认保存到系统「图片」目录下的本应用文件夹：桌面实现用 JNA 的 Known Folder API 解析

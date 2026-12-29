@@ -6,8 +6,6 @@ plugins {
 kotlin {
     androidLibrary {
         namespace = "me.paxton.yanamix.danmaku.source.dandanplaycompatible"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
     }
 
     sourceSets {
@@ -23,7 +21,6 @@ kotlin {
             implementation(libs.koin.core)
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.ktor.client.mock)
             implementation(projects.shared.danmaku.danmakuTesting)

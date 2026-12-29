@@ -37,6 +37,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import me.paxton.yanamix.appshell.YanamixApp
+import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
+import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
+import me.paxton.yanamix.appshell.fakePlayerBackendModule
 import me.paxton.yanamix.appshell.NavId
 import me.paxton.yanamix.appshell.appNavigationItems
 import me.paxton.yanamix.appshell.di.FakeAppFileSystem
@@ -48,6 +51,7 @@ import me.paxton.yanamix.appshell.di.FakeSettingsStore
 import me.paxton.yanamix.appshell.di.FakeSystemLanguageProvider
 import me.paxton.yanamix.appshell.di.FakeTokenStore
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
+import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeServerRepository
@@ -233,6 +237,11 @@ class LibraryAppColdStartupTest {
                         }) {
                             YanamixApp(
                                 platformModule = isolatedModule,
+                                dataModule = dataFakeModule,
+                                datasourceModule = null,
+                                playerBackendModule = fakePlayerBackendModule,
+                                playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
+                                platformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
                                 inputMode = InputMode.Pointer,
                                 uiFormFactor = UiFormFactor.Desktop,
                                 startupProbe = startupProbe,

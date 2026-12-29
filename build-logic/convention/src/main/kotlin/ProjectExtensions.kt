@@ -8,5 +8,14 @@ internal val Project.libs: VersionCatalog
 
 internal fun Project.version(name: String): String = libs.findVersion(name).get().requiredVersion
 
-internal fun Project.defaultNamespace(): String =
-    "me.paxton.yanamix.${path.removePrefix(":").replace(':', '.').replace("-", "")}"
+internal fun Project.defaultNamespace(): String {
+    val segments = path.removePrefix(":").split(':').let {
+        if (it.first() == "shared") it.drop(1) else it
+    }
+    // Grouped modules repeat their parent in the leaf name (for example playback-session).
+    val namespaceSegments = segments.mapIndexed { index, segment ->
+        val name = if (index == 0) segment else segment.removePrefix("${segments[index - 1]}-")
+        name.replace("-", "")
+    }
+    return "me.paxton.yanamix.${namespaceSegments.joinToString(".")}"
+}

@@ -5,6 +5,7 @@ import org.gradle.api.tasks.bundling.Jar
 plugins {
     id("yanamix.kotlin.multiplatform")
     id("yanamix.compose.multiplatform")
+    id("yanamix.compose.desktop-test")
 }
 
 // 应用版本号从 version catalog 的 `yanamix-app` 生成为 Kotlin 常量，供「关于」页在运行时展示。
@@ -33,12 +34,6 @@ val generateYanamixBuildInfo by tasks.registering {
 }
 
 kotlin {
-    androidLibrary {
-        namespace = "me.paxton.yanamix.appshell"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
-    }
-
     sourceSets {
         commonMain.configure { kotlin.srcDir(generateYanamixBuildInfo) }
         commonMain.dependencies {
@@ -50,7 +45,6 @@ kotlin {
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             // 播放页全页锁态（PlayerPageLockState）由壳层持有并下发 PlayerRoute；该类型属播放器 UI 契约层。
             implementation(projects.shared.videoPlayer.videoPlayerUi)
-            implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
             implementation(projects.shared.feature.serverManagement)
             implementation(projects.shared.feature.iconManagement)
             implementation(projects.shared.feature.library)
@@ -84,13 +78,13 @@ kotlin {
             implementation(libs.ktor.client.core)
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
+            implementation(projects.shared.dataTesting)
+            implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
             implementation(libs.kotlinx.coroutines.test)
         }
 
         desktopTest.dependencies {
             implementation(compose.desktop.currentOs)
-            implementation("org.jetbrains.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
             // Full-app startup fixture opens the production driver in an exclusive temporary directory.
             implementation(libs.sqldelight.driver.jvm)
         }

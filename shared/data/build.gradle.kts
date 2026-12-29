@@ -6,12 +6,6 @@ plugins {
 }
 
 kotlin {
-    androidLibrary {
-        namespace = "me.paxton.yanamix.data"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
-    }
-
     sourceSets {
         commonMain.dependencies {
             implementation(projects.datasource.datasourceApi)
@@ -43,7 +37,7 @@ kotlin {
             }
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
+            implementation(projects.shared.dataTesting)
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.ktor.client.mock)
             implementation(projects.shared.playback.playbackTesting)

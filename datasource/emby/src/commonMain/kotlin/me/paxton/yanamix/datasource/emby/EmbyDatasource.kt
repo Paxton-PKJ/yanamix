@@ -1406,7 +1406,7 @@ internal class EmbyDatasource(
     // 统一构造业务日志上下文：domain 由调用方按操作性质给出（服务器/媒体库/搜索/播放，见 ADR-0048），
     // 发出方类名不再进 context——它已在 LogEntry.tag（embyLogTag）里，日志查看器以弱化次位展示。
     // session 携带服务器名时写入 EXTRA_SERVER_NAME extras（日志查看器操作节点折叠态展示服务器名）。
-    // 服务器名来自本地服务器记录（RealMediaRepository.readSession 填入 session.serverInfo），比服务器
+    // 服务器名来自本地服务器记录（由数据层 readStoredSession 填入 session.serverInfo），比服务器
     // 自报名更稳定、更早可得。连接/认证类操作发生在 session 建立之前，此时无服务器名可取，
     // 传 session=null → extras 省略，折叠态不显示服务器名（与「拿不到就不显示」一致，不引入占位兜底）。
     private fun embyLogContext(

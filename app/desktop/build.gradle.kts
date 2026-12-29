@@ -34,6 +34,7 @@ dependencies {
     runtimeOnly(libs.mediamp.mpv.runtime.windows.x64)
 
     testImplementation(kotlin("test"))
+    testImplementation(project(":shared:data-testing"))
     // B3a 真实 PlayerRoute 生命周期集成测试（MediampPlayerRouteLifecycleTest）：组合生产 PlayerRoute，
     // 需要直接引用 feature:player 的公开 Composable，以及其签名里出现的 domain / platform-api 类型。
     // app-shell 对 feature:player 是 implementation 依赖（不传递），故此处显式声明测试所需的最小子集。
@@ -354,7 +355,7 @@ compose.desktop {
             modules("java.instrument", "java.management", "java.sql", "jdk.unsupported")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "me.paxton.yanamix"
-            packageVersion = "1.0.0"
+            packageVersion = libs.versions.yanamix.app.get()
         }
     }
 }
