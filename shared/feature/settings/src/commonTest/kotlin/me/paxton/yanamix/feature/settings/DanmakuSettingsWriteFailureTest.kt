@@ -26,6 +26,44 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class DanmakuSettingsWriteFailureTest {
     @Test
+    fun delayedInitialReadPreservesEditsAndStoredEntries() = runTest {
+        val delegate = FakeDanmakuSettingsRepository(
+            initialConfig = DanmakuConfig(enabled = true, fontId = "stored-font"),
+            initialBlocklist = listOf(BlocklistEntry("stored", false)),
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override suspend fun getConfig(): DanmakuConfig {
+                val snapshot = delegate.getConfig()
+                entered.complete(Unit)
+                release.await()
+                return snapshot
+            }
+        }
+        val holder = holder(repository, this)
+        entered.await()
+        holder.toggleEnabled(false)
+        holder.selectFont(null)
+        holder.addBlocklistEntry("new", false)
+        holder.addSource("New", "https://new.example.test")
+        holder.toggleSource(0, false)
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        val ui = holder.state.value
+        assertFalse(ui.enabled)
+        assertEquals(null, ui.fontId)
+        assertEquals(listOf("stored", "new"), ui.blocklist.map { it.pattern })
+        assertEquals(delegate.getBlocklist(), ui.blocklist)
+        assertEquals(delegate.getSources(), ui.sources)
+        assertTrue(ui.sources.first().enabled)
+        assertFalse(ui.sources.last().enabled)
+        assertEquals(delegate.getConfig().enabled, ui.enabled)
+        assertEquals(delegate.getConfig().fontId, ui.fontId)
+    }
+
+    @Test
     fun everySettingsWriteFailureReachesTheSharedLoggerAndPresentationCallback() = runTest {
         val failure = IllegalStateException("disk denied")
         val font = DanmakuFontEntry("font", "Font", "font.ttf")
