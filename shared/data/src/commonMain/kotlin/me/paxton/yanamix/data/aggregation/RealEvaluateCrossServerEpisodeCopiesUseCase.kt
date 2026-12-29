@@ -219,7 +219,10 @@ private fun DomainError.toUnavailableReason(): CrossServerEpisodeUnavailableReas
     is PlaybackError.MissingSession,
     -> CrossServerEpisodeUnavailableReason.Authentication(message)
     is PlaybackError.NetworkFailure -> CrossServerEpisodeUnavailableReason.Network(message)
-    is PlaybackError.ResponseFailure -> CrossServerEpisodeUnavailableReason.Response(message)
+    // 403：服务器拒绝了这次请求，重新登录不会改变结果，归为响应类而非认证类原因。
+    is DomainError.PermissionDenied,
+    is PlaybackError.ResponseFailure,
+    -> CrossServerEpisodeUnavailableReason.Response(message)
     is PlaybackError.ResolverFailure,
     is PlaybackError.StorageFailure,
     is PlaybackError.ReporterUnsupported,

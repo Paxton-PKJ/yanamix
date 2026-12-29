@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.server.ServerRecordStore
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -69,11 +70,9 @@ class RealTrackSelectionRepository(
         return json.decodeFromString(raw)
     }
 
-    private suspend fun readUserId(serverId: ServerId): String? {
-        val raw = settingsStore.readString(serversKey) ?: return null
-        return json.decodeFromString(TrackSelectionServerRecordsDto.serializer(), raw)
-            .servers.find { it.id == serverId.value }?.session?.userId
-    }
+    // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：选轨按 (server, user) 分键，userId 与会话读取同源。
+    private suspend fun readUserId(serverId: ServerId): String? =
+        ServerRecordStore(settingsStore).read().find { it.id == serverId.value }?.session?.userId
 
     private fun selectionKey(serverId: ServerId, userId: String): String =
         "trackSelection.${serverId.value}.$userId"
@@ -98,8 +97,6 @@ class RealTrackSelectionRepository(
     )
 
     private companion object {
-        const val serversKey = "emby.servers"
-
         val json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = false
@@ -113,20 +110,4 @@ private data class UserTrackSelectionDto(
     @SerialName("audioTrackId") val audioTrackId: String? = null,
     @SerialName("subtitleTrackId") val subtitleTrackId: String? = null,
     @SerialName("preferredSourceId") val preferredSourceId: String? = null,
-)
-
-@Serializable
-private data class TrackSelectionServerRecordsDto(
-    @SerialName("servers") val servers: List<TrackSelectionServerRecordDto> = emptyList(),
-)
-
-@Serializable
-private data class TrackSelectionServerRecordDto(
-    @SerialName("id") val id: String,
-    @SerialName("session") val session: TrackSelectionSessionRecordDto? = null,
-)
-
-@Serializable
-private data class TrackSelectionSessionRecordDto(
-    @SerialName("userId") val userId: String,
 )

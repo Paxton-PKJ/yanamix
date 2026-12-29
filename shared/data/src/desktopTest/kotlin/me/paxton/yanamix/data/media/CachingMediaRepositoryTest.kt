@@ -206,7 +206,11 @@ class CachingMediaRepositoryTest {
         verify(DatasourceError.InvalidSession("expired"), DomainError.Unauthorized::class)
         verify(DatasourceError.NetworkFailure("offline"), DomainError.NetworkFailure::class)
         verify(DatasourceError.ResponseFailure("server", statusCode = 503), DomainError.ResponseFailure::class)
-        verify(DatasourceError.ResponseFailure("client", statusCode = 404), DomainError.ResponseFailure::class)
+        // 远端 404 映射为 NotFound（分支 2 第 8 项，docs/adr/fda442c3-d651-4b68-ad56-19b9aa094fe0-queue-user-scope-blocking-and-permission-errors.md）；
+        // 其它 4xx 仍是不可重试的 ResponseFailure。
+        verify(DatasourceError.ResponseFailure("client", statusCode = 404), DomainError.NotFound::class)
+        verify(DatasourceError.ResponseFailure("client", statusCode = 400), DomainError.ResponseFailure::class)
+        verify(DatasourceError.PermissionDenied("forbidden"), DomainError.PermissionDenied::class)
     }
 
     @Test
@@ -581,7 +585,7 @@ class CachingMediaRepositoryTest {
         val fixture = fixture(datasource = datasource, statementRecorder = recorder, storageContext = Dispatchers.IO)
         fixture.settingsStore.writeString(
             "emby.servers",
-            """{"servers":[{"id":"server-1","baseUrl":"https://one.test","session":{"sessionId":"s1","userId":"user-1","userName":"One"}},{"id":"server-2","baseUrl":"https://two.test","session":{"sessionId":"s2","userId":"user-1","userName":"Two"}}]}""",
+            """{"servers":[{"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s1","userId":"user-1","userName":"One"}},{"id":"server-2","name":"server-2","type":"Emby","baseUrl":"https://two.test","session":{"sessionId":"s2","userId":"user-1","userName":"Two"}}]}""",
         )
         servers.forEach { fixture.tokenStore.write(RealServerRepository.tokenKey(it), "token") }
         // P5o.2 换载具：browse 不再读就绪门，「双 scope 一次惰性 memo 加载」改由 favorites 观察。

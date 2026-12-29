@@ -727,6 +727,7 @@ private data class AggregateHistoryStrings(
         val reason = when (error) {
             is DomainError.NotFound -> if (isChinese) "未找到内容" else "Not found"
             is DomainError.Unauthorized -> if (isChinese) "未授权，请重新登录" else "Unauthorized"
+            is DomainError.PermissionDenied -> if (isChinese) "没有访问权限" else "Permission denied"
             is DomainError.Unsupported -> if (isChinese) "该服务器不支持此操作" else "Unsupported"
             is DomainError.Validation -> if (isChinese) "请求参数有误" else "Invalid request"
             is DomainError.ExternalFailure -> if (isChinese) "网络或服务端异常" else "Network or server error"

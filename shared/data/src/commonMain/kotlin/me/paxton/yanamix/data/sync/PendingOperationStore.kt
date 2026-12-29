@@ -239,6 +239,11 @@ class PendingOperationStore(
         }
     }
 
+    /**
+     * InFlight → Pending（退避重试）。若请求在途期间同键已入队 Pending 后继，本行已被后继取代：
+     * 部分唯一索引不允许两条同键 Pending，故删除本行（与 [recoverInFlight] 同一处理），返回 null。
+     * 后继是更新的 set-to-value 意图，按自身 attempt/next-attempt 发送，不继承本行退避。
+     */
     suspend fun markRetry(
         id: Long,
         nextAttemptAtEpochMs: Long,
@@ -249,18 +254,28 @@ class PendingOperationStore(
         withContext(storageContext) {
             val now = clock()
             val queries = cache.pendingOperationQueries
-            queries.markRetry(
-                updated_at_epoch_ms = now,
-                next_attempt_at_epoch_ms = nextAttemptAtEpochMs,
-                response_received_at_epoch_ms = responseReceivedAtEpochMs,
-                last_error_kind = errorKind,
-                last_error_detail = errorDetail,
-                id = id,
-            )
-            queries.selectById(id).executeAsOneOrNull()?.toRecord().also { stateChangeFlow.tryEmit(Unit) }
+            var record: PendingOperationRecord? = null
+            cache.transaction {
+                if (deleteIfSuperseded(id) != null) return@transaction
+                queries.markRetry(
+                    updated_at_epoch_ms = now,
+                    next_attempt_at_epoch_ms = nextAttemptAtEpochMs,
+                    response_received_at_epoch_ms = responseReceivedAtEpochMs,
+                    last_error_kind = errorKind,
+                    last_error_detail = errorDetail,
+                    id = id,
+                )
+                record = queries.selectById(id).executeAsOneOrNull()?.toRecord()
+            }
+            stateChangeFlow.tryEmit(Unit)
+            record
         }
     }
 
+    /**
+     * InFlight → Pending 并记录 Blocked 原因。有同键 Pending 后继时删除本行，并把 Blocked 原因写到后继上，
+     * 让重启后的阻塞集恢复（[PendingOperationSynchronizer] 读 `last_error_kind`）不因取代而丢失。返回 null。
+     */
     suspend fun markBlocked(
         id: Long,
         errorKind: String,
@@ -270,15 +285,44 @@ class PendingOperationStore(
         withContext(storageContext) {
             val now = clock()
             val queries = cache.pendingOperationQueries
-            queries.markBlocked(
-                updated_at_epoch_ms = now,
-                response_received_at_epoch_ms = responseReceivedAtEpochMs,
-                last_error_kind = errorKind,
-                last_error_detail = errorDetail,
-                id = id,
-            )
-            queries.selectById(id).executeAsOneOrNull()?.toRecord().also { stateChangeFlow.tryEmit(Unit) }
+            var record: PendingOperationRecord? = null
+            cache.transaction {
+                val successor = deleteIfSuperseded(id)
+                if (successor != null) {
+                    queries.transferBlockedToPending(
+                        updated_at_epoch_ms = now,
+                        response_received_at_epoch_ms = responseReceivedAtEpochMs,
+                        last_error_kind = errorKind,
+                        last_error_detail = errorDetail,
+                        id = successor.id,
+                    )
+                    return@transaction
+                }
+                queries.markBlocked(
+                    updated_at_epoch_ms = now,
+                    response_received_at_epoch_ms = responseReceivedAtEpochMs,
+                    last_error_kind = errorKind,
+                    last_error_detail = errorDetail,
+                    id = id,
+                )
+                record = queries.selectById(id).executeAsOneOrNull()?.toRecord()
+            }
+            stateChangeFlow.tryEmit(Unit)
+            record
         }
+    }
+
+    /**
+     * 须在事务内调用。目标仍是 InFlight 且同键已有 Pending 后继时删除目标并返回后继；否则不改动并返回 null。
+     */
+    private fun deleteIfSuperseded(id: Long): PendingOperation? {
+        val queries = cache.pendingOperationQueries
+        val inFlight = queries.selectById(id).executeAsOneOrNull()
+            ?.takeIf { it.state == PendingOperationState.InFlight.name }
+            ?: return null
+        val successor = queries.selectPendingByCoalesceKey(inFlight.coalesce_key).executeAsOneOrNull() ?: return null
+        queries.deleteSuperseded(id)
+        return successor
     }
 
     suspend fun clearBlockedByServer(serverId: String) = writeMutex.withLock {

@@ -24,6 +24,7 @@ import me.paxton.yanamix.appshell.DesktopWindowChromeOverlay
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
+import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.appshell.diagnostics.DesktopLibraryStartupProbe
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
 import me.paxton.yanamix.appshell.diagnostics.resolveDesktopLibraryStartupProbe
@@ -289,7 +290,7 @@ private fun launchDesktopApp(
         }
 
         val platformModule = remember { desktopPlatformModule() }
-        val datasourceModule = remember { embyDatasourceModule() }
+        val datasourceModule = remember { embyDatasourceModule(version = yanamixAppVersion) }
         // 后端选择改由应用内「设置 → 播放器」驱动：装配唯一的委托工厂，两后端实例都持有，
         // createPlayer 时按持久化设置（或调试覆盖）委托对应后端，并回写 activeBackend 供全屏/诊断分流。
         // repository 由 YanamixApp 内 playerBackendSettingsModule 提供，与本模块同一 Koin 容器，故可 get()。

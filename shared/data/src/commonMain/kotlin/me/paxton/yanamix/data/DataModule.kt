@@ -252,8 +252,9 @@ val dataRealServerModule = module {
             invalidateInFlightCache = { serverId ->
                 get<CacheInFlightCoordinator>().invalidateServer(serverId.value)
             },
+            // 经同步器丢弃：同一入口删除 SQL 行并清除内存阻塞集，避免删除后角标仍停在 Blocked（分支 2 第 4 项）。
             discardPendingOperations = { serverId ->
-                get<PendingOperationStore>().deleteByServer(serverId.value)
+                get<PendingOperationSynchronizer>().discardServer(serverId)
             },
             cpuDispatcher = Dispatchers.Default,
             onSessionUpdated = { serverId ->

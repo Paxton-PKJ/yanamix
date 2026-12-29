@@ -282,6 +282,79 @@ class PendingOperationStoreTest {
         assertEquals(PendingOperationState.Pending, store.pendingByBucket("server-1", "user-1", "media-2").single().state)
     }
 
+    // 分支 2 第 3 项：InFlight 行已有同键 Pending 后继时，markRetry/markBlocked 把它改回 Pending 会违反
+    // `PendingOperation_pending_coalesce_idx`。修复前两条测试都在 mark 调用处抛 SQLite 约束异常。
+    @Test
+    fun markRetryWithPendingSuccessorDeletesSupersededInFlightRow() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()), clock = { 1_000L })
+        val first = store.enqueue(input(payload = "true"))
+        store.markInFlight(first.id)
+        val successor = store.enqueue(input(payload = "false"))
+
+        val marked = store.markRetry(
+            id = first.id,
+            nextAttemptAtEpochMs = 9_000L,
+            errorKind = "ResponseFailure",
+            errorDetail = "503",
+            responseReceivedAtEpochMs = 1_000L,
+        )
+
+        assertNull(marked)
+        val remaining = store.pendingByBucket("server-1", "user-1", "media-1").single()
+        assertEquals(successor.id, remaining.id)
+        assertEquals("false", remaining.payload)
+        assertNull(remaining.nextAttemptAtEpochMs)
+        assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
+    }
+
+    @Test
+    fun markBlockedWithPendingSuccessorMovesBlockedMarkerToSuccessor() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()), clock = { 1_000L })
+        val first = store.enqueue(input(payload = "true"))
+        store.markInFlight(first.id)
+        val successor = store.enqueue(input(payload = "false"))
+
+        val marked = store.markBlocked(
+            id = first.id,
+            errorKind = "Blocked",
+            errorDetail = "expired",
+            responseReceivedAtEpochMs = 1_000L,
+        )
+
+        assertNull(marked)
+        val remaining = store.pendingByBucket("server-1", "user-1", "media-1").single()
+        assertEquals(successor.id, remaining.id)
+        assertEquals("false", remaining.payload)
+        // Blocked 是重启后恢复阻塞集的唯一持久依据，被取代时必须转给后继（与 enqueue 合并保留 Blocked 同规则）。
+        assertEquals("Blocked", remaining.lastErrorKind)
+        assertEquals("expired", remaining.lastErrorDetail)
+        assertEquals(1_000L, remaining.responseReceivedAtEpochMs)
+    }
+
+    @Test
+    fun drainBucketDispositionWithSuccessorEnqueuedDuringRequestDoesNotFailCommit() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()), clock = { 1_000L })
+        store.enqueue(input(payload = "true"))
+        val dispositions = listOf(
+            PendingOperationDisposition.Retry(nextAttemptAtEpochMs = 9_000L, errorKind = "ResponseFailure", errorDetail = "503"),
+            PendingOperationDisposition.Blocked(errorKind = "Blocked", errorDetail = "expired"),
+        )
+        dispositions.forEachIndexed { index, disposition ->
+            val sent = mutableListOf<String>()
+            store.drainBucket("server-1", "user-1", "media-1") { operation ->
+                sent += operation.payload
+                // 请求在途时用户再次点击：形成同键 Pending 后继。
+                store.enqueue(input(payload = "after-$index"))
+                disposition
+            }
+            assertEquals(1, sent.size)
+            val remaining = store.pendingByBucket("server-1", "user-1", "media-1").single()
+            assertEquals("after-$index", remaining.payload)
+            assertEquals(PendingOperationState.Pending, remaining.state)
+        }
+        assertEquals("Blocked", store.pendingByBucket("server-1", "user-1", "media-1").single().lastErrorKind)
+    }
+
     @Test
     fun serverDeletionDiscardsAllUsersButLogoutAndOtherUsersRemainIsolated() = runTest {
         val store = PendingOperationStore(YanamixCache(newDriver()))
