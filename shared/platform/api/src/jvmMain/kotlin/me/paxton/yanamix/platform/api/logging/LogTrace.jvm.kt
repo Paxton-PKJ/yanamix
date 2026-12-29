@@ -6,7 +6,7 @@ import java.util.UUID
 
 // JVM ThreadLocal + asContextElement()：把 traceId / requestId / pageScope 镜像到协程恢复所在线程，
 // 供 Ktor 非 suspend 日志回调同步读取（见 LogTrace.kt 顶部说明与 spike 验证结论）。
-// android / desktop actual 实现完全一致（均为 JVM），如需改动请两处同步。
+// Android / desktop 共用本 JVM actual 实现。
 private val traceIdThreadLocal = ThreadLocal<String?>()
 private val requestIdThreadLocal = ThreadLocal<String?>()
 

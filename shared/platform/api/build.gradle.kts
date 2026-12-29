@@ -4,6 +4,12 @@ plugins {
 
 kotlin {
     sourceSets {
+        val jvmMain by creating {
+            dependsOn(commonMain.get())
+        }
+        getByName("androidMain").dependsOn(jvmMain)
+        getByName("desktopMain").dependsOn(jvmMain)
+
         commonMain.dependencies {
             api(libs.kotlinx.coroutines.core)
         }
