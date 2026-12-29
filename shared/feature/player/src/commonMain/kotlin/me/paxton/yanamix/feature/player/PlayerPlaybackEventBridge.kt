@@ -71,6 +71,7 @@ class PlayerPlaybackEventBridge(
         is PlayerEvent.SpeedChanged,
         PlayerEvent.FirstFrameRendered,
         is PlayerEvent.ErrorOccurred,
+        is PlayerEvent.ActionFailed,
         -> DomainResult.Success(Unit)
     }
 

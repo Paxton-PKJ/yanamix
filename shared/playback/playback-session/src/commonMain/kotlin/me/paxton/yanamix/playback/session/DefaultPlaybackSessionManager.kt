@@ -33,11 +33,14 @@ class DefaultPlaybackSessionManager(
     private var nextSessionNumber: Long = 0
 
     override suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession> {
-        val previous = activeSession
-        if (previous != null) {
-            val closeResult = closeForReplacement(previous)
-            if (closeResult is DomainResult.Failure) return closeResult
-        }
+        // 替换旧会话：stop 失败也丢弃旧会话，不阻断新会话。旧行为（失败即返回、旧会话保留）会让此后每次 prepare
+        // 重试同一个必败的 stop（例如 token 已撤销），本单例在进程内永远无法再播放。失败原因经
+        // replacedSessionStopFailure 交给调用方记录，不静默吞掉。见 docs/architecture/playback.md 与
+        // docs/adr/d3cb0e70-606e-4deb-a370-1a83b60f53c8-playback-action-failure-and-session-replacement.md。
+        val replacedSessionStopFailure = activeSession
+            ?.let { previous -> closeForReplacement(previous) as? DomainResult.Failure }
+            ?.error
+        activeSession = null
 
         val sessionRef = PlaybackSessionRef(nextSessionId())
         activeSession = PlaybackSessionState(
@@ -60,6 +63,7 @@ class DefaultPlaybackSessionManager(
                 ref = sessionRef,
                 media = request.media,
                 resumePosition = request.resumePosition,
+                replacedSessionStopFailure = replacedSessionStopFailure,
             )
         )
     }

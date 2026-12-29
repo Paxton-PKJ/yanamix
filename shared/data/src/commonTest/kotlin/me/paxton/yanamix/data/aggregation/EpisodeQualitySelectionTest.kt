@@ -70,6 +70,22 @@ class EpisodeQualitySelectionTest {
         assertEquals(6, quality?.audioChannels)
     }
 
+    /** 偏好简体时，编码更好的繁体轨不得压过简体轨：先按脚本接近程度分档，再在档内比编码（work 2676d3de 第 10 项）。 */
+    @Test
+    fun preferredLanguageGroupKeepsExactScriptAheadOfBetterCodecInOtherScript() {
+        val source = source(
+            id = "source",
+            audio = listOf(
+                audio("hant-lossless", "truehd", language = "zh-Hant", channels = 8, bitrate = 4_000_000),
+                audio("hans-lossy", "aac", language = "zh-Hans", channels = 2, bitrate = 192_000),
+            ),
+        )
+
+        val quality = selectBestEpisodeQuality(listOf(source), null, "zh-Hans")
+
+        assertEquals("aac", quality?.audioCodec)
+    }
+
     @Test
     fun preferredLanguageGroupUsesModernCoreAndTraditionalLossyTiers() {
         val source = source(

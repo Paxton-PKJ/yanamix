@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.playback
 
 import kotlin.time.Duration
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.playback.PlaybackPosition
@@ -16,6 +17,8 @@ data class PreparedPlayback(
     val media: PlayerMedia,
     val session: PlaybackSessionRef,
     val resumePosition: PlaybackPosition? = null,
+    /** 被本次 prepare 替换的旧会话 stop 失败原因；不阻断新会话，由调用方记录。见 PreparedPlaybackSession 同名字段。 */
+    val replacedSessionStopFailure: DomainError? = null,
 )
 
 enum class PlaybackProgressReason {

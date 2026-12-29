@@ -122,6 +122,9 @@ fun PlayerRoute(
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var eventBridge by remember { mutableStateOf<PlayerPlaybackEventBridge?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 错误页「重试」的代际：自增即让下方媒体生命周期 effect 以相同参数重跑一遍（stop 旧集 → 关旧 bridge →
+    // prepare → load），与首次进入走同一路径。重试由用户点击触发，不自动重试、不设次数。
+    var retryGeneration by remember { mutableStateOf(0) }
     // True from the moment an episode switch begins (old file stopped) until the new episode's load()
     // returns. Drives the overlay buffering spinner across the prepare() network window, where the
     // player's own state would otherwise read Stopped and show nothing.
@@ -289,7 +292,7 @@ fun PlayerRoute(
     // 以 null 为 key 启动的那次 effect 会读到**后来**的非 null player 而先跑一遍 prepare/load，紧接着 key 变化
     // 又重启一遍——双重 prepare 且中途误停刚加载好的本集。夹具不再用人工挂起掩盖这一点（见 PlayerRouteAutoNextTest）。
     val mediaLifecyclePlayer = player
-    LaunchedEffect(mediaRef, resume, startPosition, mediaLifecyclePlayer, isExiting) {
+    LaunchedEffect(mediaRef, resume, startPosition, mediaLifecyclePlayer, isExiting, retryGeneration) {
         // 任意一场新媒体生命周期开始（换集 / 续播参数变化 / player 就绪 / 退出）即同步作废旧会话的自动续播
         // 资格：这样即便旧集的完成上报正挂起、期间用户已手动切集或退出，其迟到结果也因会话身份不再匹配而不放行。
         autoNextController.invalidate()
@@ -313,6 +316,14 @@ fun PlayerRoute(
             when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
                 is DomainResult.Success -> {
                     val pb = result.value
+                    // 旧会话 stop 上报失败：新会话照常开始（见 PreparedPlayback.replacedSessionStopFailure），只记录。
+                    pb.replacedSessionStopFailure?.let { stopFailure ->
+                        appLogger?.log(
+                            LogLevel.Warning,
+                            PlayerRouteLogTag,
+                            "替换播放会话时旧会话停止上报失败: ${stopFailure.message}",
+                        )
+                    }
                     // Publish the new episode's media and session bridge BEFORE load(). The UI keeps a
                     // rememberUpdatedState(media); publishing first ensures that snapshot already holds the
                     // new episode when the collector resets per-episode state on StateChanged→Loading (which
@@ -448,7 +459,10 @@ fun PlayerRoute(
                 PlayerPageBody(
                     locked = lockState.isLocked,
                     error = error,
-                    onRetry = { exitPlayer() },
+                    // 「重试」重新走 prepare + load（原实现直接退出）；退出另给显式入口——桌面全屏时错误页没有
+                    // 其他返回路径，不能因为重试不再退出就把用户困在错误页。
+                    onRetry = { retryGeneration += 1 },
+                    onExit = { exitPlayer() },
                     loadingMessage = playerLoadingMessage(),
                     hasVideo = player != null && media != null,
                 ) {
@@ -599,13 +613,19 @@ internal fun PlayerPageBody(
     locked: Boolean,
     error: String?,
     onRetry: () -> Unit,
+    onExit: () -> Unit,
     loadingMessage: String,
     hasVideo: Boolean,
     video: @Composable () -> Unit,
 ) {
     when {
         // 未锁定：错误优先（历史语义不变）。
-        !locked && error != null -> ErrorState(message = error, onRetry = onRetry)
+        !locked && error != null -> ErrorState(
+            message = error,
+            onRetry = onRetry,
+            secondaryActionText = playerExitActionText(),
+            onSecondaryAction = onExit,
+        )
         // 有视频实例：锁与不锁都走这一同一调用点，错误/加载不夺走画面，锁态不重建 surface。
         hasVideo -> video()
         // 无视频：未锁定显示加载态；锁定时不组合。
@@ -657,6 +677,11 @@ private val PlayerScreenshotNoticeMaxWidth = 480.dp
 internal fun playerLoadingMessage(): String = localizedAppText(
     simplifiedChinese = "正在加载播放器…",
     english = "Loading player…",
+)
+
+internal fun playerExitActionText(): String = localizedAppText(
+    simplifiedChinese = "退出播放",
+    english = "Exit player",
 )
 
 internal suspend fun pausePlayerForExit(

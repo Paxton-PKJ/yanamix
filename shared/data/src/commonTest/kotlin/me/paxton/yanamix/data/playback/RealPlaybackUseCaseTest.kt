@@ -440,6 +440,22 @@ class RealPlaybackUseCaseTest {
         assertEquals(0, reporter.watchStates.size)
     }
 
+    /** 生产接线：替换会话时的 stop 失败经 use case 原样交给 route（不阻断新会话，也不在 data 层丢失）。 */
+    @Test
+    fun replacedSessionStopFailureIsForwardedWithTheNewSession() = runTest {
+        val reporter = FakePlaybackReporter(
+            stopResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("offline", cause = "offline")),
+        )
+        val useCase = useCase(FakePlaybackDatasource(reporter = reporter))
+        val first = assertIs<DomainResult.Success<PreparedPlayback>>(useCase.prepare(PlaybackPrepareRequest(mediaRef))).value
+        assertIs<DomainResult.Success<Unit>>(useCase.reportStarted(first.session, 1.seconds))
+
+        val second = assertIs<DomainResult.Success<PreparedPlayback>>(useCase.prepare(PlaybackPrepareRequest(mediaRef))).value
+
+        assertIs<PlaybackError.NetworkFailure>(second.replacedSessionStopFailure)
+        assertEquals(null, first.replacedSessionStopFailure)
+    }
+
     @Test
     fun reporterFailureIsExposedThroughEventForwarding() = runTest {
         val reporter = FakePlaybackReporter(

@@ -45,7 +45,21 @@ sealed interface PlayerEvent {
      */
     data object FirstFrameRendered : PlayerEvent
 
+    /**
+     * Fatal failure: the backend has also moved [MediaPlayer.state] to [PlayerState.Error]. Consumers may
+     * replace the video with an error page and end the session's auto-next eligibility.
+     */
     data class ErrorOccurred(
+        val error: PlayerError,
+    ) : PlayerEvent
+
+    /**
+     * An action-level failure the backend discovered asynchronously (e.g. an external subtitle or pending
+     * seek that mpv rejected at file-loaded). Playback continues and [MediaPlayer.state] is unchanged.
+     * Synchronous commands report the same class of failure only through their [PlayerResult.Failure].
+     * See docs/architecture/player-backends.md「动作失败语义」.
+     */
+    data class ActionFailed(
         val error: PlayerError,
     ) : PlayerEvent
 

@@ -7,7 +7,7 @@ import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerHdrType
-import me.paxton.yanamix.playback.resolver.matchesLanguagePreference
+import me.paxton.yanamix.playback.resolver.languagePreferenceRank
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
@@ -82,9 +82,13 @@ private fun PlayerMediaSource.representativeAudio(
     preferredAudioLanguage: String?,
 ): PlayerAudioTrack? {
     tracks.audio.firstOrNull { it.id == userSelection?.audioTrackId }?.let { return it }
-    tracks.audio
-        .filter { it.language.matchesLanguagePreference(preferredAudioLanguage) }
-        .bestAudioTrack()
+    // 先取语言最接近的一档（脚本一致优先于简繁互配，见 languagePreferenceRank），再在档内比编码质量。
+    val languageMatches = tracks.audio.mapNotNull { track ->
+        track.language.languagePreferenceRank(preferredAudioLanguage)?.let { rank -> rank to track }
+    }
+    languageMatches.minOfOrNull { it.first }
+        ?.let { best -> languageMatches.filter { it.first == best }.map { it.second } }
+        ?.bestAudioTrack()
         ?.let { return it }
     tracks.audio.filter(PlayerAudioTrack::isDefault).bestAudioTrack()?.let { return it }
     return tracks.audio.firstOrNull()

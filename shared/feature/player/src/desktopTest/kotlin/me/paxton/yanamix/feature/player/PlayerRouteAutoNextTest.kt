@@ -254,6 +254,44 @@ class PlayerRouteAutoNextTest {
         onNodeWithText("重试").assertExists("上报失败应呈现错误页（可重试）")
     }
 
+    /**
+     * 错误页「重试」重新走 prepare + load，而不是退出（work 2676d3de 第 6 项）。修复前 `onRetry = { exitPlayer() }`：
+     * 点「重试」直接调用 onExit，prepare 只发生一次。
+     */
+    @Test
+    fun errorPageRetryPreparesAgainInsteadOfExiting() = runComposeUiTest {
+        val f = AutoNextFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        f.useCase.failPrepare = true
+        setContent { f.Content() }
+        waitForIdle()
+        onNodeWithText("重试").assertExists("precondition: prepare 失败应呈现错误页")
+        assertEquals(1, f.useCase.prepareCalls, "precondition")
+
+        f.useCase.failPrepare = false
+        onNodeWithText("重试").performClick()
+        waitForIdle()
+
+        assertEquals(0, f.exitCount, "重试不得退出播放器")
+        assertEquals(2, f.useCase.prepareCalls, "重试应重新 prepare 一次")
+        onNodeWithText("重试").assertDoesNotExist()
+        assertEquals(1, f.factory.created, "重试复用同一播放器实例")
+    }
+
+    /** 错误页另有显式退出入口：桌面全屏时错误页没有其他返回路径，重试不再兼任退出。 */
+    @Test
+    fun errorPageOffersAnExplicitExit() = runComposeUiTest {
+        val f = AutoNextFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        f.useCase.failPrepare = true
+        setContent { f.Content() }
+        waitForIdle()
+
+        onNodeWithText(localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")).performClick()
+        waitForIdle()
+
+        assertEquals(1, f.exitCount, "退出入口应调用 onExit 一次")
+        assertEquals(1, f.useCase.prepareCalls, "退出不得重新 prepare")
+    }
+
     /** 下一集 load 失败：业务失败可观察，且**锁定页面仍能解锁**（解除入口不被下集失败夺走）。 */
     @Test
     fun failedNextEpisodeLoadStillAllowsUnlock() = runComposeUiTest {
@@ -421,6 +459,7 @@ class PlayerRouteAutoNextTest {
         val played = mutableListOf<MediaRef>()
         var currentRef by mutableStateOf(startRef)
         var exiting by mutableStateOf(false)
+        var exitCount = 0
 
         val player: ComposeCanvasFakePlayer get() = factory.player!!
 
@@ -436,7 +475,7 @@ class PlayerRouteAutoNextTest {
                 danmakuSettingsRepository = NoopDanmakuSettingsRepository,
                 danmakuFontStore = NoopDanmakuFontStore,
                 playerInteractionSettingsRepository = NoopInteractionSettingsRepository,
-                onExit = {},
+                onExit = { exitCount++ },
                 isExiting = exiting,
                 pageLock = lockState,
                 onPlayEpisode = { target ->
@@ -513,7 +552,15 @@ class PlayerRouteAutoNextTest {
         /** [prepare] 已停在挂起窗口（await 中的明确进入信号），供测试「等信号」而不是「等时长」。 */
         var prepareSuspended = false
 
+        /** 为真时 [prepare] 返回网络失败；用于错误页重试/退出用例。 */
+        var failPrepare = false
+
+        /** [prepare] 的调用次数（含失败）。 */
+        var prepareCalls = 0
+
         override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> {
+            prepareCalls++
+            if (failPrepare) return DomainResult.Failure(PlaybackError.NetworkFailure("prepare failed"))
             // 默认同步返回：不再用人工挂起去造「eventBridge==null 的消费窗口」。生产里 prepare 可能命中缓存、
             // 立即失败或被 dispatcher 排在采集器消费旧事件之前而根本没有该窗口；届时换集的 stop 会被采集器
             // 归属到新 bridge——这必须由生产按「会话是否已激活」判定来吸收，不能靠夹具挂起回避。

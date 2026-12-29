@@ -118,6 +118,7 @@ class RealPlaybackUseCase(
                     media = prepared.value.media,
                     session = prepared.value.ref,
                     resumePosition = prepared.value.resumePosition,
+                    replacedSessionStopFailure = prepared.value.replacedSessionStopFailure,
                 )
             )
             is DomainResult.Failure -> DomainResult.Failure(prepared.error)

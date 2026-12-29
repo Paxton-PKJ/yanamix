@@ -152,6 +152,14 @@ internal class DesktopMediampMediaPlayer(
     private val commandMutex = Mutex()
 
     /**
+     * 保护 [transitionTo] 的「读旧值 → 写新值 → 发 StateChanged」：命令路径（持 [commandMutex]）与
+     * [observePlayerState]（Default 调度器，不持命令锁）都会调用它，无锁时两者并发读改写会发出 from 与实际
+     * 不符、或顺序与写入不符的 StateChanged。锁序：`commandMutex → bufferingMutex → stateMutex`，本锁内只写字段
+     * 与发事件，不取其它锁。必须声明在 `init` 之前：`init` 启动的观察协程会立即调用 [transitionTo]。
+     */
+    private val stateMutex = Mutex()
+
+    /**
      * 保护 [downloadRateBytesPerSec]、[networkRateActive]，以及 [emitBufferingSnapshot] 的
      * 「读值 + 发射 BufferingChanged」。
      *
@@ -429,7 +437,7 @@ internal class DesktopMediampMediaPlayer(
 
     override suspend fun seek(position: PlayerPosition): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
-        session ?: return@withLock fail(
+        session ?: return@withLock actionFailure(
             PlayerError.InvalidState("Cannot seek before media is loaded."),
         )
         onMachineThread { mediamp.seekTo(position.position.inWholeMilliseconds) }
@@ -444,16 +452,16 @@ internal class DesktopMediampMediaPlayer(
 
     override suspend fun selectAudioTrack(trackId: String): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
-        val activeSession = session ?: return@withLock fail(
+        val activeSession = session ?: return@withLock actionFailure(
             PlayerError.InvalidState("Cannot select an audio track before media is loaded."),
         )
         if (activeSession.tracks.audio.none { it.id == trackId }) {
-            return@withLock fail(
+            return@withLock actionFailure(
                 PlayerError.InvalidState("Audio track $trackId is not available in the current source."),
             )
         }
         if (!handle.setPropertyString("aid", activeSession.mpvAudioId(trackId))) {
-            return@withLock fail(PlayerError.BackendFailure("mpv rejected audio track selection $trackId."))
+            return@withLock actionFailure(PlayerError.BackendFailure("mpv rejected audio track selection $trackId."))
         }
         updateSelectedTracksLocked(activeSession, activeSession.selectedTracks.copy(audioTrackId = trackId))
         PlayerResult.Success(Unit)
@@ -461,16 +469,16 @@ internal class DesktopMediampMediaPlayer(
 
     override suspend fun selectSubtitleTrack(trackId: String?): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
-        val activeSession = session ?: return@withLock fail(
+        val activeSession = session ?: return@withLock actionFailure(
             PlayerError.InvalidState("Cannot select a subtitle track before media is loaded."),
         )
         if (trackId == null) {
             if (!handle.setPropertyString("sid", "no")) {
-                return@withLock fail(PlayerError.BackendFailure("mpv rejected disabling subtitles."))
+                return@withLock actionFailure(PlayerError.BackendFailure("mpv rejected disabling subtitles."))
             }
         } else {
             if (activeSession.tracks.subtitles.none { it.id == trackId }) {
-                return@withLock fail(
+                return@withLock actionFailure(
                     PlayerError.InvalidState("Subtitle track $trackId is not available in the current source."),
                 )
             }
@@ -482,7 +490,7 @@ internal class DesktopMediampMediaPlayer(
                 handle.setPropertyString("sid", activeSession.mpvSubtitleId(trackId) ?: trackId)
             }
             if (!applied) {
-                return@withLock fail(PlayerError.BackendFailure("mpv rejected subtitle selection $trackId."))
+                return@withLock actionFailure(PlayerError.BackendFailure("mpv rejected subtitle selection $trackId."))
             }
         }
         updateSelectedTracksLocked(activeSession, activeSession.selectedTracks.copy(subtitleTrackId = trackId))
@@ -491,16 +499,16 @@ internal class DesktopMediampMediaPlayer(
 
     override suspend fun selectVideoTrack(trackId: String): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
-        val activeSession = session ?: return@withLock fail(
+        val activeSession = session ?: return@withLock actionFailure(
             PlayerError.InvalidState("Cannot select a video track before media is loaded."),
         )
         if (activeSession.tracks.video.none { it.id == trackId }) {
-            return@withLock fail(
+            return@withLock actionFailure(
                 PlayerError.InvalidState("Video track $trackId is not available in the current source."),
             )
         }
         if (!handle.setPropertyString("vid", activeSession.mpvVideoId(trackId))) {
-            return@withLock fail(PlayerError.BackendFailure("mpv rejected video track selection $trackId."))
+            return@withLock actionFailure(PlayerError.BackendFailure("mpv rejected video track selection $trackId."))
         }
         updateSelectedTracksLocked(activeSession, activeSession.selectedTracks.copy(videoTrackId = trackId))
         PlayerResult.Success(Unit)
@@ -508,11 +516,12 @@ internal class DesktopMediampMediaPlayer(
 
     override suspend fun selectSource(sourceId: String): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
-        val media = currentMedia ?: return@withLock fail(
+        // 前置校验失败时尚未触碰当前媒体，属动作级失败；进入重载后的失败仍由 executeLoadLocked 按装载失败处理。
+        val media = currentMedia ?: return@withLock actionFailure(
             PlayerError.InvalidState("Cannot select a source before media is loaded."),
         )
         val source = media.sources.firstOrNull { it.id == sourceId }
-            ?: return@withLock fail(
+            ?: return@withLock actionFailure(
                 PlayerError.InvalidState("Source $sourceId is not available in the current media."),
             )
         // 与 backend-mpv 语义一致：换清晰度为整体重载（startPosition=null，从头解码）。
@@ -532,7 +541,7 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
         val feature = mediamp.features[MediampPlaybackSpeed.Key]
-            ?: return@withLock fail(
+            ?: return@withLock actionFailure(
                 PlayerError.UnsupportedOperation("Playback speed is not supported by this MediaMP runtime."),
             )
         // v2: PlaybackSpeed.set 与其他命令同样受主调度器线程约束。
@@ -543,7 +552,9 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun toggleStatsOverlay(): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
         if (session == null) {
-            return@withLock fail(PlayerError.InvalidState("Cannot toggle the stats overlay before media is loaded."))
+            return@withLock actionFailure(
+                PlayerError.InvalidState("Cannot toggle the stats overlay before media is loaded."),
+            )
         }
         // 与 [setStatsOverlaySuppressed] 串行：两者都写 `osd-font-size` / `osd-msg1`，必须互斥（见
         // [statsOverlayMutex]）。本方法已在 commandMutex 内，取 stats 锁即锁序 command → stats，不反向。
@@ -561,9 +572,8 @@ internal class DesktopMediampMediaPlayer(
             }
         }
         if (rejected) {
-            // 失败与历史一致走 fail()（公共状态切 Error + ErrorOccurred）；在 stats 锁之外发，不把事件
-            // 发射拉进锁内。
-            return@withLock fail(PlayerError.BackendFailure("mpv rejected the stats overlay OSD update."))
+            // 动作级失败（2026-11 起替代原「与历史一致走 fail()」）：只返回失败，不切 Error、不发 ErrorOccurred。
+            return@withLock actionFailure(PlayerError.BackendFailure("mpv rejected the stats overlay OSD update."))
         }
         PlayerResult.Success(Unit)
     }
@@ -701,11 +711,8 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun release(): PlayerResult<Unit> {
         commandMutex.withLock {
             if (isReleased()) return@withLock
-            // 释放边界前置：close() 提交 Released 后把 native 拆除交给自己的后台线程（v2 spec §4），
-            // 状态观察器可能在 close() 返回前就收到 Released 并发出 StateChanged(Released)。若此刻速率
-            // 尚未清空，边界事件之后仍可能发出带本媒体速率的 BufferingChanged，违背「清空先于边界事件」
-            // （见类注释「缓冲速率」）。因此**先**停订阅并在 bufferingMutex 下清空/停用速率，再 close。
-            // 这里只清字段、不改变公共状态：Released 的发出留在末尾（同一次清空，幂等）。
+            // 释放边界前置：先停速率订阅并在 bufferingMutex 下清空/停用速率，再停观察协程与 close
+            // （见类注释「缓冲速率」：清空先于边界事件）。这里只清字段、不改变公共状态：Released 的发出留在末尾。
             cancelNetworkStatsCollector()
             bufferingMutex.withLock {
                 downloadRateBytesPerSec = null
@@ -715,6 +722,22 @@ internal class DesktopMediampMediaPlayer(
             // setStatsOverlaySuppressed 的 native 写会先完成（本 withLock 与之串行），此后新来的抑制/恢复
             // 一律被拒，不再触碰即将拆除的 handle。不能只依赖异步 state==Released（见字段说明）。
             statsOverlayMutex.withLock { statsOverlayClosed = true }
+            // close 之后不得再访问 handle（native 拆除交给上游后台线程）。因此 close **之前**：
+            // 1. 停掉并等待全部观察协程——缓冲采样、视频诊断与 mediaProperties 收集都会读 handle；
+            //    它们只取 bufferingMutex/stateMutex，从不取 commandMutex，故在此 join 不会死锁；
+            // 2. 停掉增强命令域并等待在途命令，再在状态机线程上恢复增强属性（restore 写 handle）。
+            // 原顺序（close → restore → scope.cancel）会让 restore 与仍在运行的观察协程触碰已关闭的 handle。
+            scope.coroutineContext[Job]?.cancelAndJoin()
+            enhancementCommandScope.coroutineContext[Job]?.cancelAndJoin()
+            withContext(mediamp.mainDispatcher) {
+                try {
+                    enhancementController.restore()
+                } catch (error: IllegalStateException) {
+                    // restore 内部对被拒的 shader 移除 check()。实例即将销毁，不能因此跳过 close 泄漏 native 句柄；
+                    // 显式记录，不静默吞掉。
+                    System.err.println("[Yanamix mediamp][warn] video enhancement restore failed before close: ${error.message}")
+                }
+            }
             // 本身可在任意线程调用且幂等；仍切 IO 线程，避免宿主主线程承担任何同步部分。
             withContext(Dispatchers.IO) {
                 mediamp.close()
@@ -722,15 +745,16 @@ internal class DesktopMediampMediaPlayer(
             activeSurfaceHandle = null
             currentMedia = null
             session = null
-            withContext(mediamp.mainDispatcher) { enhancementController.restore() }
-            // 释放边界状态事件：与清空同锁发出（字段已在上面清空，此处重复清空幂等）。订阅协程已在上方
-            // 停止，不再产生迟样本；观察协程随后由 scope.cancel() 收尾。
+            // 释放边界状态事件：观察协程已停止，Released 只由这里发出一次。
             clearNetworkRateAndTransition(PlayerState.Released)
         }
-        scope.cancel()
-        enhancementCommandScope.cancel()
         return PlayerResult.Success(Unit)
     }
+
+    /** 测试钩子：release 返回后观察协程与增强命令都已结束（不再访问 handle）。 */
+    internal fun backgroundWorkStoppedForTest(): Boolean =
+        scope.coroutineContext[Job]?.isCompleted == true &&
+            enhancementCommandScope.coroutineContext[Job]?.isCompleted == true
 
     // ------------------------------------------------------------- observers
 
@@ -1004,17 +1028,25 @@ internal class DesktopMediampMediaPlayer(
      * 属性不可用时解析结果为 null → 共享 API 侧表示「该指标不可用」，UI 不画缓存段，不臆造空
      * 列表（与 downloadRateBytesPerSec 同一「能力缺席即隐藏」口径）。
      */
-    private fun applyExternalSubtitlesForCurrentSession() {
+    private suspend fun applyExternalSubtitlesForCurrentSession() {
         val activeSession = session ?: return
         val selectedId = activeSession.selectedTracks.subtitleTrackId
         activeSession.externalSubtitles.forEach { subtitle ->
             val url = subtitle.url ?: return@forEach
-            addExternalSubtitle(
+            val accepted = addExternalSubtitle(
                 url = url,
                 title = subtitle.displayName ?: subtitle.id,
                 language = subtitle.language,
                 select = subtitle.id == selectedId,
             )
+            // 原实现忽略返回值，sub-add 被拒完全不留痕。视频照常播放，属动作级失败：发 ActionFailed，不切 Error。
+            if (!accepted) {
+                emit(
+                    PlayerEvent.ActionFailed(
+                        PlayerError.BackendFailure("mpv rejected external subtitle ${subtitle.id}."),
+                    ),
+                )
+            }
         }
     }
 
@@ -1046,17 +1078,27 @@ internal class DesktopMediampMediaPlayer(
         emit(PlayerEvent.TracksChanged(tracks = tracks, selected = selected, origin = origin))
     }
 
+    /** 致命失败：公共状态切 Error 并发 ErrorOccurred。只用于装载与 surface 协议失败。 */
     private suspend fun fail(error: PlayerError): PlayerResult.Failure {
         transitionTo(PlayerState.Error)
         emit(PlayerEvent.ErrorOccurred(error))
         return PlayerResult.Failure(error)
     }
 
+    /**
+     * 动作级失败（选轨、外挂字幕、统计层、倍速、seek 及其前置校验）：只返回失败，不改公共状态、不发事件；
+     * 调用方据结果提示。截图（[screenshotFailure]）与统计抑制早已是这一语义。见
+     * docs/architecture/player-backends.md「动作失败语义」。
+     */
+    private fun actionFailure(error: PlayerError): PlayerResult.Failure = PlayerResult.Failure(error)
+
     private suspend fun transitionTo(next: PlayerState) {
-        val previous = _state.value
-        if (previous == next) return
-        _state.value = next
-        emit(PlayerEvent.StateChanged(previous, next))
+        stateMutex.withLock {
+            val previous = _state.value
+            if (previous == next) return@withLock
+            _state.value = next
+            emit(PlayerEvent.StateChanged(previous, next))
+        }
     }
 
     private suspend fun emit(event: PlayerEvent) {

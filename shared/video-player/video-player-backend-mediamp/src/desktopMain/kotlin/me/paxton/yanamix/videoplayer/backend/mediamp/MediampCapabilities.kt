@@ -54,7 +54,8 @@ internal fun mediampWindowsCapabilities(): PlayerCapabilities = PlayerCapabiliti
         supportsSourceChanged = true,
         supportsSurfaceChanged = true,
         supportsSeekCompleted = true,
-        supportsPauseCheckpoint = true,
+        // 适配器从不构造 PlayerEvent.PauseCheckpoint（暂停经 StateChanged→Paused 上报 checkpoint），不声称支持。
+        supportsPauseCheckpoint = false,
     ),
 )
 

@@ -41,6 +41,7 @@ class PlayerPageLockFrameTest {
                             locked = true,
                             error = errorMessage,
                             onRetry = { retries++ },
+                            onExit = {},
                             loadingMessage = playerLoadingMessage(),
                             hasVideo = false,
                         ) {}
@@ -75,6 +76,7 @@ class PlayerPageLockFrameTest {
                             locked = true,
                             error = null,
                             onRetry = {},
+                            onExit = {},
                             loadingMessage = playerLoadingMessage(),
                             hasVideo = false,
                         ) {}
@@ -100,6 +102,7 @@ class PlayerPageLockFrameTest {
                             locked = true,
                             error = null,
                             onRetry = {},
+                            onExit = {},
                             loadingMessage = playerLoadingMessage(),
                             hasVideo = true,
                         ) {
@@ -129,6 +132,7 @@ class PlayerPageLockFrameTest {
                             locked = true,
                             error = errorMessage,
                             onRetry = {},
+                            onExit = {},
                             loadingMessage = playerLoadingMessage(),
                             hasVideo = true,
                         ) {
@@ -155,6 +159,7 @@ class PlayerPageLockFrameTest {
                             locked = false,
                             error = errorMessage,
                             onRetry = {},
+                            onExit = {},
                             loadingMessage = playerLoadingMessage(),
                             hasVideo = false,
                         ) {}
@@ -179,6 +184,7 @@ class PlayerPageLockFrameTest {
                             locked = false,
                             error = errorMessage,
                             onRetry = {},
+                            onExit = {},
                             loadingMessage = playerLoadingMessage(),
                             hasVideo = true,
                         ) {
@@ -204,6 +210,7 @@ class PlayerPageLockFrameTest {
                             locked = false,
                             error = null,
                             onRetry = {},
+                            onExit = {},
                             loadingMessage = playerLoadingMessage(),
                             hasVideo = false,
                         ) {}
@@ -226,6 +233,7 @@ class PlayerPageLockFrameTest {
                             locked = false,
                             error = null,
                             onRetry = {},
+                            onExit = {},
                             loadingMessage = playerLoadingMessage(),
                             hasVideo = false,
                         ) {}
