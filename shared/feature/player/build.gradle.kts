@@ -35,6 +35,7 @@ kotlin {
         // 故需要 desktopTest 源集；不需要额外的运行期依赖。
         getByName("desktopTest") {
             dependencies {
+                implementation(libs.kotlin.test)
                 implementation(libs.kotlinx.coroutines.test)
                 // 全页锁定外壳（PlayerPageLockFrame）要在 error / loading 内容下离屏渲染，验证解除入口不丢。
                 implementation(compose.desktop.currentOs)

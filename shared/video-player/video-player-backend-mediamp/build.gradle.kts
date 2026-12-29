@@ -37,6 +37,7 @@ kotlin {
         }
         getByName("desktopTest") {
             dependencies {
+                implementation(libs.kotlin.test)
                 implementation(libs.kotlinx.coroutines.test)
                 // 真实 surface 夹具用公开 ComposeWindow + 公开 MediampVideoSurface 装配渲染环境
                 // （MediaMP 0.5 Windows 首次 open 依赖实际 SkiaLayer redrawer，无 surface 会停在 Opening）。

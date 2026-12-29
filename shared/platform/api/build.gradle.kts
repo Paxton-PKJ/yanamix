@@ -11,6 +11,7 @@ kotlin {
         // 提供，故其单元测试放 desktopTest（JVM）。
         getByName("desktopTest") {
             dependencies {
+                implementation(libs.kotlin.test)
                 implementation(libs.kotlinx.coroutines.test)
             }
         }
