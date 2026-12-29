@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.test.assertTrue
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import org.junit.Rule
 import org.junit.Test
 
@@ -148,9 +149,7 @@ class PlayerSettingsScreenDesktopTest {
             MaterialTheme {
                 Surface(Modifier.size(width = 480.dp, height = 900.dp)) {
                     PlayerSettingsScreen(
-                        backend = null,
-                        onBackendSelected = {},
-                        // 自构建 mpv 后端沿用其内置缓存行为，不消费该设置（ADR-0048 v2.0）。
+                        // Android/TV 的 MediaMP ExoPlayer 不消费桌面 mpv 配置。
                         cacheConfig = null,
                         cacheOptions = PlayerCacheOptions.Mobile,
                         onForwardDurationSelected = {},
@@ -164,7 +163,7 @@ class PlayerSettingsScreenDesktopTest {
         }
         composeRule.waitForIdle()
 
-        listOf("播放缓冲", "缓冲存储", "前向缓冲时长").forEach { title ->
+        listOf("播放缓冲", "缓冲存储", "前向缓冲时长", "Anime4K画质增强", "自定义 mpv 参数").forEach { title ->
             assertTrue(
                 composeRule.onAllNodesWithText(title).fetchSemanticsNodes().isEmpty(),
                 "the buffer group must not render when no backend consumes it; found \"$title\"",
@@ -172,14 +171,43 @@ class PlayerSettingsScreenDesktopTest {
         }
     }
 
+    @Test
+    fun desktopSettingsHaveNoBackendSelector() {
+        setContent(PlayerCacheStorageChoice.Memory)
+
+        listOf("播放后端", "mpv（经典）", "MediaMP（推荐）").forEach { title ->
+            assertTrue(composeRule.onAllNodesWithText(title).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun desktopEngineSettingsKeepEnhancementAndCustomMpvOptions() {
+        composeRule.setContent {
+            MaterialTheme {
+                Surface(Modifier.size(width = 480.dp, height = 900.dp)) {
+                    PlayerSettingsScreen(
+                        cacheConfig = null,
+                        cacheOptions = PlayerCacheOptions.Desktop,
+                        onForwardDurationSelected = {},
+                        onForwardCapacitySelected = {},
+                        onBackwardCapacitySelected = {},
+                        onStorageSelected = {},
+                        onTempFileLimitSelected = {},
+                        engineSettings = PlayerEngineSettings(),
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Anime4K画质增强").assertIsDisplayed()
+        composeRule.onNodeWithText("自定义 mpv 参数").assertIsDisplayed()
+    }
+
     private fun setContent(storage: PlayerCacheStorageChoice) {
         composeRule.setContent {
             MaterialTheme {
                 Surface(Modifier.size(width = 480.dp, height = 900.dp)) {
                     PlayerSettingsScreen(
-                        // 后端分组不渲染，页面只剩缓冲行，断言不被后端分组的文案干扰。
-                        backend = null,
-                        onBackendSelected = {},
                         cacheConfig = PlayerCacheOptions.Desktop.defaults.copy(storage = storage),
                         cacheOptions = PlayerCacheOptions.Desktop,
                         onForwardDurationSelected = {},

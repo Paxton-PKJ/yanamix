@@ -69,8 +69,8 @@ fun SettingsScreen(
     onNavigateToDanmaku: () -> Unit = {},
     onNavigateToAggregation: () -> Unit = {},
     onNavigateToMediaLibrary: () -> Unit = {},
-    // 播放器子页入口（桌面播放后端选择）。null=当前端不提供该子页（Android/TV 后端固定），入口整行隐藏。
-    onNavigateToPlayerBackend: (() -> Unit)? = null,
+    // 桌面 MediaMP 配置入口。Android/TV 的 ExoPlayer 不消费这些选项，传 null 隐藏整行。
+    onNavigateToPlayerSettings: (() -> Unit)? = null,
     onNavigateToAbout: () -> Unit = {},
     onNavigateToLogViewer: () -> Unit = {},
     onClearCache: () -> Unit,
@@ -166,18 +166,18 @@ fun SettingsScreen(
                 )
             }
 
-            // 播放器入口（桌面独占）：播放后端选择子页。onNavigateToPlayerBackend 为 null（Android/TV
-            // 后端固定）时整行隐藏，镜像触摸独占设置项「无能力即不显示」的既有口径。
-            if (onNavigateToPlayerBackend != null) {
+            // 播放器入口仅在当前平台消费这些配置时提供。
+            if (onNavigateToPlayerSettings != null) {
                 entry { pad ->
                     SettingsHomeEntryRow(
-                        entry = SettingsHomeEntry.PlayerBackend,
+                        entry = SettingsHomeEntry.Player,
                         title = localizedAppText(simplifiedChinese = "播放器", english = "Player"),
-                        summary = localizedAppText(
-                            simplifiedChinese = "播放后端与播放缓冲",
-                            english = "Playback backend and buffer",
-                        ),
-                        onClick = onNavigateToPlayerBackend,
+                        summary = when (AppLanguageSettings.lockedDisplayLanguage) {
+                            AppDisplayLanguage.SimplifiedChinese -> "播放缓冲、画质与 mpv 参数"
+                            AppDisplayLanguage.TraditionalChinese -> "播放緩衝、畫質與 mpv 參數"
+                            else -> "Playback buffer, video quality, and mpv options"
+                        },
+                        onClick = onNavigateToPlayerSettings,
                         contentPadding = pad,
                     )
                 }
@@ -494,7 +494,7 @@ internal enum class SettingsHomeEntry {
     AudioLanguage,
     SubtitleLanguage,
     Cache,
-    PlayerBackend,
+    Player,
     Interaction,
     Danmaku,
     Aggregation,
@@ -517,7 +517,7 @@ internal val SettingsHomeEntry.icon: ImageVector
         SettingsHomeEntry.AudioLanguage -> Icons.Filled.MusicNote
         SettingsHomeEntry.SubtitleLanguage -> Icons.Filled.ClosedCaption
         SettingsHomeEntry.Cache -> Icons.Filled.DeleteSweep
-        SettingsHomeEntry.PlayerBackend -> Icons.Filled.SmartDisplay
+        SettingsHomeEntry.Player -> Icons.Filled.SmartDisplay
         SettingsHomeEntry.Interaction -> Icons.Filled.Tune
         SettingsHomeEntry.Danmaku -> MingCuteIcons.DanmakuLine
         SettingsHomeEntry.Aggregation -> Icons.AutoMirrored.Filled.MergeType

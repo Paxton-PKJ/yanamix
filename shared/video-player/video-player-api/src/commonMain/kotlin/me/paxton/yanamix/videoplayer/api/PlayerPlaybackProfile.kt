@@ -118,7 +118,6 @@ enum class PlayerSurfacePlatform {
 
 enum class PlayerSurfaceHost {
     AndroidSurface,
-    DesktopChildWindow,
     // 桌面端 Compose 画布内渲染（MediaMP mpv Render API：视频经共享 GPU 纹理成为 Compose 场景内的
     // 普通 draw call，画面在主窗口内部，不依赖 AWT child window HWND，也无需独立 Overlay 窗口）。
     DesktopComposeCanvas,
@@ -128,7 +127,6 @@ enum class PlayerSurfaceHost {
 
 enum class PlayerRenderPath {
     PlatformSurface,
-    DesktopChildWindow,
     // 桌面端 Compose 画布渲染路径（MediaMP Render API），与 DesktopComposeCanvas host 配对。
     ComposeCanvas,
 }

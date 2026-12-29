@@ -114,7 +114,8 @@ fun logPageLabel(page: String): String = when (page) {
     "AppearanceSettings" -> localizedAppText("外观设置", "Appearance")
     "AggregationSettings" -> localizedAppText("聚合设置", "Aggregation")
     "PlayerInteractionSettings" -> localizedAppText("播放交互设置", "Player interaction")
-    "PlayerBackendSettings" -> localizedAppText("播放器设置", "Player backend")
+    // 保留旧标识以显示已有日志；当前路由使用 PlayerSettings。
+    "PlayerBackendSettings", "PlayerSettings" -> localizedAppText("播放器设置", "Player backend")
     "DanmakuSettings" -> localizedAppText("弹幕设置", "Danmaku")
     "LogViewer" -> localizedAppText("日志", "Logs")
     "About" -> localizedAppText("关于", "About")

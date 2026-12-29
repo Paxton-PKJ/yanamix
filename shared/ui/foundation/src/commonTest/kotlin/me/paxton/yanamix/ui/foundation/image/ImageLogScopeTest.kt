@@ -69,6 +69,12 @@ class ImageLogScopeTest {
     }
 
     @Test
+    fun retiredBackendSettingsLogScopeKeepsTheCurrentPlayerSettingsLabel() {
+        assertEquals("播放器设置", logPageLabel("PlayerSettings"))
+        assertEquals(logPageLabel("PlayerSettings"), logPageLabel("PlayerBackendSettings"))
+    }
+
+    @Test
     fun logPageLabelsArePairwiseDistinct() {
         // 护栏：两个 key 映射到同一文案，日志里就会出现两个同名标签且无从区分（本仓实例：拟名
         // "Startup" 会与既有 "Splash" → 「启动」撞车，故新取值改叫 "SessionRestore"）。
@@ -90,7 +96,7 @@ class ImageLogScopeTest {
             "AppearanceSettings",
             "AggregationSettings",
             "PlayerInteractionSettings",
-            "PlayerBackendSettings",
+            "PlayerSettings",
             "DanmakuSettings",
             "LogViewer",
             "About",

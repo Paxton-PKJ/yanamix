@@ -152,7 +152,7 @@ interface PlayerCacheSettingsRepository {
 }
 
 /**
- * [PlayerCacheSettingsRepository] 的持久化实现。结构镜像 [RealPlayerBackendSettingsRepository]：
+ * [PlayerCacheSettingsRepository] 的持久化实现：
  * 每项一个字符串键存于 [SettingsStore]；未知/损坏值回退平台默认（不伪造成功，仅在无效数据下
  * 取默认）；写入后经 SharedFlow 驱动 [observeConfig] 重新读取并发射。
  *

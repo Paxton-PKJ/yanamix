@@ -13,8 +13,8 @@ fun SettingsRoute(
     onNavigateToDanmaku: () -> Unit,
     onNavigateToAggregation: () -> Unit,
     onNavigateToMediaLibrary: () -> Unit,
-    // 播放器子页入口（桌面播放后端选择）。null=当前端不提供，主页整行隐藏。
-    onNavigateToPlayerBackend: (() -> Unit)? = null,
+    // 桌面 MediaMP 配置入口。null=当前端不消费这些配置，主页整行隐藏。
+    onNavigateToPlayerSettings: (() -> Unit)? = null,
     onNavigateToAbout: () -> Unit,
     onNavigateToLogViewer: () -> Unit,
 ) {
@@ -30,7 +30,7 @@ fun SettingsRoute(
         onNavigateToDanmaku = onNavigateToDanmaku,
         onNavigateToAggregation = onNavigateToAggregation,
         onNavigateToMediaLibrary = onNavigateToMediaLibrary,
-        onNavigateToPlayerBackend = onNavigateToPlayerBackend,
+        onNavigateToPlayerSettings = onNavigateToPlayerSettings,
         onNavigateToAbout = onNavigateToAbout,
         onNavigateToLogViewer = onNavigateToLogViewer,
         onClearCache = holder::clearCache,

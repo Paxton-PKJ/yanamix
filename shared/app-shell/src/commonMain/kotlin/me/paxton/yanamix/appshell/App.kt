@@ -67,7 +67,6 @@ import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.platform.api.storage.TokenStore
-import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
@@ -363,7 +362,6 @@ private fun AppShell(
     val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
     val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
     val seekPreviewProvider = koinInject<SeekPreviewProvider>()
-    val playerBackendSettingsRepository = koinInject<PlayerBackendSettingsRepository>()
     val playerEngineSettingsRepository = koinInject<PlayerEngineSettingsRepository>()
     val playerCacheSettingsRepository = koinInject<PlayerCacheSettingsRepository>()
     // 平台档位表由应用入口按平台注册：Android 的内存档位与默认值低于桌面（移动端堆有硬上限）。
@@ -1266,9 +1264,9 @@ private fun AppShell(
                             playerInteractionSettingsRepository = playerInteractionSettingsRepository,
                         )
                     }
-                    // 播放器设置：后端选择（桌面独占分组）+ 播放缓存（双端）。可入栈子页，从设置页进入。
-                    entry<AppRoute.PlayerBackendSettings> {
-                        PlayerBackendSettingsEntryContent(
+                    // 桌面 MediaMP 的播放缓冲与引擎设置。
+                    entry<AppRoute.PlayerSettings> {
+                        PlayerSettingsEntryContent(
                             nav = nav,
                             padding = padding,
                             strings = strings,
@@ -1276,7 +1274,6 @@ private fun AppShell(
                             windowContentTopPadding = windowContentTopPadding,
                             uiFormFactor = uiFormFactor,
                             settingsWriteErrors = settingsWriteErrors,
-                            playerBackendSettingsRepository = playerBackendSettingsRepository,
                             playerCacheSettingsRepository = playerCacheSettingsRepository,
                             playerCacheOptions = playerCacheOptions,
                             playerEngineSettingsRepository = playerEngineSettingsRepository,
@@ -1413,12 +1410,11 @@ private fun AppShell(
                 // 播放覆盖层（对齐 try-mpv-overlay 合并前）：渲染在 scaffold 内容区**内部**，盖在当前标签
                 // NavDisplay 之上、侧边栏之内——窗口态下侧边栏/返回入口仍可见，播放画面只占内容区。全屏态由
                 // showNavigation=false 收起导航骨架、windowOverlay 隐藏标题栏，画面铺满客户区（桌面端另经
-                // onPlayerFullscreenChanged 移窗 + canvas reparent）。playerOverlay 状态不变，换集仍原地换源
+                // onPlayerFullscreenChanged 切换主窗口全屏）。playerOverlay 状态不变，换集仍原地换源
                 //（ADR-0029）。系统返回在 NavDisplay 之后组合，LIFO 优先消费用于退出播放；退出后交回 NavDisplay。
                 // 播放覆盖层的进出过渡动画：进入横向滑入；退出按渲染能力分流。ComposeCanvas 视频与 UI
-                // 同属 Compose 场景，保留 route snapshot 到退出动画结束，并先 pause 保持最后帧。mpv `--wid`
-                // 与透明 overlay 是钉在屏幕坐标的原生窗口，不随 Compose graphicsLayer 平移，仍在 route 变 null
-                // 时立即卸载，仅让不透明黑色容器滑出，避免「背景滑、视频钉住」撕裂。
+                // 同属 Compose 场景，保留 route snapshot 到退出动画结束，并先 pause 保持最后帧。
+                // Android 的 PlayerView 由平台管理，退出时立即卸载，只让不透明黑色容器滑出。
                 //
                 // contentKey 语义：AnimatedVisibility 只看布尔 visible，换集（replaceCurrent 换新 Player 实例，route
                 // 仍非空 → visible 恒 true）与全屏切换（仅改 playerFullscreen，route 引用不变 → visible 恒 true）

@@ -13,15 +13,13 @@ data class PlayerBackendDiagnosticsConfig(
             stageDescription = "预览/测试装配使用假播放器。",
         )
 
-        fun mpv(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
-            playerBackend = "MpvMediaPlayer (video-player-backend-mpv)",
-            stageDescription = "正式入口默认使用 mpv 后端；native runtime 与真实播放验证继续按 Stage 6 门禁推进。",
-        )
-
         fun mediamp(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
             playerBackend = "MediampMediaPlayer (video-player-backend-mediamp)",
-            stageDescription = "Windows 桌面使用 MediaMP mpv Render API 后端（视频渲染于主窗口 Compose 画布内）；" +
-                "旧 mpv --wid 后端保留，可经 -Dyanamix.player.backend=mpv 切回。",
+            stageDescription = when (AppLanguageSettings.lockedDisplayLanguage) {
+                AppDisplayLanguage.SimplifiedChinese -> "Windows 桌面使用 MediaMP mpv Render API 后端，视频渲染于主窗口 Compose 画布内。"
+                AppDisplayLanguage.TraditionalChinese -> "Windows 桌面使用 MediaMP mpv Render API 後端，影片繪製於主視窗 Compose 畫布內。"
+                else -> "Windows desktop uses the MediaMP mpv Render API backend, rendering video inside the main window's Compose canvas."
+            },
         )
 
         fun mediampAndroid(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
@@ -60,7 +58,11 @@ data class DataDiagnosticsConfig(
             mediaDataSource = "RealMediaRepository + Emby datasource",
             playbackHistorySource = "FakePlaybackHistoryRepository",
             playerBackend = playerBackendDiagnosticsConfig.playerBackend,
-            stageDescription = "当前为阶段 6（mpv 真实播放器后端）。正式入口接入真实 Emby 数据源、播放业务 facade 与当前播放器后端。${playerBackendDiagnosticsConfig.stageDescription}",
+            stageDescription = when (AppLanguageSettings.lockedDisplayLanguage) {
+                AppDisplayLanguage.SimplifiedChinese -> "正式入口接入真实 Emby 数据源、播放业务 facade 与当前播放器后端。"
+                AppDisplayLanguage.TraditionalChinese -> "正式入口接入真實 Emby 資料來源、播放業務 facade 與目前播放器後端。"
+                else -> "The app uses the real Emby datasource, playback facade, and current player backend."
+            } + playerBackendDiagnosticsConfig.stageDescription,
         )
     }
 }

@@ -34,7 +34,6 @@ import me.paxton.yanamix.appshell.diagnostics.DesktopLibraryStartupProbe
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
 import me.paxton.yanamix.appshell.diagnostics.resolveDesktopLibraryStartupProbe
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
-import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.danmaku.rememberDesktopDanmakuFrameSource
 import me.paxton.yanamix.danmaku.DesktopDanmakuFrameSourceOwner
@@ -56,8 +55,6 @@ import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.backend.mediamp.MediampVideoSurface
-import me.paxton.yanamix.videoplayer.backend.mediamp.mediampMediaPlayerFactory
-import me.paxton.yanamix.videoplayer.backend.mpv.MpvMediaPlayerFactory
 import me.paxton.yanamix.window.CaptionRect
 import me.paxton.yanamix.window.DesktopDetachedWindow
 import me.paxton.yanamix.window.DesktopWindowGeometryStore
@@ -77,35 +74,6 @@ private val DesktopDefaultWindowDpSize = DpSize(1280.dp, 800.dp)
 private val DesktopLandscapeUiMinimumWidth = 600.dp
 // 拖拽缩放会连续改 size；防抖后再写盘，关闭时再立刻落盘一次，避免丢最后一次尺寸。
 private const val WindowSizePersistDebounceMs = 400L
-
-/**
- * 桌面播放后端在**应用内「设置 → 播放器」**切换（持久化于 SettingsStore），下次进入播放页生效。
- * 新旧后端共存：
- * - MediaMP（默认）：mpv Render API 后端，视频渲染在主窗口 Compose 画布内，控制层为主窗口内
- *   普通覆盖层（无独立 Overlay 窗口）。
- * - mpv：既有 mpv `--wid` child window 后端 + 透明 Overlay 窗口（完整保留，可随时切回）。
- *
- * [resolveDesktopBackendOverride] 为调试逃生口：`-Dyanamix.player.backend=mpv|mediamp` 显式设置时
- * 优先于应用内设置（返回 null 表示未指定，走应用内设置）。
- */
-private fun resolveDesktopBackendOverride(): PlayerBackendChoice? {
-    val configured = System.getProperty("yanamix.player.backend")?.trim()?.lowercase()
-    val override = when (configured) {
-        "mpv" -> PlayerBackendChoice.Mpv
-        "mediamp" -> PlayerBackendChoice.Mediamp
-        null, "" -> null
-        else -> {
-            // 显式暴露配置错误而非静默吞掉；返回 null 交回应用内设置，保证应用可用。
-            System.err.println("[Yanamix] 未知的 yanamix.player.backend=$configured，忽略该覆盖，改用应用内设置。")
-            null
-        }
-    }
-    System.err.println(
-        "[Yanamix] player backend override = ${override ?: "<none, use in-app setting>"} " +
-            "(yanamix.player.backend=${configured ?: "<unset>"})",
-    )
-    return override
-}
 
 /**
  * 播放器磁盘缓存目录（`demuxer-cache-dir`）。
@@ -204,8 +172,6 @@ private fun launchDesktopApp(
     startupProbe: LibraryStartupProbe?,
     exitProcessOnExit: Boolean = startupProbe == null,
 ) {
-    val backendOverride = resolveDesktopBackendOverride()
-    var activeBackend by mutableStateOf(backendOverride ?: PlayerBackendChoice.Mediamp)
     val playerDiskCacheDirectory = desktopDiskCacheDir()
     val datasourceModule = embyDatasourceModule(version = yanamixAppVersion)
     val platformModule = desktopPlatformModule()
@@ -216,13 +182,7 @@ private fun launchDesktopApp(
     val container = try {
         playerBackendModule = settingsDrivenMediaPlayerModule(
             diskCacheDir = playerDiskCacheDirectory,
-            mediampFactoryFor = { settings, engineSettings, settingsFlow ->
-                mediampMediaPlayerFactory(settings, engineSettings, settingsFlow, logSink = mpvLogStore)
-            },
-            mpvFactory = { settings -> MpvMediaPlayerFactory(settings) },
-            overrideChoice = backendOverride,
-            onBackendActivated = { activeBackend = it },
-            observeScope = processScope,
+            logSink = mpvLogStore,
         )
         createYanamixApplication(
             platformModule = platformModule,
@@ -323,15 +283,10 @@ private fun launchDesktopApp(
             }
         }
 
-        val playerBackendDiagnostics = remember(activeBackend) {
-            when (activeBackend) {
-                PlayerBackendChoice.Mediamp -> PlayerBackendDiagnosticsConfig.mediamp()
-                PlayerBackendChoice.Mpv -> PlayerBackendDiagnosticsConfig.mpv()
-            }
+        val playerBackendDiagnostics = remember {
+            PlayerBackendDiagnosticsConfig.mediamp()
         }
-        // 视频画布注入始终传 MediaMP 画布：桌面播放器 UI 按 player.capabilities.renderPaths 分流——
-        // mediamp（ComposeCanvas）才调用它在主窗口内渲染；mpv（DesktopChildWindow）走 --wid + 透明
-        // Overlay 窗口路径、根本不调用它。故无论当前设置为何都可安全注入，无需随后端切换重建。
+        // 桌面 MediaMP 视频与控制层都在主窗口 Compose 树内。
         val playerVideoSurface: (@Composable (MediaPlayer, Modifier) -> Unit) =
             { player, modifier ->
                 // MediaMP surface 必须在 WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE 全程保持挂载：依赖侧会
@@ -340,18 +295,13 @@ private fun launchDesktopApp(
                     MediampVideoSurface(player, modifier)
                 }
             }
-        // 全屏策略按**当前活跃后端**分流：MediaMP 视频在主窗口 Compose 树内，使用非独占 Win32
-        // 无边框铺满（保留/恢复完整 WINDOWPLACEMENT）；mpv 维持既有 Win32PlayerFullscreenController，此处空实现
-        // 不重复移窗。activeBackend 为可变状态：设置切换后下次进播放页 createPlayer 回写，全屏随之改道。
-        val onPlayerFullscreenChanged: (Boolean) -> Unit = when (activeBackend) {
-            PlayerBackendChoice.Mediamp -> { fullscreen ->
-                StallTraceContext.mark(StallTraceKind.FullscreenRequested, fullscreen)
-                mediampFullscreenController.apply(fullscreen)
-            }
-            PlayerBackendChoice.Mpv -> { fullscreen -> StallTraceContext.mark(StallTraceKind.FullscreenRequested, fullscreen) }
+        // 使用非独占 Win32 无边框铺满，保留并恢复完整 WINDOWPLACEMENT。
+        val onPlayerFullscreenChanged: (Boolean) -> Unit = { fullscreen ->
+            StallTraceContext.mark(StallTraceKind.FullscreenRequested, fullscreen)
+            mediampFullscreenController.apply(fullscreen)
         }
         val danmakuFrameSource = rememberDesktopDanmakuFrameSource(
-            window, mainWindowContainsPlayer = activeBackend == PlayerBackendChoice.Mediamp,
+            window, mainWindowContainsPlayer = true,
             owner = danmakuFrameSourceOwner,
         )
         // 场景结束后走与系统关闭相同的路径：先停帧源，再退出应用。
@@ -392,7 +342,7 @@ private fun launchDesktopApp(
             },
             onPlayerFullscreenChanged = onPlayerFullscreenChanged,
             playerVideoSurface = playerVideoSurface,
-            retainPlayerContentOnExit = activeBackend == PlayerBackendChoice.Mediamp,
+            retainPlayerContentOnExit = true,
             // 独立窗口能力（ADR-0049）：桌面提供第二个原生窗口的承载，日志查看器据此可弹出独立窗口，
             // 使应用运行时能边操作边实时看日志。Android / TV 不传此参数，弹出入口整体不显示。
             detachedWindowRenderer = { spec -> DesktopDetachedWindow(spec) },

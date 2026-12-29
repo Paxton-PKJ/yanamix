@@ -72,17 +72,16 @@ val LocalPanelExpandTarget = staticCompositionLocalOf { true }
 val LocalPanelAnimating = staticCompositionLocalOf { false }
 
 // overlay 可见视口尺寸，供弹幕面板内的居中弹窗（手动选集）在可见播放区正中定位。
-// 桌面端 overlay HWND 可能大于真实视口，直接居中会偏移到被裁剪的预分配画布里，故下发实测视口。
+// 下发实测播放区尺寸，供弹窗定位到视频视口内。
 // public：面板内容由 feature:player 提供，需跨模块读取。默认 Zero，取不到时由弹窗回退到窗口居中。
 val LocalOverlayViewportSize = staticCompositionLocalOf { IntSize.Zero }
 
 // overlay 根在其所属 Compose 窗口内的左上角坐标（像素）。Popup 的 PopupPositionProvider 以**窗口**坐标系
 // 计算落点，而 overlay 视口未必与窗口原点重合：
-// - mpv `--wid` 路径：overlay 是一个独立透明窗口、精确覆盖视频区，视口原点==窗口原点(0,0)，此值恒 Zero。
-// - MediaMP Compose 画布路径：overlay 是主窗口合成树内的普通层，被侧边栏/标题栏/内边距推离窗口原点，
-//   视口原点≠窗口原点。侧边抽屉与下拉菜单若仍按 (0,0)/纯视口尺寸定位，会整体偏到窗口左上（露出与
-//   播放器边缘不齐的空隙、上溢下不达）。故下发 overlay 根的窗口内偏移，供 Popup 定位叠加还原到视口坐标。
-// 默认 Zero 保持 mpv 路径既有行为不变（零回归）。用动态 compositionLocalOf（非 static）：原点随窗口
+// overlay 是主窗口合成树内的普通层，被侧边栏/标题栏/内边距推离窗口原点，视口原点≠窗口原点。
+// 侧边抽屉与下拉菜单若仍按 (0,0)/纯视口尺寸定位，会整体偏到窗口左上（露出与播放器边缘不齐的空隙、
+// 上溢下不达）。故下发 overlay 根的窗口内偏移，供 Popup 定位叠加还原到视口坐标。
+// 默认 Zero 表示无偏移。用动态 compositionLocalOf（非 static）：原点随窗口
 // resize 变化，动态 local 仅重组真正读取它的 Popup 定位器，不牵动整棵 overlay 子树（static 会全量重组，
 // 徒增 resize 期开销）。
 internal val LocalOverlayWindowOrigin = compositionLocalOf { IntOffset.Zero }

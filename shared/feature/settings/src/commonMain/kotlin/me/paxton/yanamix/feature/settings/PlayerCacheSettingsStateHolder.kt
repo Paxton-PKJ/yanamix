@@ -15,10 +15,10 @@ import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.data.player.TempFileCacheLimit
 
 /**
- * 「播放缓存」分组的状态持有者。镜像 [PlayerBackendSettingsStateHolder] 的既有约定：
+ * 「播放缓存」分组的状态持有者：
  * [MutableStateFlow] 为唯一真源，改动即乐观更新 + 异步持久化；init 载入已存配置。
  *
- * 生效时机与后端切换一致——**下次进入播放页生效**：这些值在创建播放器时写入 mpv，运行时热改
+ * **下次进入播放页生效**：这些值在创建播放器时写入 mpv，运行时热改
  * 会让"当前实例用的是哪个值"变得不可预期。页面文案明示该语义。
  */
 class PlayerCacheSettingsStateHolder(

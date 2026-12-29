@@ -81,6 +81,16 @@ class SettingsScreenDesktopTest {
     }
 
     @Test
+    fun playerSettingsEntryIsAbsentWhenPlatformDoesNotConsumeMpvOptions() {
+        setSettingsContent(onNavigateToPlayerSettings = null)
+
+        composeRule.onNodeWithTag(
+            settingsHomeEntryRowTestTag(SettingsHomeEntry.Player),
+            useUnmergedTree = true,
+        ).assertDoesNotExist()
+    }
+
+    @Test
     fun cacheEntryIsImmediatelyAboveDiagnostics() {
         setSettingsContent()
 
@@ -163,6 +173,7 @@ class SettingsScreenDesktopTest {
     private fun setSettingsContent(
         onNavigateToDiagnostics: () -> Unit = {},
         onNavigateToAbout: () -> Unit = {},
+        onNavigateToPlayerSettings: (() -> Unit)? = {},
     ) {
         composeRule.setContent {
             MaterialTheme {
@@ -176,8 +187,8 @@ class SettingsScreenDesktopTest {
                         onNavigateToInteraction = {},
                         onNavigateToDanmaku = {},
                         onNavigateToAggregation = {},
-                        // 桌面测试环境：提供播放器子页入口，使全入口图标断言覆盖 PlayerBackend 行。
-                        onNavigateToPlayerBackend = {},
+                        // 桌面测试环境：提供播放器子页入口，使全入口图标断言覆盖 Player 行。
+                        onNavigateToPlayerSettings = onNavigateToPlayerSettings,
                         onNavigateToAbout = onNavigateToAbout,
                         onClearCache = {},
                     )

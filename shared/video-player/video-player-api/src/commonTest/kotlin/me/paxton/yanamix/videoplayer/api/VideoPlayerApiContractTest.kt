@@ -156,8 +156,8 @@ class VideoPlayerApiContractTest {
                 ),
             ),
             surfaceCapabilities = PlayerSurfaceCapabilities(
-                supportedHosts = setOf(PlayerSurfaceHost.DesktopChildWindow),
-                renderPaths = setOf(PlayerRenderPath.DesktopChildWindow),
+                supportedHosts = setOf(PlayerSurfaceHost.DesktopComposeCanvas),
+                renderPaths = setOf(PlayerRenderPath.ComposeCanvas),
             ),
             eventCapabilities = PlayerEventCapabilities(
                 supportsBufferingChanged = true,
@@ -171,7 +171,7 @@ class VideoPlayerApiContractTest {
         assertEquals(true, capabilities.playbackProfile.network.supportsCustomHttpHeaders)
         assertEquals(true, capabilities.playbackProfile.network.supportsRangeSeek)
         assertEquals(emptySet(), capabilities.playbackProfile.audio.passthrough)
-        assertEquals(setOf(PlayerSurfaceHost.DesktopChildWindow), capabilities.surfaceCapabilities.supportedHosts)
+        assertEquals(setOf(PlayerSurfaceHost.DesktopComposeCanvas), capabilities.surfaceCapabilities.supportedHosts)
         assertEquals(true, capabilities.eventCapabilities.supportsSeekCompleted)
         assertEquals(true, capabilities.eventCapabilities.supportsPauseCheckpoint)
     }

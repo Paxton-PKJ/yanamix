@@ -65,7 +65,6 @@ jobs:
             # Evaluate the model on each audit, even when a configuration cache is present.
             '--no-configuration-cache', '--init-script', 'tools/ci/build-model.init.gradle',
             ':shared:platform:android:testAndroidHostTest',
-            ':shared:video-player:video-player-backend-mpv:testAndroidHostTest',
             ':shared:video-player:video-player-backend-mediamp:testAndroidHostTest',
             ':app:android-mobile:processDebugMainManifest', ':app:android-tv:processDebugMainManifest',
             ':app:android-mobile:compileDebugKotlin', ':app:android-tv:compileDebugKotlin',
@@ -81,6 +80,20 @@ jobs:
       - name: Check production dependencies and merged Android manifests
         if: matrix.target == 'android'
         run: python tools/ci/check_build_model.py
+
+      - name: Verify desktop packaging without external DLLs
+        if: matrix.target == 'desktop'
+        shell: pwsh
+        run: |
+          .\gradlew.bat :app:desktop:createDistributable --console=plain --stacktrace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = Get-ChildItem app/desktop/build/compose/binaries/main/app -File -Recurse
+          if (!($files.Name -match '^mediamp-mpv-runtime-windows-x64-.*\.jar$')) {
+            throw 'Missing MediaMP Windows runtime'
+          }
+          if ($files.Name -match '^(libmpv(-\d+)?|mediampv|avcodec-\d+)\.dll$') {
+            throw 'Unexpected loose playback DLL in the distribution'
+          }
 
       - name: Check that both APKs use the packaged MediaMP runtime and no legacy mpv
         if: matrix.target == 'android'
