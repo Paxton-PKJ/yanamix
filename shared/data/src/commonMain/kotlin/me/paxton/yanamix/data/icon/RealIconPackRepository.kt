@@ -186,18 +186,20 @@ class RealIconPackRepository(
         DomainResult.Success(Unit)
     }
 
-    override suspend fun cacheIcons(packId: IconPackId, iconUrls: List<String>): DomainResult<IconPack> =
-        logResult(
+    override suspend fun cacheIcons(packId: IconPackId, iconUrls: List<String>): DomainResult<IconPack> {
+        val requested = iconUrls.distinct()
+        return logResult(
             event = "cache_icons",
-            details = "requested=${iconUrls.distinct().size}",
+            details = "requested=${requested.size}",
             successDetails = { pack: IconPack ->
                 "; pack_icons=${pack.icons.size}; cached_icons=${pack.icons.count { it.localFilePath.isNotBlank() }}"
             },
         ) {
             cacheMutationMutex.withLock {
-                cacheIconsTransaction(packId, iconUrls)
+                cacheIconsTransaction(packId, requested)
             }
         }
+    }
 
     private suspend fun cacheIconsTransaction(
         packId: IconPackId,
@@ -213,7 +215,7 @@ class RealIconPackRepository(
         val previouslyOwnedPaths = previous.icons.mapNotNull { it.localFilePath.takeIf(String::isNotBlank) }.toSet()
         val stagedPaths = linkedSetOf<String>()
         var next = previous
-        iconUrls.distinct().forEach { remoteUrl ->
+        iconUrls.forEach { remoteUrl ->
             val icon = next.icons.find { it.remoteUrl == remoteUrl }
             if (icon == null) {
                 return@forEach
@@ -531,13 +533,26 @@ class RealIconPackRepository(
     }
 
     private fun logFailure(event: String, error: Throwable, level: LogLevel = LogLevel.Warning) {
+        if (logger == null) return
         // Exception messages and causes may contain signed URLs or local paths. Keep the actual
         // exception types and failure stage; never pass the sensitive Throwable to a logger sink.
         logDiagnostic(
             level,
             event,
-            "status=failed; exception_type=${error::class.simpleName}; cause_type=${error.cause?.let { it::class.simpleName }}",
+            "status=failed; exception_type=${error::class.simpleName}; cause_type=${error.firstDistinctCauseType()}",
         )
+    }
+
+    // Coroutine stack-trace recovery can copy an exception and attach the original as
+    // its cause. Follow same-type wrappers without reading messages or looping on cycles.
+    private fun Throwable.firstDistinctCauseType(): String? {
+        val seen = mutableSetOf(this)
+        var current = cause
+        while (current != null && seen.add(current)) {
+            if (current::class != this::class) return current::class.simpleName
+            current = current.cause
+        }
+        return null
     }
 
     private fun logDiagnostic(level: LogLevel, event: String, details: String) {

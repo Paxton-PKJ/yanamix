@@ -92,13 +92,23 @@ class RealIconPackRepositoryTest {
 
     @Test
     fun transportFailureKeepsExceptionTypesButDoesNotLogSensitiveMessages() = runTest {
+        checkTransportFailure(wrapOriginal = false)
+    }
+
+    @Test
+    fun sameTypeTransportWrapperDoesNotHideTheUnderlyingCauseType() = runTest {
+        checkTransportFailure(wrapOriginal = true)
+    }
+
+    private suspend fun checkTransportFailure(wrapOriginal: Boolean) {
         val privateDetail = "https://private.example.test/icon?token=secret-token Z:\\fixture\\private\\cache.png"
         val logger = RecordingLogger()
         val client = HttpClient(MockEngine { request ->
             if (request.url.toString() == rawPackUrl) {
                 respond(packJson("first" to firstIconUrl), headers = headersOf(HttpHeaders.ContentType, "application/json"))
             } else {
-                throw IllegalStateException(privateDetail, IllegalArgumentException("secret-cause"))
+                val original = IllegalStateException(privateDetail, IllegalArgumentException("secret-cause"))
+                throw if (wrapOriginal) IllegalStateException(privateDetail, original) else original
             }
         })
         try {
@@ -109,10 +119,10 @@ class RealIconPackRepositoryTest {
 
             // Keep the existing error result for the UI; only the log representation changes.
             assertTrue(assertIs<DomainError.ExternalFailure>(failure.error).cause.orEmpty().contains(privateDetail))
+            logger.assertPrivate(firstIconUrl, privateDetail, "secret-token", "secret-cause", "Z:\\fixture", "/cache")
             assertTrue(logger.entries.any {
                 it.message.contains("download_icon; status=failed; exception_type=IllegalStateException; cause_type=IllegalArgumentException")
-            })
-            logger.assertPrivate(firstIconUrl, privateDetail, "secret-token", "secret-cause", "Z:\\fixture", "/cache")
+            }, "Expected transport and distinct cause types; wrapped=$wrapOriginal")
         } finally {
             client.close()
         }
