@@ -331,7 +331,7 @@ internal class AndroidMpvEngine(
                 }
                 if (event == null) continue
                 if (event.eventId == AndroidMpvConstants.EventNone && !eventLoopActive.get()) break
-                val events = mutex.withLock { processEventLocked(event) }
+                val events = processEvent(event)
                 for (mapped in events) {
                     eventFlow.emit(mapped)
                 }
@@ -348,6 +348,9 @@ internal class AndroidMpvEngine(
             cause = error.message ?: error::class.qualifiedName,
         ),
     )
+
+    internal suspend fun processEvent(event: AndroidMpvNativeEvent): List<MpvEngineEvent> =
+        mutex.withLock { processEventLocked(event) }
 
     private fun processEventLocked(event: AndroidMpvNativeEvent): List<MpvEngineEvent> = buildList {
         when (event.eventId) {
