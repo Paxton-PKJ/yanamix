@@ -1,7 +1,10 @@
 package me.paxton.yanamix.ui.foundation.media
 
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaProductionYears
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.productionYears
+import me.paxton.yanamix.domain.media.seriesEpisodeCount
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
@@ -20,17 +23,15 @@ fun MediaItem.libraryMediaCardSubtitle(
 
 /** 集数角标仅剧集显示（电影不需要）；与媒体库页 MediaPoster 一致。 */
 fun MediaItem.episodeCountIfSeries(): Int? =
-    if (type == MediaType.Series) episodeCount else null
+    seriesEpisodeCount()
 
-fun MediaItem.productionYearRangeLabel(language: AppDisplayLanguage): String? {
-    val startYear = productionYear ?: return productionEndYear?.toString()
-    val endYear = productionEndYear
-    return when {
-        endYear != null && endYear != startYear -> "$startYear-$endYear"
-        endYear == null && type == MediaType.Series -> "$startYear-${language.ongoingYearLabel()}"
-        else -> startYear.toString()
+fun MediaItem.productionYearRangeLabel(language: AppDisplayLanguage): String? =
+    when (val years = productionYears()) {
+        is MediaProductionYears.Single -> years.year.toString()
+        is MediaProductionYears.Range -> "${years.startYear}-${years.endYear}"
+        is MediaProductionYears.Ongoing -> "${years.startYear}-${language.ongoingYearLabel()}"
+        null -> null
     }
-}
 
 fun MediaType.toMediaCardTypeLabel(language: AppDisplayLanguage): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> when (this) {
