@@ -37,6 +37,7 @@ kotlin {
             }
         }
         commonTest.dependencies {
+            implementation(projects.shared.dataTesting)
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.ktor.client.mock)
             implementation(projects.shared.playback.playbackTesting)

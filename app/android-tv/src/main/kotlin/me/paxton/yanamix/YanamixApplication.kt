@@ -3,6 +3,7 @@ package me.paxton.yanamix
 import android.app.Application
 import me.paxton.yanamix.appshell.createYanamixApplication
 import me.paxton.yanamix.appshell.yanamixAppVersion
+import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
 import me.paxton.yanamix.videoplayer.backend.mpv.mpvPlayerBackendModule
@@ -16,14 +17,24 @@ class YanamixApplication : Application() {
         private set
     lateinit var datasourceModule: Module
         private set
+    lateinit var platformModule: Module
+        private set
+    lateinit var dataModule: Module
+        private set
+    lateinit var playerBackendModule: Module
+        private set
 
     override fun onCreate() {
         super.onCreate()
         datasourceModule = embyDatasourceModule(version = yanamixAppVersion)
+        platformModule = androidPlatformModule(this)
+        dataModule = dataRealServerModule
+        playerBackendModule = mpvPlayerBackendModule()
         container = createYanamixApplication(
-            platformModule = androidPlatformModule(this),
+            platformModule = platformModule,
+            dataModule = dataModule,
             datasourceModule = datasourceModule,
-            playerBackendModule = mpvPlayerBackendModule(),
+            playerBackendModule = playerBackendModule,
             uiFormFactor = UiFormFactor.Tv,
         )
     }

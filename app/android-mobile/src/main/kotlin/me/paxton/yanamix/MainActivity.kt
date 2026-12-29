@@ -23,7 +23,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             YanamixApp(
                 application = app.container,
+                platformModule = app.platformModule,
+                dataModule = app.dataModule,
                 datasourceModule = app.datasourceModule,
+                playerBackendModule = app.playerBackendModule,
                 playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.mpv(),
                 platformDiagnosticsConfig = PlatformDiagnosticsConfig.android(),
                 inputMode = InputMode.Touch,

@@ -29,6 +29,7 @@ import me.paxton.yanamix.appshell.di.FakeSettingsStore
 import me.paxton.yanamix.appshell.di.FakeSystemLanguageProvider
 import me.paxton.yanamix.appshell.di.FakeTokenStore
 import me.paxton.yanamix.appshell.diagnostics.LibraryInteractionFixture
+import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
 import me.paxton.yanamix.platform.api.PlatformServices
@@ -69,7 +70,7 @@ class AppLifetimeTest {
 
     @Test
     fun fakePlatformResolvesOptionalConstructorDefaultsWithoutStringBinding() {
-        val application = createYanamixApplication(platformModule = platformFakeModule)
+        val application = createTestYanamixApplication(platformModule = platformFakeModule)
         try {
             val koin = application.koin
             val platform = koin.get<PlatformServices>()
@@ -163,9 +164,11 @@ class AppLifetimeTest {
                 val value = revision.value
                 YanamixApp(
                     platformModule = platform,
+                    dataModule = dataRealServerModule,
                     datasourceModule = datasourceModule,
                     playerBackendModule = backend(),
                     playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake().copy(stageDescription = value.toString()),
+                    platformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
                     windowOverlay = {
                         val koin = getKoin()
                         SideEffect { currentKoin = koin; observedRevision = value }
@@ -219,7 +222,7 @@ class AppLifetimeTest {
             val revision = parameter.value
             YanamixApplicationContext(application = null, createApplication = {
                 applicationCreations++
-                createYanamixApplication(playerBackendModule = resources)
+                createTestYanamixApplication(playerBackendModule = resources)
             }) {
                 val koin = getKoin()
                 SideEffect { currentKoin = koin; observedParameter = revision }
@@ -246,8 +249,8 @@ class AppLifetimeTest {
                 .onClose { it?.let { resource -> resource.closed++ } } binds arrayOf(ResourceAlias::class)
         }
         val definition = module { includes(included) }
-        val first = createYanamixApplication(playerBackendModule = definition)
-        val second = createYanamixApplication(playerBackendModule = definition)
+        val first = createTestYanamixApplication(playerBackendModule = definition)
+        val second = createTestYanamixApplication(playerBackendModule = definition)
         val firstResource = first.koin.get<EagerResource>()
         val secondResource = second.koin.get<EagerResource>()
         try {
@@ -267,7 +270,7 @@ class AppLifetimeTest {
 
     @Test
     fun activityCompositionDoesNotOwnApplicationContainer() = runDesktopComposeUiTest {
-        val application = createYanamixApplication(playerBackendModule = module {
+        val application = createTestYanamixApplication(playerBackendModule = module {
             single(createdAtStart = true) { EagerResource() } onClose { it?.let { resource -> resource.closed++ } }
         })
         val resource = application.koin.get<EagerResource>()

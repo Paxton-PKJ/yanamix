@@ -68,7 +68,6 @@ import me.paxton.yanamix.ui.foundation.component.LocalNavigationWorkObserver
 import me.paxton.yanamix.ui.foundation.component.NavigationWorkStage
 import me.paxton.yanamix.ui.foundation.component.ObserveNavigationComposition
 import me.paxton.yanamix.ui.foundation.component.observeNavigationWork
-import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.image.AppImageRuntimeInput
 import me.paxton.yanamix.appshell.image.prepareAppImageStartup
 import me.paxton.yanamix.appshell.image.appImageRuntimeOrSplash
@@ -272,29 +271,21 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import me.paxton.yanamix.ui.foundation.transition.Register
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
-import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
-import org.koin.dsl.bind
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.canRevealDirectory
 import me.paxton.yanamix.platform.api.file.revealDirectory
-import org.koin.dsl.module
-
-val fakePlayerBackendModule: Module = mediaPlayerBackendModule { FakeMediaPlayerFactory() }
-
-internal fun mediaPlayerBackendModule(factory: () -> MediaPlayerFactory): Module = module {
-    single { factory() } bind MediaPlayerFactory::class
-}
 
 @Composable
 fun YanamixApp(
-    platformModule: Module = platformFakeModule,
-    datasourceModule: Module? = null,
-    playerBackendModule: Module = fakePlayerBackendModule,
-    playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
-    platformDiagnosticsConfig: PlatformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
+    platformModule: Module,
+    dataModule: Module,
+    datasourceModule: Module?,
+    playerBackendModule: Module,
+    playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig,
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig,
     inputMode: InputMode = InputMode.Touch,
     uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
     windowOverlay: (@Composable () -> Unit)? = null,
@@ -335,6 +326,7 @@ fun YanamixApp(
     YanamixApplicationContext(application, createApplication = {
         createYanamixApplication(
             platformModule = platformModule,
+            dataModule = dataModule,
             datasourceModule = datasourceModule,
             playerBackendModule = playerBackendModule,
             uiFormFactor = uiFormFactor,

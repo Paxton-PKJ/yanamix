@@ -1,0 +1,21 @@
+plugins {
+    id("yanamix.kotlin.multiplatform")
+}
+
+kotlin {
+    androidLibrary {
+        namespace = "me.paxton.yanamix.data.testing"
+    }
+
+    sourceSets {
+        commonMain.dependencies {
+            implementation(projects.shared.data)
+            implementation(projects.shared.domain)
+            implementation(projects.shared.platform.api)
+            implementation(projects.shared.videoPlayer.videoPlayerApi)
+            implementation(projects.shared.danmaku.danmakuApi)
+            implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.koin.core)
+        }
+    }
+}

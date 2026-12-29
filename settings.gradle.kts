@@ -42,6 +42,7 @@ include(
     ":shared:app-shell",
     ":shared:domain",
     ":shared:data",
+    ":shared:data-testing",
     ":shared:platform:api",
     ":shared:platform:android",
     ":shared:platform:desktop",

@@ -45,7 +45,6 @@ kotlin {
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             // 播放页全页锁态（PlayerPageLockState）由壳层持有并下发 PlayerRoute；该类型属播放器 UI 契约层。
             implementation(projects.shared.videoPlayer.videoPlayerUi)
-            implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
             implementation(projects.shared.feature.serverManagement)
             implementation(projects.shared.feature.iconManagement)
             implementation(projects.shared.feature.library)
@@ -79,6 +78,8 @@ kotlin {
             implementation(libs.ktor.client.core)
         }
         commonTest.dependencies {
+            implementation(projects.shared.dataTesting)
+            implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
             implementation(libs.kotlinx.coroutines.test)
         }
 
