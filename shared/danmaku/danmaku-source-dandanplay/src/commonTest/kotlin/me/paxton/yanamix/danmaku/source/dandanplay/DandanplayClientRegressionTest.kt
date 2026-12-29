@@ -1,0 +1,186 @@
+package me.paxton.yanamix.danmaku.source.dandanplay
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.get
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
+import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class DandanplayClientRegressionTest {
+    // A marker field prevents coroutine stack-trace recovery from cloning the exception.
+    private class RequestCancellation : CancellationException("test cancellation") {
+        val marker = Any()
+    }
+    private val tokens = object : TokenStore {
+        override suspend fun read(key: String): String? = when (key) {
+            DandanplayClient.TOKEN_KEY_APP_ID -> "test-app"
+            DandanplayClient.TOKEN_KEY_APP_SECRET -> "test-secret"
+            else -> null
+        }
+        override suspend fun write(key: String, value: String?) = Unit
+    }
+
+    private class RecordingLogger : AppLogger {
+        data class Record(val level: LogLevel, val context: LogContext?)
+        val records = mutableListOf<Record>()
+        override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+            records += Record(level, context)
+        }
+        fun httpCount() = records.count { it.context?.extras?.containsKey(LogContext.EXTRA_HTTP_STATUS) == true }
+    }
+
+    private fun httpClient(body: String) = HttpClient(MockEngine) {
+        install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+        engine {
+            addHandler {
+                respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+            }
+        }
+    }
+
+    @Test
+    fun searchEncodesEntireKeywordAndSignsOnlyEndpointPath() = runTest {
+        val keyword = "中文 & A#B+C"
+        val http = HttpClient(MockEngine) {
+            install(ContentNegotiation) { json() }
+            engine {
+                addHandler { request ->
+                    assertEquals(keyword, request.url.parameters["keyword"])
+                    assertEquals(setOf("keyword"), request.url.parameters.names())
+                    assertEquals("", request.url.fragment)
+                    val timestamp = request.headers["X-Timestamp"]!!.toLong()
+                    assertEquals("test-app", request.headers["X-AppId"])
+                    assertEquals(
+                        DandanplaySignature.sign("test-app", "test-secret", timestamp, "/api/v2/search/anime"),
+                        request.headers["X-Signature"],
+                    )
+                    respond("""{"success":true,"animes":[]}""", HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                }
+            }
+        }
+        try {
+            assertIs<DanmakuProviderResult.Success<*>>(DandanplayClient(tokens, httpClient = http).searchAnime(keyword))
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun searchBusinessFailurePropagatesThroughProvider() = runTest {
+        val http = httpClient("""{"success":false,"errorCode":401,"errorMessage":"signature rejected","animes":[]}""")
+        try {
+            val result = DandanplayProvider(DandanplayClient(tokens, httpClient = http))
+                .search(DanmakuSearchQuery(title = "Test"), null)
+            val error = assertIs<DanmakuProviderResult.Error>(result)
+            assertTrue(error.message.contains("401"))
+            assertTrue(error.message.contains("signature rejected"))
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun commentBusinessFailurePropagatesThroughProvider() = runTest {
+        val http = httpClient("""{"success":false,"errorCode":429,"errorMessage":"rate limited","comments":[]}""")
+        try {
+            val error = assertIs<DanmakuProviderResult.Error>(
+                DandanplayProvider(DandanplayClient(tokens, httpClient = http)).fetch("7"),
+            )
+            assertTrue(error.message.contains("429"))
+            assertTrue(error.message.contains("rate limited"))
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun absentSuccessRetainsSuccessfulLegacyPayloads() = runTest {
+        for (body in listOf("""{"animes":[]}""", """{"comments":[]}""")) {
+            val http = httpClient(body)
+            try {
+                val client = DandanplayClient(tokens, httpClient = http)
+                if (body.contains("animes")) assertIs<DanmakuProviderResult.Success<*>>(client.searchAnime("Test"))
+                else assertIs<DanmakuProviderResult.Success<*>>(client.fetchComments("7"))
+            } finally {
+                http.close()
+            }
+        }
+    }
+
+    @Test
+    fun errorCodeOrMessageCannotBecomeSuccessWhenSuccessIsAbsentOrTrue() = runTest {
+        for (body in listOf(
+            """{"errorCode":503,"animes":[]}""",
+            """{"errorMessage":"service unavailable","animes":[]}""",
+            """{"success":true,"errorCode":503,"animes":[]}""",
+            """{"success":false,"animes":[]}""",
+        )) {
+            val http = httpClient(body)
+            try {
+                assertIs<DanmakuProviderResult.Error>(DandanplayClient(tokens, httpClient = http).searchAnime("Test"))
+            } finally {
+                http.close()
+            }
+        }
+    }
+
+    @Test
+    fun injectedSharedClientLogsEachRequestOnceToItsOwnLogger() = runTest {
+        val http = httpClient("""{"success":true,"animes":[]}""")
+        try {
+            val firstLogger = RecordingLogger()
+            val secondLogger = RecordingLogger()
+            val first = DandanplayClient(tokens, firstLogger, http)
+            val second = DandanplayClient(tokens, secondLogger, http)
+            first.searchAnime("A")
+            assertEquals(1, firstLogger.httpCount())
+            assertEquals(0, secondLogger.httpCount())
+            second.searchAnime("B")
+            assertEquals(1, firstLogger.httpCount())
+            assertEquals(1, secondLogger.httpCount())
+            val recordCount = firstLogger.records.size + secondLogger.records.size
+            DandanplayClient(tokens, httpClient = http).searchAnime("No logger")
+            http.get("https://api.dandanplay.net/unrelated")
+            assertEquals(recordCount, firstLogger.records.size + secondLogger.records.size)
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun cancellationPropagatesWithoutWarning() = runTest {
+        val cancellation = RequestCancellation()
+        val http = HttpClient(MockEngine) { engine { addHandler { throw cancellation } } }
+        try {
+            val logger = RecordingLogger()
+            val error = assertFailsWith<CancellationException> {
+                DandanplayClient(tokens, logger, http).searchAnime("Test")
+            }
+            assertSame(cancellation, error)
+            assertTrue(logger.records.none { it.level == LogLevel.Warning || it.level == LogLevel.Error })
+        } finally {
+            http.close()
+        }
+    }
+}
