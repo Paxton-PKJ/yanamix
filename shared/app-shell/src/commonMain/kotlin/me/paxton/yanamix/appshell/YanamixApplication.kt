@@ -63,9 +63,8 @@ fun createYanamixApplication(
 
 /**
  * Koin 4.0.3 stores singleton values in Module's InstanceFactory, rather than in each Koin.
- * Snapshot the factories so previews/tests and independently owned containers can use the same
- * module definitions without sharing instances or closing one another's resources. Definitions
- * (including onClose callbacks), aliases, includes, scopes and eager membership are preserved.
+ * Copy the factory cache for independent previews and application owners. Keep the definition
+ * (including onClose), alias keys, declared scoped bindings, includes and eager membership.
  */
 @OptIn(KoinInternalApi::class)
 private fun isolateModuleInstances(modules: List<Module>): List<Module> {
@@ -83,8 +82,12 @@ private fun isolateModuleInstances(modules: List<Module>): List<Module> {
         copies[original]?.let { return it }
         val copy = module {}
         copies[original] = copy
-        original.mappings.forEach { (key, factory) -> copy.saveMapping(key, copyFactory(factory)) }
-        copy.scopes.addAll(original.scopes)
+        original.mappings.forEach { (key, factory) ->
+            copy.mappings[key] = copyFactory(factory)
+            if (factory is ScopedInstanceFactory<*>) {
+                copy.scope(factory.beanDefinition.scopeQualifier) {}
+            }
+        }
         original.eagerInstances.forEach { factory ->
             copy.prepareForCreationAtStart(copyFactory(factory) as SingleInstanceFactory<*>)
         }
