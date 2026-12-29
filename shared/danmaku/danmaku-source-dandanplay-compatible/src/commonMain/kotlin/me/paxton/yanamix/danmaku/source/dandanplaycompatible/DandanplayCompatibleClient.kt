@@ -12,6 +12,7 @@ import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.util.AttributeKey
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -35,6 +36,8 @@ internal class DandanplayCompatibleClient(
     // REQUEST/RESPONSE 两条文本，展示层无法结构化取状态码。HttpSend 在请求返回后同步拿到 status，输出
     // 单行「METHOD url → status」+ extras[EXTRA_HTTP_STATUS]，供日志查看器渲染状态码标签。logger 为空
     // 时不装拦截器（测试/无日志场景）。requestId 由 execute 的 withNewRequest 提供，聚成一个请求子节点。
+    // 同一 HttpClient 只安装一次，logger 随请求传递，避免共享客户端时重复记录或串到其他实例。
+    private val ownsHttpClient = httpClient == null
     private val ktorClient = (httpClient ?: HttpClient {
         install(ContentNegotiation) { json(json) }
         // 弹幕源为自部署服务器（如 danmu_api），可能响应慢或瞬时不可达。配超时让错误可控、快速
@@ -45,9 +48,10 @@ internal class DandanplayCompatibleClient(
         }
         expectSuccess = false
     }).also { client ->
-        val appLogger = logger
-        if (appLogger != null) {
+        if (logger != null) client.attributes.computeIfAbsent(HTTP_LOGGING_INSTALLED) {
             client.plugin(HttpSend).intercept { requestBuilder ->
+                val appLogger = requestBuilder.attributes.getOrNull(REQUEST_LOGGER)
+                    ?: return@intercept execute(requestBuilder)
                 // 传输层失败（连接超时/被拒、DNS/TLS 失败、socket 超时——自部署源尤易命中）会在 execute()
                 // 内即抛异常。原实现把日志写在 execute() 之后，这类失败便完全不写 HTTP 日志，日志查看器里对应
                 // 操作节点看不到网络请求子节点（本次修复的根因）。这里在异常向上抛出前补记一条失败 HTTP 日志，
@@ -55,6 +59,8 @@ internal class DandanplayCompatibleClient(
                 // 失败无状态码，故不写 extras[EXTRA_HTTP_STATUS]。
                 val call = try {
                     execute(requestBuilder)
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: Throwable) {
                     appLogger.log(
                         AppLogLevel.Warning,
@@ -76,7 +82,12 @@ internal class DandanplayCompatibleClient(
                 )
                 call
             }
+            Unit
         }
+    }
+
+    fun close() {
+        if (ownsHttpClient) ktorClient.close()
     }
 
     suspend fun searchAnime(baseUrl: String, keyword: String): DanmakuProviderResult<DandanplayCompatibleSearchResponse> {
@@ -137,7 +148,10 @@ internal class DandanplayCompatibleClient(
         // 仅去尾斜杠规范化（ADR-0032）：不智能剥离用户多填的路径，填错由日志暴露真实原因。
         val normalizedBaseUrl = baseUrl.trimEnd('/')
         try {
-            val response = ktorClient.get("$normalizedBaseUrl$path") { configure() }
+            val response = ktorClient.get("$normalizedBaseUrl$path") {
+                configure()
+                logger?.let { attributes.put(REQUEST_LOGGER, it) }
+            }
             if (!response.status.isSuccess()) {
                 logger?.log(
                     AppLogLevel.Warning,
@@ -151,6 +165,19 @@ internal class DandanplayCompatibleClient(
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
                 val result = parse(response)
+                val businessError = (result as? DandanplayCompatibleResponse)?.businessError()
+                if (businessError != null) {
+                    logger?.log(
+                        AppLogLevel.Warning,
+                        TAG,
+                        businessError,
+                        context = LogContext(
+                            domain = LogDomain.Danmaku,
+                            extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
+                        ),
+                    )
+                    return@withNewRequest DanmakuProviderResult.Error(businessError)
+                }
                 logger?.log(
                     AppLogLevel.Debug,
                     TAG,
@@ -180,6 +207,8 @@ internal class DandanplayCompatibleClient(
     }
 
     companion object {
+        private val HTTP_LOGGING_INSTALLED = AttributeKey<Unit>("dandanplay-compatible.httpLoggingInstalled")
+        private val REQUEST_LOGGER = AttributeKey<AppLogger>("dandanplay-compatible.requestLogger")
         @PublishedApi
         internal const val TAG = "DandanplayCompatibleClient"
         // 自部署弹幕源 HTTP 超时默认值（毫秒）。自部署源可能部署在低配机器/弱网络，比官方源

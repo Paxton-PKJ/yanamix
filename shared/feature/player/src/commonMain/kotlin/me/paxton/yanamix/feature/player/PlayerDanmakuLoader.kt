@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.player
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.danmaku.api.Danmaku
@@ -30,11 +31,11 @@ internal data class DanmakuMediaIdentity(
 )
 
 /**
- * 装载协调器对**渲染目标**（真实实现为 [DanmakuHostState]）的最小写入面：装载提交只用到这三件事。
+ * 装载协调器对**渲染目标**（真实实现为 [DanmakuHostState]）的最小写入面：装载提交与重开校时。
  *
  * 抽成接口的目的：让协调器的**归属**逻辑可在**不渲染 composition、不依赖 danmaku-ui 内部可见性**的情况下离线
  * 验证（Host 的可见集合 / notice 均为 danmaku-ui internal，feature 层测试读不到）。生产实现 [DanmakuHostLoadTarget]
- * 只是把三个调用原样转发给真实 Host，不新增或改变任何语义。
+ * 只是把调用原样转发给真实 Host，不新增或改变其时钟语义。
  */
 internal interface DanmakuLoadHost {
     /** 当前弹幕时钟位置（整毫秒边界），供装载完成时重排到同一时间权威。 */
@@ -45,6 +46,9 @@ internal interface DanmakuLoadHost {
 
     /** 显示「已装载 N 条弹幕」提示横幅。 */
     fun showNotice(text: String)
+
+    /** 复用已装载索引校时，保持 Host 自身的暂停/缓冲语义。 */
+    fun seek(positionMs: Long)
 }
 
 /** [DanmakuLoadHost] 的生产实现：原样转发到真实 [DanmakuHostState]。 */
@@ -53,6 +57,7 @@ internal class DanmakuHostLoadTarget(private val host: DanmakuHostState) : Danma
     override fun repopulate(danmaku: List<Danmaku>, positionMs: Long, enterFromRightEdge: Boolean) =
         host.repopulate(danmaku, positionMs, enterFromRightEdge)
     override fun showNotice(text: String) = host.showNotice(text)
+    override fun seek(positionMs: Long) = host.seek(positionMs)
 }
 
 /**
@@ -83,6 +88,8 @@ internal class PlayerDanmakuLoader(
     private val host: DanmakuLoadHost,
     private val panelState: DanmakuPanelState,
     private val logger: AppLogger?,
+    private val currentPlaybackPositionMs: () -> Long = { host.currentPositionMs },
+    private val onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
 ) {
     // 单调递增的请求令牌：每次 beginRequest 递增。装载结果提交前比对，过期即丢弃。
     private var requestToken = 0L
@@ -120,10 +127,11 @@ internal class PlayerDanmakuLoader(
      * - `identity == null`：清空画面（切集 Loading 之外的媒体清空路径），不装载。
      * - `!enabled`：弹幕总开关关闭，不装载（画面保留，由 Host 的 enabled 分支卸载渲染）。
      * - 同一身份**已成功装载**：保留已装载数据与手动选择/绑定结果，不重新拉取（关→开、字体/透明度等配置变更后
-     *   重进都不触发重拉）。
+     *   重进都不触发重拉）；关→开时仍按最新播放位置校时一次。
      * - 其余（新身份、或尚未成功装载）：按「手动绑定优先，否则自动匹配」装载当前媒体。
      */
     suspend fun onMediaScopeChanged(identity: DanmakuMediaIdentity?, enabled: Boolean) {
+        val reopening = enabled && !lastEnabled
         lastEnabled = enabled
         val identityChanged = identity != scopeIdentity
         scopeIdentity = identity
@@ -147,6 +155,9 @@ internal class PlayerDanmakuLoader(
             logDanmakuAutoLoadSkipped(logger)
             return
         }
+        // Host 关闭期间没有 tick；暂停恢复、缓冲结束或倍速事件留下的旧锚点不能当作重开位置。
+        // 同媒体真正关→开只校准一次（包括首次启用时数据尚未装载），普通重组与换集不重复 seek。
+        if (reopening && !identityChanged) host.seek(currentPlaybackPositionMs())
         if (loadedIdentity == identity) return
         activeJob = scope.launch { runMediaLoad(token, identity) }
     }
@@ -198,11 +209,21 @@ internal class PlayerDanmakuLoader(
                         // 持久化绑定（编码 "providerId|episodeId"），下次播放同一集直接使用；用**发起请求时捕获的**
                         // mediaRef 写入原目标，不操作新媒体状态。
                         if (capturedRef != null) {
-                            settingsRepository.setBinding(
-                                capturedRef.serverId.value,
-                                capturedRef.mediaId.value,
-                                "${item.providerId}|${item.episodeId}",
-                            )
+                            try {
+                                settingsRepository.setBinding(
+                                    capturedRef.serverId.value,
+                                    capturedRef.mediaId.value,
+                                    "${item.providerId}|${item.episodeId}",
+                                )
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (error: Throwable) {
+                                if (isCurrent(token)) {
+                                    panelState.manualFetchFailure(error.message ?: error.toString())
+                                    reportDanmakuSettingsWriteFailure(logger, onSettingsWriteFailure, "弹幕选集绑定", error)
+                                }
+                                return@withNewTrace
+                            }
                         }
                         // setBinding 是真实挂起点（写数据库，可能不响应取消）：期间本请求可能已被更新请求取代。
                         // 故成功提交与面板复位统一放在「持久化完成 + 再次校验令牌」之后——否则 A 在此挂起、B 已开始

@@ -10,10 +10,10 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal data class DandanplayCompatibleSearchResponse(
     @SerialName("animes") val animes: List<DandanplayCompatibleAnime> = emptyList(),
-    @SerialName("errorCode") val errorCode: Int = 0,
-    @SerialName("errorMessage") val errorMessage: String = "",
-    @SerialName("success") val success: Boolean = false,
-)
+    @SerialName("errorCode") override val errorCode: Int = 0,
+    @SerialName("errorMessage") override val errorMessage: String = "",
+    @SerialName("success") override val success: Boolean? = null,
+) : DandanplayCompatibleResponse
 
 @Serializable
 internal data class DandanplayCompatibleAnime(
@@ -29,10 +29,10 @@ internal data class DandanplayCompatibleAnime(
 @Serializable
 internal data class DandanplayCompatibleBangumiResponse(
     @SerialName("bangumi") val bangumi: DandanplayCompatibleBangumi? = null,
-    @SerialName("errorCode") val errorCode: Int = 0,
-    @SerialName("errorMessage") val errorMessage: String = "",
-    @SerialName("success") val success: Boolean = false,
-)
+    @SerialName("errorCode") override val errorCode: Int = 0,
+    @SerialName("errorMessage") override val errorMessage: String = "",
+    @SerialName("success") override val success: Boolean? = null,
+) : DandanplayCompatibleResponse
 
 @Serializable
 internal data class DandanplayCompatibleBangumi(
@@ -54,10 +54,10 @@ internal data class DandanplayCompatibleEpisode(
 internal data class DandanplayCompatibleCommentResponse(
     @SerialName("count") val count: Int = 0,
     @SerialName("comments") val comments: List<DandanplayCompatibleComment> = emptyList(),
-    @SerialName("errorCode") val errorCode: Int = 0,
-    @SerialName("errorMessage") val errorMessage: String = "",
-    @SerialName("success") val success: Boolean = true,
-)
+    @SerialName("errorCode") override val errorCode: Int = 0,
+    @SerialName("errorMessage") override val errorMessage: String = "",
+    @SerialName("success") override val success: Boolean? = null,
+) : DandanplayCompatibleResponse
 
 @Serializable
 internal data class DandanplayCompatibleComment(

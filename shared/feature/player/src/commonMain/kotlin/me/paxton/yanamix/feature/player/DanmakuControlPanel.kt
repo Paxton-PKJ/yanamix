@@ -101,7 +101,7 @@ internal fun DanmakuControlPanel(
     state: DanmakuPanelState,
     fonts: List<DanmakuFontEntry>,
     blocklist: List<BlocklistEntry>,
-    onConfigChange: (DanmakuConfig) -> Unit,
+    onConfigChange: ((DanmakuConfig) -> DanmakuConfig) -> Unit,
     onRematch: () -> Unit,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
@@ -156,7 +156,7 @@ internal fun DanmakuControlPanel(
                     english = if (state.config.enabled) "On" else "Off",
                 ),
                 checked = state.config.enabled,
-                onCheckedChange = { onConfigChange(state.config.copy(enabled = it)) },
+                onCheckedChange = { onConfigChange { config -> config.copy(enabled = it) } },
             )
         }
 
@@ -193,7 +193,7 @@ internal fun DanmakuControlPanel(
                 valueRange = 0.1f..1.0f,
                 defaultValue = DEFAULT_CONFIG.opacity,
                 valueFormat = { "%.0f%%".format(it * 100) },
-                onValueChange = { onConfigChange(state.config.copy(opacity = it)) },
+                onValueChange = { onConfigChange { config -> config.copy(opacity = it) } },
             )
             SliderRow(
                 label = localizedAppText(simplifiedChinese = "字号", english = "Font scale"),
@@ -201,7 +201,7 @@ internal fun DanmakuControlPanel(
                 valueRange = 0.5f..2.0f,
                 defaultValue = DEFAULT_CONFIG.fontScale,
                 valueFormat = { "%.2fx".format(it) },
-                onValueChange = { onConfigChange(state.config.copy(fontScale = it)) },
+                onValueChange = { onConfigChange { config -> config.copy(fontScale = it) } },
                 commitOnRelease = true,
             )
             SliderRow(
@@ -210,7 +210,7 @@ internal fun DanmakuControlPanel(
                 valueRange = 0.5f..2.0f,
                 defaultValue = DEFAULT_CONFIG.speed,
                 valueFormat = { "%.2fx".format(it) },
-                onValueChange = { onConfigChange(state.config.copy(speed = it)) },
+                onValueChange = { onConfigChange { config -> config.copy(speed = it) } },
             )
             SliderRow(
                 label = localizedAppText(simplifiedChinese = "显示区域占比", english = "Display area"),
@@ -218,7 +218,7 @@ internal fun DanmakuControlPanel(
                 valueRange = 0.05f..1.0f,
                 defaultValue = DEFAULT_CONFIG.displayAreaRatio,
                 valueFormat = { "%.0f%%".format(it * 100) },
-                onValueChange = { onConfigChange(state.config.copy(displayAreaRatio = it)) },
+                onValueChange = { onConfigChange { config -> config.copy(displayAreaRatio = it) } },
             )
             SliderRow(
                 label = localizedAppText(simplifiedChinese = "描边粗细", english = "Stroke width"),
@@ -226,7 +226,7 @@ internal fun DanmakuControlPanel(
                 valueRange = 0f..6f,
                 defaultValue = DEFAULT_CONFIG.strokeWidth,
                 valueFormat = { "%.1f".format(it) },
-                onValueChange = { onConfigChange(state.config.copy(strokeWidth = it)) },
+                onValueChange = { onConfigChange { config -> config.copy(strokeWidth = it) } },
                 commitOnRelease = true,
             )
         }
@@ -236,12 +236,12 @@ internal fun DanmakuControlPanel(
             FontSelectorRow(
                 fonts = fonts,
                 selectedFontId = state.config.fontId,
-                onSelect = { id -> onConfigChange(state.config.copy(fontId = id)) },
+                onSelect = { id -> onConfigChange { config -> config.copy(fontId = id) } },
             )
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "粗体", english = "Bold"),
                 checked = state.config.bold,
-                onCheckedChange = { onConfigChange(state.config.copy(bold = it)) },
+                onCheckedChange = { onConfigChange { config -> config.copy(bold = it) } },
             )
         }
 
@@ -250,27 +250,27 @@ internal fun DanmakuControlPanel(
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "滚动弹幕", english = "Rolling"),
                 checked = state.config.allowRolling,
-                onCheckedChange = { onConfigChange(state.config.copy(allowRolling = it)) },
+                onCheckedChange = { onConfigChange { config -> config.copy(allowRolling = it) } },
             )
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "顶部弹幕", english = "Top"),
                 checked = state.config.allowTop,
-                onCheckedChange = { onConfigChange(state.config.copy(allowTop = it)) },
+                onCheckedChange = { onConfigChange { config -> config.copy(allowTop = it) } },
             )
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "底部弹幕", english = "Bottom"),
                 checked = state.config.allowBottom,
-                onCheckedChange = { onConfigChange(state.config.copy(allowBottom = it)) },
+                onCheckedChange = { onConfigChange { config -> config.copy(allowBottom = it) } },
             )
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "彩色弹幕", english = "Colored"),
                 checked = state.config.enableColor,
-                onCheckedChange = { onConfigChange(state.config.copy(enableColor = it)) },
+                onCheckedChange = { onConfigChange { config -> config.copy(enableColor = it) } },
             )
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "繁体转简体", english = "Traditional → Simplified"),
                 checked = state.config.convertToSimplified,
-                onCheckedChange = { onConfigChange(state.config.copy(convertToSimplified = it)) },
+                onCheckedChange = { onConfigChange { config -> config.copy(convertToSimplified = it) } },
             )
         }
 
@@ -296,7 +296,7 @@ internal fun DanmakuControlPanel(
         GroupCard(index = 7, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
             OffsetRow(
                 offsetMs = state.config.globalOffsetMs,
-                onOffsetChange = { onConfigChange(state.config.copy(globalOffsetMs = it)) },
+                onOffsetChange = { onConfigChange { config -> config.copy(globalOffsetMs = it) } },
             )
         }
         }

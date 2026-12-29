@@ -6,22 +6,27 @@ import me.paxton.yanamix.danmaku.api.DanmakuConfig
 interface DanmakuSettingsRepository {
     suspend fun getConfig(): DanmakuConfig
     suspend fun setConfig(config: DanmakuConfig)
+    /** 在同一写入锁内读取最新值、变换并持久化；读取失败必须传播，不得用展示默认值覆盖原件。 */
+    suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig
     fun observeConfig(): Flow<DanmakuConfig>
 
     suspend fun getSources(): List<DanmakuSourceEntry>
     suspend fun setSources(sources: List<DanmakuSourceEntry>)
+    suspend fun updateSources(transform: (List<DanmakuSourceEntry>) -> List<DanmakuSourceEntry>): List<DanmakuSourceEntry>
     fun observeSources(): Flow<List<DanmakuSourceEntry>>
 
     suspend fun isProviderEnabled(providerId: String): Boolean
 
     suspend fun getBlocklist(): List<BlocklistEntry>
     suspend fun setBlocklist(blocklist: List<BlocklistEntry>)
+    suspend fun updateBlocklist(transform: (List<BlocklistEntry>) -> List<BlocklistEntry>): List<BlocklistEntry>
     fun observeBlocklist(): Flow<List<BlocklistEntry>>
 
     // 已导入弹幕字体列表（ADR-0035）。导入字体文件拷贝到 app 私有 fonts 目录，元数据（id/显示名/文件名）持久化。
     // DanmakuConfig.fontId 指向其中某条；resolve 失败时渲染层回退默认字体。
     suspend fun getFonts(): List<DanmakuFontEntry>
     suspend fun setFonts(fonts: List<DanmakuFontEntry>)
+    suspend fun updateFonts(transform: (List<DanmakuFontEntry>) -> List<DanmakuFontEntry>): List<DanmakuFontEntry>
     fun observeFonts(): Flow<List<DanmakuFontEntry>>
 
     suspend fun getBinding(serverId: String, mediaId: String): String?

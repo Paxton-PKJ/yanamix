@@ -1,9 +1,9 @@
 package me.paxton.yanamix.danmaku.source.dandanplaycompatible
 
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
-import me.paxton.yanamix.platform.api.logging.AppLogger
 import org.koin.dsl.bind
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
 /**
  * dandanplay-compatible provider 的 Koin 装配模块（ADR-0032）。
@@ -13,10 +13,11 @@ import org.koin.dsl.module
  */
 val dandanplayCompatibleModule = module {
     single {
+        DandanplayCompatibleClient(logger = getOrNull())
+    } onClose { it?.close() }
+    single {
         DandanplayCompatibleProvider(
-            client = DandanplayCompatibleClient(
-                logger = getOrNull(),
-            ),
+            client = get(),
         )
     } bind DanmakuProvider::class
 }

@@ -6,10 +6,10 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal data class DandanplaySearchResponse(
     @SerialName("animes") val animes: List<DandanplayAnime> = emptyList(),
-    @SerialName("errorCode") val errorCode: Int = 0,
-    @SerialName("errorMessage") val errorMessage: String = "",
-    @SerialName("success") val success: Boolean = false,
-)
+    @SerialName("errorCode") override val errorCode: Int = 0,
+    @SerialName("errorMessage") override val errorMessage: String = "",
+    @SerialName("success") override val success: Boolean? = null,
+) : DandanplayResponse
 
 @Serializable
 internal data class DandanplayAnime(
@@ -29,10 +29,10 @@ internal data class DandanplayEpisode(
 internal data class DandanplayCommentResponse(
     @SerialName("count") val count: Int = 0,
     @SerialName("comments") val comments: List<DandanplayComment> = emptyList(),
-    @SerialName("errorCode") val errorCode: Int = 0,
-    @SerialName("errorMessage") val errorMessage: String = "",
-    @SerialName("success") val success: Boolean = true,
-)
+    @SerialName("errorCode") override val errorCode: Int = 0,
+    @SerialName("errorMessage") override val errorMessage: String = "",
+    @SerialName("success") override val success: Boolean? = null,
+) : DandanplayResponse
 
 @Serializable
 internal data class DandanplayComment(
