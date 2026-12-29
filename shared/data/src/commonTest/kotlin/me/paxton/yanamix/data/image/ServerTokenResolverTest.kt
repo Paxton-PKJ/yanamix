@@ -57,34 +57,30 @@ class ServerTokenResolverTest {
     }
 
     /**
-     * 缺名或空白名一律返回 null，不编占位。
+     * 空白名返回 null，不编占位：空白名会在日志折叠态渲染成一个空白 chip，用户看到一个不知所指的空标签，比不显示更糟。
      *
-     * 历史记录可能没有 `name`（该字段在本 DTO 里可空），而空白名会在日志折叠态渲染成一个空白 chip——
-     * 用户看到一个不知所指的空标签，比不显示更糟。
+     * 缺 `name` 的记录不再被本类单独放行：写入方自首版起即要求 `name`，此前本类的私有 DTO 把它当可空，
+     * 于是服务器仓储判为损坏的同一条记录在这里照常交出 token。现与仓储共用 [me.paxton.yanamix.data.server.ServerRecordStore]
+     * 的契约，同样解码失败（分支 2 第 9 项）。
      */
     @Test
-    fun blankOrMissingServerNameResolvesToNull() = runTest {
+    fun blankServerNameResolvesToNullAndMissingNameIsRejectedLikeTheRepository() = runTest {
         val stores = stores(
-            serversJson = serversJson(
-                server("blank", "https://blank.example.test", "user-1", name = "   "),
-                server("missing", "https://missing.example.test", "user-2", name = null),
-            ),
-            tokens = mapOf(
-                "emby.token.blank" to "token-blank",
-                "emby.token.missing" to "token-missing",
-            ),
+            serversJson = serversJson(server("blank", "https://blank.example.test", "user-1", name = "   ")),
+            tokens = mapOf("emby.token.blank" to "token-blank"),
         )
         val resolver = ServerTokenResolver(stores.settings, stores.tokens)
 
         val blank = assertIs<ServerImageRequestResolution.Authenticated>(
             resolver.resolveRequest("https://blank.example.test/Items/1/Images/Primary"),
         )
-        val missing = assertIs<ServerImageRequestResolution.Authenticated>(
-            resolver.resolveRequest("https://missing.example.test/Items/1/Images/Primary"),
-        )
-
         assertNull(blank.auth.serverName)
-        assertNull(missing.auth.serverName)
+
+        stores.settings.strings["emby.servers"] =
+            """{"servers":[{"id":"missing","baseUrl":"https://missing.example.test","type":"Emby","session":{"userId":"u","userName":"u"}}]}"""
+        assertFailsWith<SerializationException> {
+            resolver.resolveRequest("https://missing.example.test/Items/1/Images/Primary")
+        }
     }
 
     @Test
@@ -355,10 +351,9 @@ class ServerTokenResolverTest {
         assertEquals(0, tokenReads)
     }
 
-    private fun server(id: String, baseUrl: String, userId: String, name: String? = null): String {
-        val nameField = name?.let { """"name":"$it",""" } ?: ""
-        return """{"id":"$id",$nameField"baseUrl":"$baseUrl","session":{"sessionId":"session-$id","userId":"$userId"}}"""
-    }
+    // 字段集与写入方 RealServerRepository 一致（name/type/session.userName 必填，分支 2 第 9 项）。
+    private fun server(id: String, baseUrl: String, userId: String, name: String = id): String =
+        """{"id":"$id","name":"$name","baseUrl":"$baseUrl","type":"Emby","session":{"sessionId":"session-$id","userId":"$userId","userName":"$userId"}}"""
 
     private fun serversJson(vararg servers: String): String =
         """{"servers":[${servers.joinToString(",")}]}"""

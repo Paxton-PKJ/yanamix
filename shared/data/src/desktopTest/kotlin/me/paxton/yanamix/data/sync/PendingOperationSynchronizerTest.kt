@@ -8,10 +8,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.assertNull
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -379,8 +381,11 @@ class PendingOperationSynchronizerTest {
         syncScope.cancel()
     }
 
+    // 分支 2 第 8 项（替代 legacy ADR-0068 §8 的 401/403 同一服务器级 Blocked）：权限不足靠重新登录解决不了，
+    // 403 只让该操作失败（可见、可重试/丢弃），不暂停服务器上的其它写入。修复前本用例断言的是相反契约，
+    // 改为现状后在 isBlocked 处红。
     @Test
-    fun permissionDeniedUsesTheSameServerBlockedStateWithoutDroppingTheRow() = runTest {
+    fun permissionDeniedFailsOnlyThatOperationWithoutBlockingTheServer() = runTest {
         val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(database)
         val cache = YanamixCache(database)
@@ -402,13 +407,159 @@ class PendingOperationSynchronizerTest {
             backoffDelay = { _ -> },
         )
         store.enqueue(PendingOperationInput("server-1", "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-2", PendingOperationKind.SetWatched, WatchStatus.Watched.name))
 
         synchronizer.drainOnce()
 
-        assertTrue(synchronizer.isBlocked(ServerId("server-1")))
-        assertEquals(1, store.pendingOperations().size)
-        assertEquals(PendingOperationState.Pending, store.pendingOperations().single().state)
-        assertTrue(store.failedByBucket("server-1", "user-1", "media-1").isEmpty())
+        assertFalse(synchronizer.isBlocked(ServerId("server-1")), "403 不得阻塞服务器")
+        val failed = store.failedByBucket("server-1", "user-1", "media-1").single()
+        assertEquals("PermissionDenied", failed.lastErrorKind)
+        assertTrue(store.pendingOperations().isEmpty(), "同服务器的其它操作继续发送")
+        assertEquals(1, datasource.reporter("server-1").watchStates.size)
+    }
+
+    // 分支 2 第 2 项：同一服务器上旧用户 A 留有队列行、用户 B 已登录。修复前 A 的行以 user mismatch 把整台服务器
+    // 加入阻塞集，B 的桶在分桶过滤或 process 入口被跳过（favoriteCalls 为 null），isBlocked 为 true；
+    // 每次会话更新清除后 A 的行又会把整台服务器重新阻塞。
+    @Test
+    fun residualRowsOfAnotherUserBlockOnlyThatUserAndNotTheLoggedInUser() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        // server-1 当前登录的是 user-2（B）。
+        settings.writeString(
+            "emby.servers",
+            "{\"servers\":[{\"id\":\"server-1\",\"name\":\"server-1\",\"type\":\"Emby\",\"baseUrl\":\"https://one.example.test\"," +
+                "\"session\":{\"sessionId\":\"session-b\",\"userId\":\"user-2\",\"userName\":\"B\"}}]}",
+        )
+        tokens.write(RealServerRepository.tokenKey(ServerId("server-1")), "token-b")
+        val datasource = MultiServerDatasource()
+        val synchronizer = PendingOperationSynchronizer(
+            store, datasource, settings, tokens, ControlledNetworkMonitor(true), backgroundScope,
+            clock = { 1_000L }, backoffDelay = { _ -> },
+        )
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-a", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput("server-1", "user-2", "media-b", PendingOperationKind.SetFavorite, "true"))
+
+        synchronizer.drainOnce()
+
+        assertEquals(1, datasource.favoriteCalls["server-1"], "B 的收藏必须发出")
+        assertFalse(synchronizer.isBlocked(ServerId("server-1")), "A 的残留行不得让当前登录的 B 被拦")
+        val remaining = store.pendingOperations().single()
+        assertEquals("user-1", remaining.userId)
+        assertEquals("Blocked", remaining.lastErrorKind)
+
+        // B 之后的新写入同样不被 A 的残留行阻塞；会话更新后 A 的行再次判为 mismatch 也只阻塞 A 自己。
+        synchronizer.onSessionUpdated(ServerId("server-1"))
+        store.enqueue(PendingOperationInput("server-1", "user-2", "media-c", PendingOperationKind.SetFavorite, "true"))
+        synchronizer.drainOnce()
+        assertEquals(2, datasource.favoriteCalls["server-1"])
+        assertFalse(synchronizer.isBlocked(ServerId("server-1")))
+        assertEquals(listOf("user-1"), store.pendingOperations().map { it.userId })
+    }
+
+    // 分支 2 第 2 项：对外阻塞集按当前持久会话重算。重启时持久 Blocked 行属于另一用户 → 首次排空后不再算作
+    // 当前登录受阻；当前用户随后登出（无会话）→ 该服务器重新进入对外阻塞集，主动操作会被引向登录。
+    @Test
+    fun blockedServerProjectionFollowsTheStoredSessionAcrossRestartAndLogout() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        settings.writeString(
+            "emby.servers",
+            "{\"servers\":[{\"id\":\"server-1\",\"name\":\"server-1\",\"type\":\"Emby\",\"baseUrl\":\"https://one.example.test\"," +
+                "\"session\":{\"sessionId\":\"session-b\",\"userId\":\"user-2\",\"userName\":\"B\"}}]}",
+        )
+        tokens.write(RealServerRepository.tokenKey(ServerId("server-1")), "token-b")
+        val residual = store.enqueue(PendingOperationInput("server-1", "user-1", "media-a", PendingOperationKind.SetFavorite, "true"))
+        store.markInFlight(residual.id)
+        store.markBlocked(residual.id, errorKind = "Blocked", errorDetail = "previous user")
+        val synchronizer = PendingOperationSynchronizer(
+            store, MultiServerDatasource(), settings, tokens, ControlledNetworkMonitor(true), backgroundScope,
+            clock = { 1_000L }, backoffDelay = { _ -> },
+        )
+
+        synchronizer.drainOnce()
+        assertFalse(synchronizer.isBlocked(ServerId("server-1")), "另一用户的持久 Blocked 行不得让当前登录的 B 受阻")
+
+        // B 登出：记录保留、session 清空（RealServerRepository.logout 的本地形态）。
+        settings.writeString(
+            "emby.servers",
+            "{\"servers\":[{\"id\":\"server-1\",\"name\":\"server-1\",\"type\":\"Emby\",\"baseUrl\":\"https://one.example.test\"}]}",
+        )
+        tokens.write(RealServerRepository.tokenKey(ServerId("server-1")), null)
+        synchronizer.drainOnce()
+        assertTrue(synchronizer.isBlocked(ServerId("server-1")), "无会话时服务器上仍有受阻意图，必须对外可见")
+    }
+
+    // 分支 2 第 4 项补充：删除服务器时已在途的请求随后返回 401，不得把已删除服务器重新加入阻塞集。
+    @Test
+    fun lateAuthenticationFailureAfterServerDiscardDoesNotReblock() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        val requestEntered = CompletableDeferred<Unit>()
+        val releaseResponse = CompletableDeferred<Unit>()
+        val datasource = object : MultiServerDatasource() {
+            override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> {
+                favoriteCalls[session.serverId.value] = (favoriteCalls[session.serverId.value] ?: 0) + 1
+                requestEntered.complete(Unit)
+                releaseResponse.await()
+                return DatasourceResult.Failure(DatasourceError.InvalidSession("expired"))
+            }
+        }
+        val synchronizer = PendingOperationSynchronizer(
+            store, datasource, settings, tokens, ControlledNetworkMonitor(true), backgroundScope,
+            clock = { 1_000L }, backoffDelay = { _ -> },
+        )
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+        val drain = backgroundScope.launch { synchronizer.drainOnce() }
+        requestEntered.await()
+
+        synchronizer.discardServer(ServerId("server-1"))
+        releaseResponse.complete(Unit)
+        drain.join()
+
+        assertFalse(synchronizer.isBlocked(ServerId("server-1")))
+        assertEquals(emptySet(), synchronizer.blockedServers.value)
+        assertTrue(store.pendingOperations().isEmpty())
+    }
+
+    // 分支 2 第 4 项补充：读会话期间服务器被删除（记录已移除 → 读到缺会话），旧判定不得阻塞已删除服务器。
+    // 依赖「代际在读会话之前捕获」；捕获移到读会话之后时本测试红。
+    @Test
+    fun sessionMissingObservedDuringServerDiscardDoesNotReblock() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = GatedSettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings.delegate, tokens, onlyServer1 = true)
+        val datasource = MultiServerDatasource()
+        val synchronizer = PendingOperationSynchronizer(
+            store, datasource, settings, tokens, ControlledNetworkMonitor(true), backgroundScope,
+            clock = { 1_000L }, backoffDelay = { _ -> },
+        )
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+        settings.armServersGate()
+        val drain = backgroundScope.launch { synchronizer.drainOnce() }
+        settings.entered.await()
+
+        synchronizer.discardServer(ServerId("server-1"))
+        settings.delegate.writeString("emby.servers", "{\"servers\":[]}")
+        settings.release.complete(Unit)
+        drain.join()
+
+        assertNull(datasource.favoriteCalls["server-1"])
+        assertEquals(emptySet(), synchronizer.blockedServers.value)
+        assertTrue(store.pendingOperations().isEmpty())
     }
 
     @Test
@@ -451,6 +602,54 @@ class PendingOperationSynchronizerTest {
         assertEquals(1, succeeding.favoriteCalls["server-1"])
         assertTrue(store.pendingOperations().isEmpty())
         syncScope.cancel()
+    }
+
+    @Test
+    fun sessionUpdateAtBlockNotificationCannotLeaveAStaleMarkerForRestart() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            YanamixCache.Schema.create(database)
+            val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+            val settings = MemorySettingsStore()
+            val tokens = MemoryTokenStore()
+            seedSessions(settings, tokens, onlyServer1 = true)
+            val server = ServerId("server-1")
+            val failing = MultiServerDatasource().apply {
+                favoriteFailures[server.value] = DatasourceError.InvalidSession("old session")
+            }
+            lateinit var synchronizer: PendingOperationSynchronizer
+            val loginFinished = CompletableDeferred<Unit>()
+            val logger = object : AppLogger {
+                override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                    val status = context?.extras?.get(LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS)
+                    if (status != LogContext.PENDING_OPERATION_STATUS_BLOCKED) return
+                    // 旧实现此时已发布内存阻塞，drainBucket 却还未提交 SQL。用同步入口精确插入登录，
+                    // 随后模拟在下一轮唤醒前退出，避免定时器或调度运气决定是否复现。
+                    backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        synchronizer.onSessionUpdated(server)
+                        loginFinished.complete(Unit)
+                    }
+                }
+            }
+            synchronizer = PendingOperationSynchronizer(
+                store, failing, settings, tokens, ControlledNetworkMonitor(true), backgroundScope, logger = logger,
+            )
+            store.enqueue(PendingOperationInput(server.value, "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+            synchronizer.drainOnce()
+            assertTrue(loginFinished.isCompleted)
+            assertFalse(synchronizer.isBlocked(server))
+            assertNull(store.pendingOperations().single().lastErrorKind)
+
+            val succeeding = MultiServerDatasource()
+            val restarted = PendingOperationSynchronizer(
+                store, succeeding, settings, tokens, ControlledNetworkMonitor(true), backgroundScope,
+            )
+            restarted.drainOnce()
+            assertEquals(1, succeeding.favoriteCalls[server.value])
+            assertTrue(store.pendingOperations().isEmpty())
+        } finally {
+            database.close()
+        }
     }
 
     @Test
@@ -1061,8 +1260,8 @@ class PendingOperationSynchronizerTest {
         tokens: MemoryTokenStore,
         onlyServer1: Boolean = false,
     ) {
-        val server1 = "{\"id\":\"server-1\",\"baseUrl\":\"https://one.example.test\",\"session\":{\"sessionId\":\"session-server-1\",\"userId\":\"user-1\",\"userName\":\"Demo\"}}"
-        val server2 = "{\"id\":\"server-2\",\"baseUrl\":\"https://two.example.test\",\"session\":{\"sessionId\":\"session-server-2\",\"userId\":\"user-2\",\"userName\":\"Demo\"}}"
+        val server1 = "{\"id\":\"server-1\",\"name\":\"server-1\",\"type\":\"Emby\",\"baseUrl\":\"https://one.example.test\",\"session\":{\"sessionId\":\"session-server-1\",\"userId\":\"user-1\",\"userName\":\"Demo\"}}"
+        val server2 = "{\"id\":\"server-2\",\"name\":\"server-2\",\"type\":\"Emby\",\"baseUrl\":\"https://two.example.test\",\"session\":{\"sessionId\":\"session-server-2\",\"userId\":\"user-2\",\"userName\":\"Demo\"}}"
         settings.writeString("emby.servers", "{\"servers\":[${if (onlyServer1) server1 else "$server1,$server2"}]}")
         tokens.write(RealServerRepository.tokenKey(ServerId("server-1")), "token-server-1")
         if (!onlyServer1) tokens.write(RealServerRepository.tokenKey(ServerId("server-2")), "token-server-2")
@@ -1206,5 +1405,29 @@ class PendingOperationSynchronizerTest {
         }
         override suspend fun readBoolean(key: String): Boolean? = null
         override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+    }
+
+    /** 武装后，下一次读取 `emby.servers` 在返回前挂起，直到 [release]；读到的是放行那一刻的值。 */
+    private class GatedSettingsStore : SettingsStore {
+        val delegate = MemorySettingsStore()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        private var armed = false
+
+        fun armServersGate() {
+            armed = true
+        }
+
+        override suspend fun readString(key: String): String? {
+            if (armed && key == "emby.servers") {
+                armed = false
+                entered.complete(Unit)
+                release.await()
+            }
+            return delegate.readString(key)
+        }
+        override suspend fun writeString(key: String, value: String?) = delegate.writeString(key, value)
+        override suspend fun readBoolean(key: String): Boolean? = delegate.readBoolean(key)
+        override suspend fun writeBoolean(key: String, value: Boolean?) = delegate.writeBoolean(key, value)
     }
 }

@@ -136,7 +136,7 @@ class LibraryAppColdStartupTest {
                     // Ten synthetic owners exercise the observed metadata parsing path. All media
                     // remain local PNGs; these reserved hosts are never requested and have no token.
                     backingSettings.writeString("emby.servers", """{"servers":[${(0 until 10).joinToString(",") {
-                        """{"id":"synthetic-$it","baseUrl":"https://synthetic-$it.invalid:443","session":{"userId":"synthetic-user-$it"}}"""
+                        """{"id":"synthetic-$it","name":"synthetic-$it","type":"Emby","baseUrl":"https://synthetic-$it.invalid:443","session":{"userId":"synthetic-user-$it","userName":"synthetic-user-$it"}}"""
                     }}]}""")
                 }
                 val measuredSettings = object : SettingsStore by backingSettings {

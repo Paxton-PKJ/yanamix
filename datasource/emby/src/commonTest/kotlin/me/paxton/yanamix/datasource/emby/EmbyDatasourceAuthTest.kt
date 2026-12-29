@@ -67,6 +67,30 @@ class EmbyDatasourceAuthTest {
         assertEquals(DatasourceAuthState.Authenticated, success.value.authState)
     }
 
+    // 分支 2 第 6 项：认证响应缺 SessionInfo 时，sessionId 必须如实为缺失，不能用 access token 冒充——
+    // 它随服务器记录写进普通设置（桌面为明文 properties）。修复前 sessionId == "token-1"。
+    @Test
+    fun authenticateWithoutSessionInfoDoesNotUseTheTokenAsSessionId() = runTest {
+        val datasource = datasourceWith(
+            HttpStatusCode.OK,
+            """{ "AccessToken": "token-1", "User": { "Id": "user-1", "Name": "Demo" } }""",
+        )
+
+        val result = datasource.authenticate(
+            DatasourceAuthRequest(
+                serverId = ServerId("server-1"),
+                serverUrl = "https://example.test",
+                username = "demo",
+                password = "secret",
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<DatasourceAuthSession>>(result)
+        assertEquals("token-1", success.value.accessToken)
+        assertFalse(success.value.sessionId == "token-1", "sessionId 不得等于 access token")
+        assertEquals(null, success.value.sessionId?.takeIf { it.isNotEmpty() })
+    }
+
     @Test
     fun restoreSessionUsesAuthenticatedSystemInfo() = runTest {
         val datasource = datasourceWith(HttpStatusCode.OK, "{\"Id\":\"server-system\"}")

@@ -96,6 +96,13 @@ UPDATE PendingOperation SET state = 'Pending', updated_at_epoch_ms = ?,
     last_error_kind = ?, last_error_detail = ?
 WHERE id = ? AND state = 'InFlight';
 
+-- 被取代的 InFlight 行带着 Blocked 退出时，把该标记交给同键 Pending 后继：Blocked 是重启后恢复阻塞集的
+-- 唯一持久依据（与 enqueue 合并保留 Blocked 同一规则）。只改错误三列，不动 id/payload/attempt_count。
+transferBlockedToPending:
+UPDATE PendingOperation SET updated_at_epoch_ms = ?, response_received_at_epoch_ms = ?,
+    last_error_kind = ?, last_error_detail = ?
+WHERE id = ? AND state = 'Pending';
+
 clearBlockedByServer:
 UPDATE PendingOperation SET response_received_at_epoch_ms = NULL,
     last_error_kind = NULL, last_error_detail = NULL

@@ -16,6 +16,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheScope
@@ -251,6 +252,61 @@ class DataModuleTest {
             // 本测试是文件里唯一真正入队的一个：入队后同步器的消费协程会一直追这行（重试、记日志），
             // 而它挂在构造时传入的 scope 上、不随 stopKoin 结束。显式停下，免得它活过整个测试 JVM。
             koin.get<PendingOperationSynchronizer>().stop()
+            stopKoin()
+        }
+    }
+
+    /**
+     * 分支 2 第 4 项：删除服务器经生产装配的 `discardPendingOperations` 回调丢弃队列，内存阻塞集也必须一起清掉。
+     * 修复前回调只调 `PendingOperationStore.deleteByServer`，SQL 行没了而 `blockedServers` 仍含该服务器：
+     * 角标停在 Critical，同步中心却因无行不显示分组，只能重启。
+     *
+     * 同步器是生产 `createdAtStart` 实例：Koin 启动前先在内存库写入一条持久 Blocked 行，由它 `start()` 时
+     * 的 `restoreBlockedServers` 恢复阻塞集；仓储回调是 dataRealServerModule 里的生产 lambda。
+     */
+    @Test
+    fun productionServerDeletionClearsSynchronizerBlockedState() = runTest {
+        val (driver, cache) = inMemoryCache()
+        PendingOperationStore(cache).apply {
+            val row = enqueue(PendingOperationInput("server-1", "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+            markInFlight(row.id)
+            markBlocked(row.id, errorKind = "Blocked", errorDetail = "expired")
+        }
+        val koin = startKoin {
+            modules(
+                productionSupportModule(),
+                dataRealServerModule,
+                module {
+                    single<SqlDriver> { driver }
+                    single { cache }
+                },
+            )
+        }.koin
+        val synchronizer = koin.get<PendingOperationSynchronizer>()
+        try {
+            assertSame(cache, koin.get<YanamixCache>())
+            // 生产同步器在 Dispatchers.IO 上启动；等它从持久行恢复出阻塞集（StateFlow 发射，不计时）。
+            withContext(kotlinx.coroutines.Dispatchers.Default) {
+                synchronizer.blockedServers.first { it.isNotEmpty() }
+            }
+            assertEquals(setOf("server-1"), synchronizer.blockedServers.value)
+            val settings = koin.get<SettingsStore>()
+            settings.writeString(
+                "emby.servers",
+                "{\"servers\":[{\"id\":\"server-1\",\"name\":\"One\",\"baseUrl\":\"https://one.example.test\",\"type\":\"Emby\"," +
+                    "\"session\":{\"sessionId\":\"session-1\",\"userId\":\"user-1\",\"userName\":\"Demo\"}}]}",
+            )
+            koin.get<TokenStore>().write(
+                me.paxton.yanamix.data.server.RealServerRepository.tokenKey(ServerId("server-1")),
+                "token-1",
+            )
+            val deleted = koin.get<me.paxton.yanamix.domain.repository.ServerRepository>().deleteServer(ServerId("server-1"))
+
+            assertIs<DomainResult.Success<Unit>>(deleted)
+            assertTrue(koin.get<PendingOperationStore>().pendingOperations().isEmpty())
+            assertEquals(emptySet(), synchronizer.blockedServers.value)
+        } finally {
+            synchronizer.stop()
             stopKoin()
         }
     }

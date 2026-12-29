@@ -51,7 +51,7 @@ class RealMediaRepositoryTest {
         settingsStore.writeString(
             "emby.servers",
             """
-            {"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
+            {"servers":[{"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
             """.trimIndent(),
         )
         tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
@@ -102,7 +102,7 @@ class RealMediaRepositoryTest {
         settingsStore.writeString(
             "emby.servers",
             """
-            {"servers":[{"id":"server-1","name":"家庭影院","serverVersion":"4.8.11.0","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
+            {"servers":[{"id":"server-1","name":"家庭影院","serverVersion":"4.8.11.0","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
             """.trimIndent(),
         )
         tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
@@ -146,7 +146,8 @@ class RealMediaRepositoryTest {
         val result = repository.details(MediaRef(serverId, MediaId("missing-media")))
 
         val failure = assertIs<DomainResult.Failure>(result)
-        assertIs<DomainError.ResponseFailure>(failure.error)
+        // 替身返回远端 404：自分支 2 第 8 项起映射为 NotFound，不再是 ResponseFailure(404)。
+        assertIs<DomainError.NotFound>(failure.error)
     }
 
     @Test
@@ -320,7 +321,7 @@ class RealMediaRepositoryTest {
         settingsStore.writeString(
             "emby.servers",
             """
-            {"servers":[{"id":"${serverId.value}","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
+            {"servers":[{"id":"${serverId.value}","name":"${serverId.value}","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
             """.trimIndent(),
         )
         tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")

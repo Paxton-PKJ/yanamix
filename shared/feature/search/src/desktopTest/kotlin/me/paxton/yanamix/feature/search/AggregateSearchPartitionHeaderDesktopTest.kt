@@ -204,6 +204,42 @@ class AggregateSearchPartitionHeaderDesktopTest {
         assertTrue(hasDifferentPixel, "production screen screenshot must contain non-uniform visual content")
     }
 
+    // 分支 2 第 8 项：403 分区显示本地化的「没有访问权限」，不再落到「未授权，请重新登录」（重新登录解决不了权限）。
+    @Test
+    fun permissionDeniedPartitionShowsLocalizedPermissionReason() {
+        val deniedServer = server("search-denied", "Search denied server")
+        composeRule.setContent {
+            MaterialTheme {
+                AggregateSearchScreen(
+                    state = AggregateSearchUiState.Content(
+                        query = "movie",
+                        options = SearchOptions(),
+                        partitions = listOf(
+                            ServerPartition(
+                                deniedServer,
+                                emptyList(),
+                                PartitionStatus.Degraded(DomainError.PermissionDenied("Emby denied access with HTTP 403.")),
+                            ),
+                        ),
+                        singleServerFallback = false,
+                    ),
+                    onQueryChange = {},
+                    onSearch = {},
+                    onRetry = {},
+                    onPartitionRetry = {},
+                    onOptionChange = { _, _ -> },
+                    onMediaClick = {},
+                    onPersonClick = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(localized("此服务器加载失败：没有访问权限", "Failed to load this server: Permission denied"))
+            .assertExists()
+        composeRule.onAllNodesWithText(localized("此服务器加载失败：未授权，请重新登录", "Failed to load this server: Unauthorized"))
+            .assertCountEquals(0)
+    }
+
     private fun server(id: String, name: String) = ServerProfile(
         id = ServerId(id),
         name = name,

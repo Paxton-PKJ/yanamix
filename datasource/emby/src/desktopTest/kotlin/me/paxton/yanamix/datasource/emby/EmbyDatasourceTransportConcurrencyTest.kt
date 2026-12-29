@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
 import me.paxton.yanamix.domain.id.ServerId
 
 /**
@@ -50,7 +51,7 @@ class EmbyDatasourceTransportConcurrencyTest {
         }
         server.start()
         try {
-            val datasource = EmbyDatasource()
+            val datasource = EmbyDatasource(clientProfile = EmbyClientProfile(deviceId = "concurrency-test", version = "test"))
             val request = DatasourceConnectionRequest(
                 serverId = ServerId("concurrency"),
                 serverUrl = "http://127.0.0.1:${server.address.port}",

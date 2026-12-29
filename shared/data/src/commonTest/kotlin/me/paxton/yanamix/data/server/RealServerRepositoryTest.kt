@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -1253,6 +1254,107 @@ class RealServerRepositoryTest {
         assertEquals("", settingsStore.readString("emby.lastActiveServer"))
         assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
         assertEquals(1, datasource.logoutCalls.size, "远端登出已经发起，取消它不撤销已完成的本地删除")
+    }
+
+    // 分支 2 第 1 项：两个地址按旧规则得到同一 ID（只保留字母数字）。修复前第二次登录静默覆盖第一台的
+    // 记录与 token 键（servers 只剩一台，第一台 baseUrl 被改写）。
+    @Test
+    fun loginToCollidingUrlKeepsBothServersWithDistinctIds() = runTest {
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("http://192.168.1.10:8096", "demo", "secret")),
+        ).value.server.id
+        val second = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("http://192.168.11.0:8096", "demo", "secret")),
+        ).value.server.id
+
+        assertEquals(ServerId("emby-http1921681108096"), first, "已有 ID 规则不变：缓存、队列与选轨以它为键")
+        assertNotEquals(first, second)
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers()).value
+        assertEquals(
+            mapOf(first to "http://192.168.1.10:8096", second to "http://192.168.11.0:8096"),
+            servers.associate { it.id to it.baseUrl },
+        )
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(first)))
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(second)))
+
+        // 重新登录同一地址沿用该服务器自己的 ID（大小写不同的同一地址按旧规则视为同一台），不新增第三台。
+        val reLoginSecond = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("HTTP://192.168.11.0:8096/", "demo", "secret")),
+        ).value.server.id
+        val reLoginFirst = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("http://192.168.1.10:8096", "demo", "secret")),
+        ).value.server.id
+        assertEquals(second, reLoginSecond)
+        assertEquals(first, reLoginFirst)
+        assertEquals(2, assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers()).value.size)
+    }
+
+    // 分支 2 第 6 项：旧版本在认证响应缺 SessionInfo 时把 access token 存成 sessionId，写进了普通设置的
+    // `emby.servers`。成功恢复会话（必然写回记录）时清掉它；修复前恢复把同一 sessionId 原样写回。
+    @Test
+    fun currentUserRestoreRemovesLegacyTokenStoredAsSessionId() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"secret-token-s1","userId":"u","userName":"U"}}]}""",
+            )
+        }
+        val tokenStore = MemoryTokenStore().apply { seed(RealServerRepository.tokenKey(ServerId("s1")), "secret-token-s1") }
+        val repository = newRepository(FakeAuthDatasource(restoredServerVersion = "4.8.11.0"), settingsStore, tokenStore)
+
+        val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+            repository.currentUser(ServerId("s1")),
+        ).value
+
+        assertEquals(UserId("u"), current?.profile?.id)
+        val stored = settingsStore.readString("emby.servers").orEmpty()
+        assertFalse(stored.contains("secret-token-s1"), "token 不得留在普通设置里：$stored")
+        assertEquals("secret-token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "TokenStore 中的 token 不受影响")
+        assertFalse(current?.session?.value == "secret-token-s1", "领域会话引用不得携带 token")
+    }
+
+    // 分支 2 第 5 项：恢复请求在锁外等待网络期间，同一服务器完成了另一用户的登录（token 与记录已换成 B）。
+    // 修复前写回只检查「还有 session」，把恢复前读到的 A 的 sessionId/userId/userName 写到 B 的记录上，
+    // 记录变成「A 的身份 + B 的 token」，并再次触发会话钩子。
+    @Test
+    fun currentUserRestoreDoesNotOverwriteSessionReplacedDuringRestore() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val restoreStarted = CompletableDeferred<Unit>()
+        val continueRestore = CompletableDeferred<Unit>()
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(
+                restoredServerVersion = "4.8.11.0",
+                restoreStarted = restoreStarted,
+                continueRestore = continueRestore,
+            ),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val caller = async { repository.currentUser(ServerId("s1")) }
+        restoreStarted.await()
+        // 交错的登录已持久化：token、记录 session 都换成用户 B（login 的 persistLogin 顺序）。
+        tokenStore.write(RealServerRepository.tokenKey(ServerId("s1")), "token-b")
+        settingsStore.writeString(
+            "emby.servers",
+            """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"b","userId":"user-b","userName":"B"}}]}""",
+        )
+        continueRestore.complete(Unit)
+        val result = caller.await()
+
+        val stored = settingsStore.readString("emby.servers").orEmpty()
+        assertTrue(stored.contains("\"userId\":\"user-b\""), "B 的身份不得被旧恢复结果覆盖：$stored")
+        assertFalse(stored.contains("\"userId\":\"u\""), "A 的身份不得写回：$stored")
+        assertEquals("token-b", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+        assertTrue(updated.isEmpty(), "过期的恢复结果不得触发会话钩子（B 的登录已自行通知）")
+        val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(result).value
+        assertEquals(UserId("user-b"), current?.profile?.id)
     }
 
     private fun seededServerStore(): MemorySettingsStore = MemorySettingsStore().apply {

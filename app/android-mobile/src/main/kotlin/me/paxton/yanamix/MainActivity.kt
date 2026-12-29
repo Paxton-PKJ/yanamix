@@ -12,6 +12,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
+import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
 import me.paxton.yanamix.ui.adaptive.InputMode
@@ -25,7 +26,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val platformModule = remember { androidPlatformModule(applicationContext) }
-            val datasourceModule = remember { embyDatasourceModule() }
+            val datasourceModule = remember { embyDatasourceModule(version = yanamixAppVersion) }
             val playerBackendModule = remember { mpvPlayerBackendModule() }
             YanamixApp(
                 platformModule = platformModule,
