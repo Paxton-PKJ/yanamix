@@ -1,7 +1,7 @@
 package me.paxton.yanamix.data.media
 
-import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.server.ServerRecordStore
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceServerInfo
@@ -23,16 +23,13 @@ internal suspend fun readStoredSession(
     settingsStore: SettingsStore,
     tokenStore: TokenStore,
 ): DatasourceAuthSession? {
-    val raw = settingsStore.readString(storedServersKey) ?: return null
-    val record = storedSessionJson
-        .decodeFromString(ServerRecordsDto.serializer(), raw)
-        .servers
-        .find { it.id == serverId.value }
-        ?: return null
+    // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：同一条记录在两处的解码结论必须一致。
+    val record = ServerRecordStore(settingsStore).read().find { it.id == serverId.value } ?: return null
     val session = record.session ?: return null
     val token = tokenStore.read(RealServerRepository.tokenKey(serverId)) ?: return null
     return DatasourceAuthSession(
-        sessionId = session.sessionId,
+        // 旧版本在缺 SessionInfo 时把 token 存成 sessionId；读取时当作缺失，不让 token 进入会话指纹或日志上下文。
+        sessionId = session.sessionId?.takeUnless { it == token },
         serverId = serverId,
         serverUrl = record.baseUrl,
         user = DatasourceUser(
@@ -46,11 +43,4 @@ internal suspend fun readStoredSession(
             version = record.serverVersion,
         ),
     )
-}
-
-private const val storedServersKey = "emby.servers"
-
-private val storedSessionJson = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = false
 }

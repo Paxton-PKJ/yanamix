@@ -35,8 +35,8 @@ class ServerTokenResolverThreadingTest {
                 assertTrue(EventQueue.isDispatchThread(), "Settings read retains the caller context")
                 settingsReads++
                 return """{"servers":[
-                    {"id":"root","baseUrl":"https://example.test","session":{"userId":"root-user"}},
-                    {"id":"emby","baseUrl":"https://example.test/emby","session":{"userId":"emby-user"}}
+                    {"id":"root","name":"root","type":"Emby","baseUrl":"https://example.test","session":{"userId":"root-user","userName":"root-user"}},
+                    {"id":"emby","name":"emby","type":"Emby","baseUrl":"https://example.test/emby","session":{"userId":"emby-user","userName":"emby-user"}}
                 ]}"""
             }
             override suspend fun writeString(key: String, value: String?) = error("Read-only fixture")

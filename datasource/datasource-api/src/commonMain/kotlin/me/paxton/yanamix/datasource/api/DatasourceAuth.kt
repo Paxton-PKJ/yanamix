@@ -31,7 +31,11 @@ data class DatasourceServerInfo(
 )
 
 data class DatasourceAuthSession(
-    val sessionId: String,
+    /**
+     * 服务器会话标识；服务器未返回时为 null，不得用 [accessToken] 冒充——会话元数据会写进普通设置，
+     * token 只能进 TokenStore（docs/architecture/server-authentication.md「分层与秘密数据」）。
+     */
+    val sessionId: String?,
     val serverId: ServerId,
     val serverUrl: String = "",
     val user: DatasourceUser,

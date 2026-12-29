@@ -11,6 +11,14 @@ sealed interface DomainError {
         override val message: String,
     ) : DomainError
 
+    /**
+     * 已认证但服务器拒绝本操作（HTTP 403）。与 [Unauthorized] 区分：重新登录拿不到权限，
+     * 故不触发登录引导或待同步队列的认证阻塞，只让该操作失败。
+     */
+    data class PermissionDenied(
+        override val message: String,
+    ) : DomainError
+
     data class Unsupported(
         override val message: String,
     ) : DomainError

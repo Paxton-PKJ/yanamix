@@ -230,7 +230,7 @@ class EmbyQueuedProgressTest {
         suspend fun prepare(): me.paxton.yanamix.domain.playback.PlaybackSessionRef {
             settings.writeString(
                 "emby.servers",
-                """{"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"auth-session","userId":"user-1","userName":"Demo"}}]}""",
+                """{"servers":[{"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"auth-session","userId":"user-1","userName":"Demo"}}]}""",
             )
             tokens.write(RealServerRepository.tokenKey(serverId), token)
             val auth = DatasourceAuthSession(

@@ -517,7 +517,7 @@ class RealPlaybackUseCaseTest {
         settingsStore.writeString(
             "emby.servers",
             """
-            {"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"$sessionId","userId":"$userId","userName":"Demo"}}]}
+            {"servers":[{"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"$sessionId","userId":"$userId","userName":"Demo"}}]}
             """.trimIndent(),
         )
         tokenStore.write(RealServerRepository.tokenKey(serverId), token)

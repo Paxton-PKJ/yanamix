@@ -4,10 +4,9 @@ import io.ktor.http.Url
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.server.ServerRecordDto
+import me.paxton.yanamix.data.server.ServerRecordStore
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -49,8 +48,6 @@ class ServerTokenResolver internal constructor(
         settingsStore, tokenStore, Dispatchers.Default, ::urlOwnershipPrefix,
     )
 
-    private val json = Json { ignoreUnknownKeys = true }
-
     suspend fun resolveAll(): List<ServerImageAuth> {
         val records = readRecords()
         return records.mapNotNull { record ->
@@ -69,7 +66,7 @@ class ServerTokenResolver internal constructor(
     suspend fun resolveRequest(url: String): ServerImageRequestResolution {
         // Storage retains its caller context. JSON/URL work must also leave the UI when a store
         // returns immediately (for example after an in-memory read); suspend alone does not do that.
-        val raw = settingsStore.readString(SERVERS_KEY)
+        val raw = settingsStore.readString(ServerRecordStore.serversKey)
         val record = withContext(cpuDispatcher) {
             selectOwner(url, decodeRecords(raw))
         } ?: return ServerImageRequestResolution.Public
@@ -102,13 +99,10 @@ class ServerTokenResolver internal constructor(
         ServerImageRequestResolution.Public -> null
     }
 
-    private suspend fun readRecords(): List<ServerRecordDto> {
-        val raw = settingsStore.readString(SERVERS_KEY)
-        return withContext(cpuDispatcher) { decodeRecords(raw) }
-    }
+    private suspend fun readRecords(): List<ServerRecordDto> = ServerRecordStore(settingsStore, cpuDispatcher).read()
 
-    private fun decodeRecords(raw: String?): List<ServerRecordDto> =
-        raw?.let { json.decodeFromString(ServerRecordsDto.serializer(), it).servers } ?: emptyList()
+    // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：仓储判为损坏的记录，这里同样解码失败而不交出 token。
+    private fun decodeRecords(raw: String?): List<ServerRecordDto> = ServerRecordStore.decode(raw)
 
     private fun selectOwner(url: String, records: List<ServerRecordDto>): ServerRecordDto? {
         if (records.isEmpty()) return null
@@ -130,11 +124,7 @@ class ServerTokenResolver internal constructor(
     private fun ServerRecordDto.normalizedBaseUrl(): String = baseUrl.trimEnd('/')
 
     /** 显示名：空白视同缺失，避免图片日志挂上一个空白 chip。 */
-    private fun ServerRecordDto.displayName(): String? = name?.takeIf { it.isNotBlank() }
-
-    private companion object {
-        const val SERVERS_KEY = "emby.servers"
-    }
+    private fun ServerRecordDto.displayName(): String? = name.takeIf { it.isNotBlank() }
 }
 
 /**
@@ -166,24 +156,3 @@ internal fun urlOwnershipPrefix(raw: String): String? {
     val path = parsed.encodedPath.trimEnd('/')
     return "${protocol.name.lowercase()}://${parsed.host.lowercase()}$portSuffix$path"
 }
-
-@Serializable
-private data class ServerRecordsDto(
-    @SerialName("servers") val servers: List<ServerRecordDto> = emptyList(),
-)
-
-@Serializable
-private data class ServerRecordDto(
-    @SerialName("id") val id: String,
-    // 显示名：与 RealServerRepository 写入的键名一致（见该类的 ServerRecordDto.name）。此前本 DTO 未声明
-    // 该字段，故被 ignoreUnknownKeys 静默丢弃；补上后图片日志可按服务器归组，且不增加任何读取。
-    @SerialName("name") val name: String? = null,
-    @SerialName("baseUrl") val baseUrl: String,
-    @SerialName("session") val session: SessionDto? = null,
-)
-
-@Serializable
-private data class SessionDto(
-    @SerialName("sessionId") val sessionId: String = "",
-    @SerialName("userId") val userId: String = "",
-)

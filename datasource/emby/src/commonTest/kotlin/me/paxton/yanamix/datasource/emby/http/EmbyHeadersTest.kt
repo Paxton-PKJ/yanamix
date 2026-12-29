@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.id.UserId
 
 class EmbyHeadersTest {
@@ -15,7 +16,7 @@ class EmbyHeadersTest {
     )
 
     @Test
-    fun anonymousHeadersContainClientIdentityOnly() {
+    fun anonymousHeadersContainClientIdentityOnly() = runTest {
         val headers = EmbyHeaders.build(clientProfile)
 
         assertEquals(1, headers.size)
@@ -27,7 +28,7 @@ class EmbyHeadersTest {
     }
 
     @Test
-    fun authenticatedHeadersUseOfficialTokenHeader() {
+    fun authenticatedHeadersUseOfficialTokenHeader() = runTest {
         val headers = EmbyHeaders.build(
             clientProfile = clientProfile,
             authContext = EmbyAuthContext(

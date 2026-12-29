@@ -17,6 +17,7 @@ import me.paxton.yanamix.datasource.api.DatasourceKind
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DownloadCapability
 import me.paxton.yanamix.datasource.api.PlaybackCapability
+import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -26,7 +27,7 @@ import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 
 class EmbyDatasourcePlaceholderTest {
-    private val datasource = EmbyDatasource()
+    private val datasource = EmbyDatasource(clientProfile = EmbyClientProfile(deviceId = "device-1", version = "test"))
     private val serverId = ServerId("test-server")
     private val mediaRef = MediaRef(serverId = serverId, mediaId = MediaId("test-media"))
 

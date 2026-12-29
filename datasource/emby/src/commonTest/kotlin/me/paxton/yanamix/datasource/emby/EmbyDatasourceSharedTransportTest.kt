@@ -23,6 +23,7 @@ import me.paxton.yanamix.datasource.api.DatasourceSeekPreviewImageRequest
 import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.SeekPreviewFrame
+import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
 import me.paxton.yanamix.datasource.emby.http.embyJson
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -36,6 +37,7 @@ class EmbyDatasourceSharedTransportTest {
         var creations = 0
         val requestedHosts = mutableListOf<String>()
         val datasource = EmbyDatasource(
+            clientProfile = EmbyClientProfile(deviceId = "device-1", version = "test"),
             createTransport = {
                 creations++
                 HttpClient(MockEngine) {
@@ -69,6 +71,7 @@ class EmbyDatasourceSharedTransportTest {
     @Test
     fun urlOnlyCallsNeverCreateTheSharedTransport() {
         val datasource = EmbyDatasource(
+            clientProfile = EmbyClientProfile(deviceId = "device-1", version = "test"),
             createTransport = { error("URL-only datasource calls must not create the shared transport") },
         )
         val session = DatasourceAuthSession(

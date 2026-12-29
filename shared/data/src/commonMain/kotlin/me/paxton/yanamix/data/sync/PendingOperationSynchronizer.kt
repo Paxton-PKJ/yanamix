@@ -57,10 +57,13 @@ import me.paxton.yanamix.platform.api.storage.TokenStore
  * [drainIfOnline] resets it to Pending so the next wakeup resends it (requests are HTTP-idempotent).
  * A loop-level guard logs any remaining drain-path failure (`drain_failed`) and keeps consuming.
  *
- * Authentication failure is a server-wide condition rather than an entity-bucket failure: one 401/403
- * blocks every bucket for that server while other servers continue draining. Rows remain Pending and
- * are resumed only by [onSessionUpdated], which is wired to a successful durable login/session restore;
- * there is intentionally no time-based unblock or retry cap.
+ * Authentication failure blocks one (serverId, userId) scope rather than an entity bucket: a 401 or a
+ * missing/mismatched stored session pauses every bucket of that user on that server, while other users
+ * and servers continue draining. Rows remain Pending and are resumed only by [onSessionUpdated], which is
+ * wired to a successful durable login/session restore; there is intentionally no time-based unblock or
+ * retry cap. 403 is not an authentication block: re-login cannot grant a permission, so it fails only the
+ * operation. Decision and history: docs/adr/fda442c3-d651-4b68-ad56-19b9aa094fe0-queue-user-scope-blocking-and-permission-errors.md
+ * (supersedes the server-wide 401/403 block of legacy ADR-0068 §8).
  */
 class PendingOperationSynchronizer(
     private val store: PendingOperationStore,
@@ -76,11 +79,24 @@ class PendingOperationSynchronizer(
     private val wakeups = Channel<Unit>(Channel.UNLIMITED)
     private var worker: Job? = null
     private var blockedServersRestored = false
-    private val blockedRestoreMutex = Mutex()
+
+    /**
+     * 阻塞状态的唯一临界区：会话代际判定 + 阻塞键写入（[block]）与代际推进 + 清除（[onSessionUpdated]、
+     * [discardServer]）必须互斥，否则「判定代际未变 → 对方推进并清除 → 写入旧阻塞」的交错会让旧会话的
+     * 迟到 401 重新阻塞新会话。锁内同时提交 SQL 标记，避免登录清除后排空循环又补写旧标记。
+     * 只做内存与本地存储操作，按 blockStateMutex → store.writeMutex 获取，store 不反向取锁。
+     */
+    private val blockStateMutex = Mutex()
+    private val blockedScopes = MutableStateFlow<Set<BlockedScope>>(emptySet())
     private val _blockedServers = MutableStateFlow<Set<String>>(emptySet())
     private val sessionGenerations = MutableStateFlow<Map<String, Long>>(emptyMap())
 
-    /** Servers whose authentication failure pauses every pending bucket until a session event arrives. */
+    /**
+     * Servers whose **current** login (or missing login) is blocked by authentication, i.e. a blocked
+     * scope whose user is the server's stored session user, or any blocked scope while no session is
+     * stored. Residual rows of another user stay blocked in their own scope without blocking the
+     * currently logged-in user's actions, badge, or sync-center group.
+     */
     val blockedServers: StateFlow<Set<String>> = _blockedServers.asStateFlow()
 
     private companion object {
@@ -125,16 +141,41 @@ class PendingOperationSynchronizer(
 
     fun isBlocked(serverId: ServerId): Boolean = serverId.value in _blockedServers.value
 
+    private fun isScopeBlocked(serverId: String, userId: String): Boolean =
+        BlockedScope(serverId, userId) in blockedScopes.value
+
     /** Called only after login/session restoration has durably committed token and server records. */
     suspend fun onSessionUpdated(serverId: ServerId) {
-        // Advance synchronously so an old-session 401 already in flight cannot re-block a newly
-        // authenticated server after this callback returns.
-        sessionGenerations.update { generations ->
-            generations + (serverId.value to ((generations[serverId.value] ?: 0L) + 1L))
+        blockStateMutex.withLock {
+            // Advance inside the block critical section so an old-session 401 already in flight cannot
+            // re-block a newly authenticated server after this callback returns. Every user scope of the
+            // server is cleared: another user's residual rows re-block only their own scope on next drain.
+            advanceSessionGeneration(serverId.value)
+            store.clearBlockedByServer(serverId.value)
+            blockedScopes.update { scopes -> scopes.filterNot { it.serverId == serverId.value }.toSet() }
+            _blockedServers.update { it - serverId.value }
         }
-        store.clearBlockedByServer(serverId.value)
-        _blockedServers.update { it - serverId.value }
         wakeups.trySend(Unit)
+    }
+
+    /**
+     * 删除服务器的唯一队列入口：丢弃该服务器所有用户的待同步行，并清除内存阻塞键与对外阻塞集。
+     * 先推进会话代际：删除前已发出、删除后才返回的 401 或缺会话判定都会走「代际已变」分支，
+     * 只对已不存在的行做无效 Retry，不能把已删除的服务器重新加入阻塞集。
+     */
+    suspend fun discardServer(serverId: ServerId) {
+        blockStateMutex.withLock {
+            advanceSessionGeneration(serverId.value)
+            store.deleteByServer(serverId.value)
+            blockedScopes.update { scopes -> scopes.filterNot { it.serverId == serverId.value }.toSet() }
+            _blockedServers.update { it - serverId.value }
+        }
+    }
+
+    private fun advanceSessionGeneration(serverId: String) {
+        sessionGenerations.update { generations ->
+            generations + (serverId to ((generations[serverId] ?: 0L) + 1L))
+        }
     }
 
     /** Deterministic entry point for tests and callers that already own a scope. */
@@ -150,6 +191,7 @@ class PendingOperationSynchronizer(
         // （只有本循环与 drainOnce 顺序调用），InFlight 行只可能是上一轮 commit 失败或进程
         // 中断留下的，重置为 Pending 后本次排空即重发；不为此加轮询或定时器。
         store.recoverInFlight()
+        refreshBlockedServers()
         val networkState = networkMonitor.currentState
         if (networkState.isOnline) {
             drainReadyBuckets()
@@ -163,7 +205,7 @@ class PendingOperationSynchronizer(
 
     private suspend fun drainReadyBuckets() {
         val operations = store.pendingOperations()
-        operations.filter { isBlocked(it.serverId.toServerId()) }.forEach { operation ->
+        operations.filter { isScopeBlocked(it.serverId, it.userId) }.forEach { operation ->
             logBlocked(
                 operation = operation,
                 status = LogContext.PENDING_OPERATION_STATUS_BLOCKED,
@@ -174,7 +216,7 @@ class PendingOperationSynchronizer(
         }
         val buckets = operations
             .asSequence()
-            .filterNot { isBlocked(it.serverId.toServerId()) }
+            .filterNot { isScopeBlocked(it.serverId, it.userId) }
             .map { Bucket(it.serverId, it.userId, it.entityId) }
             .distinct()
             .toList()
@@ -195,14 +237,17 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun process(operation: PendingOperationRecord): PendingOperationDisposition {
-        if (isBlocked(operation.serverId.toServerId())) {
-            val disposition = PendingOperationDisposition.Blocked(
-                errorKind = blockedErrorKind,
-                errorDetail = "Server authentication is blocked until its session is updated.",
-                responseReceivedAtEpochMs = operation.responseReceivedAtEpochMs,
+        val existingBlock = blockStateMutex.withLock {
+            if (!isScopeBlocked(operation.serverId, operation.userId)) return@withLock null
+            persistBlock(
+                operation,
+                "Server authentication is blocked until its session is updated.",
+                operation.responseReceivedAtEpochMs,
             )
-            logBlocked(operation, LogContext.PENDING_OPERATION_STATUS_BLOCKED, disposition.errorKind, disposition.errorDetail)
-            return disposition
+        }
+        if (existingBlock != null) {
+            logBlocked(operation, LogContext.PENDING_OPERATION_STATUS_BLOCKED, existingBlock.errorKind, existingBlock.errorDetail)
+            return existingBlock
         }
         if (!networkMonitor.currentState.isOnline) {
             logOffline(operation, networkMonitor.currentState.isOnline)
@@ -213,11 +258,16 @@ class PendingOperationSynchronizer(
             )
         }
 
+        // 先于读会话捕获代际：读会话期间发生的登录 / 删除服务器会推进代际，使下方缺会话 / 用户不符的判定
+        // 失效为一次立即重读，而不是用过时的读取结果写入阻塞键。
+        val sessionGeneration = sessionGenerations.value[operation.serverId] ?: 0L
         val session = readStoredSession(operation.serverId.toServerId(), settingsStore, tokenStore)
         if (session == null) {
             return block(
                 operation,
                 "No authenticated session is available for the queued operation.",
+                storedSessionUserId = null,
+                expectedSessionGeneration = sessionGeneration,
                 status = LogContext.PENDING_OPERATION_STATUS_SESSION_MISSING,
             )
         }
@@ -225,10 +275,11 @@ class PendingOperationSynchronizer(
             return block(
                 operation,
                 "Queued operation user does not match the restored session.",
+                storedSessionUserId = session.user.id.value,
+                expectedSessionGeneration = sessionGeneration,
                 status = LogContext.PENDING_OPERATION_STATUS_SESSION_USER_MISMATCH,
             )
         }
-        val sessionGeneration = sessionGenerations.value[operation.serverId] ?: 0L
 
         // 上方的四条提前返回（blocked / offline / session_missing / session_user_mismatch）刻意留在下方
         // 作用域之外：它们各自只产生一条日志、不发起任何 HTTP 请求，包 trace 只会生成一个仅含单条子项的
@@ -343,7 +394,13 @@ class PendingOperationSynchronizer(
                         responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                     )
                 } else if (error is DomainError.Unauthorized) {
-                    block(operation, error.message, responseReceivedAtEpochMs, sessionGeneration)
+                    block(
+                        operation,
+                        error.message,
+                        storedSessionUserId = session.user.id.value,
+                        expectedSessionGeneration = sessionGeneration,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    )
                 } else {
                     PendingOperationDisposition.Failed(
                         errorKind = error.kindName(),
@@ -418,7 +475,13 @@ class PendingOperationSynchronizer(
                     )
                 } else {
                     if (error is DomainError.Unauthorized) {
-                        block(operation, error.message, responseReceivedAtEpochMs, sessionGeneration)
+                        block(
+                            operation,
+                            error.message,
+                            storedSessionUserId = session.user.id.value,
+                            expectedSessionGeneration = sessionGeneration,
+                            responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                        )
                     } else {
                         PendingOperationDisposition.Failed(
                             errorKind = error.kindName(),
@@ -500,7 +563,13 @@ class PendingOperationSynchronizer(
                     )
                 } else {
                     if (error is DomainError.Unauthorized) {
-                        block(operation, error.message, responseReceivedAtEpochMs, sessionGeneration)
+                        block(
+                            operation,
+                            error.message,
+                            storedSessionUserId = session.user.id.value,
+                            expectedSessionGeneration = sessionGeneration,
+                            responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                        )
                     } else {
                         PendingOperationDisposition.Failed(
                             errorKind = error.kindName(),
@@ -541,19 +610,34 @@ class PendingOperationSynchronizer(
             .forEach { scheduleRetry((it - now).milliseconds) }
     }
 
-    private fun block(
+    /**
+     * 阻塞本操作所属的 (serverId, userId)。[storedSessionUserId] 是本次判定读到的会话用户（缺会话为 null）：
+     * 缺会话或用户相同即「当前登录受阻」，计入对外 [blockedServers]；用户不符说明受阻的是旧用户残留，
+     * 只阻塞它自己的键，不让当前登录用户的操作、角标与同步中心分组受影响。
+     */
+    private suspend fun block(
         operation: PendingOperationRecord,
         detail: String,
+        storedSessionUserId: String?,
+        expectedSessionGeneration: Long,
         responseReceivedAtEpochMs: Long? = clock(),
-        expectedSessionGeneration: Long? = null,
         status: String = LogContext.PENDING_OPERATION_STATUS_BLOCKED,
     ): PendingOperationDisposition {
-        if (expectedSessionGeneration != null &&
-            (sessionGenerations.value[operation.serverId] ?: 0L) != expectedSessionGeneration
-        ) {
-            // A successful session update won the race with this old response. The queue store will
-            // commit the Pending transition before continuing this bucket, so the next pass reads the
-            // new stored credentials without relying on a wakeup that could arrive too early.
+        val blocked = blockStateMutex.withLock {
+            if ((sessionGenerations.value[operation.serverId] ?: 0L) != expectedSessionGeneration) {
+                return@withLock null
+            }
+            val disposition = persistBlock(operation, detail, responseReceivedAtEpochMs)
+            blockedScopes.update { it + BlockedScope(operation.serverId, operation.userId) }
+            if (storedSessionUserId == null || storedSessionUserId == operation.userId) {
+                _blockedServers.update { it + operation.serverId }
+            }
+            disposition
+        }
+        if (blocked == null) {
+            // A successful session update (or server deletion) won the race with this old judgement. The
+            // queue store commits the Pending transition before continuing this bucket, so the next pass
+            // reads the new stored credentials without relying on a wakeup that could arrive too early.
             return PendingOperationDisposition.Retry(
                 nextAttemptAtEpochMs = clock(),
                 errorKind = "SupersededAuthenticationFailure",
@@ -562,13 +646,51 @@ class PendingOperationSynchronizer(
                 continueImmediately = true,
             )
         }
-        _blockedServers.update { it + operation.serverId }
         logBlocked(operation, status, blockedErrorKind, detail)
+        return blocked
+    }
+
+    /** 调用方持有 blockStateMutex。写入失败时由 drainBucket 保留 InFlight 并报告提交失败。 */
+    private suspend fun persistBlock(
+        operation: PendingOperationRecord,
+        detail: String,
+        responseReceivedAtEpochMs: Long?,
+    ): PendingOperationDisposition.Blocked {
+        store.markBlocked(operation.id, blockedErrorKind, detail, responseReceivedAtEpochMs)
         return PendingOperationDisposition.Blocked(
             errorKind = blockedErrorKind,
             errorDetail = detail,
             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+            alreadyCommitted = true,
         )
+    }
+
+    /**
+     * 按当前持久会话重算对外 [blockedServers]：登出、换用户登录或重启恢复后，阻塞键是否属于「当前登录」
+     * 可能已变。每次排空开头执行；读失败与其它排空层异常同样由消费循环记 `drain_failed`。
+     */
+    private suspend fun refreshBlockedServers() {
+        val snapshot = blockedScopes.value
+        if (snapshot.isEmpty() && _blockedServers.value.isEmpty()) return
+        val snapshotByServer = snapshot.groupBy { it.serverId }.mapValues { (_, scopes) -> scopes.toSet() }
+        val sessionUsers = snapshotByServer.keys.associateWith { serverId ->
+            readStoredSession(serverId.toServerId(), settingsStore, tokenStore)?.user?.id?.value
+        }
+        blockStateMutex.withLock {
+            // 锁外读会话期间，其它协程可能已为某服务器写入新阻塞键（block 已按它读到的会话正确投影）
+            // 或清除了它（onSessionUpdated / discardServer）。只重算阻塞键与快照完全一致的服务器，
+            // 其余保持锁内现值；没有任何阻塞键的服务器移出对外集合。
+            val currentByServer = blockedScopes.value.groupBy { it.serverId }.mapValues { (_, scopes) -> scopes.toSet() }
+            _blockedServers.value = currentByServer.keys.filterTo(mutableSetOf()) { serverId ->
+                val scopes = currentByServer.getValue(serverId)
+                if (scopes != snapshotByServer[serverId]) {
+                    serverId in _blockedServers.value
+                } else {
+                    val sessionUser = sessionUsers[serverId]
+                    sessionUser == null || scopes.any { it.userId == sessionUser }
+                }
+            }
+        }
     }
 
     private fun logOffline(operation: PendingOperationRecord, isOnline: Boolean) {
@@ -744,17 +866,20 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun restoreBlockedServers() {
-        blockedRestoreMutex.withLock {
+        // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存。
+        blockStateMutex.withLock {
             if (blockedServersRestored) return
-            blockedServersRestored = true
             val persisted = store.pendingOperations()
                 .asSequence()
                 .filter { it.lastErrorKind == blockedErrorKind }
-                .map { it.serverId }
+                .map { BlockedScope(it.serverId, it.userId) }
                 .toSet()
             if (persisted.isNotEmpty()) {
-                _blockedServers.update { it + persisted }
+                blockedScopes.update { it + persisted }
+                // 持久行不记录受阻时是否为当前登录用户，首次排空时再按实际会话收窄。
+                _blockedServers.update { it + persisted.map { scope -> scope.serverId } }
             }
+            blockedServersRestored = true
         }
     }
 
@@ -762,6 +887,11 @@ class PendingOperationSynchronizer(
         val serverId: String,
         val userId: String,
         val entityId: String,
+    )
+
+    private data class BlockedScope(
+        val serverId: String,
+        val userId: String,
     )
 }
 
@@ -798,6 +928,7 @@ private fun DomainError.kindName(): String = when (this) {
     is DomainError.NetworkFailure -> "NetworkFailure"
     is DomainError.ResponseFailure -> "ResponseFailure"
     is DomainError.Unauthorized -> "Unauthorized"
+    is DomainError.PermissionDenied -> "PermissionDenied"
     is DomainError.Validation -> "Validation"
     is DomainError.StorageFailure -> "StorageFailure"
     is DomainError.NotFound -> "NotFound"

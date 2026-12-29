@@ -1,0 +1,154 @@
+package me.paxton.yanamix.data.server
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
+import me.paxton.yanamix.data.image.ServerImageRequestResolution
+import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.media.readStoredSession
+import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
+import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceCapabilities
+import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
+import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourceId
+import me.paxton.yanamix.datasource.api.DatasourceIdentity
+import me.paxton.yanamix.datasource.api.DatasourceKind
+import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+
+/**
+ * 分支 2 第 9 项：`emby.servers` 的所有读取方必须对同一份记录给出一致结论。
+ *
+ * 修复前四处读取各有一套 DTO，必填项不同：缺 `session.userName` 的记录让服务器仓储与会话读取解码失败，
+ * 图片 token 解析与选轨却照常解析——同一份损坏数据一处报错、另一处继续把 token 交出去。
+ */
+class ServerRecordConsistencyTest {
+    @Test
+    fun recordMissingWriterRequiredFieldIsRejectedByEveryReader() = runTest {
+        val settings = MemorySettingsStore().apply {
+            values["emby.servers"] =
+                """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u"}}]}"""
+        }
+        val tokens = MemoryTokenStore().apply { values[RealServerRepository.tokenKey(ServerId("s1"))] = "token-s1" }
+
+        assertIs<DomainResult.Failure>(
+            RealServerRepository(FakeAuthDatasourceForRecords(), settings, tokens, invalidateServerCache = {}).servers(),
+        )
+        assertFailsWith<SerializationException> { readStoredSession(ServerId("s1"), settings, tokens) }
+        assertFailsWith<SerializationException> {
+            ServerTokenResolver(settings, tokens).resolveRequest("https://one.test/Items/1/Images/Primary")
+        }
+        assertIs<DomainResult.Failure>(
+            RealTrackSelectionRepository(settings).get(MediaRef(ServerId("s1"), MediaId("m1"))),
+        )
+    }
+
+    @Test
+    fun recordWrittenByLoginIsReadIdenticallyByEveryReader() = runTest {
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        val repository = RealServerRepository(FakeAuthDatasourceForRecords(), settings, tokens, invalidateServerCache = {})
+        val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "demo", "secret", serverName = "One")),
+        ).value
+        val serverId = login.server.id
+
+        val session = readStoredSession(serverId, settings, tokens)
+        val image = assertIs<ServerImageRequestResolution.Authenticated>(
+            ServerTokenResolver(settings, tokens).resolveRequest("https://one.test/Items/1/Images/Primary"),
+        ).auth
+        assertIs<DomainResult.Success<*>>(
+            RealTrackSelectionRepository(settings).set(
+                MediaRef(serverId, MediaId("m1")),
+                me.paxton.yanamix.domain.playback.UserTrackSelection(audioTrackId = "2"),
+            ),
+        )
+
+        assertEquals(login.profile.id, session?.user?.id)
+        assertEquals("https://one.test", session?.serverUrl)
+        assertEquals("One", session?.serverInfo?.serverName)
+        assertEquals(serverId, image.serverId)
+        assertEquals(login.profile.id, image.userId)
+        assertEquals("One", image.serverName)
+        // 选轨按 (server, user) 分键：写入的键证明它读到的是同一个 userId。
+        assertEquals(setOf("trackSelection.${serverId.value}.${login.profile.id.value}"), settings.values.keys.filter { it.startsWith("trackSelection.") }.toSet())
+    }
+
+    /** 只实现登录所需的认证调用；其余接口本测试不触达。 */
+    private class FakeAuthDatasourceForRecords : MediaDatasource {
+        override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
+        override val capabilities = DatasourceCapabilities()
+        override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+            DatasourceResult.Success(
+                DatasourceAuthSession(
+                    sessionId = "session-1",
+                    serverId = request.serverId,
+                    serverUrl = request.serverUrl,
+                    user = DatasourceUser(UserId("user-1"), "Demo"),
+                    authState = DatasourceAuthState.Authenticated,
+                    accessToken = "token-1",
+                ),
+            )
+        override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(session)
+        override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
+        override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>> = unsupported()
+        override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
+        override suspend fun personDetails(
+            session: DatasourceAuthSession,
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.PersonDetail> = unsupported()
+        override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> = unsupported()
+        override suspend fun playback(session: DatasourceAuthSession, request: DatasourcePlaybackRequest): DatasourceResult<DatasourcePlayback> = unsupported()
+        override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+        private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
+    }
+
+    private class MemorySettingsStore : SettingsStore {
+        val values = mutableMapOf<String, String>()
+        override suspend fun readString(key: String): String? = values[key]
+        override suspend fun writeString(key: String, value: String?) {
+            if (value == null) values.remove(key) else values[key] = value
+        }
+        override suspend fun readBoolean(key: String): Boolean? = null
+        override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+    }
+
+    private class MemoryTokenStore : TokenStore {
+        val values = mutableMapOf<String, String>()
+        override suspend fun read(key: String): String? = values[key]
+        override suspend fun write(key: String, value: String?) {
+            if (value == null) values.remove(key) else values[key] = value
+        }
+    }
+}

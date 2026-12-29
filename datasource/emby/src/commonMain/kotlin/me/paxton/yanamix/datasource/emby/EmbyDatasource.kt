@@ -100,10 +100,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 
 internal class EmbyDatasource(
-    private val clientProfile: EmbyClientProfile = EmbyClientProfile(
-        deviceId = "yanamix-device",
-        version = "0.1.0",
-    ),
+    // 无默认值：DeviceId 与版本由装配层给出（embyDatasourceModule），不在此保留一份固定值。
+    private val clientProfile: EmbyClientProfile,
     private val logger: AppLogger? = null,
     // 媒体图片质量档位提供者：透传给 EmbyHttpClient，供 imageUrl 按档位派生服务端缩略图尺寸。
     // 默认档位，供未注入的测试/preview 使用。
@@ -1814,7 +1812,8 @@ internal class EmbyDatasource(
         val userId = user?.id
             ?: sessionInfo?.userId
             ?: return DatasourceResult.Failure(DatasourceError.ResponseFailure("Emby authentication response is missing user id."))
-        val sessionId = sessionInfo?.id ?: token
+        // 缺 SessionInfo.Id 时如实为缺失；不以 token 冒充（它会随服务器记录写进普通设置）。
+        val sessionId = sessionInfo?.id
         val displayName = user?.name ?: userId
         return DatasourceResult.Success(
             DatasourceAuthSession(
