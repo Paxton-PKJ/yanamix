@@ -6,7 +6,7 @@ import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
-import me.paxton.yanamix.videoplayer.backend.mediamp.androidMediampPlayerBackendModule
+import me.paxton.yanamix.videoplayer.backend.mediamp.mediampPlayerBackendModule
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import org.koin.core.KoinApplication
 import org.koin.core.module.Module
@@ -29,7 +29,7 @@ class YanamixApplication : Application() {
         datasourceModule = embyDatasourceModule(version = yanamixAppVersion)
         platformModule = androidPlatformModule(this)
         dataModule = dataRealServerModule
-        playerBackendModule = androidMediampPlayerBackendModule()
+        playerBackendModule = mediampPlayerBackendModule()
         container = createYanamixApplication(
             platformModule = platformModule,
             dataModule = dataModule,

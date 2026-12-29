@@ -15,15 +15,19 @@ import me.paxton.yanamix.videoplayer.api.MpvOption
 import me.paxton.yanamix.videoplayer.api.extractMpvOptionsForBackend
 import kotlinx.coroutines.flow.Flow
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
+import org.koin.core.scope.Scope
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MPVLog
 import org.openani.mediamp.mpv.MpvMediampPlayer
 
-internal actual fun platformMediampMediaPlayerFactory(
-    cacheSettings: PlayerCacheSettings?,
-    engineSettings: PlayerEngineSettings,
-    engineSettingsFlow: Flow<PlayerEngineSettings>,
-    logSink: MpvLogSink,
+internal actual fun Scope.platformMediampFactory(): MediaPlayerFactory = mediampMediaPlayerFactory()
+
+/** Desktop-only engine and cache options are sampled on entry to the player route. */
+fun mediampMediaPlayerFactory(
+    cacheSettings: PlayerCacheSettings? = null,
+    engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
+    engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
+    logSink: MpvLogSink = MpvLogSink.Noop,
 ): MediaPlayerFactory {
     val osName = System.getProperty("os.name").orEmpty()
     return if ("windows" in osName.lowercase()) {
