@@ -149,7 +149,12 @@ class AppLifetimeTest {
             single<AppLogger> { get<PlatformServices>().logger }
             single<CrashReporter> { get<PlatformServices>().crashReporter }
         }
-        val datasourceModule = module { single { datasource } binds arrayOf(datasourceType.kotlin) }
+        val datasourceModule = module {
+            single { datasource } binds arrayOf(datasourceType.kotlin)
+            single<me.paxton.yanamix.domain.image.ImageRequestPolicy> {
+                me.paxton.yanamix.appshell.image.TestImageRequestPolicy
+            }
+        }
         fun backend() = module {
             includes(fakePlayerBackendModule)
             repeat(5) { index ->

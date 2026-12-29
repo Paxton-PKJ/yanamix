@@ -226,7 +226,7 @@ internal class EmbyHttpClient(
          * TCP 连接建立上限。取代引擎默认值，使「服务器地址填错 / 端口不通」这类真正连不上的情形
          * 快速暴露，而不是与「已连上但响应慢」混在同一个上限里。
          */
-        private const val ConnectTimeoutMillis: Long = 15_000L
+        private val ConnectTimeoutMillis: Long get() = EmbyImageRequestPolicy.connectTimeoutMillis
 
         /**
          * 单次 socket 读空闲上限。**这是本次修复的核心数值**：此前无配置、落到 OkHttp 默认 10s，
@@ -236,7 +236,7 @@ internal class EmbyHttpClient(
          * 提为单点常量即为便于后续按实测调整。它约束的是「空闲多久没有任何字节」，
          * 不是「整个请求允许多久」——后者刻意不设，见调用处说明。
          */
-        private const val SocketTimeoutMillis: Long = 60_000L
+        private val SocketTimeoutMillis: Long get() = EmbyImageRequestPolicy.socketTimeoutMillis
 
         // 引擎与并发上限由 createEmbyKtorClient 决定：EmbyDatasource 的全部请求共用这一个客户端。
         fun createDefaultKtorClient(logger: AppLogger? = null): HttpClient = createEmbyKtorClient {

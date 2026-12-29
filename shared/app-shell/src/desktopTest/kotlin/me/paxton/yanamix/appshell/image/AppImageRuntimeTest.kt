@@ -60,7 +60,7 @@ class AppImageRuntimeTest {
         val recompose = mutableStateOf(0)
         val shown = mutableStateOf(true)
         val seenLoaders = mutableListOf<ImageLoader?>()
-        val input = AppImageRuntimeInput(PlatformContext.INSTANCE, "unused", ServerTokenResolver(FakeSettingsStore(), FakeTokenStore()), null, null)
+        val input = AppImageRuntimeInput(PlatformContext.INSTANCE, "unused", ServerTokenResolver(FakeSettingsStore(), FakeTokenStore()), null, null, TestImageRequestPolicy)
         try {
             setContent {
                 if (shown.value) CompositionLocalProvider(LocalAppImageRuntimeFactory provides factory) {

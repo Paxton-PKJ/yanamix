@@ -36,7 +36,7 @@ class AppImageSingletonTest {
         val selectedFactory = mutableStateOf(AppImageRuntimeFactory { first })
         val shown = mutableStateOf(true)
         val current = AtomicReference<ImageLoader>()
-        val input = AppImageRuntimeInput(PlatformContext.INSTANCE, "unused", ServerTokenResolver(FakeSettingsStore(), FakeTokenStore()), null, null)
+        val input = AppImageRuntimeInput(PlatformContext.INSTANCE, "unused", ServerTokenResolver(FakeSettingsStore(), FakeTokenStore()), null, null, TestImageRequestPolicy)
         val image = Files.createTempFile("singleton-runtime-", ".png")
         ImageIO.write(BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB), "png", image.toFile())
         fun assertUsable(loader: ImageLoader) {

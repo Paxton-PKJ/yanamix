@@ -20,14 +20,15 @@ import me.paxton.yanamix.ui.foundation.image.imageLogPageVisit
 import me.paxton.yanamix.ui.foundation.image.imageLogServerName
 
 /**
- * 图片加载日志：以 Coil [Interceptor] 为主体记录**全部**图片请求，并按「页面 + 服务器 + 图片类型」聚成
+ * 图片加载日志：记录进入 Coil [Interceptor] 链的图片请求，并按「页面 + 服务器 + 图片类型」聚成
  * 日志操作节点（同一页、同一台服务器、同一类型的多张图收在一个节点内，而非每张图各占一个）。
  *
  * 为什么放在 Coil Interceptor 而非只在 Ktor 拦截器：
  * - Ktor 拦截器只在**真正走网络**时执行。实测一轮浏览 500+ 次图片请求全部命中缓存，Ktor 层一次未触发，
  *   日志里一片空白——对「观测图片加载」是致命缺陷。
- * - Coil Interceptor 位于缓存查找之前，能覆盖 MEMORY_CACHE / MEMORY / DISK / NETWORK 全部来源，
- *   且 `chain.request` 可读 extras（页面 + 类型标签，见 ImageLogScope）。
+ * - 对进入 Coil 请求链的加载，Interceptor 位于该链缓存查找之前，能记录 MEMORY_CACHE / MEMORY /
+ *   DISK / NETWORK 来源，且 `chain.request` 可读 extras（页面 + 类型标签，见 ImageLogScope）。
+ *   AsyncMediaImage 同步读取 memoryCache 后直接绘制的路径不会进入 Coil 请求链，也不经过此处。
  * - Ktor 拦截器保留为**补充**：只记传输层细节（完整 URL 含尺寸参数、HTTP 状态码、传输失败原因），
  *   作为本操作节点下的请求子节点（经 traceId 关联，已实测透传成立）。
  *
@@ -39,7 +40,7 @@ import me.paxton.yanamix.ui.foundation.image.imageLogServerName
  * 只有一个节点——离开页面再回来生成的键完全相同，新一批图片被追加进上次那个节点；而那个节点的排序时间
  * 被钉在首次出现的时刻、早已沉到列表底部，于是新请求在实时追加视图里等于看不见。
  *
- * **每张图只记一条日志**，记在 [withNewRequest] 内，故与其传输层日志共享 requestId、同属一个请求子节点。
+ * **每次进入此链的请求只记一条日志**，记在 [withNewRequest] 内，故与其传输层日志共享 requestId、同属一个请求子节点。
  * 早期实现在 `chain.proceed()` **之前**另记一条「加载图片: kind」意图日志；它落在 withNewRequest 之外
  * 因而无 requestId，被日志查看器归为操作节点的自身日志——于是同一张图的「意图」与「结果」被拆到树的
  * 两个层级。一屏几十张图并发时，所有意图日志先扎堆写完、结果再扎第二堆，两批按时间戳交织后配对关系

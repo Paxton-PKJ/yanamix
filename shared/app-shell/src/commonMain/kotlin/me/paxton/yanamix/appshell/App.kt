@@ -57,6 +57,7 @@ import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.AnimatedSceneTheme
 import me.paxton.yanamix.data.image.ServerImageRequestResolution
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.domain.image.ImageRequestPolicy
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
@@ -512,8 +513,9 @@ private fun AppShell(
     val globalScheme = globalTheme.colorScheme
 
     val tokenResolver = koinInject<ServerTokenResolver>()
+    val imageRequestPolicy = koinInject<ImageRequestPolicy>()
     val imageSourceResolutionCache = remember { ImageSourceResolutionCache() }
-    val imageSourceIdentityResolver = remember(tokenResolver) {
+    val imageSourceIdentityResolver = remember(tokenResolver, imageRequestPolicy) {
         ImageSourceIdentityResolver { url ->
             when (val resolution = tokenResolver.resolveRequest(url)) {
                 is ServerImageRequestResolution.Authenticated -> {
@@ -524,7 +526,7 @@ private fun AppShell(
                             serverId = auth.serverId.value,
                             userId = auth.userId.value,
                         ),
-                        httpHeaders = mapOf("X-Emby-Token" to auth.token),
+                        httpHeaders = imageRequestPolicy.authenticationHeaders(auth.token),
                         // 服务器显示名只走这条日志通道，不进 source（后者是 remember/key 的 key，
                         // 见 ImageSourceResolution.Ready.logServerName 的说明）。
                         logServerName = auth.serverName,
@@ -542,7 +544,7 @@ private fun AppShell(
     val imagePlatformContext = coil3.compose.LocalPlatformContext.current
     val failedImageRegistry = remember { FailedImageRegistry() }
     val imageRuntimeOwner = rememberAppImageRuntimeOwner(
-        AppImageRuntimeInput(imagePlatformContext, cacheDir, tokenResolver, appLogger, startupProbe),
+        AppImageRuntimeInput(imagePlatformContext, cacheDir, tokenResolver, appLogger, startupProbe, imageRequestPolicy),
     )
 
     // 诊断自动播放场景（仅桌面统一采集显式提供）：离开 Splash 后在当前活动服务器上直接打开指定条目并全屏。

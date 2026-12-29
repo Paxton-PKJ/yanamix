@@ -61,6 +61,7 @@ class AppImageRuntimeJournalPreloadTest {
         platformContext = PlatformContext.INSTANCE,
         cacheDirectory = directory.toString(),
         tokenResolver = ServerTokenResolver(FakeSettingsStore(), FakeTokenStore()),
+        requestPolicy = TestImageRequestPolicy,
         logger = logger,
         startupProbe = null,
     )
