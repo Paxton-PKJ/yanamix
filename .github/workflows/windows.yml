@@ -35,13 +35,15 @@ jobs:
           if ($catalog -notmatch '(?m)^android-compileSdk = "(\d+)"') {
             throw 'Missing android-compileSdk in the version catalog'
           }
-          $platform = "android-$($Matches[1])"
+          # The SDK repository publishes API 37 as platforms;android-37.0.
+          $platform = "android-$($Matches[1]).0"
           if (-not (Test-Path -LiteralPath "$env:ANDROID_HOME/platforms/$platform/android.jar")) {
             & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" "platforms;$platform"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: Run Gradle verification
+        id: gradle
         shell: pwsh
         run: |
           $tasks = if ('${{ matrix.target }}' -eq 'desktop') {
@@ -58,7 +60,7 @@ jobs:
           exit $result
 
       - name: Preserve test results and Gradle output
-        if: always()
+        if: always() && steps.gradle.outcome != 'skipped'
         uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.target }}-${{ github.run_attempt }}
