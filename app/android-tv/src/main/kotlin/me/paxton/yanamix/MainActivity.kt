@@ -12,6 +12,7 @@ import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
 import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
+import me.paxton.yanamix.videoplayer.backend.mediamp.MediampVideoSurface
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,7 +27,8 @@ class MainActivity : ComponentActivity() {
                 dataModule = app.dataModule,
                 datasourceModule = app.datasourceModule,
                 playerBackendModule = app.playerBackendModule,
-                playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.mpv(),
+                playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.mediampAndroid(),
+                playerVideoSurface = { player, modifier -> MediampVideoSurface(player, modifier) },
                 platformDiagnosticsConfig = PlatformDiagnosticsConfig.android(
                     platformType = "Android TV 实现 (shared/platform/android)",
                 ),

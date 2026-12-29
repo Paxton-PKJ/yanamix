@@ -66,8 +66,10 @@ jobs:
             '--no-configuration-cache', '--init-script', 'tools/ci/build-model.init.gradle',
             ':shared:platform:android:testAndroidHostTest',
             ':shared:video-player:video-player-backend-mpv:testAndroidHostTest',
+            ':shared:video-player:video-player-backend-mediamp:testAndroidHostTest',
             ':app:android-mobile:processDebugMainManifest', ':app:android-tv:processDebugMainManifest',
-            ':app:android-mobile:compileDebugKotlin', ':app:android-tv:compileDebugKotlin'
+            ':app:android-mobile:compileDebugKotlin', ':app:android-tv:compileDebugKotlin',
+            ':app:android-mobile:assembleDebug', ':app:android-tv:assembleDebug'
           }
           Write-Output "Commit $env:GITHUB_SHA, Gradle tasks $tasks"
           .\gradlew.bat @tasks --rerun-tasks --no-build-cache --continue --console=plain --stacktrace 2>&1 |
@@ -79,6 +81,33 @@ jobs:
       - name: Check production dependencies and merged Android manifests
         if: matrix.target == 'android'
         run: python tools/ci/check_build_model.py
+
+      - name: Check that both APKs use the packaged MediaMP runtime and no legacy mpv
+        if: matrix.target == 'android'
+        shell: pwsh
+        run: |
+          foreach ($app in 'android-mobile', 'android-tv') {
+            $apks = @(Get-ChildItem -Path "app/$app/build/outputs/apk/debug/*.apk")
+            if ($apks.Count -ne 1) { throw "Expected one debug APK for $app" }
+            $apk = [System.IO.Compression.ZipFile]::OpenRead($apks[0].FullName)
+            try {
+              $libs = $apk.Entries.FullName
+              if ($libs -match '^lib/[^/]+/lib(yanamix_mpv|mpv|mediampv)\.so$') {
+                throw "Legacy native player found in $app"
+              }
+              foreach ($abi in 'armeabi-v7a', 'arm64-v8a') {
+                if ($libs -notcontains "lib/$abi/libmediamp_wsola.so") { throw "Missing MediaMP $abi in $app" }
+              }
+            } finally { $apk.Dispose() }
+          }
+
+      - name: Preserve Android debug APKs for device verification
+        if: matrix.target == 'android' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-device-${{ github.run_attempt }}
+          path: app/android-*/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
 
       - name: Preserve test results and Gradle output
         if: always() && steps.gradle.outcome != 'skipped'
