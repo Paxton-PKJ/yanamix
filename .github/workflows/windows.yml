@@ -66,6 +66,7 @@ jobs:
             '--no-configuration-cache', '--init-script', 'tools/ci/build-model.init.gradle',
             ':shared:platform:android:testAndroidHostTest',
             ':shared:video-player:video-player-backend-mpv:testAndroidHostTest',
+            ':app:android-mobile:processDebugMainManifest', ':app:android-tv:processDebugMainManifest',
             ':app:android-mobile:compileDebugKotlin', ':app:android-tv:compileDebugKotlin'
           }
           Write-Output "Commit $env:GITHUB_SHA, Gradle tasks $tasks"
@@ -74,6 +75,10 @@ jobs:
           $result = $LASTEXITCODE
           Write-Output "GRADLE_EXIT=$result"
           exit $result
+
+      - name: Check production dependencies and merged Android manifests
+        if: matrix.target == 'android'
+        run: python tools/ci/check_build_model.py
 
       - name: Preserve test results and Gradle output
         if: always() && steps.gradle.outcome != 'skipped'
