@@ -159,6 +159,8 @@ class CachingMediaRepository internal constructor(
     private val sharedScopeMediaGc: SharedScopeMediaGc,
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
+    // Borrow the owner's scope. A permanent child here would prevent callers waiting for
+    // the refresh jobs from ever reaching an idle state. DataResources owns it in production.
     private val refreshScope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
     private val clock: () -> Long = { currentEpochMs() },

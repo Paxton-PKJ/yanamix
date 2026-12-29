@@ -28,26 +28,43 @@ class AndroidSystemAppearanceProvider(context: Context) : SystemAppearanceProvid
     private val _systemAccentColorArgb = MutableStateFlow(appContext.readSystemAccentColorArgb())
     override val systemAccentColorArgb: StateFlow<Long?> = _systemAccentColorArgb.asStateFlow()
 
-    init {
-        appContext.registerComponentCallbacks(object : ComponentCallbacks {
-            override fun onConfigurationChanged(newConfig: Configuration) {
-                _isSystemInDarkTheme.value = newConfig.isNightMode()
-            }
+    private val configurationCallback = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            _isSystemInDarkTheme.value = newConfig.isNightMode()
+        }
 
-            override fun onLowMemory() = Unit
-        })
+        override fun onLowMemory() = Unit
+    }
+    private val wallpaperManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        WallpaperManager.getInstance(appContext)
+    } else null
+    private val colorsListener = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        WallpaperManager.OnColorsChangedListener { colors, whichFlags ->
+            if ((whichFlags and WallpaperManager.FLAG_SYSTEM) != 0) {
+                _systemAccentColorArgb.value = colors.primaryColorArgb()
+            }
+        }
+    } else null
+    private var closed = false
+
+    init {
+        appContext.registerComponentCallbacks(configurationCallback)
         // 壁纸变化监听（API 27+，仅在动态色语义版本 31+ 注册）：用户换壁纸时实时更新强调色种子。
-        // listener 随 app 单例存活，无需反注册（provider 与进程同生命周期）。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val wallpaperManager = WallpaperManager.getInstance(appContext)
-            wallpaperManager.addOnColorsChangedListener(
-                { colors, whichFlags ->
-                    if ((whichFlags and WallpaperManager.FLAG_SYSTEM) != 0) {
-                        _systemAccentColorArgb.value = colors.primaryColorArgb()
-                    }
-                },
+            wallpaperManager?.addOnColorsChangedListener(
+                checkNotNull(colorsListener),
                 Handler(Looper.getMainLooper()),
             )
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        if (closed) return
+        closed = true
+        appContext.unregisterComponentCallbacks(configurationCallback)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            wallpaperManager?.removeOnColorsChangedListener(checkNotNull(colorsListener))
         }
     }
 

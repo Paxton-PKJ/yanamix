@@ -8,8 +8,8 @@ import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.storage.SettingsStore
-import org.koin.dsl.bind
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
 /**
  * Emby 数据源装配。[version] 进入 `X-Emby-Authorization` 的 Version 字段，由入口传入应用版本（catalog `yanamix-app`）。
@@ -22,7 +22,7 @@ internal fun embyDatasourceModule(
     version: String,
     createTransport: ((AppLogger?) -> HttpClient)?,
 ) = module {
-    single<MediaDatasource> {
+    single {
         val platformServices = getOrNull<PlatformServices>()
         val deviceIdStore = EmbyDeviceIdStore(get<SettingsStore>())
         // 媒体图片质量档位提供者：由 app 组装层用 SettingsRepository 实现后注入 Koin（datasource 模块
@@ -30,18 +30,17 @@ internal fun embyDatasourceModule(
         val sizeTierProvider = getOrNull<ImageSizeTierProvider>() ?: ImageSizeTierProvider.Default
         val logger = platformServices?.logger ?: getOrNull<AppLogger>()
         // 追踪装饰器：为每次数据源操作生成 traceId，使操作内触发的 HTTP 请求日志聚到同一操作下
-        // （日志查看器「操作 → 请求」两级展示）。EmbyDatasource 本体零改动。
-        TracingMediaDatasource(
-            EmbyDatasource(
-                clientProfile = EmbyClientProfile(
-                    deviceId = deviceIdStore::deviceId,
-                    version = version,
-                ),
-                logger = logger,
-                sizeTierProvider = sizeTierProvider,
-                createTransport = createTransport?.let { factory -> { factory(logger) } }
-                    ?: { EmbyHttpClient.createDefaultKtorClient(logger) },
+        // （日志查看器「操作 → 请求」两级展示）。
+        EmbyDatasource(
+            clientProfile = EmbyClientProfile(
+                deviceId = deviceIdStore::deviceId,
+                version = version,
             ),
+            logger = logger,
+            sizeTierProvider = sizeTierProvider,
+            createTransport = createTransport?.let { factory -> { factory(logger) } }
+                ?: { EmbyHttpClient.createDefaultKtorClient(logger) },
         )
-    } bind MediaDatasource::class
+    } onClose { it?.close() }
+    single<MediaDatasource> { TracingMediaDatasource(get<EmbyDatasource>()) }
 }

@@ -37,7 +37,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -1085,7 +1084,7 @@ class SerializedWriteSqliteDriverTest {
                 holding.get(30, TimeUnit.SECONDS)
                 waiter.join(30_000)
                 assertFalse(waiter.isAlive)
-                capture.flush()
+                capture.finishWrites()
 
                 val recorded = capture.storage.readRecentLogs(maxCount = 100)
                 val viaDelegate = harness.recording.entries.map { "${it.threadName}|${it.message}" }
@@ -1816,39 +1815,17 @@ private class RecordingLogger : AppLogger {
  * 存在的理由（工单 L5）：`traceId` / `requestId` 的捕获发生在 [StorageBackedLogger.log] 的同步段，
  * 用测试替身手工补这两个字段**验证不到**这条生产路径——它可能在某次重构里被挪进 `launch` 而谁也发现不了。
  *
- * 「等待写入完成」用**可控信号**而非固定延迟：sink 的写入跑在单线程执行器上，向同一执行器提交一个
- * 空任务并等它返回，即保证此前提交的全部 append 都已执行完（FIFO 执行器）。
+ * 两个生产者都已退出后，通过生产日志器的关闭协议排空全部已接收的写入。
  */
 private class StorageBackedCapture(delegate: RecordingLogger) {
     val storage = InMemoryLogStorage()
 
-    /**
-     * 只用一个 Job 作父节点：**派发器无关紧要**——[StorageBackedLogger] 在内部写死了
-     * `scope.launch(Dispatchers.Default)`，外部传什么派发器都不生效。因此屏障不能靠「往同一个执行器
-     * 提交一个空任务」，只能靠**父 Job 的子节点**。
-     */
     private val job = Job()
-    val logger: AppLogger = StorageBackedLogger(delegate, storage, CoroutineScope(job))
+    val logger = StorageBackedLogger(delegate, storage, CoroutineScope(job))
 
-    /**
-     * 排空屏障：等此前所有 `append` 协程结束，**不加任何固定延迟**。
-     *
-     * 为什么是确定性的：`launch` 会**同步**把子协程注册到父 Job 上，再返回。因此调用方线程上的
-     * `logger.log()` 返回时，那一次 `launch` 产生的子节点已经在 [job] 的 children 里了。测试在所有
-     * 驱动线程 `join` 之后取一次快照，必然覆盖全部待完成条目。
-     *
-     * 每次取快照后循环重试，是因为期间可能又有新的 `log()`（日志读取本身不产生日志，故实际不会），
-     * 循环只是让「快照漏掉的那一条」也有机会被等掉。
-     */
-    fun flush() {
-        runBlocking {
-            while (true) {
-                val pending = job.children.toList()
-                if (pending.isEmpty()) return@runBlocking
-                pending.joinAll()
-            }
-        }
-    }
+    // The immediate child is now the logger's lifetime job. Joining it without first
+    // completing it would wait for the very shutdown this test owns.
+    fun finishWrites() = runBlocking { logger.close() }
 
     fun close() {
         job.cancel()

@@ -46,6 +46,6 @@ class RealPlayerEngineSettingsRepository(
     }
 }
 
-val playerEngineSettingsModule = module {
+val playerEngineSettingsModule get() = module {
     single { RealPlayerEngineSettingsRepository(get<SettingsStore>()) } bind PlayerEngineSettingsRepository::class
 }

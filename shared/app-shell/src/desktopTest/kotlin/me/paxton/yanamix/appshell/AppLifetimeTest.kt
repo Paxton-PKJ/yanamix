@@ -1,0 +1,364 @@
+package me.paxton.yanamix.appshell
+
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import app.cash.sqldelight.db.SqlDriver
+import java.lang.reflect.Proxy
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.appshell.di.platformFakeModule
+import me.paxton.yanamix.appshell.di.FakeAppFileSystem
+import me.paxton.yanamix.appshell.di.FakeAppLogger
+import me.paxton.yanamix.appshell.di.FakeNetworkMonitor
+import me.paxton.yanamix.appshell.di.FakePlatformServices
+import me.paxton.yanamix.appshell.di.FakeSecureStorage
+import me.paxton.yanamix.appshell.di.FakeSettingsStore
+import me.paxton.yanamix.appshell.di.FakeSystemLanguageProvider
+import me.paxton.yanamix.appshell.di.FakeTokenStore
+import me.paxton.yanamix.appshell.diagnostics.LibraryInteractionFixture
+import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
+import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.appearance.FixedSystemAppearanceProvider
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
+import me.paxton.yanamix.platform.api.file.AppDirectories
+import me.paxton.yanamix.platform.api.file.AppFileSystem
+import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
+import me.paxton.yanamix.platform.api.network.NetworkMonitor
+import me.paxton.yanamix.platform.api.storage.SecureStorage
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
+import me.paxton.yanamix.feature.library.LibraryStateHolder
+import org.koin.compose.getKoin
+import org.koin.core.Koin
+import org.koin.core.qualifier.named
+import org.koin.dsl.module
+import org.koin.dsl.onClose
+import org.koin.dsl.binds
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalTestApi::class, androidx.compose.ui.InternalComposeUiApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class AppLifetimeTest {
+    private interface ResourceAlias
+    private class EagerResource(var closed: Int = 0) : ResourceAlias
+
+    @Test
+    fun fakePlatformResolvesOptionalConstructorDefaultsWithoutStringBinding() {
+        val application = createYanamixApplication(platformModule = platformFakeModule)
+        try {
+            val koin = application.koin
+            val platform = koin.get<PlatformServices>()
+            assertEquals("en", platform.systemLanguageProvider.currentLanguageTag())
+            assertSame(platform.systemLanguageProvider, koin.get<SystemLanguageProvider>())
+            assertSame(platform.tokenStore, koin.get<TokenStore>())
+            assertSame(platform.settingsStore, koin.get<SettingsStore>())
+            assertSame(platform.secureStorage, koin.get<SecureStorage>())
+            assertSame(platform.systemAppearanceProvider, koin.get<SystemAppearanceProvider>())
+            assertSame(platform.networkMonitor, koin.get<NetworkMonitor>())
+            assertSame(platform.fileSystem, koin.get<AppFileSystem>())
+            assertSame(platform.logger, koin.get<AppLogger>())
+            assertSame(platform.crashReporter, koin.get<CrashReporter>())
+        } finally {
+            application.close()
+        }
+    }
+
+    @Test
+    fun fullAppParameterChangeRetainsRealSynchronizerSettingsAndDriver() = runDesktopComposeUiTest {
+        val directory = Files.createTempDirectory("app-container-lifetime-")
+        val created = IntArray(5)
+        val platformCreations = AtomicInteger()
+        val revision = mutableStateOf(0)
+        var observedRevision = -1
+        var currentKoin: Koin? = null
+        // A runtime proxy avoids adding the datasource API to this module's compile dependencies.
+        // This fixture has no servers or queued writes; invoking the datasource is a test failure.
+        val datasourceType = Class.forName("me.paxton.yanamix.datasource.api.MediaDatasource")
+        val datasourceRequests = AtomicInteger()
+        val datasource = Proxy.newProxyInstance(datasourceType.classLoader, arrayOf(datasourceType)) { proxy, method, arguments ->
+            when (method.name) {
+                "toString" -> "Unused test datasource"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === arguments?.firstOrNull()
+                else -> {
+                    datasourceRequests.incrementAndGet()
+                    error("Unexpected datasource request: ${method.name}")
+                }
+            }
+        }
+        val fileSystem = object : AppFileSystem by FakeAppFileSystem() {
+            override val directories = AppDirectories(
+                cache = FileRef(directory.resolve("cache").toString()),
+                database = FileRef(directory.resolve("database").toString()),
+                settings = FileRef(directory.resolve("settings").toString()),
+                downloads = FileRef(directory.resolve("downloads").toString()),
+                fonts = FileRef(directory.resolve("fonts").toString()),
+                logs = FileRef(directory.resolve("logs").toString()),
+            )
+        }
+        // Match production's eager PlatformServices root and interface aliases. A module that
+        // includes platformFakeModule would load its AppFileSystem after this test's override.
+        val platform = module {
+            single<PlatformServices>(createdAtStart = true) {
+                platformCreations.incrementAndGet()
+                FakePlatformServices(
+                    tokenStore = FakeTokenStore(),
+                    secureStorage = FakeSecureStorage(),
+                    settingsStore = FakeSettingsStore(),
+                    systemLanguageProvider = FakeSystemLanguageProvider(),
+                    systemAppearanceProvider = FixedSystemAppearanceProvider(),
+                    networkMonitor = FakeNetworkMonitor(),
+                    fileSystem = fileSystem,
+                    logger = FakeAppLogger(),
+                    crashReporter = NoopCrashReporter,
+                )
+            }
+            single<TokenStore> { get<PlatformServices>().tokenStore }
+            single<SecureStorage> { get<PlatformServices>().secureStorage }
+            single<SettingsStore> { get<PlatformServices>().settingsStore }
+            single<SystemLanguageProvider> { get<PlatformServices>().systemLanguageProvider }
+            single<SystemAppearanceProvider> { get<PlatformServices>().systemAppearanceProvider }
+            single<NetworkMonitor> { get<PlatformServices>().networkMonitor }
+            single<AppFileSystem> { get<PlatformServices>().fileSystem }
+            single<AppLogger> { get<PlatformServices>().logger }
+            single<CrashReporter> { get<PlatformServices>().crashReporter }
+        }
+        val datasourceModule = module { single { datasource } binds arrayOf(datasourceType.kotlin) }
+        fun backend() = module {
+            includes(fakePlayerBackendModule)
+            repeat(5) { index ->
+                single(named("eager-$index"), createdAtStart = true) {
+                    created[index]++
+                    EagerResource()
+                }
+            }
+        }
+        try {
+            setContent {
+                val value = revision.value
+                YanamixApp(
+                    platformModule = platform,
+                    datasourceModule = datasourceModule,
+                    playerBackendModule = backend(),
+                    playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake().copy(stageDescription = value.toString()),
+                    windowOverlay = {
+                        val koin = getKoin()
+                        SideEffect { currentKoin = koin; observedRevision = value }
+                    },
+                )
+            }
+            waitForIdle()
+            mainClock.advanceTimeBy(1_100)
+            waitUntil { currentKoin != null }
+            val original = currentKoin!!
+            val synchronizer = original.get<PendingOperationSynchronizer>()
+            val settings = original.get<SettingsRepository>()
+            val driver = original.get<SqlDriver>()
+            assertSame(fileSystem, original.get<PlatformServices>().fileSystem)
+            assertSame(fileSystem, original.get<AppFileSystem>())
+            runOnUiThread { revision.value++ }
+            waitUntil { observedRevision == 1 }
+            assertSame(original, currentKoin)
+            assertSame(synchronizer, currentKoin!!.get<PendingOperationSynchronizer>())
+            assertSame(settings, currentKoin!!.get<SettingsRepository>())
+            assertSame(driver, currentKoin!!.get<SqlDriver>())
+            assertEquals(listOf(1, 1, 1, 1, 1), created.toList())
+            assertEquals(1, platformCreations.get())
+            assertEquals(0, datasourceRequests.get())
+        } finally {
+            runOnUiThread { scene.setContent {} }
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    // Before the fix, KoinApplication creates eager instances before its remember lookup.
+    // The new context API is absent in the old source; restoring that implementation must make
+    // the creation-count assertions fail when the observed parameter changes.
+    @Test
+    fun parameterRecompositionCreatesEachEagerResourceOnlyOnce() = runDesktopComposeUiTest {
+        val created = IntArray(5)
+        val parameter = mutableStateOf(0)
+        var observedParameter = -1
+        var firstKoin: Koin? = null
+        var currentKoin: Koin? = null
+        val resources = module {
+            repeat(5) { index ->
+                single(named("eager-$index"), createdAtStart = true) {
+                    created[index]++
+                    EagerResource()
+                } onClose { it?.let { resource -> resource.closed++ } }
+            }
+        }
+        var applicationCreations = 0
+        setContent {
+            val revision = parameter.value
+            YanamixApplicationContext(application = null, createApplication = {
+                applicationCreations++
+                createYanamixApplication(playerBackendModule = resources)
+            }) {
+                val koin = getKoin()
+                SideEffect { currentKoin = koin; observedParameter = revision }
+            }
+        }
+        waitForIdle()
+        firstKoin = currentKoin
+        val instances = (0..4).map { firstKoin!!.get<EagerResource>(named("eager-$it")) }
+        runOnUiThread { parameter.value++ }
+        waitForIdle()
+        assertEquals(1, observedParameter)
+        assertEquals(1, applicationCreations)
+        assertEquals(listOf(1, 1, 1, 1, 1), created.toList())
+        assertSame(firstKoin, currentKoin)
+        runOnUiThread { scene.setContent {} }
+        waitForIdle()
+        assertEquals(listOf(1, 1, 1, 1, 1), instances.map { it.closed })
+    }
+
+    @Test
+    fun sharedModuleDefinitionsDoNotShareInstancesOrCloseAnotherApplication() {
+        val included = module {
+            single(createdAtStart = true) { EagerResource() }
+                .onClose { it?.let { resource -> resource.closed++ } } binds arrayOf(ResourceAlias::class)
+        }
+        val definition = module { includes(included) }
+        val first = createYanamixApplication(playerBackendModule = definition)
+        val second = createYanamixApplication(playerBackendModule = definition)
+        val firstResource = first.koin.get<EagerResource>()
+        val secondResource = second.koin.get<EagerResource>()
+        try {
+            assertNotSame(firstResource, secondResource)
+            assertSame(firstResource, first.koin.get<ResourceAlias>())
+            assertSame(secondResource, second.koin.get<ResourceAlias>())
+            first.close()
+            assertEquals(1, firstResource.closed)
+            assertEquals(0, secondResource.closed)
+            assertSame(secondResource, second.koin.get<EagerResource>())
+        } finally {
+            first.close()
+            second.close()
+        }
+        assertEquals(1, secondResource.closed)
+    }
+
+    @Test
+    fun activityCompositionDoesNotOwnApplicationContainer() = runDesktopComposeUiTest {
+        val application = createYanamixApplication(playerBackendModule = module {
+            single(createdAtStart = true) { EagerResource() } onClose { it?.let { resource -> resource.closed++ } }
+        })
+        val resource = application.koin.get<EagerResource>()
+        try {
+            setContent {
+                YanamixApplicationContext(application, createApplication = { error("Application must be reused") }) {}
+            }
+            waitForIdle()
+            runOnUiThread { scene.setContent {} }
+            waitForIdle()
+            assertEquals(0, resource.closed)
+            assertSame(resource, application.koin.get<EagerResource>())
+        } finally {
+            application.close()
+        }
+        assertEquals(1, resource.closed)
+    }
+
+    @Test
+    fun replacingServerGenerationCancelsOldHolderCollectors() = runDesktopComposeUiTest {
+        val fixture = LibraryInteractionFixture().also { it.releaseInitialData() }
+        val eventSource = MutableSharedFlow<DataChangeEvent>()
+        val bus = object : DataChangeBus {
+            override val events = eventSource
+            override fun emit(event: DataChangeEvent) { check(eventSource.tryEmit(event)) }
+        }
+        val parent = CoroutineScope(SupervisorJob())
+        val server = mutableStateOf(fixture.serverId)
+        var currentScope: CoroutineScope? = null
+        var currentHolder: LibraryStateHolder? = null
+        try {
+            setContent {
+                val scope = rememberHolderScope(parent, "Library", server.value, onFailure = { _, failure -> throw failure })
+                val holder = remember(scope) {
+                    LibraryStateHolder(
+                        mediaRepo = fixture.repository,
+                        categoryPreferenceRepo = fixture.preferences,
+                        serverId = server.value,
+                        scope = scope,
+                        dataChangeBus = bus,
+                    )
+                }
+                SideEffect { currentScope = scope; currentHolder = holder }
+            }
+            waitForIdle()
+            waitUntil { eventSource.subscriptionCount.value == 1 }
+            val oldScope = currentScope!!
+            val oldHolder = currentHolder!!
+            val oldCollector = oldScope.launch { awaitCancellation() }
+            runOnUiThread { server.value = ServerId("replacement-server") }
+            waitForIdle()
+            assertFalse(oldScope.coroutineContext[Job]!!.isActive, "The old server's Holder generation must be cancelled")
+            runBlocking { oldScope.coroutineContext[Job]!!.join() }
+            waitUntil { eventSource.subscriptionCount.value == 1 }
+            assertTrue(oldCollector.isCancelled)
+            assertNotSame(oldHolder, currentHolder)
+            assertNotSame(oldScope, currentScope)
+            assertTrue(currentScope!!.coroutineContext[Job]!!.isActive)
+        } finally {
+            parent.coroutineContext[Job]!!.cancel()
+            runBlocking { parent.coroutineContext[Job]!!.join() }
+            fixture.close()
+        }
+        assertFalse(currentScope!!.coroutineContext[Job]!!.isActive)
+        assertEquals(0, eventSource.subscriptionCount.value)
+    }
+
+    @Test
+    fun failingPageCancelsItsGenerationAndKeepsOtherPagesAndApplicationAlive() = runTest {
+        val failures = mutableListOf<Pair<String, Throwable>>()
+        val application = OwnedAppScope(this, "AppShell", cancelOnFailure = false) { page, failure -> failures += page to failure }
+        val library = OwnedAppScope(application, "Library") { page, failure -> failures += page to failure }
+        val favorites = OwnedAppScope(application, "Favorites") { page, failure -> failures += page to failure }
+        val collector = library.launch { awaitCancellation() }
+        val error = IllegalStateException("storage failed", IllegalArgumentException("original cause"))
+        library.launch { throw error }
+        runCurrent()
+        assertSame(error, failures.single().second)
+        assertEquals("Library", failures.single().first)
+        assertTrue(collector.isCancelled)
+        assertFalse(library.coroutineContext[Job]!!.isActive)
+        assertTrue(application.coroutineContext[Job]!!.isActive)
+        var actionRan = false
+        favorites.launch { actionRan = true }
+        runCurrent()
+        assertTrue(actionRan)
+        favorites.launch { throw CancellationException("normal cancellation") }
+        runCurrent()
+        assertEquals(1, failures.size)
+        assertTrue(favorites.coroutineContext[Job]!!.isActive)
+        application.close()
+        assertFalse(favorites.coroutineContext[Job]!!.isActive)
+    }
+}

@@ -2,7 +2,12 @@ package me.paxton.yanamix.data.settings
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
@@ -17,9 +22,38 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsRepositoryTest {
+    @Test
+    fun closeCancelsSuspendedInitializationButKeepsTheInjectedScopeActive() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val store = object : SettingsStore by MemorySettingsStore() {
+            override suspend fun readString(key: String): String? {
+                entered.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            }
+        }
+        val parent = SupervisorJob()
+        val scope = CoroutineScope(parent + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val repository = SettingsRepository(store, scope)
+            assertTrue(entered.isCompleted, "Initialization must actually enter the suspended read")
+            repository.close()
+            runCurrent()
+            assertTrue(cancelled.isCompleted, "Closing the repository must cancel initialization")
+            assertTrue(parent.isActive, "The injected scope belongs to the caller")
+        } finally {
+            scope.cancel()
+        }
+    }
+
     // 用 UnconfinedTestDispatcher 让 SettingsRepository init 的 loadFromStore 在构造时立即跑完
     // （MemorySettingsStore 不真正挂起），断言无需依赖调度时机。
 

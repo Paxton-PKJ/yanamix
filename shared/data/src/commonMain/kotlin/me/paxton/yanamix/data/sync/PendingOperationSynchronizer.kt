@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.sync
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -18,6 +19,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.toDomainError
+import me.paxton.yanamix.data.ownedChildScope
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
@@ -71,11 +73,18 @@ class PendingOperationSynchronizer(
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
     private val networkMonitor: NetworkMonitor,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     private val clock: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
     private val backoffDelay: suspend (Duration) -> Unit = { duration -> delay(duration) },
     private val logger: AppLogger? = null,
 ) {
+    private val scope = scope.ownedChildScope()
+
+    fun close() {
+        scope.cancel()
+        wakeups.close()
+    }
+
     private val wakeups = Channel<Unit>(Channel.UNLIMITED)
     private var worker: Job? = null
     private var blockedServersRestored = false

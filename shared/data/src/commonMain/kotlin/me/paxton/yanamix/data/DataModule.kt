@@ -1,9 +1,7 @@
 package me.paxton.yanamix.data
 
 import app.cash.sqldelight.db.SqlDriver
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
 import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
@@ -70,8 +68,10 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import org.koin.dsl.bind
 import org.koin.dsl.binds
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
-val dataFakeModule = module {
+val dataFakeModule get() = module {
+    single { DataResources() } onClose { it?.close() }
     // App-scoped mutation bus. Fakes don't emit, but holders still subscribe, so the binding
     // must exist here too (see ADR-0041).
     single { RealDataChangeBus() } bind DataChangeBus::class
@@ -86,9 +86,9 @@ val dataFakeModule = module {
     single {
         SettingsRepository(
             store = get<SettingsStore>(),
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            scope = get<DataResources>().scope,
         )
-    }
+    } onClose { it?.close() }
     // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
     // （datasource:emby 只依赖此抽象，不依赖 shared:data，见 ADR-0030 v1.10）。current() 读 StateFlow.value，无挂起。
     single<ImageSizeTierProvider> {
@@ -133,7 +133,8 @@ val dataFakeModule = module {
     } bind EvaluateCrossServerEpisodeCopiesUseCase::class
 }
 
-val dataRealServerModule = module {
+val dataRealServerModule get() = module {
+    single { DataResources() } onClose { it?.close() }
     // App-scoped mutation bus shared by every writer (media/user-data/session) and reader (holders).
     // See ADR-0041.
     single { RealDataChangeBus() } bind DataChangeBus::class
@@ -161,9 +162,9 @@ val dataRealServerModule = module {
     single(createdAtStart = true) {
         SettingsRepository(
             store = get<SettingsStore>(),
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            scope = get<DataResources>().scope,
         )
-    }
+    } onClose { it?.close() }
     // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
     // （datasource:emby 只依赖此抽象，不依赖 shared:data，见 ADR-0030 v1.10）。current() 读 StateFlow.value，无挂起。
     single<ImageSizeTierProvider> {
@@ -175,7 +176,7 @@ val dataRealServerModule = module {
     single<SqlDriver> {
         val platformServices = get<me.paxton.yanamix.platform.api.PlatformServices>()
         val databaseDir = platformServices.fileSystem.directories.database.value
-        createCacheDriver(databaseDir)
+        get<DataResources>().driver { createCacheDriver(databaseDir) }
     }
     single { YanamixCache(get<SqlDriver>()) }
     single { SharedScopeMediaGc(get<SqlDriver>()) }
@@ -190,10 +191,10 @@ val dataRealServerModule = module {
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
             networkMonitor = get<me.paxton.yanamix.platform.api.PlatformServices>().networkMonitor,
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            scope = get<DataResources>().scope,
             logger = getOrNull(),
         ).also { it.start() }
-    }
+    } onClose { it?.close() }
     // ADR-0072 决策 C：同步中心唯一状态源。无 createdAtStart——Koin 的 single 在首次被解析时
     // 才构造，构造那一刻起 SQL 订阅随 SharingStarted.Eagerly 常驻（.4 的生产接线断言届时补）。
     single {
@@ -201,11 +202,11 @@ val dataRealServerModule = module {
             cache = get<YanamixCache>(),
             blockedServers = get<PendingOperationSynchronizer>().blockedServers,
             networkState = get<me.paxton.yanamix.platform.api.PlatformServices>().networkMonitor.state,
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            scope = get<DataResources>().scope,
             // 生产值 Dispatchers.IO（同 storageContext，ADR-0051）
             context = Dispatchers.IO,
         )
-    }
+    } onClose { it?.close() }
     single {
         val logger = getOrNull<me.paxton.yanamix.platform.api.logging.AppLogger>()
         CacheInFlightCoordinator { event ->
@@ -242,7 +243,7 @@ val dataRealServerModule = module {
             fileSystem = get<me.paxton.yanamix.platform.api.PlatformServices>().fileSystem,
             serverRepository = get(),
         )
-    } bind IconPackRepository::class
+    }.onClose { it?.close() } bind IconPackRepository::class
     single {
         RealServerRepository(
             datasource = get(),
@@ -270,7 +271,7 @@ val dataRealServerModule = module {
             sharedScopeMediaGc = get<SharedScopeMediaGc>(),
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
-            refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            refreshScope = get<DataResources>().scope,
             dataChangeBus = get<DataChangeBus>(),
             inFlightCoordinator = get<CacheInFlightCoordinator>(),
             pendingOperationStore = get<PendingOperationStore>(),

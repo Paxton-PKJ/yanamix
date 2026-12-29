@@ -1,6 +1,9 @@
 package me.paxton.yanamix.platform.api.logging
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,15 +29,17 @@ import java.io.File
  */
 class PersistentLogStorage(
     logsDirectory: File,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     private val memory: InMemoryLogStorage = InMemoryLogStorage(maxCapacity = DEFAULT_MEMORY_CAPACITY),
     launchTimestamp: Long = System.currentTimeMillis(),
     onFailure: (String, Throwable) -> Unit = ::reportLogStorageFailureToStderr,
 ) : LogStorage, LogSink {
+    private val job = SupervisorJob(scope.coroutineContext[Job])
+    private val scope = CoroutineScope(scope.coroutineContext + job)
 
     private val files = LaunchLogFileStore(
         directory = logsDirectory,
-        scope = scope,
+        scope = this.scope,
         launchTimestamp = launchTimestamp,
         onFailure = onFailure,
     )
@@ -68,6 +73,15 @@ class PersistentLogStorage(
 
     /** 等待当前积压全部落盘。供测试与关停使用；正常写入路径不调用。 */
     suspend fun flushToDisk() = files.flush()
+
+    /** Close after the logger producer has drained; keep all accepted disk writes. */
+    suspend fun close() {
+        try {
+            files.close()
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
 
     /**
      * 读取本进程已落盘的日志。供测试验证落盘契约。

@@ -71,7 +71,7 @@ class RealPlayerBackendSettingsRepository(
     }
 }
 
-val playerBackendSettingsModule = module {
+val playerBackendSettingsModule get() = module {
     single {
         RealPlayerBackendSettingsRepository(settingsStore = get<SettingsStore>())
     } bind PlayerBackendSettingsRepository::class

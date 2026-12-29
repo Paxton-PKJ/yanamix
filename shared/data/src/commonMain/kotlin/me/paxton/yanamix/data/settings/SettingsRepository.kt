@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.settings
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,13 +20,18 @@ import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.data.ownedChildScope
 
 // 主题设置仓库（ADR-0031 v1.1 方案 A）：在 SettingsStore 之上维护 StateFlow 缓存供 UI/组合层订阅，
 // 写入时先持久化再更新 flow。SettingsStore 接口本身不动，所有响应式能力集中在此。
 class SettingsRepository(
     private val store: SettingsStore,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
 ) {
+    private val scope = scope.ownedChildScope()
+
+    fun close() = scope.cancel()
+
     private val _themeMode = MutableStateFlow(ThemeMode.Auto)
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
@@ -80,7 +86,7 @@ class SettingsRepository(
     private val writeMutex = Mutex()
 
     init {
-        scope.launch {
+        this.scope.launch {
             loadFromStore()
         }
     }

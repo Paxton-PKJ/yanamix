@@ -36,6 +36,7 @@ import me.paxton.yanamix.datasource.emby.http.EmbyAuthContext
 import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
 import me.paxton.yanamix.datasource.emby.http.EmbyEndpoint
 import me.paxton.yanamix.datasource.emby.http.EmbyHttpClient
+import me.paxton.yanamix.datasource.emby.http.OwnedEmbyTransport
 import me.paxton.yanamix.datasource.emby.http.EmbyQueryParameter
 import me.paxton.yanamix.datasource.emby.http.EmbyRequest
 import me.paxton.yanamix.datasource.emby.http.EmbyUnauthorizedStrategy
@@ -111,17 +112,19 @@ internal class EmbyDatasource(
     clientFactory: ((String, EmbyClientProfile, AppLogger?) -> EmbyHttpClient)? = null,
 ) : MediaDatasource {
     // 所有 EmbyHttpClient 共用一个 Ktor 客户端：鉴权与请求头按请求传入，客户端本身不带 baseUrl 或会话状态。
-    // 此前每次调用都新建 Ktor 客户端、OkHttp 引擎和 Dispatcher 线程池，既不复用也不关闭。lazy 保证跨 wrapper
-    // 的并发首次发送也只创建一次；初始化仍在 EmbyHttpClient 的 initializationDispatcher 上进行。
+    // 跨 wrapper 的并发首次发送只创建一次；初始化仍在 EmbyHttpClient 的 initializationDispatcher 上进行，
+    // 关闭与首次创建共用同一门控，容器退出后不会留下迟到创建的客户端。
     // 28 个调用点都传 this.logger，所以共用客户端直接取该 logger，不再使用 factory 的第三个参数。
-    private val sharedTransport = lazy(createTransport)
+    private val sharedTransport = OwnedEmbyTransport(createTransport)
+
+    fun close() = sharedTransport.close()
 
     private val clientFactory: (String, EmbyClientProfile, AppLogger?) -> EmbyHttpClient =
         clientFactory ?: { baseUrl, profile, _ ->
             EmbyHttpClient(
                 rawBaseUrl = baseUrl,
                 clientProfile = profile,
-                defaultKtorClient = { sharedTransport.value },
+                defaultKtorClient = sharedTransport::get,
                 sizeTierProvider = sizeTierProvider,
             )
         }
