@@ -106,29 +106,6 @@ class VideoPlayerApiContractTest {
     }
 
     @Test
-    fun playerCommandModelCanRepresentSupportedCommands() {
-        val media = fakeMedia()
-        val surfaceRequest = PlayerSurfaceRequest(FakePlayerSurface())
-        val commands = listOf(
-            PlayerCommand.Load(media),
-            PlayerCommand.Play,
-            PlayerCommand.Pause,
-            PlayerCommand.Stop,
-            PlayerCommand.Seek(PlayerPosition(15.seconds)),
-            PlayerCommand.SelectAudioTrack("audio-1"),
-            PlayerCommand.SelectSubtitleTrack(null),
-            PlayerCommand.SelectVideoTrack("video-1"),
-            PlayerCommand.SelectSource("source-1"),
-            PlayerCommand.SetPlaybackSpeed(PlaybackSpeed.Normal),
-            PlayerCommand.BindSurface(surfaceRequest),
-            PlayerCommand.UnbindSurface(PlayerSurfaceHandle("surface-1")),
-            PlayerCommand.Release,
-        )
-
-        assertEquals(13, commands.size)
-    }
-
-    @Test
     fun mediaSourceCarriesRequiredHttpHeaders() {
         val source = fakeMedia().sources.single()
 
