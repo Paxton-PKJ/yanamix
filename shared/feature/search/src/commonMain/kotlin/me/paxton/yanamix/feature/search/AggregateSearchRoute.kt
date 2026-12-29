@@ -31,7 +31,8 @@ import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
-import me.paxton.yanamix.domain.aggregation.replacePartition
+import me.paxton.yanamix.domain.aggregation.preserveItemsFrom
+import me.paxton.yanamix.domain.aggregation.replacePartitionKeepingItems
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -286,7 +287,7 @@ class AggregateSearchStateHolder(
     ) {
         if (!isCurrentRequest(generation, query, options)) return
         val current = _state.value as? AggregateSearchUiState.Content ?: return
-        val snapshot = ServerPartitioned(current.partitions).replacePartition(partition)
+        val snapshot = ServerPartitioned(current.partitions).replacePartitionKeepingItems(partition)
         _state.value = snapshot.toContentState(query, options)
     }
 
@@ -341,15 +342,6 @@ private val SearchOptions.mediaTypes: Set<MediaType>
         if (includeMovies) add(MediaType.Movie)
         if (includeSeries) add(MediaType.Series)
     }
-
-private fun <T> ServerPartitioned<T>.preserveItemsFrom(
-    previous: List<ServerPartition<T>>,
-): ServerPartitioned<T> = copy(
-    partitions = partitions.map { partition ->
-        val old = previous.firstOrNull { it.server.id == partition.server.id }
-        if (old == null) partition else partition.copy(items = old.items)
-    },
-)
 
 sealed interface AggregateSearchUiState {
     val query: String

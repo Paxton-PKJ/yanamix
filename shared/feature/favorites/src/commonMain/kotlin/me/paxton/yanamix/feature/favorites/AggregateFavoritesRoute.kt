@@ -34,7 +34,8 @@ import me.paxton.yanamix.data.aggregation.ServerResourceUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
-import me.paxton.yanamix.domain.aggregation.replacePartition
+import me.paxton.yanamix.domain.aggregation.preserveItemsFrom
+import me.paxton.yanamix.domain.aggregation.replacePartitionKeepingItems
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -431,15 +432,7 @@ class AggregateFavoritesStateHolder(
     ) {
         if (!isCurrentRequest(generation, tab)) return
         val current = _state.value.tabStates[tab] as? AggregateFavoritesTabState.Content ?: return
-        val previous = current.partitions.firstOrNull { it.server.id == partition.server.id }
-        val retained = if (previous != null && partition.items.isEmpty() &&
-            (partition.status is PartitionStatus.Loading || partition.status is PartitionStatus.Degraded)
-        ) {
-            partition.copy(items = previous.items)
-        } else {
-            partition
-        }
-        val snapshot = ServerPartitioned(current.partitions).replacePartition(retained)
+        val snapshot = ServerPartitioned(current.partitions).replacePartitionKeepingItems(partition)
         _state.value = _state.value
             .withTabState(tab, snapshot.toTabState())
             .copy(isRefreshing = isUserRefreshStillPending())
@@ -492,15 +485,6 @@ class AggregateFavoritesStateHolder(
 private data class PartitionRetryKey(
     val tab: FavoritesTab,
     val serverId: String,
-)
-
-private fun <T> ServerPartitioned<T>.preserveItemsFrom(
-    previous: List<ServerPartition<T>>,
-): ServerPartitioned<T> = copy(
-    partitions = partitions.map { partition ->
-        val old = previous.firstOrNull { it.server.id == partition.server.id }
-        if (old == null) partition else partition.copy(items = old.items)
-    },
 )
 
 data class AggregateFavoritesUiState(

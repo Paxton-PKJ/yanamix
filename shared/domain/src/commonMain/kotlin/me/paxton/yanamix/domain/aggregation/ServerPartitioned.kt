@@ -28,6 +28,20 @@ fun <T> ServerPartitioned<T>.replacePartition(updated: ServerPartition<T>): Serv
     )
 }
 
+/** 仅用于同一次查询的分区刷新。成功的空列表和有内容的部分结果均以新响应为准。 */
+fun <T> ServerPartitioned<T>.replacePartitionKeepingItems(updated: ServerPartition<T>): ServerPartitioned<T> =
+    replacePartition(updated.keepingItemsFrom(partitions))
+
+/** 按新骨架的服务器顺序保留仍参与本次刷新的分区，不恢复已退出的服务器。 */
+fun <T> ServerPartitioned<T>.preserveItemsFrom(previous: List<ServerPartition<T>>): ServerPartitioned<T> =
+    copy(partitions = partitions.map { it.keepingItemsFrom(previous) })
+
+private fun <T> ServerPartition<T>.keepingItemsFrom(previous: List<ServerPartition<T>>): ServerPartition<T> {
+    if (items.isNotEmpty() || status == PartitionStatus.Success) return this
+    val old = previous.firstOrNull { it.server.id == server.id } ?: return this
+    return copy(items = old.items)
+}
+
 /**
  * 单台服务器的分区结果。[server] 标明来源，[items] 为该服务器返回的内容，[status] 表达该分区自身的
  * 加载状态与失败原因。[items] 与 [status] 相互独立：[PartitionStatus.Degraded] 时 [items] 通常为空，
