@@ -16,6 +16,7 @@ import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.comparisonOrder
+import me.paxton.yanamix.ui.foundation.component.moved
 
 class AggregationSettingsStateHolder(
     private val repository: SettingsRepository,
@@ -119,8 +120,4 @@ class AggregationSettingsStateHolder(
             _state.value = _state.value.copy(writeError = error.message ?: error.toString())
         }
     }
-}
-
-private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> = toMutableList().apply {
-    add(toIndex, removeAt(fromIndex))
 }

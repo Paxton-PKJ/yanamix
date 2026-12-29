@@ -5,10 +5,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.feature.settings.SettingsWriteErrors
+import me.paxton.yanamix.feature.settings.launchSettingsWrite
 
 private data class FrostedGroup(
     val enabled: Boolean,
@@ -44,6 +45,7 @@ data class AppearanceUiState(
 class AppearanceStateHolder(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     // 9 路异构流：嵌套 combine（3+3+3）再合并，避开 vararg reification 问题；无静默兜底。
     // 第三组把整页毛玻璃开关与两路遮罩强度（内容区 / 侧边栏）合为一 Triple。
@@ -98,50 +100,89 @@ class AppearanceStateHolder(
         )
 
     fun selectThemeMode(mode: ThemeMode) {
-        scope.launch { repository.setThemeMode(mode) }
+        write("selectThemeMode") { repository.setThemeMode(mode) }
     }
 
     // 选择预设调色板：走 repository.selectPalette，其内部按 ADR-0031 §2.6 互斥语义
     // 同时关闭系统强调色开关（dynamicColorEnabled=false）——一次点击表达完整意图。
     fun selectPalette(palette: ThemePalette) {
-        scope.launch { repository.selectPalette(palette) }
+        write("selectPalette") { repository.selectPalette(palette) }
     }
 
     fun setAmoledBlack(enabled: Boolean) {
-        scope.launch { repository.setAmoledBlack(enabled) }
+        write("setAmoledBlack") { repository.setAmoledBlack(enabled) }
     }
 
     // 系统强调色开关（ADR-0031 §2.6）：开启后 globalSeed 用系统强调色作种子（app-shell 侧已按
     // dynamicColorEnabled && systemAccentArgb != null 选种子），调色板选择保留为不可用时的回退值
     // （selectPalette 互斥 setter 会同时关本开关，故这里只写本字段不改 selectedPalette）。
     fun setDynamicColorEnabled(enabled: Boolean) {
-        scope.launch { repository.setDynamicColorEnabled(enabled) }
+        write("setDynamicColorEnabled") { repository.setDynamicColorEnabled(enabled) }
     }
 
     // 场景动态主题两路开关独立并列（ADR-0031 §4）：媒体库 / 详情页各管自己子树种子色，
     // 互不影响、与 Level 2 色源独立并存，无互斥语义，故各自单独 setter。
     fun setLibraryDynamicThemeEnabled(enabled: Boolean) {
-        scope.launch { repository.setLibraryDynamicThemeEnabled(enabled) }
+        write("setLibraryDynamicThemeEnabled") { repository.setLibraryDynamicThemeEnabled(enabled) }
     }
 
     fun setDetailDynamicThemeEnabled(enabled: Boolean) {
-        scope.launch { repository.setDetailDynamicThemeEnabled(enabled) }
+        write("setDetailDynamicThemeEnabled") { repository.setDetailDynamicThemeEnabled(enabled) }
     }
 
     fun setFrostedPageBackgroundEnabled(enabled: Boolean) {
-        scope.launch { repository.setFrostedPageBackgroundEnabled(enabled) }
+        write("setFrostedPageBackgroundEnabled") { repository.setFrostedPageBackgroundEnabled(enabled) }
     }
 
-    // 毛玻璃遮罩强度两路独立（内容区 / 侧边栏），仅整页毛玻璃开启时可调、生效；repository setter 内部钳制区间。
-    fun setFrostedContentScrimAlpha(alpha: Float) {
-        scope.launch { repository.setFrostedContentScrimAlpha(alpha) }
+    // 毛玻璃三项（内容区遮罩 / 侧边栏遮罩 / 模糊度）仅整页毛玻璃开启时可调、生效；repository 内部钳制区间。
+    // 滑块拖动与输入中只预览（更新 flow、不写盘），交互结束时 [commitFrostedPreviews] 把改过的项各写一次。
+    // 拖动每帧都会回调，逐帧持久化会让桌面端反复整文件重写 settings.properties。
+    private val pendingFrosted = mutableSetOf<FrostedSetting>()
+
+    fun previewFrostedContentScrimAlpha(alpha: Float) {
+        repository.previewFrostedContentScrimAlpha(alpha)
+        pendingFrosted += FrostedSetting.ContentScrim
     }
 
-    fun setFrostedSidebarScrimAlpha(alpha: Float) {
-        scope.launch { repository.setFrostedSidebarScrimAlpha(alpha) }
+    fun previewFrostedSidebarScrimAlpha(alpha: Float) {
+        repository.previewFrostedSidebarScrimAlpha(alpha)
+        pendingFrosted += FrostedSetting.SidebarScrim
     }
 
-    fun setFrostedBackdropBlurDp(dp: Float) {
-        scope.launch { repository.setFrostedBackdropBlurDp(dp) }
+    fun previewFrostedBackdropBlurDp(dp: Float) {
+        repository.previewFrostedBackdropBlurDp(dp)
+        pendingFrosted += FrostedSetting.Blur
+    }
+
+    /** 持久化预览过的毛玻璃项（当前 flow 值），未预览的项不写。 */
+    fun commitFrostedPreviews() {
+        val pending = pendingFrosted.toList()
+        pendingFrosted.clear()
+        pending.forEach { setting ->
+            when (setting) {
+                FrostedSetting.ContentScrim -> {
+                    val alpha = repository.frostedContentScrimAlpha.value
+                    write("setFrostedContentScrimAlpha") { repository.setFrostedContentScrimAlpha(alpha) }
+                }
+                FrostedSetting.SidebarScrim -> {
+                    val alpha = repository.frostedSidebarScrimAlpha.value
+                    write("setFrostedSidebarScrimAlpha") { repository.setFrostedSidebarScrimAlpha(alpha) }
+                }
+                FrostedSetting.Blur -> {
+                    val dp = repository.frostedBackdropBlurDp.value
+                    write("setFrostedBackdropBlurDp") { repository.setFrostedBackdropBlurDp(dp) }
+                }
+            }
+        }
+    }
+
+    private fun write(operation: String, block: suspend () -> Unit) {
+        scope.launchSettingsWrite(writeErrors, LogTag, operation, block)
+    }
+
+    private enum class FrostedSetting { ContentScrim, SidebarScrim, Blur }
+
+    private companion object {
+        const val LogTag = "AppearanceStateHolder"
     }
 }

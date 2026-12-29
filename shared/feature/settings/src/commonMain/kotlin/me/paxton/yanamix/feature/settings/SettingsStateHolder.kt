@@ -22,6 +22,7 @@ class SettingsStateHolder(
     private val cacheMaintenance: CacheMaintenance,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val _state = MutableStateFlow<SettingsUiState>(
         SettingsUiState.Content(
@@ -134,13 +135,15 @@ class SettingsStateHolder(
     fun setAggregationEnabled(enabled: Boolean) {
         val current = _state.value as? SettingsUiState.Content ?: return
         _state.value = current.copy(aggregationEnabled = enabled)
-        scope.launch { settingsRepository.setAggregationEnabled(enabled) }
+        scope.launchSettingsWrite(writeErrors, LogTag, "setAggregationEnabled") {
+            settingsRepository.setAggregationEnabled(enabled)
+        }
     }
 
     fun selectPreferredAudioLanguage(languageCode: String?) {
         val current = _state.value as? SettingsUiState.Content ?: return
         _state.value = current.copy(preferredAudioLanguage = languageCode)
-        scope.launch {
+        scope.launchSettingsWrite(writeErrors, LogTag, "selectPreferredAudioLanguage") {
             settingsStore.writeString(PlaybackLanguageSettings.preferredAudioLanguageKey, languageCode)
         }
     }
@@ -148,7 +151,7 @@ class SettingsStateHolder(
     fun selectPreferredSubtitleLanguage(languageCode: String?) {
         val current = _state.value as? SettingsUiState.Content ?: return
         _state.value = current.copy(preferredSubtitleLanguage = languageCode)
-        scope.launch {
+        scope.launchSettingsWrite(writeErrors, LogTag, "selectPreferredSubtitleLanguage") {
             settingsStore.writeString(PlaybackLanguageSettings.preferredSubtitleLanguageKey, languageCode)
         }
     }
@@ -180,5 +183,9 @@ class SettingsStateHolder(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val LogTag = "SettingsStateHolder"
     }
 }

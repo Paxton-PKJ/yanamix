@@ -70,6 +70,15 @@ fun MpvLogViewerScreen(
     onToggleModule: (String) -> Unit,
     onClearModuleSelection: () -> Unit,
 ) {
+    // 搜索框文本同步保存在 UI 层：筛选结果要经后台建树才回到 state，若输入框直接显示 state.filter.query，
+    // 两次按键之间旧值会把输入框打回去，快速输入时丢字。放在 when 之外，使 Loading/Error 往返也不丢输入。
+    var queryText by remember {
+        mutableStateOf((state as? MpvLogViewerUiState.Content)?.filter?.query.orEmpty())
+    }
+    val onQueryTextChange: (String) -> Unit = { text ->
+        queryText = text
+        onQueryChange(text)
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -108,7 +117,8 @@ fun MpvLogViewerScreen(
             is MpvLogViewerUiState.Content -> {
                 MpvLogFilterBar(
                     state = state,
-                    onQueryChange = onQueryChange,
+                    query = queryText,
+                    onQueryChange = onQueryTextChange,
                     onMinLevelSelected = onMinLevelSelected,
                     onToggleModule = onToggleModule,
                     onClearModuleSelection = onClearModuleSelection,
@@ -197,6 +207,7 @@ internal const val MpvLogViewerListTestTag = "mpv-log-viewer-list"
 @Composable
 private fun MpvLogFilterBar(
     state: MpvLogViewerUiState.Content,
+    query: String,
     onQueryChange: (String) -> Unit,
     onMinLevelSelected: (MpvLogLevel?) -> Unit,
     onToggleModule: (String) -> Unit,
@@ -215,12 +226,12 @@ private fun MpvLogFilterBar(
         // 搜索只作用于当前源（mpv）。应用日志侧本就没有搜索，故这里新增不影响其行为。
         // mpv 正文是自由文本且信息密度高（编解码器名、分辨率、错误串），子串匹配是最实用的定位手段。
         OutlinedTextField(
-            value = state.filter.query,
+            value = query,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = if (state.filter.query.isNotEmpty()) {
+            trailingIcon = if (query.isNotEmpty()) {
                 {
                     IconButton(onClick = { onQueryChange("") }) {
                         Icon(

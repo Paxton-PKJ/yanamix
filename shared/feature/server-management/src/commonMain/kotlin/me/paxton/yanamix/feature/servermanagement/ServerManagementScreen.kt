@@ -112,8 +112,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
@@ -156,6 +154,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.toLocalImageModel
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
@@ -380,48 +379,22 @@ private fun ServerListContent(
     var deleteConfirmTarget by remember { mutableStateOf<ServerProfile?>(null) }
     val iconStrings = serverManagementIconStrings()
     val sidebarPinStrings = serverSidebarPinStrings()
-    var orderedServers by remember { mutableStateOf(servers) }
-    var dragInitialServers by remember { mutableStateOf<List<ServerProfile>?>(null) }
+    // 列表与网格共用一份拖拽草稿：正常结束且顺序变化才提交，取消恢复（见 ReorderableDraft）。
+    // 旧实现在取消回调里先交给库、再按快照回滚，但库的取消会同步调用 onDragStopped 把快照清空，
+    // 回滚读到 null 从不执行；草稿改为在交给库之前记下「取消」。
+    val draft = rememberReorderableDraft(servers, orderKey = { it.id })
+    val orderedServers = draft.items
     val lazyListState = rememberLazyListState()
     val lazyGridState = rememberLazyGridState()
     val listReorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        orderedServers = orderedServers.moved(from.index, to.index)
+        draft.move(from.index, to.index)
     }
     val gridReorderableState = rememberReorderableLazyGridState(lazyGridState) { from, to ->
-        orderedServers = orderedServers.moved(from.index, to.index)
+        draft.move(from.index, to.index)
     }
     val baseDragGestureDetector = LocalServerCardDragGestureDetector.current
-    val dragGestureDetector = remember(baseDragGestureDetector) {
-        object : DragGestureDetector {
-            override suspend fun PointerInputScope.detect(
-                onDragStart: (Offset) -> Unit,
-                onDragEnd: () -> Unit,
-                onDragCancel: () -> Unit,
-                onDrag: (PointerInputChange, Offset) -> Unit,
-            ) {
-                val pointerScope = this
-                with(baseDragGestureDetector) {
-                    pointerScope.detect(
-                        onDragStart = onDragStart,
-                        onDragEnd = onDragEnd,
-                        onDragCancel = {
-                            onDragCancel()
-                            dragInitialServers?.let { initialServers ->
-                                orderedServers = initialServers
-                            }
-                            dragInitialServers = null
-                        },
-                        onDrag = onDrag,
-                    )
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(servers) {
-        if (!listReorderableState.isAnyItemDragging && !gridReorderableState.isAnyItemDragging) {
-            orderedServers = servers
-        }
+    val dragGestureDetector = remember(draft, baseDragGestureDetector) {
+        draft.wrapDetector(baseDragGestureDetector)
     }
 
     LaunchedEffect(servers, editTarget?.id) {
@@ -439,16 +412,11 @@ private fun ServerListContent(
     }
 
     fun startDrag() {
-        dragInitialServers = orderedServers
+        draft.onDragStarted()
     }
 
     fun finishDrag() {
-        val initialServers = dragInitialServers
-        val nextServers = orderedServers
-        if (initialServers != null && nextServers.map { it.id } != initialServers.map { it.id }) {
-            onServerOrderChanged(nextServers.map { it.id })
-        }
-        dragInitialServers = null
+        draft.onDragStopped { committed -> onServerOrderChanged(committed.map { it.id }) }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -2703,12 +2671,6 @@ private fun aggregationServerManagerStrings(): AggregationServerManagerStrings =
             empty = "No servers to manage",
             close = "Close",
         )
-    }
-
-private fun List<ServerProfile>.moved(fromIndex: Int, toIndex: Int): List<ServerProfile> =
-    toMutableList().apply {
-        val item = removeAt(fromIndex)
-        add(toIndex, item)
     }
 
 internal fun serverCardDraggingScale(displayMode: ServerDisplayMode): Float =

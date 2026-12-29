@@ -57,6 +57,7 @@ import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import kotlinx.coroutines.flow.distinctUntilChanged
+import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
@@ -67,6 +68,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -443,20 +445,15 @@ private fun IconPackTabStrip(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
-    var orderedPacks by remember { mutableStateOf(packs) }
+    // 拖拽草稿：拖拽中只改本地顺序；正常结束且顺序变化才上报一次，取消恢复（见 ReorderableDraft）。
+    // 非拖拽时以外部数据为准（更新/新增/删除包），拖拽中不覆盖，避免持久化回流打断拖拽。
+    val draft = rememberReorderableDraft(packs, orderKey = { it.id })
+    val orderedPacks = draft.items
     val lazyListState = rememberLazyListState()
-    // 库在拖拽跨越标签时回调 (from, to)：仅更新本地临时顺序保证视觉跟手，
-    // 真正的持久化在拖拽结束（onDragStopped）时统一上报一次，避免拖拽途中反复写库。
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        orderedPacks = orderedPacks.moved(from.index, to.index)
+        draft.move(from.index, to.index)
     }
-    // 非拖拽状态下以外部数据为准（更新/新增/删除包）；拖拽中不覆盖本地临时顺序，
-    // 避免持久化回流打断正在进行的拖拽。isAnyItemDragging 由库维护。
-    LaunchedEffect(packs) {
-        if (!reorderableState.isAnyItemDragging) {
-            orderedPacks = packs
-        }
-    }
+    val dragGestureDetector = remember(draft) { draft.wrapDetector(DragGestureDetector.LongPress) }
     // 切换方向决定底部指示条从哪一端伸缩（见 iconPackIndicatorPivotX）。方向在效应里更新即可：
     // 动画起止两端（scaleX = 1 与 0）的几何与锚点无关，故方向晚一帧生效也看不出差别。
     val selectedIndex = orderedPacks.indexOfFirst { it.id == selectedPack.id }
@@ -497,11 +494,19 @@ private fun IconPackTabStrip(
                         onSelectPack = { onSelectPack(pack) },
                         onUpdatePack = { onUpdatePack(pack) },
                         onDeletePack = { onDeletePack(pack) },
-                        // longPressDraggableHandle 是 ReorderableItem 内容作用域的成员扩展，只能在此处构造：
-                        // 长按整个标签即进入拖拽（R2），与父层手势冲突问题由库解决。
-                        dragHandleModifier = Modifier.longPressDraggableHandle(
-                            onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                            onDragStopped = { onReorderPacks(orderedPacks.map { it.id }) },
+                        // draggableHandle 是 ReorderableItem 内容作用域的成员扩展，只能在此处构造：
+                        // 长按整个标签即进入拖拽（R2），与父层手势冲突问题由库解决。传入经草稿包装的
+                        // LongPress 检测器以区分取消；longPressDraggableHandle 在库内就是 draggableHandle +
+                        // 同一检测器，两者手势等价。
+                        dragHandleModifier = Modifier.draggableHandle(
+                            onDragStarted = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draft.onDragStarted()
+                            },
+                            onDragStopped = {
+                                draft.onDragStopped { committed -> onReorderPacks(committed.map { it.id }) }
+                            },
+                            dragGestureDetector = dragGestureDetector,
                         ),
                     )
                 }
@@ -515,12 +520,6 @@ private fun IconPackTabStrip(
         )
     }
 }
-
-private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> =
-    toMutableList().apply {
-        val item = removeAt(fromIndex)
-        add(toIndex, item)
-    }
 
 @Composable
 private fun IconPackTab(

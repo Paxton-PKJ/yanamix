@@ -63,7 +63,6 @@ class LogViewerTopStickDesktopTest {
                             filterLevel = null,
                         ),
                         onFilterLevelSelected = {},
-                        onClearLogs = {},
                         trailingActions = {},
                     )
                 }
@@ -110,7 +109,6 @@ class LogViewerTopStickDesktopTest {
                             filterLevel = null,
                         ),
                         onFilterLevelSelected = {},
-                        onClearLogs = {},
                         trailingActions = {},
                     )
                 }

@@ -17,6 +17,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -28,6 +32,8 @@ import org.junit.Test
 class IconPackTabStripDesktopTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    private var stealPointer = false
 
     @Test
     fun unselectedTabShowsPageBackgroundInsteadOfItsOwnColorLayer() {
@@ -115,6 +121,67 @@ class IconPackTabStripDesktopTest {
         )
     }
 
+    /**
+     * 长按拖动标签后取消，不得提交顺序。修复前 onDragStopped 无条件 `onReorderPacks(orderedPacks)`，
+     * 库在取消时同样调用它，已换位的本地顺序被写进存储。
+     *
+     * 桌面测试的 `cancel()` 不派发事件（SkikoInputDispatcher.enqueueCancel 为空实现），故由祖先在
+     * Initial 阶段吞掉后续事件触发 onDragCancel，与上层抢走手势时的生产路径相同。
+     */
+    @Test
+    fun cancelledTabDragDoesNotReorderPacks() {
+        val commits = mutableListOf<List<IconPackId>>()
+        setContent(onReorderPacks = { commits += it })
+
+        dragFirstTabRight {
+            val dragged = composeRule.onNodeWithTag(iconPackTabTestTag(UnselectedPackId)).getUnclippedBoundsInRoot().left
+            val passed = composeRule.onNodeWithTag(iconPackTabTestTag(SelectedPackId)).getUnclippedBoundsInRoot().left
+            assertTrue(passed < dragged, "拖拽中应已越过第二个标签：dragged=$dragged passed=$passed")
+            stealPointer = true
+            composeRule.onNodeWithTag(iconPackTabTestTag(UnselectedPackId)).performTouchInput { moveBy(Offset(12f, 0f)) }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag(iconPackTabTestTag(UnselectedPackId)).performTouchInput { up() }
+            stealPointer = false
+        }
+
+        assertEquals(emptyList(), commits, "取消的拖拽不应提交顺序")
+        val first = composeRule.onNodeWithTag(iconPackTabTestTag(UnselectedPackId)).getUnclippedBoundsInRoot().left
+        val second = composeRule.onNodeWithTag(iconPackTabTestTag(SelectedPackId)).getUnclippedBoundsInRoot().left
+        assertTrue(first < second, "取消后应恢复原顺序：甲=$first 乙=$second")
+    }
+
+    @Test
+    fun finishedTabDragReordersPacksOnce() {
+        val commits = mutableListOf<List<IconPackId>>()
+        setContent(onReorderPacks = { commits += it })
+
+        dragFirstTabRight {
+            composeRule.onNodeWithTag(iconPackTabTestTag(UnselectedPackId)).performTouchInput { up() }
+        }
+
+        assertEquals(listOf(listOf(IconPackId(SelectedPackId), IconPackId(UnselectedPackId))), commits)
+    }
+
+    /**
+     * 长按首个标签后向右拖过第二个标签，再执行 [finish]。分段注入、段间 waitForIdle：库的拖拽开始与
+     * 换位都在协程里执行，一次注入完会让换位落在结束之后，与生产（每个指针事件各占一帧）不符。
+     */
+    private fun dragFirstTabRight(finish: () -> Unit) {
+        val tab = composeRule.onNodeWithTag(iconPackTabTestTag(UnselectedPackId))
+        tab.performTouchInput {
+            down(center)
+            repeat(40) { moveTo(center) }
+            moveBy(Offset(12f, 0f))
+        }
+        composeRule.waitForIdle()
+        repeat(6) {
+            tab.performTouchInput { repeat(5) { moveBy(Offset(12f, 0f)) } }
+            composeRule.waitForIdle()
+        }
+        finish()
+        composeRule.waitForIdle()
+    }
+
     @Test
     fun pageOptionsButtonLivesInTopBarActionsNotInPageContent() {
         setContent()
@@ -141,14 +208,23 @@ class IconPackTabStripDesktopTest {
         composeRule.onNodeWithText(UpdateAllPacks).assertExists()
     }
 
-    private fun setContent() {
+    private fun setContent(onReorderPacks: (List<IconPackId>) -> Unit = {}) {
         composeRule.setContent {
             MaterialTheme(colorScheme = TestColorScheme) {
                 Box(
                     modifier = Modifier
                         .width(640.dp)
                         .height(480.dp)
-                        .background(PageBackground),
+                        .background(PageBackground)
+                        .pointerInput(Unit) {
+                            // 取消用例：置 stealPointer 后在 Initial 阶段吞掉事件，子级拖拽走 onDragCancel。
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (stealPointer) event.changes.forEach { it.consume() }
+                                }
+                            }
+                        },
                 ) {
                     IconManagementScreen(
                         mode = IconManagementMode.ManageOnly,
@@ -158,7 +234,7 @@ class IconPackTabStripDesktopTest {
                         onUpdatePack = {},
                         onDeleteSelectedPack = {},
                         onSelectPack = {},
-                        onReorderPacks = {},
+                        onReorderPacks = onReorderPacks,
                         onQueryChange = {},
                         onPickIcon = {},
                         onVisibleIconsChanged = { _, _ -> },

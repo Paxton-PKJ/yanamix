@@ -16,6 +16,7 @@ import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 class PlayerBackendSettingsStateHolder(
     private val repository: PlayerBackendSettingsRepository,
     private val scope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val _backend = MutableStateFlow(PlayerBackendChoice.Mediamp)
     val backend: StateFlow<PlayerBackendChoice> = _backend.asStateFlow()
@@ -27,6 +28,8 @@ class PlayerBackendSettingsStateHolder(
     /** 乐观更新内存态并异步持久化（与 PlayerInteractionSettingsStateHolder 同构）。 */
     fun select(choice: PlayerBackendChoice) {
         _backend.value = choice
-        scope.launch { repository.setBackend(choice) }
+        scope.launchSettingsWrite(writeErrors, "PlayerBackendSettingsStateHolder", "setBackend") {
+            repository.setBackend(choice)
+        }
     }
 }

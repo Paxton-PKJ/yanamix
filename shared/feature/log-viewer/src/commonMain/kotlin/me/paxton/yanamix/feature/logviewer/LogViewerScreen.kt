@@ -54,8 +54,6 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
-import me.paxton.yanamix.ui.foundation.component.YanamixDialog
-import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.image.logPageLabel
@@ -65,12 +63,9 @@ import me.paxton.yanamix.ui.foundation.image.imageLogKindLabel
 fun LogViewerScreen(
     state: LogViewerUiState,
     onFilterLevelSelected: (LogLevel?) -> Unit,
-    onClearLogs: () -> Unit,
     trailingActions: @Composable () -> Unit,
 ) {
-    var showClearDialog by remember { mutableStateOf(false) }
-
-    // 渲染顶栏按钮
+    // 渲染顶栏按钮（清空日志的确认对话框随清空按钮一起在 LogViewerTrailingActions 内）
     trailingActions()
 
     Column(
@@ -199,26 +194,6 @@ fun LogViewerScreen(
                     }
                 }
             }
-        }
-    }
-
-    if (showClearDialog) {
-        YanamixDialog(
-            onDismissRequest = { showClearDialog = false },
-            title = "清空日志",
-            confirmButton = {
-                YanamixDialogActions(
-                    primaryText = "确认清空",
-                    onPrimaryClick = {
-                        showClearDialog = false
-                        onClearLogs()
-                    },
-                    dismissText = "取消",
-                    onDismissClick = { showClearDialog = false },
-                )
-            },
-        ) {
-            Text("确定要清空所有日志吗？此操作不可撤销。")
         }
     }
 }

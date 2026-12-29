@@ -28,18 +28,19 @@ fun PlayerSettingsRoute(
     engineSettingsRepository: PlayerEngineSettingsRepository? = null,
     showVideoEnhancement: Boolean = true,
     onMpvOptionsClick: () -> Unit = {},
+    writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     val scope = rememberCoroutineScope()
-    val backendHolder = remember(backendRepository) {
-        backendRepository?.let { PlayerBackendSettingsStateHolder(it, scope) }
+    val backendHolder = remember(backendRepository, writeErrors) {
+        backendRepository?.let { PlayerBackendSettingsStateHolder(it, scope, writeErrors) }
     }
-    val cacheHolder = remember(cacheRepository, cacheOptions) {
-        cacheRepository?.let { PlayerCacheSettingsStateHolder(it, cacheOptions, scope) }
+    val cacheHolder = remember(cacheRepository, cacheOptions, writeErrors) {
+        cacheRepository?.let { PlayerCacheSettingsStateHolder(it, cacheOptions, scope, writeErrors) }
     }
     val cacheConfig: PlayerCacheConfig? = cacheHolder?.config?.collectAsState()?.value
     val backend: PlayerBackendChoice? = backendHolder?.backend?.collectAsState()?.value
-    val engineHolder = remember(engineSettingsRepository) {
-        engineSettingsRepository?.let { PlayerEngineSettingsStateHolder(it, scope) }
+    val engineHolder = remember(engineSettingsRepository, writeErrors) {
+        engineSettingsRepository?.let { PlayerEngineSettingsStateHolder(it, scope, writeErrors) }
     }
     val engineSettings = engineHolder?.settings?.collectAsState()?.value
 

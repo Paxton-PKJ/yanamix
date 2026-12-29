@@ -10,9 +10,12 @@ import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 @Composable
 fun PlayerInteractionSettingsRoute(
     repository: PlayerInteractionSettingsRepository,
+    writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     val scope = rememberCoroutineScope()
-    val holder = remember(repository) { PlayerInteractionSettingsStateHolder(repository, scope) }
+    val holder = remember(repository, writeErrors) {
+        PlayerInteractionSettingsStateHolder(repository, scope, writeErrors)
+    }
     val config by holder.config.collectAsState()
     PlayerInteractionSettingsScreen(
         config = config,

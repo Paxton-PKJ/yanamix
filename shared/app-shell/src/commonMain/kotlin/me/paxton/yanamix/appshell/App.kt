@@ -176,6 +176,8 @@ import me.paxton.yanamix.feature.servermanagement.ServerManagementUiState
 import me.paxton.yanamix.feature.servermanagement.ServerCardDetailsCacheStoreImpl
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
+import me.paxton.yanamix.feature.settings.SettingsWriteErrors
+import me.paxton.yanamix.feature.settings.launchSettingsWrite
 import me.paxton.yanamix.feature.settings.AboutInfo
 import me.paxton.yanamix.feature.settings.AboutRoute
 import me.paxton.yanamix.feature.settings.OpenSourceLicensesRoute
@@ -641,6 +643,20 @@ private fun AppShell(
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
     val logStorage = getKoin().getOrNull<LogStorage>()
+    // 设置写入失败的统一出口（记日志 + Snackbar）。设置类 Holder 与壳层直接写设置的两处都经它上报，
+    // 避免异常抛进 appScope、且用户看得到失败。文案沿用设置页既有的「设置保存失败」。
+    val settingsWriteErrors = remember(snackbarManager, appLogger) {
+        SettingsWriteErrors(logger = appLogger) { error ->
+            appScope.launch {
+                snackbarManager.show(
+                    AppSnackbarMessage(
+                        text = appShellStrings().settingsSaveFailed(error.message ?: error.toString()),
+                        severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
+                    ),
+                )
+            }
+        }
+    }
 
     // 日志查看器「弹出为独立窗口」状态（ADR-0049）。仅在平台提供 detachedWindowRenderer 时可进入。
     //
@@ -1246,6 +1262,7 @@ private fun AppShell(
                 settingsRepository = settingsRepository,
                 cacheMaintenance = cacheCleaner,
                 scope = settingsPageScope,
+                writeErrors = settingsWriteErrors,
             )
         }
     }
@@ -1595,7 +1612,7 @@ private fun AppShell(
                 sideNavigationExpandedPreferenceReady = sideNavigationExpandedPreferenceReady,
                 onSideNavigationExpandedPreferenceChange = { expanded ->
                     sideNavigationExpandedPreference = expanded
-                    appScope.launch {
+                    appScope.launchSettingsWrite(settingsWriteErrors, "AppShell", "writeSideNavigationExpanded") {
                         settingsStore.writeBoolean(SideNavigationExpandedKey, expanded)
                     }
                 },
@@ -2263,7 +2280,7 @@ private fun AppShell(
                     }
                     entry<AppRoute.AppearanceSettings> {
                         val holder = nav.entryHolder(AppRoute.AppearanceSettings) { scope ->
-                            AppearanceStateHolder(settingsRepository, scope)
+                            AppearanceStateHolder(settingsRepository, scope, settingsWriteErrors)
                         }
                         // 预览态（拖动毛玻璃滑块）时连同顶栏（返回 + 标题）一起淡出，只留被拖拽的拖拽条，
                         // 露出整窗真实毛玻璃预览；退出预览缓动复原。与 AppearanceScreen 正文淡出同拍（220ms）。
@@ -2448,6 +2465,7 @@ private fun AppShell(
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 PlayerInteractionSettingsRoute(
                                     repository = playerInteractionSettingsRepository,
+                                    writeErrors = settingsWriteErrors,
                                 )
                             }
                         }
@@ -2475,6 +2493,7 @@ private fun AppShell(
                                     cacheRepository = playerCacheSettingsRepository
                                         .takeIf { uiFormFactor == UiFormFactor.Desktop },
                                     cacheOptions = playerCacheOptions,
+                                    writeErrors = settingsWriteErrors,
                                     engineSettingsRepository = playerEngineSettingsRepository
                                         .takeIf { uiFormFactor == UiFormFactor.Desktop },
                                     showVideoEnhancement = uiFormFactor == UiFormFactor.Desktop,
@@ -2510,7 +2529,8 @@ private fun AppShell(
                             trailingAction = { tint ->
                                 Button(
                                     onClick = {
-                                        appScope.launch {
+                                        // 写入失败时留在本页（草稿仍在）并经 Snackbar 提示，成功才返回。
+                                        appScope.launchSettingsWrite(settingsWriteErrors, "AppShell", "saveMpvOptions") {
                                             playerEngineSettingsRepository.setSettings(engineState.copy(mpvOptionsText = draft))
                                             nav.goBack()
                                         }
@@ -3577,6 +3597,7 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         aggregationDisabled = "聚合模式未开启。请在设置中开启聚合模式后再查看聚合历史。",
         sidebarRemoveFailedPrefix = "无法从侧边栏移除服务器：",
         sidebarReorderFailedPrefix = "无法保存侧边栏服务器顺序：",
+        settingsSaveFailed = "设置保存失败",
         serverRequiresLoginTemplate = "服务器“%s”已退出登录，请重新登录后继续。",
         relogin = "重新登录",
         syncFailedSummaryTemplate = "有 %d 条同步失败记录",
@@ -3600,6 +3621,7 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         aggregationDisabled = "Aggregation mode is off. Enable it in Settings to view aggregate history.",
         sidebarRemoveFailedPrefix = "Could not remove the server from the sidebar: ",
         sidebarReorderFailedPrefix = "Could not save the sidebar server order: ",
+        settingsSaveFailed = "Failed to save settings",
         serverRequiresLoginTemplate = "Server “%s” is signed out. Sign in again to continue.",
         relogin = "Sign in again",
         syncFailedSummaryTemplate = "%d sync failures",
@@ -3631,6 +3653,8 @@ private data class AppShellStrings(
     val aggregationDisabled: String,
     val sidebarRemoveFailedPrefix: String,
     val sidebarReorderFailedPrefix: String,
+    /** 与设置页（聚合 / 媒体库设置）既有的保存失败文案相同。 */
+    val settingsSaveFailed: String,
     val serverRequiresLoginTemplate: String,
     val relogin: String,
     val syncFailedSummaryTemplate: String,
@@ -3646,6 +3670,9 @@ private data class AppShellStrings(
     fun sidebarRemoveFailed(detail: String): String = sidebarRemoveFailedPrefix + detail
 
     fun sidebarReorderFailed(detail: String): String = sidebarReorderFailedPrefix + detail
+
+    /** 与 AggregationSettingsScreen 的「$saveFailed: $error」同一格式。 */
+    fun settingsSaveFailed(detail: String): String = "$settingsSaveFailed: $detail"
 
     fun serverRequiresLogin(serverName: String): String = serverRequiresLoginTemplate.replace("%s", serverName)
 
