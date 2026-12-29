@@ -4,12 +4,6 @@ plugins {
 }
 
 kotlin {
-    androidLibrary {
-        namespace = "me.paxton.yanamix.videoplayer.ui"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
-    }
-
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.videoPlayer.videoPlayerApi)
@@ -29,7 +23,6 @@ kotlin {
         }
         getByName("desktopTest") {
             dependencies {
-                implementation(libs.kotlin.test)
                 // 离屏渲染真实像素，用于验证进度条缓冲段确实可见——曾出现「编译通过但被 Slider
                 // 的 inactive track 完全遮住」的情况，只有实测像素能证伪这类问题。
                 implementation(compose.desktop.currentOs)

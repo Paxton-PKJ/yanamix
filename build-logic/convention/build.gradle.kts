@@ -25,6 +25,10 @@ gradlePlugin {
             id = "yanamix.compose.multiplatform"
             implementationClass = "YanamixComposeMultiplatformConventionPlugin"
         }
+        register("composeDesktopTest") {
+            id = "yanamix.compose.desktop-test"
+            implementationClass = "YanamixComposeDesktopTestConventionPlugin"
+        }
         register("jvmDesktop") {
             id = "yanamix.jvm.desktop"
             implementationClass = "YanamixJvmDesktopConventionPlugin"

@@ -4,12 +4,6 @@ plugins {
 }
 
 kotlin {
-    androidLibrary {
-        namespace = "me.paxton.yanamix.feature.diagnostics"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
-    }
-
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)

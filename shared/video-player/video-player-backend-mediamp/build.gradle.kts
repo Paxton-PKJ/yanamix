@@ -10,8 +10,6 @@ plugins {
 kotlin {
     androidLibrary {
         namespace = "me.paxton.yanamix.videoplayer.backend.mediamp"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
-        minSdk = libs.versions.android.minSdk.get().toInt()
     }
 
     sourceSets {
@@ -25,7 +23,6 @@ kotlin {
             implementation(libs.compose.runtime)
         }
         commonTest.dependencies {
-            implementation(libs.kotlin.test)
             implementation(libs.kotlin.testJunit)
             implementation(libs.kotlinx.coroutines.test)
         }
@@ -40,7 +37,6 @@ kotlin {
         }
         getByName("desktopTest") {
             dependencies {
-                implementation(libs.kotlin.test)
                 implementation(libs.kotlinx.coroutines.test)
                 // 真实 surface 夹具用公开 ComposeWindow + 公开 MediampVideoSurface 装配渲染环境
                 // （MediaMP 0.5 Windows 首次 open 依赖实际 SkiaLayer redrawer，无 surface 会停在 Opening）。
