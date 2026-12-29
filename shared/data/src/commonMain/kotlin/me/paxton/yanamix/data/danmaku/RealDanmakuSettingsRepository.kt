@@ -1,10 +1,10 @@
 package me.paxton.yanamix.data.danmaku
 
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -26,33 +26,45 @@ class RealDanmakuSettingsRepository(
         encodeDefaults = false
     }
 
-    private val configWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
-    private val sourcesWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
-    private val blocklistWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
-    private val fontsWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    // 版本信号保留最新写入，不依赖有限事件缓冲。每个观察者串行读取：慢的初始读取不能迟到覆盖新值，
+    // 读取期间发生多次写入时，完成当前读取后至少再读一次最新版本。
+    private val configWrites = MutableStateFlow(0L)
+    private val sourcesWrites = MutableStateFlow(0L)
+    private val blocklistWrites = MutableStateFlow(0L)
+    private val fontsWrites = MutableStateFlow(0L)
+    // 锁在进入 SettingsStore 的 IO 调度之前取得，增量修改的读取与写入共享同一临界区。
+    private val writes = Mutex()
+
+    private suspend fun readConfig(): DanmakuConfig {
+        val raw = settingsStore.readString(KEY_CONFIG) ?: return DanmakuConfig()
+        return json.decodeFromString<DanmakuConfigDto>(raw).toDomain()
+    }
 
     override suspend fun getConfig(): DanmakuConfig {
-        val raw = settingsStore.readString(KEY_CONFIG) ?: return DanmakuConfig()
         return try {
-            json.decodeFromString<DanmakuConfigDto>(raw).toDomain()
-        } catch (_: Exception) {
+            readConfig()
+        } catch (_: SerializationException) {
             DanmakuConfig()
         }
     }
 
-    override suspend fun setConfig(config: DanmakuConfig) {
+    override suspend fun setConfig(config: DanmakuConfig) = writes.withLock { writeConfig(config) }
+
+    override suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig = writes.withLock {
+        transform(readConfig()).also { writeConfig(it) }
+    }
+
+    private suspend fun writeConfig(config: DanmakuConfig) {
         val dto = config.toDto()
         settingsStore.writeString(KEY_CONFIG, json.encodeToString(DanmakuConfigDto.serializer(), dto))
-        configWrites.tryEmit(Unit)
+        configWrites.value += 1L
     }
 
     override fun observeConfig(): Flow<DanmakuConfig> {
-        val current = flow { emit(getConfig()) }
-        val onWrite = configWrites.map { getConfig() }
-        return merge(current, onWrite)
+        return configWrites.map { getConfig() }
     }
 
-    override suspend fun getSources(): List<DanmakuSourceEntry> {
+    override suspend fun getSources(): List<DanmakuSourceEntry> = writes.withLock {
         val raw = settingsStore.readString(KEY_SOURCES)
         val stored = if (raw != null) {
             try {
@@ -67,32 +79,41 @@ class RealDanmakuSettingsRepository(
                     cause = error,
                     context = LogContext(domain = LogDomain.Danmaku),
                 )
-                return listOf(BUILTIN_DANDANPLAY_ENTRY)
+                return@withLock listOf(BUILTIN_DANDANPLAY_ENTRY)
             }
         } else {
             emptyList()
         }
         // 保证内置 dandanplay 条目存在（ADR-0032）：持久化列表无该条目时补一条并写回，
         // 使 UI 和 UseCase 都拿到含内置源的完整有序列表，无需各自补。
-        return if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+        if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
             val withBuiltin = listOf(BUILTIN_DANDANPLAY_ENTRY) + stored
-            setSources(withBuiltin)
+            writeSources(withBuiltin)
             withBuiltin
         } else {
             stored
         }
     }
 
-    override suspend fun setSources(sources: List<DanmakuSourceEntry>) {
+    override suspend fun setSources(sources: List<DanmakuSourceEntry>) = writes.withLock { writeSources(sources) }
+
+    override suspend fun updateSources(transform: (List<DanmakuSourceEntry>) -> List<DanmakuSourceEntry>): List<DanmakuSourceEntry> = writes.withLock {
+        val raw = settingsStore.readString(KEY_SOURCES)
+        val stored = raw?.let { json.decodeFromString<List<DanmakuSourceDto>>(it).map { dto -> dto.toDomain() } }.orEmpty()
+        val current = if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+            listOf(BUILTIN_DANDANPLAY_ENTRY) + stored
+        } else stored
+        transform(current).also { writeSources(it) }
+    }
+
+    private suspend fun writeSources(sources: List<DanmakuSourceEntry>) {
         val dtos = sources.map { it.toDto() }
         settingsStore.writeString(KEY_SOURCES, json.encodeToString(dtos))
-        sourcesWrites.tryEmit(Unit)
+        sourcesWrites.value += 1L
     }
 
     override fun observeSources(): Flow<List<DanmakuSourceEntry>> {
-        val current = flow { emit(getSources()) }
-        val onWrite = sourcesWrites.map { getSources() }
-        return merge(current, onWrite)
+        return sourcesWrites.map { getSources() }
     }
 
     override suspend fun isProviderEnabled(providerId: String): Boolean {
@@ -101,53 +122,69 @@ class RealDanmakuSettingsRepository(
         return sources.find { it.providerId == providerId }?.enabled ?: true
     }
 
-    override suspend fun getBlocklist(): List<BlocklistEntry> {
+    private suspend fun readBlocklist(): List<BlocklistEntry> {
         val raw = settingsStore.readString(KEY_BLOCKLIST) ?: return emptyList()
+        return json.decodeFromString<List<BlocklistEntryDto>>(raw).map { it.toDomain() }
+    }
+
+    override suspend fun getBlocklist(): List<BlocklistEntry> {
         return try {
-            json.decodeFromString<List<BlocklistEntryDto>>(raw).map { it.toDomain() }
-        } catch (_: Exception) {
+            readBlocklist()
+        } catch (_: SerializationException) {
             emptyList()
         }
     }
 
-    override suspend fun setBlocklist(blocklist: List<BlocklistEntry>) {
+    override suspend fun setBlocklist(blocklist: List<BlocklistEntry>) = writes.withLock { writeBlocklist(blocklist) }
+
+    override suspend fun updateBlocklist(transform: (List<BlocklistEntry>) -> List<BlocklistEntry>): List<BlocklistEntry> = writes.withLock {
+        transform(readBlocklist()).also { writeBlocklist(it) }
+    }
+
+    private suspend fun writeBlocklist(blocklist: List<BlocklistEntry>) {
         val dtos = blocklist.map { it.toDto() }
         settingsStore.writeString(KEY_BLOCKLIST, json.encodeToString(dtos))
-        blocklistWrites.tryEmit(Unit)
+        blocklistWrites.value += 1L
     }
 
     override fun observeBlocklist(): Flow<List<BlocklistEntry>> {
-        val current = flow { emit(getBlocklist()) }
-        val onWrite = blocklistWrites.map { getBlocklist() }
-        return merge(current, onWrite)
+        return blocklistWrites.map { getBlocklist() }
+    }
+
+    private suspend fun readFonts(): List<DanmakuFontEntry> {
+        val raw = settingsStore.readString(KEY_FONTS) ?: return emptyList()
+        return json.decodeFromString<List<DanmakuFontEntryDto>>(raw).map { it.toDomain() }
     }
 
     override suspend fun getFonts(): List<DanmakuFontEntry> {
-        val raw = settingsStore.readString(KEY_FONTS) ?: return emptyList()
         return try {
-            json.decodeFromString<List<DanmakuFontEntryDto>>(raw).map { it.toDomain() }
-        } catch (_: Exception) {
+            readFonts()
+        } catch (_: SerializationException) {
             emptyList()
         }
     }
 
-    override suspend fun setFonts(fonts: List<DanmakuFontEntry>) {
+    override suspend fun setFonts(fonts: List<DanmakuFontEntry>) = writes.withLock { writeFonts(fonts) }
+
+    override suspend fun updateFonts(transform: (List<DanmakuFontEntry>) -> List<DanmakuFontEntry>): List<DanmakuFontEntry> = writes.withLock {
+        transform(readFonts()).also { writeFonts(it) }
+    }
+
+    private suspend fun writeFonts(fonts: List<DanmakuFontEntry>) {
         val dtos = fonts.map { it.toDto() }
         settingsStore.writeString(KEY_FONTS, json.encodeToString(dtos))
-        fontsWrites.tryEmit(Unit)
+        fontsWrites.value += 1L
     }
 
     override fun observeFonts(): Flow<List<DanmakuFontEntry>> {
-        val current = flow { emit(getFonts()) }
-        val onWrite = fontsWrites.map { getFonts() }
-        return merge(current, onWrite)
+        return fontsWrites.map { getFonts() }
     }
 
     override suspend fun getBinding(serverId: String, mediaId: String): String? {
         return settingsStore.readString(bindingKey(serverId, mediaId))
     }
 
-    override suspend fun setBinding(serverId: String, mediaId: String, episodeId: String) {
+    override suspend fun setBinding(serverId: String, mediaId: String, episodeId: String) = writes.withLock {
         settingsStore.writeString(bindingKey(serverId, mediaId), episodeId)
     }
 

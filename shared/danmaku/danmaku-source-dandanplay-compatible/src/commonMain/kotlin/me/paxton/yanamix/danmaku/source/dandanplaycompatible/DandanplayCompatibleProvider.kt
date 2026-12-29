@@ -34,17 +34,14 @@ internal class DandanplayCompatibleProvider(
             return DanmakuProviderResult.Error("dandanplay-compatible 源未配置地址")
         }
         // danmu_api 协议：search/anime 只返回 animeId（无 episodes），需对每个 anime 调
-        // /api/v2/bangumi/{animeId} 拿 episode 列表。某 anime 的 bangumi 失败不拖累其他。
+        // /api/v2/bangumi/{animeId} 拿 episode 列表。详情失败必须向上传播，避免把不完整结果当成成功。
         return when (val result = client.searchAnime(address, query.title)) {
             is DanmakuProviderResult.Error -> result
             is DanmakuProviderResult.Success -> {
                 val matches = mutableListOf<DanmakuMatch>()
                 for (anime in result.data.animes) {
                     when (val bg = client.fetchBangumi(address, anime.animeId)) {
-                        is DanmakuProviderResult.Error -> {
-                            // 跳过该 anime，不拖累其他。
-                            continue
-                        }
+                        is DanmakuProviderResult.Error -> return bg
                         is DanmakuProviderResult.Success -> {
                             val episodes = bg.data.bangumi?.episodes.orEmpty()
                             for (episode in episodes) {

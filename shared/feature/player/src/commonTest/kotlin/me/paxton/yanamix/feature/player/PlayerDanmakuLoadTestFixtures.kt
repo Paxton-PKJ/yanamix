@@ -46,6 +46,7 @@ internal class RecordingDanmakuLoadHost(private var positionMs: Long = 0L) : Dan
 
     val loadedIds: List<String> get() = loaded
     val lastNotice: String? get() = notice
+    val seeks = mutableListOf<Long>()
 
     override val currentPositionMs: Long get() = positionMs
 
@@ -56,6 +57,11 @@ internal class RecordingDanmakuLoadHost(private var positionMs: Long = 0L) : Dan
 
     override fun showNotice(text: String) {
         notice = text
+    }
+
+    override fun seek(positionMs: Long) {
+        seeks += positionMs
+        this.positionMs = positionMs
     }
 }
 
@@ -100,7 +106,7 @@ internal class FakeDanmakuUseCase(
 internal class TestDanmakuSettings(
     private val bindings: MutableMap<String, String> = mutableMapOf(),
     private val beforeBindingWrite: (suspend () -> Unit)? = null,
-) : DanmakuSettingsRepository {
+) : DanmakuSettingsRepository by me.paxton.yanamix.data.danmaku.FakeDanmakuSettingsRepository() {
     val bindingWrites = mutableListOf<Triple<String, String, String>>()
 
     override suspend fun getConfig(): DanmakuConfig = DanmakuConfig()

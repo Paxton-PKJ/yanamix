@@ -2563,6 +2563,7 @@ private fun AppShell(
                                 danmakuFontStore = danmakuFontStore,
                                 tokenStore = tokenStore,
                                 scope = scope,
+                                writeErrors = settingsWriteErrors,
                             )
                         }
                         PageBackAction(
@@ -2852,6 +2853,9 @@ private fun AppShell(
                                 playerInteractionSettingsRepository = playerInteractionSettingsRepository,
                                 playerEngineSettingsRepository = playerEngineSettingsRepository,
                                 appLogger = appLogger,
+                                onDanmakuSettingsWriteFailure = { operation, error ->
+                                    settingsWriteErrors.report("PlayerDanmakuEffect", operation, error)
+                                },
                                 onExit = { activePlayerRoute?.let(requestPlayerExit) },
                                 isExiting = playerExitInProgress,
                                 colorScheme = playerColorScheme,

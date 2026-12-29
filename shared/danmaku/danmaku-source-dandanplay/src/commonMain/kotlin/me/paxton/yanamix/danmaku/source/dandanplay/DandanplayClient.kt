@@ -5,11 +5,14 @@ import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.plugin
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
+import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.util.AttributeKey
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -37,13 +40,16 @@ internal class DandanplayClient(
     // REQUEST/RESPONSE 两条文本，展示层无法结构化取状态码。HttpSend 在请求返回后同步拿到 status，输出
     // 单行「METHOD url → status」+ extras[EXTRA_HTTP_STATUS]，供日志查看器渲染状态码标签。logger 为空
     // 时不装拦截器（测试/无日志场景）。requestId 由 execute 的 withNewRequest 提供，聚成一个请求子节点。
-    private val ktorClient = httpClient ?: HttpClient {
+    // 同一 HttpClient 只安装一次，logger 随请求传递，避免共享客户端时重复记录或串到其他实例。
+    private val ownsHttpClient = httpClient == null
+    private val ktorClient = (httpClient ?: HttpClient {
         install(ContentNegotiation) { json(json) }
         expectSuccess = false
-    }.also { client ->
-        val appLogger = logger
-        if (appLogger != null) {
+    }).also { client ->
+        if (logger != null) client.attributes.computeIfAbsent(HTTP_LOGGING_INSTALLED) {
             client.plugin(HttpSend).intercept { requestBuilder ->
+                val appLogger = requestBuilder.attributes.getOrNull(REQUEST_LOGGER)
+                    ?: return@intercept execute(requestBuilder)
                 // 传输层失败（连接超时/被拒、DNS/TLS 失败、socket 超时等）会在 execute() 内即抛异常。
                 // 原实现把日志写在 execute() 之后，这类失败便完全不写 HTTP 日志，日志查看器里对应操作节点
                 // 看不到网络请求子节点（本次修复的根因）。这里在异常向上抛出前补记一条失败 HTTP 日志，使失败
@@ -51,6 +57,8 @@ internal class DandanplayClient(
                 // 失败无状态码，故不写 extras[EXTRA_HTTP_STATUS]。
                 val call = try {
                     execute(requestBuilder)
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: Throwable) {
                     appLogger.log(
                         AppLogLevel.Warning,
@@ -72,11 +80,18 @@ internal class DandanplayClient(
                 )
                 call
             }
+            Unit
         }
     }
 
+    fun close() {
+        if (ownsHttpClient) ktorClient.close()
+    }
+
     suspend fun searchAnime(keyword: String): DanmakuProviderResult<DandanplaySearchResponse> {
-        return execute("/api/v2/search/anime?keyword=$keyword", LogContext.REQUEST_KIND_DANMAKU_SEARCH)
+        return execute("/api/v2/search/anime", LogContext.REQUEST_KIND_DANMAKU_SEARCH) {
+            parameter("keyword", keyword)
+        }
     }
 
     suspend fun fetchComments(episodeId: String): DanmakuProviderResult<DandanplayCommentResponse> {
@@ -94,8 +109,9 @@ internal class DandanplayClient(
     private suspend inline fun <reified T> execute(
         path: String,
         requestKind: String,
+        crossinline configure: HttpRequestBuilder.() -> Unit = {},
     ): DanmakuProviderResult<T> =
-        executeLogged(path, requestKind) { response -> response.body<T>() }
+        executeLogged(path, requestKind, { configure() }) { response -> response.body<T>() }
 
     // 整体包在 withNewRequest 内（含业务日志与解析）：使「HTTP 收发 + 本次取数结果」同属一个请求子节点，
     // 折叠态一行即完整故事。此前只包 ktorClient.get()，业务日志落在操作节点层、HTTP 落在子节点层，并发时
@@ -105,6 +121,7 @@ internal class DandanplayClient(
     internal suspend fun <T> executeLogged(
         path: String,
         requestKind: String,
+        configure: HttpRequestBuilder.() -> Unit = {},
         parse: suspend (HttpResponse) -> T,
     ): DanmakuProviderResult<T> = withNewRequest {
         // requestKind 写进业务日志的 extras：查看器据此把折叠态摘要渲染成「搜索番剧 · host → 状态码」
@@ -125,6 +142,8 @@ internal class DandanplayClient(
             }
 
             val response = ktorClient.get("$baseUrl$path") {
+                configure()
+                logger?.let { attributes.put(REQUEST_LOGGER, it) }
                 headers {
                     if (appId.isNotEmpty()) {
                         append("X-AppId", appId)
@@ -144,6 +163,16 @@ internal class DandanplayClient(
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
                 val result = parse(response)
+                val businessError = (result as? DandanplayResponse)?.businessError()
+                if (businessError != null) {
+                    logger?.log(
+                        AppLogLevel.Warning,
+                        TAG,
+                        businessError,
+                        context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
+                    )
+                    return@withNewRequest DanmakuProviderResult.Error(businessError)
+                }
                 logger?.log(
                     AppLogLevel.Debug,
                     TAG,
@@ -167,6 +196,8 @@ internal class DandanplayClient(
     }
 
     companion object {
+        private val HTTP_LOGGING_INSTALLED = AttributeKey<Unit>("dandanplay.httpLoggingInstalled")
+        private val REQUEST_LOGGER = AttributeKey<AppLogger>("dandanplay.requestLogger")
         @PublishedApi
         internal const val TAG = "DandanplayClient"
         const val TOKEN_KEY_APP_ID = "dandanplay.appId"

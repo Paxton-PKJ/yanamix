@@ -1,10 +1,10 @@
 package me.paxton.yanamix.danmaku.source.dandanplay
 
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
-import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import org.koin.dsl.bind
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
 /**
  * 弹弹play provider 的 Koin 装配模块。
@@ -15,11 +15,11 @@ import org.koin.dsl.module
  */
 val dandanplayModule = module {
     single {
+        DandanplayClient(tokenStore = get<TokenStore>(), logger = getOrNull())
+    } onClose { it?.close() }
+    single {
         DandanplayProvider(
-            client = DandanplayClient(
-                tokenStore = get<TokenStore>(),
-                logger = getOrNull(),
-            ),
+            client = get(),
         )
     } bind DanmakuProvider::class
 }

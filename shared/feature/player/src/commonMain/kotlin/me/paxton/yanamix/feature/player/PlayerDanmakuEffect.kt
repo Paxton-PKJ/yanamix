@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
@@ -65,12 +66,13 @@ internal fun rememberPlayerDanmakuController(
     logger: AppLogger? = null,
     // 诊断场景对照：仅本次 Host 不画描边（strokeWidth=0），不写用户配置。普通播放为 false。
     diagnosticStrokeOff: Boolean = false,
+    onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
 ): PlayerDanmakuController {
-    val config by settingsRepository.observeConfig().collectAsState(initial = DanmakuConfig())
+    val config by remember(settingsRepository) { settingsRepository.observeConfig() }.collectAsState(initial = DanmakuConfig())
     // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
-    val fonts by settingsRepository.observeFonts().collectAsState(initial = emptyList())
+    val fonts by remember(settingsRepository) { settingsRepository.observeFonts() }.collectAsState(initial = emptyList())
     // 屏蔽词列表：在渲染层以谓词形式即时过滤（不重拉网络、不重排轨道），D5 设置页与 D6 overlay 面板共享同一持久化源。
-    val blocklist by settingsRepository.observeBlocklist().collectAsState(initial = emptyList())
+    val blocklist by remember(settingsRepository) { settingsRepository.observeBlocklist() }.collectAsState(initial = emptyList())
 
     val panelState = remember { DanmakuPanelState() }
     panelState.updateConfig(config)
@@ -89,12 +91,17 @@ internal fun rememberPlayerDanmakuController(
     val coroutineScope = remember(playerPageScope) {
         CoroutineScope(playerPageScope.coroutineContext + pageScopeContextElement(PlayerPageScope))
     }
+    val latestWriteFailure by rememberUpdatedState(onSettingsWriteFailure)
+    val reportWriteFailure: (String, Throwable) -> Unit = remember(logger) {
+        { operation, error -> reportDanmakuSettingsWriteFailure(logger, latestWriteFailure, operation, error) }
+    }
 
     // 弹幕装载归属协调器：把自动匹配 / 手动绑定 / 重新匹配 / 手动选集统一成单一「当前有效请求」，用媒体身份
     // + 请求令牌保证异步结果只归属其发起时的媒体与请求（见 [PlayerDanmakuLoader]）。身份 = media + mediaRef，
     // 均为结构化相等，故相同媒体的普通重组不改变 key、不触发重载。
     val mediaIdentity = media?.let { DanmakuMediaIdentity(it, mediaRef) }
-    val danmakuLoader = remember(coroutineScope, danmakuState, panelState) {
+    val playbackClock = remember(player, danmakuState) { PlayerDanmakuPlaybackClock(danmakuState) }
+    val danmakuLoader = remember(coroutineScope, danmakuState, panelState, danmakuUseCase, settingsRepository, playbackClock, reportWriteFailure) {
         PlayerDanmakuLoader(
             scope = coroutineScope,
             useCase = danmakuUseCase,
@@ -102,13 +109,15 @@ internal fun rememberPlayerDanmakuController(
             host = DanmakuHostLoadTarget(danmakuState),
             panelState = panelState,
             logger = logger,
+            currentPlaybackPositionMs = { playbackClock.latestPositionMs },
+            onSettingsWriteFailure = reportWriteFailure,
         )
     }
     // 媒体身份进入/变化、或弹幕总开关 enabled 变化时触发装载。key 含 enabled：false→true 会为**当前媒体**
     // 重新触发（旧实现只以 media 为 key，关闭后再开启不会加载，见 implementation-audit.md 编排层事项 2）。
-    // key **只**含 identity 与 enabled 这两个布尔/结构化相等的量，不含其它 config 字段，故字体/透明度等变更
+    // 同一 loader 下 key 只含 identity 与 enabled，不含其它 config 字段，故字体/透明度等变更
     // 不会触发重拉；相同身份已成功装载时由 loader 保留数据、不重拉（手动选择/绑定语义得以保留）。
-    LaunchedEffect(mediaIdentity, config.enabled) {
+    LaunchedEffect(danmakuLoader, mediaIdentity, config.enabled) {
         danmakuLoader.onMediaScopeChanged(mediaIdentity, config.enabled)
     }
     // 退出组合期：作废并取消仍在途的装载，清理匹配信息。
@@ -119,75 +128,9 @@ internal fun rememberPlayerDanmakuController(
     // 播放器事件同步。弹幕时钟只在「播放器想播 && 首帧已渲染 && 未在缓冲」时推进：mpv 在
     // file-loaded 即报 Playing（此时视频输出尚未配置、画面还在加载转圈），且播放中途 buffering 时
     // 画面卡住，若此刻仍放行弹幕会出现「视频未加载/缓冲中弹幕仍在播」。与桌面视频遮罩同口径。
-    LaunchedEffect(player, danmakuState) {
-        var wantsPlay = false
-        var firstFrameRendered = false
-        var buffering = false
-        // 弹幕时钟当前倍率：随 SpeedChanged 更新，供每次 PositionChanged 重锚时沿用。此前 syncPosition 硬编码
-        // 传 1.0f，会把 updateSpeed 设的倍率在下一个位置刷新时覆盖回 1.0×，导致变速下弹幕仍按原速滚动。
-        var clockSpeed = 1.0f
-        fun applyClock() {
-            danmakuState.setPaused(!(wantsPlay && firstFrameRendered && !buffering))
-        }
+    LaunchedEffect(player, playbackClock, danmakuLoader) {
         player.events.collect { event ->
-            // 临时诊断（默认关闭）：在既有事件消费**旁**记录高频「位置变更」之外的**低频播放边界**到达时刻，
-            // 供帧 CSV 与 JFR 用共同 session UUID 对齐。只向时间线 sink 广播，**不**读/写任何状态机字段，
-            // 因此**不改变**下面 `when` 的处理顺序、暂停或重锚语义（探针关闭时 sink 为空，此调用立即返回）。
-            danmakuState.recordPlaybackBoundary(event)
-            when (event) {
-                is PlayerEvent.PositionChanged -> {
-                    val posMs = event.position.position.inWholeMilliseconds
-                    danmakuState.syncPosition(
-                        positionMs = posMs,
-                        speed = clockSpeed,
-                    )
-                }
-                PlayerEvent.FirstFrameRendered -> {
-                    firstFrameRendered = true
-                    applyClock()
-                }
-                is PlayerEvent.BufferingChanged -> {
-                    buffering = event.buffering.isBuffering
-                    applyClock()
-                }
-                is PlayerEvent.StateChanged -> {
-                    when (event.to) {
-                        PlayerState.Playing -> {
-                            wantsPlay = true
-                            applyClock()
-                        }
-                        PlayerState.Paused -> {
-                            wantsPlay = false
-                            applyClock()
-                        }
-                        PlayerState.Loading -> {
-                            // 切集/重载：首帧重新计，弹幕清空冻结，等新一集首帧；位置游标复位（新一集从头计）。
-                            wantsPlay = false
-                            firstFrameRendered = false
-                            buffering = false
-                            danmakuState.setPaused(true)
-                            // 清场交给协调器的显式生命周期入口：effect 不再直接 repopulate(emptyList())。直接清空会让
-                            // 协调器不知道数据已被清掉（loadedIdentity 仍标成功 → 同媒体再开因「已装载」早退而不重拉，
-                            // 可能永久空屏）；该入口同时决定「保留在途请求」还是「补一次有效重载」。
-                            // 时钟暂停（setPaused）与首帧复位仍留在 effect 本处。
-                            danmakuLoader.onPlaybackLoading()
-                        }
-                        else -> {}
-                    }
-                }
-                is PlayerEvent.SeekCompleted -> {
-                    val posMs = event.position.position.inWholeMilliseconds
-                    // seek 复用**已装载到 Host 的那份数据的时间索引**（只换位置、不重传数据）：既不再对同一份
-                    // 数据重复排序/错峰，也不会像旧的 `repopulate(resolvedDanmaku, …)` 那样把「上一次匹配的
-                    // resolvedDanmaku」在迟到 seek 里带回渲染层（切集后旧集数据、或新集结果尚未返回时的旧集数据）。
-                    danmakuState.seek(posMs)
-                }
-                is PlayerEvent.SpeedChanged -> {
-                    clockSpeed = event.speed.rate
-                    danmakuState.updateSpeed(event.speed.rate)
-                }
-                else -> {}
-            }
+            playbackClock.onEvent(event, danmakuLoader::onPlaybackLoading)
         }
     }
 
@@ -210,46 +153,26 @@ internal fun rememberPlayerDanmakuController(
     }
 
     // 配置即时下发 + 持久化
-    val onConfigChange: (DanmakuConfig) -> Unit = { newConfig ->
-        val enabledChanged = panelState.config.enabled != newConfig.enabled
+    val settingsWriter = remember(coroutineScope, settingsRepository, logger, reportWriteFailure) {
+        PlayerDanmakuSettingsWriter(coroutineScope, settingsRepository, logger, reportWriteFailure)
+    }
+    val onConfigChange: ((DanmakuConfig) -> DanmakuConfig) -> Unit = { transform ->
+        val newConfig = transform(panelState.config)
         panelState.updateConfig(newConfig)
         danmakuState.updateConfig(newConfig)
-        if (enabledChanged) {
-            coroutineScope.launch {
-                try {
-                    settingsRepository.setConfig(newConfig)
-                    logDanmakuToggle(logger, newConfig.enabled)
-                } catch (error: Throwable) {
-                    logDanmakuToggle(logger, newConfig.enabled, error)
-                    throw error
-                }
-            }
-        } else {
-            coroutineScope.launch { settingsRepository.setConfig(newConfig) }
-        }
+        settingsWriter.updateConfig(transform)
     }
 
     // 屏蔽词增删改：均写回同一持久化源（observeBlocklist 会驱动 blocklist 重组 → 谓词重编译 → 即时生效），
-    // D5 设置页与 D6 overlay 面板共享同一 setBlocklist 通道，互相同步。
+    // 设置页与 overlay 面板共用仓储的原子增量修改，回调不捕获组合期的列表快照。
     val onAddBlocklistEntry: (String, Boolean) -> Unit = { pattern, isRegex ->
-        val trimmed = pattern.trim()
-        if (trimmed.isNotEmpty() && blocklist.none { it.pattern == trimmed }) {
-            coroutineScope.launch {
-                settingsRepository.setBlocklist(blocklist + BlocklistEntry(pattern = trimmed, isRegex = isRegex))
-            }
-        }
+        settingsWriter.addBlocklistEntry(pattern, isRegex)
     }
     val onRemoveBlocklistEntry: (BlocklistEntry) -> Unit = { entry ->
-        coroutineScope.launch {
-            settingsRepository.setBlocklist(blocklist.filterNot { it.pattern == entry.pattern })
-        }
+        settingsWriter.removeBlocklistEntry(entry)
     }
     val onToggleBlocklistEntry: (BlocklistEntry, Boolean) -> Unit = { entry, enabled ->
-        coroutineScope.launch {
-            settingsRepository.setBlocklist(
-                blocklist.map { if (it.pattern == entry.pattern) it.copy(enabled = enabled) else it },
-            )
-        }
+        settingsWriter.toggleBlocklistEntry(entry, enabled)
     }
 
     // 重新匹配：委托给装载协调器（开启新的有效请求，latest-request-wins）。

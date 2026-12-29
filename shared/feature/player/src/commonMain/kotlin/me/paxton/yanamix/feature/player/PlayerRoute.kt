@@ -84,6 +84,7 @@ fun PlayerRoute(
     // 进度条悬停预览缩略图来源。null=宿主未装配该能力 → 悬停只显示时间（零回归）。
     seekPreviewProvider: SeekPreviewProvider? = null,
     appLogger: AppLogger? = null,
+    onDanmakuSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
     onExit: () -> Unit,
     // startPosition：非空时从该位置起播（章节点播），优先于服务端续播位置；null 时沿用原续播逻辑。
     startPosition: kotlin.time.Duration? = null,
@@ -414,6 +415,7 @@ fun PlayerRoute(
             danmakuFontStore = danmakuFontStore,
             logger = appLogger,
             diagnosticStrokeOff = diagnosticStrokeOff,
+            onSettingsWriteFailure = onDanmakuSettingsWriteFailure,
         )
     } else {
         null
