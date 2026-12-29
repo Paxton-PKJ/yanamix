@@ -142,16 +142,13 @@ class IconManagementStateHolder(
         val current = _state.value
         if (current !is IconManagementUiState.Content) return
         if (mode !is IconManagementMode.PickForServer) return
-        println("DEBUG pickIcon: 用户点击的图标 name=${icon.name}, packId=${icon.packId.value}, localFilePath=${icon.localFilePath}")
         scope.launch {
             setOperation(IconManagementOperation.Picking, current)
             when (val result = iconPackRepository.setServerIcon(mode.serverId, icon)) {
                 is DomainResult.Success -> {
-                    println("DEBUG pickIcon: setServerIcon 成功")
                     onPicked()
                 }
                 is DomainResult.Failure -> {
-                    println("DEBUG pickIcon: setServerIcon 失败 - ${result.error}")
                     showError(current, result.error)
                 }
             }

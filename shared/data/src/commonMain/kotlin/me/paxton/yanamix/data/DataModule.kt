@@ -242,6 +242,7 @@ val dataRealServerModule get() = module {
             settingsStore = get<SettingsStore>(),
             fileSystem = get<me.paxton.yanamix.platform.api.PlatformServices>().fileSystem,
             serverRepository = get(),
+            logger = get(),
         )
     }.onClose { it?.close() } bind IconPackRepository::class
     single {

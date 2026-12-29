@@ -29,6 +29,10 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class RealIconPackRepository(
@@ -36,6 +40,7 @@ class RealIconPackRepository(
     private val fileSystem: AppFileSystem,
     private val serverRepository: ServerRepository,
     httpClient: HttpClient? = null,
+    private val logger: AppLogger? = null,
 ) : IconPackRepository {
     private val ownsHttpClient = httpClient == null
     private val httpClient = httpClient ?: HttpClient()
@@ -182,15 +187,22 @@ class RealIconPackRepository(
     }
 
     override suspend fun cacheIcons(packId: IconPackId, iconUrls: List<String>): DomainResult<IconPack> =
-        cacheMutationMutex.withLock {
-            cacheIconsTransaction(packId, iconUrls)
+        logResult(
+            event = "cache_icons",
+            details = "requested=${iconUrls.distinct().size}",
+            successDetails = { pack: IconPack ->
+                "; pack_icons=${pack.icons.size}; cached_icons=${pack.icons.count { it.localFilePath.isNotBlank() }}"
+            },
+        ) {
+            cacheMutationMutex.withLock {
+                cacheIconsTransaction(packId, iconUrls)
+            }
         }
 
     private suspend fun cacheIconsTransaction(
         packId: IconPackId,
         iconUrls: List<String>,
     ): DomainResult<IconPack> {
-        println("DEBUG cacheIconsTransaction: packId=${packId.value}, 请求缓存的图标=${iconUrls.joinToString()}")
         val strings = iconPackRepositoryStrings()
         val records = when (val result = readRecordsResult()) {
             is DomainResult.Success -> result.value
@@ -198,20 +210,15 @@ class RealIconPackRepository(
         }
         val previous = records.find { it.id == packId.value }
             ?: return DomainResult.Failure(DomainError.NotFound(strings.notFound(packId.value)))
-        println("DEBUG cacheIconsTransaction: previous 包含 ${previous.icons.size} 个图标")
         val previouslyOwnedPaths = previous.icons.mapNotNull { it.localFilePath.takeIf(String::isNotBlank) }.toSet()
         val stagedPaths = linkedSetOf<String>()
         var next = previous
         iconUrls.distinct().forEach { remoteUrl ->
-            println("DEBUG cacheIconsTransaction: 处理图标 remoteUrl=$remoteUrl")
             val icon = next.icons.find { it.remoteUrl == remoteUrl }
             if (icon == null) {
-                println("DEBUG cacheIconsTransaction: 图标 remoteUrl=$remoteUrl 在 pack 中未找到，跳过")
                 return@forEach
             }
-            println("DEBUG cacheIconsTransaction: 找到图标 name=${icon.name}, remoteUrl=${icon.remoteUrl}, localFilePath=${icon.localFilePath}")
             if (icon.localFilePath.isNotBlank()) {
-                println("DEBUG cacheIconsTransaction: 图标 remoteUrl=$remoteUrl 已缓存，跳过")
                 return@forEach
             }
             val cached = when (val result = cacheIcon(next, icon)) {
@@ -222,24 +229,16 @@ class RealIconPackRepository(
                     originalError = result.error,
                 )
             }
-            println("DEBUG cacheIconsTransaction: 图标 remoteUrl=$remoteUrl 缓存成功，localFilePath=${cached.localFilePath}")
             if (cached.localFilePath !in previouslyOwnedPaths) stagedPaths += cached.localFilePath
             next = next.copy(
                 icons = next.icons.map { existing -> if (existing.remoteUrl == cached.remoteUrl) cached else existing },
             )
         }
-        println("DEBUG cacheIconsTransaction: stagedPaths.size=${stagedPaths.size}")
         if (stagedPaths.isEmpty()) {
-            println("DEBUG cacheIconsTransaction: 没有新缓存的图标，返回 next")
-            println("DEBUG cacheIconsTransaction: next 包含 ${next.icons.size} 个图标：")
-            next.icons.forEachIndexed { index, icon ->
-                println("DEBUG cacheIconsTransaction:   [$index] name=${icon.name}, localFilePath=${icon.localFilePath}")
-            }
             return DomainResult.Success(next.toDomain())
         }
         return when (val persisted = replaceRecord(next)) {
             is DomainResult.Success -> {
-                println("DEBUG cacheIconsTransaction: 持久化成功，返回 next")
                 DomainResult.Success(next.toDomain())
             }
             is DomainResult.Failure -> rollbackStagedFiles(
@@ -250,26 +249,23 @@ class RealIconPackRepository(
         }
     }
 
-    override suspend fun setServerIcon(serverId: ServerId, icon: IconPackIcon): DomainResult<Unit> {
-        println("DEBUG setServerIcon: 选择的图标 name=${icon.name}, packId=${icon.packId.value}, remoteUrl=${icon.remoteUrl}, localFilePath=${icon.localFilePath}")
+    override suspend fun setServerIcon(serverId: ServerId, icon: IconPackIcon): DomainResult<Unit> =
+        logResult("set_server_icon", "cached=${icon.localFilePath.isNotBlank()}") {
+            setServerIconTransaction(serverId, icon)
+        }
+
+    private suspend fun setServerIconTransaction(serverId: ServerId, icon: IconPackIcon): DomainResult<Unit> {
         val cachedIcon = if (icon.localFilePath.isBlank()) {
             when (val result = cacheIcons(icon.packId, listOf(icon.remoteUrl))) {
                 is DomainResult.Success -> {
-                    println("DEBUG setServerIcon: cacheIcons 返回的 IconPack 包含 ${result.value.icons.size} 个图标")
-                    result.value.icons.forEachIndexed { index, it ->
-                        println("DEBUG setServerIcon:   [$index] name=${it.name}, remoteUrl=${it.remoteUrl}, localFilePath=${it.localFilePath}")
-                    }
                     val found = result.value.icons.find { it.remoteUrl == icon.remoteUrl }
-                    println("DEBUG setServerIcon: find 结果 = ${found?.name ?: "未找到"}")
                     found ?: return DomainResult.Failure(DomainError.NotFound(iconPackRepositoryStrings().notFound(icon.remoteUrl)))
                 }
                 is DomainResult.Failure -> return DomainResult.Failure(result.error)
             }
         } else {
-            println("DEBUG setServerIcon: 图标已缓存，直接使用")
             icon
         }
-        println("DEBUG setServerIcon: 最终设置的图标 name=${cachedIcon.name}, remoteUrl=${cachedIcon.remoteUrl}, localFilePath=${cachedIcon.localFilePath}")
         return serverRepository.updateServerCustomIcon(
             serverId = serverId,
             icon = ServerCustomIcon(
@@ -320,10 +316,12 @@ class RealIconPackRepository(
         val remotePack = try {
             json.decodeFromString(RemoteIconPackDto.serializer(), packText)
         } catch (error: SerializationException) {
+            logFailure("parse_pack", error)
             return DomainResult.Failure(
                 DomainError.ExternalFailure(strings.jsonParseFailed, error.message),
             )
         } catch (error: IllegalArgumentException) {
+            logFailure("parse_pack", error)
             return DomainResult.Failure(
                 DomainError.ExternalFailure(strings.jsonParseFailed, error.message),
             )
@@ -364,6 +362,7 @@ class RealIconPackRepository(
         val strings = iconPackRepositoryStrings()
         val response = httpClient.get(url)
         if (!response.status.isSuccess()) {
+            logDiagnostic(LogLevel.Warning, "fetch_pack", "status=failed; http_status=${response.status.value}")
             DomainResult.Failure(
                 DomainError.ExternalFailure(strings.packRequestFailed, "HTTP ${response.status.value}"),
             )
@@ -373,6 +372,7 @@ class RealIconPackRepository(
     } catch (error: CancellationException) {
         throw error
     } catch (error: Throwable) {
+        logFailure("fetch_pack", error)
         DomainResult.Failure(
             DomainError.ExternalFailure(iconPackRepositoryStrings().packRequestFailed, error.toErrorCause()),
         )
@@ -382,6 +382,7 @@ class RealIconPackRepository(
         val strings = iconPackRepositoryStrings()
         val response = httpClient.get(url)
         if (!response.status.isSuccess()) {
+            logDiagnostic(LogLevel.Warning, "download_icon", "status=failed; http_status=${response.status.value}")
             DomainResult.Failure(
                 DomainError.ExternalFailure(strings.iconDownloadFailed, "$url HTTP ${response.status.value}"),
             )
@@ -391,6 +392,7 @@ class RealIconPackRepository(
     } catch (error: CancellationException) {
         throw error
     } catch (error: Throwable) {
+        logFailure("download_icon", error)
         DomainResult.Failure(
             DomainError.ExternalFailure(iconPackRepositoryStrings().iconDownloadFailed, "$url ${error.toErrorCause()}"),
         )
@@ -494,10 +496,61 @@ class RealIconPackRepository(
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
         mapStorageErrors({ error ->
+            logFailure("local_storage", error)
             DomainResult.Failure(
                 DomainError.ExternalFailure(iconPackRepositoryStrings().localStorageFailed, error.toErrorCause()),
             )
         }) { block() }
+
+    private suspend fun <T> logResult(
+        event: String,
+        details: String,
+        successDetails: (T) -> String = { "" },
+        block: suspend () -> DomainResult<T>,
+    ): DomainResult<T> = try {
+        block().also { result ->
+            when (result) {
+                is DomainResult.Success -> logDiagnostic(LogLevel.Debug, event, "status=success; $details${successDetails(result.value)}")
+                is DomainResult.Failure -> {
+                    val error = result.error
+                    logDiagnostic(
+                        LogLevel.Warning,
+                        event,
+                        "status=failed; $details; error_type=${error::class.simpleName}" +
+                            if (error is DomainError.ResponseFailure) "; http_status=${error.statusCode}" else "",
+                    )
+                }
+            }
+        }
+    } catch (error: CancellationException) {
+        logDiagnostic(LogLevel.Verbose, event, "status=cancelled; $details")
+        throw error
+    } catch (error: Throwable) {
+        logFailure(event, error, LogLevel.Error)
+        throw error
+    }
+
+    private fun logFailure(event: String, error: Throwable, level: LogLevel = LogLevel.Warning) {
+        // Exception messages and causes may contain signed URLs or local paths. Keep the actual
+        // exception types and failure stage; never pass the sensitive Throwable to a logger sink.
+        logDiagnostic(
+            level,
+            event,
+            "status=failed; exception_type=${error::class.simpleName}; cause_type=${error.cause?.let { it::class.simpleName }}",
+        )
+    }
+
+    private fun logDiagnostic(level: LogLevel, event: String, details: String) {
+        logger?.log(
+            level = level,
+            tag = "RealIconPackRepository",
+            message = when (AppLanguageSettings.lockedDisplayLanguage) {
+                AppDisplayLanguage.SimplifiedChinese -> "图标包诊断：$event; $details"
+                else -> "Icon pack diagnostic: $event; $details"
+            },
+            context = LogContext(domain = LogDomain.Image),
+        )
+    }
 
     companion object {
         private const val iconPacksKey = "iconPacks.v1"
