@@ -8,6 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.assertNull
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.SupervisorJob
@@ -601,6 +602,54 @@ class PendingOperationSynchronizerTest {
         assertEquals(1, succeeding.favoriteCalls["server-1"])
         assertTrue(store.pendingOperations().isEmpty())
         syncScope.cancel()
+    }
+
+    @Test
+    fun sessionUpdateAtBlockNotificationCannotLeaveAStaleMarkerForRestart() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            YanamixCache.Schema.create(database)
+            val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+            val settings = MemorySettingsStore()
+            val tokens = MemoryTokenStore()
+            seedSessions(settings, tokens, onlyServer1 = true)
+            val server = ServerId("server-1")
+            val failing = MultiServerDatasource().apply {
+                favoriteFailures[server.value] = DatasourceError.InvalidSession("old session")
+            }
+            lateinit var synchronizer: PendingOperationSynchronizer
+            val loginFinished = CompletableDeferred<Unit>()
+            val logger = object : AppLogger {
+                override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                    val status = context?.extras?.get(LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS)
+                    if (status != LogContext.PENDING_OPERATION_STATUS_BLOCKED) return
+                    // 旧实现此时已发布内存阻塞，drainBucket 却还未提交 SQL。用同步入口精确插入登录，
+                    // 随后模拟在下一轮唤醒前退出，避免定时器或调度运气决定是否复现。
+                    backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        synchronizer.onSessionUpdated(server)
+                        loginFinished.complete(Unit)
+                    }
+                }
+            }
+            synchronizer = PendingOperationSynchronizer(
+                store, failing, settings, tokens, ControlledNetworkMonitor(true), backgroundScope, logger = logger,
+            )
+            store.enqueue(PendingOperationInput(server.value, "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+            synchronizer.drainOnce()
+            assertTrue(loginFinished.isCompleted)
+            assertFalse(synchronizer.isBlocked(server))
+            assertNull(store.pendingOperations().single().lastErrorKind)
+
+            val succeeding = MultiServerDatasource()
+            val restarted = PendingOperationSynchronizer(
+                store, succeeding, settings, tokens, ControlledNetworkMonitor(true), backgroundScope,
+            )
+            restarted.drainOnce()
+            assertEquals(1, succeeding.favoriteCalls[server.value])
+            assertTrue(store.pendingOperations().isEmpty())
+        } finally {
+            database.close()
+        }
     }
 
     @Test
