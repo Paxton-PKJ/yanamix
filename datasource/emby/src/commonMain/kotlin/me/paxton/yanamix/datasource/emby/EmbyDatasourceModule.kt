@@ -4,6 +4,8 @@ import io.ktor.client.HttpClient
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
 import me.paxton.yanamix.datasource.emby.http.EmbyHttpClient
+import me.paxton.yanamix.datasource.emby.http.EmbyImageRequestPolicy
+import me.paxton.yanamix.domain.image.ImageRequestPolicy
 import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -22,6 +24,7 @@ internal fun embyDatasourceModule(
     version: String,
     createTransport: ((AppLogger?) -> HttpClient)?,
 ) = module {
+    single<ImageRequestPolicy> { EmbyImageRequestPolicy }
     single {
         val platformServices = getOrNull<PlatformServices>()
         val deviceIdStore = EmbyDeviceIdStore(get<SettingsStore>())

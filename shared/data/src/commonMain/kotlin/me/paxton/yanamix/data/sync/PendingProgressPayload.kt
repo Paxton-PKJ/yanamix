@@ -2,7 +2,7 @@ package me.paxton.yanamix.data.sync
 
 import kotlin.time.Clock
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import kotlinx.serialization.Serializable
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
 
@@ -19,7 +19,7 @@ internal data class PendingProgressPayload(
     val mediaSourceId: String? = null,
 )
 
-private val pendingProgressJson = Json { encodeDefaults = false; ignoreUnknownKeys = false }
+private val pendingProgressJson = DataJson.strictQueuePayload
 
 suspend fun PendingOperationStore.enqueueProgress(
     report: PlaybackProgressReport,

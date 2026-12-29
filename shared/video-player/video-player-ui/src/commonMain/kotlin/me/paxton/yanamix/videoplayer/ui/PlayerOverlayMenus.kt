@@ -1,0 +1,600 @@
+package me.paxton.yanamix.videoplayer.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.mediaselect.MediaVersionNameContext
+import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
+import me.paxton.yanamix.ui.mediaselect.trackLanguageCodeSummary
+import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
+import me.paxton.yanamix.ui.mediaselect.versionTags
+import me.paxton.yanamix.ui.mediaselect.versionTitle
+import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
+import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+
+private val PlayerMenuMinWidth = 220.dp
+private val PlayerMenuVerticalPadding = 8.dp
+
+// 弹幕面板 Popup 退场保活时长（毫秒）。整体面板本身几乎不做视觉动画（进出交给内部各项的
+// 横向弹性错峰），此值只保证 Popup 存活到最后一项退场结束再卸载，取值需 ≥ 最慢一项的
+// 退场总时长（错峰延迟 + spring 稳定时间）。面板项现为 6 项（标题 + 5 张卡），收起时 index 0
+// 的标题最后退场，错峰延迟 (6-1-0)×55=275ms，故此值随项数增加从 700 上调到 760 以覆盖。
+private const val PANEL_HOLD_MS = 760
+
+@Composable
+internal fun SourceMenu(
+    sources: List<PlayerMediaSource>,
+    selected: SelectedTrackState,
+    versionNameContext: MediaVersionNameContext,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onSourceSelected: (PlayerMediaSource) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.HighQuality,
+        label = strings.source,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        val displayNames = versionDisplayNames(sources, versionNameContext)
+        sources.forEach { source ->
+            SourceMenuItem(
+                source = source,
+                displayName = source.versionTitle(displayNames),
+                selected = selected.sourceId == source.id,
+                onClick = {
+                    closeMenu()
+                    onSourceSelected(source)
+                },
+            )
+        }
+    }
+}
+
+/**
+ * 版本条目：标题一行 + 规格标签一行（分辨率 / 容器 / 码率 / 编码 / HDR），与详情页版本选择器
+ * 同一展示口径（[versionTitle] / [versionTags] 共享于 shared:ui:mediaselect）。
+ * 版本之间的差异正体现在这些标签上，只显示容器名（原「清晰度」的做法）无法区分。
+ */
+@Composable
+private fun SourceMenuItem(
+    source: PlayerMediaSource,
+    displayName: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val tags = source.versionTags()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = spacingM, vertical = spacingS),
+    ) {
+        Text(
+            text = displayName,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (tags.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(spacingXS))
+            Row(horizontalArrangement = Arrangement.spacedBy(spacingXS)) {
+                tags.forEach { tag -> SourceSpecTag(tag) }
+            }
+        }
+    }
+}
+
+internal fun overlayVersionNameContext(
+    mediaTitle: String?,
+    episodeContext: PlayerEpisodeContext?,
+): MediaVersionNameContext {
+    val current = episodeContext?.current
+    return MediaVersionNameContext(
+        mediaTitle = if (episodeContext != null) episodeContext.seriesTitle else mediaTitle,
+        seasonNumber = current?.seasonNumber,
+        episodeNumber = current?.episodeNumber,
+        isEpisode = episodeContext != null,
+    )
+}
+
+/** 版本规格标签：与详情页 SourceTag 同一视觉（surface 实心底 + outlineVariant 描边）。 */
+@Composable
+private fun SourceSpecTag(text: String) {
+    val shape = RoundedCornerShape(spacingXS)
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .background(color = MaterialTheme.colorScheme.surface, shape = shape)
+            .border(width = 1.dp, color = MaterialTheme.colorScheme.outlineVariant, shape = shape)
+            .padding(horizontal = spacingS, vertical = 2.dp),
+    )
+}
+
+@Composable
+internal fun VideoTrackMenu(
+    tracks: List<PlayerVideoTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.Movie,
+        label = strings.videoTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = videoTrackDisplayLabel(track),
+                selected = selected.videoTrackId == track.id ||
+                    (selected.videoTrackId == null && tracks.size == 1),
+                onClick = {
+                    closeMenu()
+                    onVideoSelected(track)
+                },
+            )
+        }
+    }
+}
+
+internal val PlayerAudioTrackIcon: ImageVector
+    get() = Icons.Filled.MusicNote
+
+enum class PlayerDanmakuIconState {
+    Disabled,
+    EnabledUnmatched,
+    EnabledMatched,
+}
+
+internal fun playerDanmakuIcon(state: PlayerDanmakuIconState): ImageVector = when (state) {
+    PlayerDanmakuIconState.Disabled -> MingCuteIcons.DanmakuOffFill
+    PlayerDanmakuIconState.EnabledUnmatched -> MingCuteIcons.DanmakuFill
+    PlayerDanmakuIconState.EnabledMatched -> MingCuteIcons.DanmakuOnFill
+}
+
+@Composable
+internal fun AudioTrackMenu(
+    tracks: List<PlayerAudioTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onAudioSelected: (PlayerAudioTrack) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = PlayerAudioTrackIcon,
+        label = strings.audioTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = audioTrackDisplayLabel(track),
+                subtitle = trackLanguageCodeSummary(track.language, track.displayName),
+                selected = selected.audioTrackId == track.id,
+                onClick = {
+                    closeMenu()
+                    onAudioSelected(track)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SubtitleTrackMenu(
+    tracks: List<PlayerSubtitleTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.Subtitles,
+        label = strings.subtitleTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        PlayerMenuItem(
+            text = strings.subtitlesOff,
+            selected = selected.subtitleTrackId == null,
+            onClick = {
+                closeMenu()
+                onSubtitleSelected(null)
+            },
+        )
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = subtitleTrackDisplayLabel(track),
+                subtitle = subtitleLanguageCodeSummary(track.language, track.title ?: track.displayName),
+                selected = selected.subtitleTrackId == track.id,
+                onClick = {
+                    closeMenu()
+                    onSubtitleSelected(track)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DanmakuPanelButton(
+    iconState: PlayerDanmakuIconState,
+    contentColor: Color,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+    panelContent: @Composable () -> Unit,
+) {
+    Box {
+        PlayerIconButton(
+            icon = playerDanmakuIcon(iconState),
+            label = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+            contentColor = contentColor,
+            onClick = { onExpandedChange(!expanded) },
+        )
+        PlayerOverlayDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            overlayViewportSize = overlayViewportSize,
+            modifier = Modifier.widthIn(min = PlayerMenuMinWidth, max = 360.dp),
+            useIntrinsicWidth = false,
+            // 弹幕面板自带分组半透卡片，宿主容器透明让视频从卡片间隙透出（悬浮分组观感）。
+            transparentContainer = true,
+        ) {
+            panelContent()
+        }
+    }
+}
+
+@Composable
+private fun PlayerOptionIconMenu(
+    icon: ImageVector,
+    label: String,
+    contentColor: Color,
+    expanded: Boolean,
+    overlayViewportSize: IntSize,
+    onExpandedChange: (Boolean) -> Unit,
+    menuContent: @Composable ColumnScope.(closeMenu: () -> Unit) -> Unit,
+) {
+    fun setExpanded(value: Boolean) {
+        onExpandedChange(value)
+    }
+    Box {
+        PlayerIconButton(
+            icon = icon,
+            label = label,
+            contentColor = contentColor,
+            onClick = { setExpanded(!expanded) },
+        )
+        PlayerOverlayDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { setExpanded(false) },
+            overlayViewportSize = overlayViewportSize,
+            modifier = Modifier.widthIn(min = PlayerMenuMinWidth),
+        ) {
+            menuContent { setExpanded(false) }
+        }
+    }
+}
+
+@Composable
+private fun PlayerOverlayDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    overlayViewportSize: IntSize,
+    modifier: Modifier = Modifier,
+    // 短菜单用 IntrinsicSize.Max 让列宽贴合最宽项；弹幕面板含 TabRow 等 SubcomposeLayout
+    // （不支持 intrinsic 测量），必须传 false 改用固定宽度，否则 IntrinsicSize.Max 查询子内容
+    // intrinsic 时崩溃。
+    useIntrinsicWidth: Boolean = true,
+    // 内容自带分组半透卡片时置 true：宿主容器不再画不透明背景/阴影/内边距，让内容分组直接悬浮，
+    // 视频从卡片间隙透出。默认 false 保持普通下拉菜单的单块不透明容器。
+    transparentContainer: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    // 透明容器（弹幕面板）需要退场动画：用 MutableTransitionState 让 Popup 存活到退场结束，
+    // expanded 变 false 后先播退场再卸载；普通菜单仍走硬切换 `!expanded return`，不引入动画开销。
+    // 面板整体动画只负责"保活 Popup + 极轻淡入淡出"，真正的横向弹性错峰交给内部各分组卡片
+    // （见 DanmakuControlPanel.GroupCard）：卡片经 LocalPanelExpandTarget 读到展开目标，各自做
+    // 横向 spring 滑入/滑出，进出用相反的错峰顺序。整体 exit 时长（PANEL_HOLD_MS）取够大以覆盖
+    // 最后一张卡的退场，避免 Popup 在卡片动画播完前被卸载。
+    if (transparentContainer) {
+        val transitionState = remember { MutableTransitionState(false) }
+        transitionState.targetState = expanded
+        // 目标与当前都为 false 时（退场动画已结束）才真正卸载 Popup。
+        if (!transitionState.targetState && !transitionState.currentState) return
+
+        PlayerOverlayMenuPopup(
+            onDismissRequest = onDismissRequest,
+            overlayViewportSize = overlayViewportSize,
+        ) {
+            val widthModifier = if (useIntrinsicWidth) Modifier.width(IntrinsicSize.Max) else Modifier.fillMaxWidth()
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = fadeIn(tween(1)),
+                exit = fadeOut(tween(PANEL_HOLD_MS)),
+            ) {
+                CompositionLocalProvider(
+                    LocalPanelExpandTarget provides transitionState.targetState,
+                    LocalOverlayViewportSize provides overlayViewportSize,
+                ) {
+                    Box(modifier = modifier) {
+                        DropdownScrollColumn(
+                            widthModifier = widthModifier,
+                            viewportHeightLimit = viewportHeightLimit(overlayViewportSize),
+                            applyVerticalPadding = false,
+                            content = content,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    if (!expanded) return
+
+    PlayerOverlayMenuPopup(
+        onDismissRequest = onDismissRequest,
+        overlayViewportSize = overlayViewportSize,
+    ) {
+        val widthModifier = if (useIntrinsicWidth) Modifier.width(IntrinsicSize.Max) else Modifier.fillMaxWidth()
+        Surface(
+            modifier = modifier,
+            shape = MenuDefaults.shape,
+            color = MenuDefaults.containerColor,
+            tonalElevation = MenuDefaults.TonalElevation,
+            shadowElevation = MenuDefaults.ShadowElevation,
+        ) {
+            DropdownScrollColumn(
+                widthModifier = widthModifier,
+                viewportHeightLimit = viewportHeightLimit(overlayViewportSize),
+                applyVerticalPadding = true,
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+private fun viewportHeightLimit(overlayViewportSize: IntSize): androidx.compose.ui.unit.Dp? {
+    val density = LocalDensity.current
+    // The Windows overlay HWND can be larger than the real viewport; once measured, cap only the
+    // popup container to the viewport so menu items scroll inside the visible player area instead
+    // of being placed into the clipped preallocated canvas.
+    return overlayViewportSize.height
+        .takeIf { it > 0 }
+        ?.let { heightPx -> with(density) { heightPx.toDp() } }
+}
+
+@Composable
+private fun PlayerOverlayMenuPopup(
+    onDismissRequest: () -> Unit,
+    overlayViewportSize: IntSize,
+    content: @Composable () -> Unit,
+) {
+    val windowOrigin = LocalOverlayWindowOrigin.current
+    val effectiveOrigin = playerOverlayViewportOrigin(windowOrigin, overlayViewportSize)
+    val positionProvider = remember(overlayViewportSize, effectiveOrigin) {
+        PlayerOverlayMenuPositionProvider(overlayViewportSize, effectiveOrigin)
+    }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true),
+        content = content,
+    )
+}
+
+@Composable
+private fun DropdownScrollColumn(
+    widthModifier: Modifier,
+    viewportHeightLimit: androidx.compose.ui.unit.Dp?,
+    applyVerticalPadding: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = widthModifier
+            .then(
+                if (viewportHeightLimit != null) Modifier.heightIn(max = viewportHeightLimit) else Modifier,
+            )
+            .verticalScroll(rememberScrollState())
+            .then(
+                if (applyVerticalPadding) Modifier.padding(vertical = PlayerMenuVerticalPadding) else Modifier,
+            ),
+        content = content,
+    )
+}
+
+private class PlayerOverlayMenuPositionProvider(
+    private val overlayViewportSize: IntSize,
+    private val windowOrigin: IntOffset,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val visibleWindowSize = overlayViewportSize.takeIf { it.width > 0 && it.height > 0 } ?: windowSize
+        val x = playerOverlayMenuHorizontalPosition(
+            anchorBounds = anchorBounds,
+            visibleWindowWidth = visibleWindowSize.width,
+            menuWidth = popupContentSize.width,
+            layoutDirection = layoutDirection,
+            visibleWindowLeft = windowOrigin.x,
+        )
+        val y = playerOverlayMenuVerticalPosition(
+            anchorBounds = anchorBounds,
+            visibleWindowHeight = visibleWindowSize.height,
+            menuHeight = popupContentSize.height,
+            visibleWindowTop = windowOrigin.y,
+        )
+        return IntOffset(x, y)
+    }
+}
+
+internal fun playerOverlayViewportOrigin(
+    windowOrigin: IntOffset,
+    overlayViewportSize: IntSize,
+): IntOffset = if (overlayViewportSize.width > 0 && overlayViewportSize.height > 0) {
+    windowOrigin
+} else {
+    IntOffset.Zero
+}
+
+internal fun playerOverlayMenuHorizontalPosition(
+    anchorBounds: IntRect,
+    visibleWindowWidth: Int,
+    menuWidth: Int,
+    layoutDirection: LayoutDirection,
+    visibleWindowLeft: Int = 0,
+): Int {
+    if (visibleWindowWidth <= 0) return anchorBounds.left
+    val preferred = if (layoutDirection == LayoutDirection.Ltr) {
+        anchorBounds.left
+    } else {
+        anchorBounds.right - menuWidth
+    }
+    val maxLeft = visibleWindowLeft + (visibleWindowWidth - menuWidth).coerceAtLeast(0)
+    return preferred.coerceIn(visibleWindowLeft, maxLeft)
+}
+
+internal fun playerOverlayMenuVerticalPosition(
+    anchorBounds: IntRect,
+    visibleWindowHeight: Int,
+    menuHeight: Int,
+    visibleWindowTop: Int = 0,
+): Int {
+    if (visibleWindowHeight <= 0) return anchorBounds.top - menuHeight
+    val above = anchorBounds.top - menuHeight
+    val below = anchorBounds.bottom
+    val maxTop = visibleWindowTop + (visibleWindowHeight - menuHeight).coerceAtLeast(0)
+    return if (above >= visibleWindowTop) {
+        above
+    } else {
+        below.coerceIn(visibleWindowTop, maxTop)
+    }
+}
+
+@Composable
+private fun PlayerMenuItem(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    subtitle: String? = null,
+) {
+    YanamixDropdownMenuItem(
+        text = text,
+        subtitle = subtitle,
+        onClick = onClick,
+        textColor = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+    )
+}
+
+// internal 而非 private：选轨日志的文案必须与菜单上用户实际点到的那一行**逐字一致**，故 PlayerUiPlaceholder
+// 的上报处复用同一函数，而不是另写一份「displayName ?: id」的等价推导（双份推导改一边另一边静默漂移）。
+internal fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
+    track.displayName ?: track.title ?: track.resolutionLabel() ?: track.language ?: track.id
+
+internal fun audioTrackDisplayLabel(track: PlayerAudioTrack): String =
+    track.displayName ?: track.id
+
+internal fun subtitleTrackDisplayLabel(track: PlayerSubtitleTrack): String =
+    track.displayName ?: track.title ?: track.language ?: track.id
+
+private fun PlayerVideoTrack.resolutionLabel(): String? = when {
+    width != null && height != null -> "${width}x${height}"
+    height != null -> "${height}p"
+    else -> null
+}

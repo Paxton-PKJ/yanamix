@@ -25,7 +25,7 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 
-private const val embyLogTag = "EmbyPlaybackReporter"
+private const val playbackReporterLogTag = "EmbyPlaybackReporter"
 
 internal class EmbyPlaybackReporter(
     private val session: DatasourceAuthSession,
@@ -36,7 +36,7 @@ internal class EmbyPlaybackReporter(
         val context = authContext() ?: return@withNewTrace missingTokenFailure()
         logger?.log(
             LogLevel.Info,
-            tag = embyLogTag,
+            tag = playbackReporterLogTag,
             message = "上报播放开始: mediaId=${report.mediaId.value}, sessionId=${report.playSessionId}",
             context = reporterLogContext("上报播放开始", mapOf(
                 LogContext.EXTRA_PLAYBACK_ITEM_ID to report.mediaId.value,
@@ -61,7 +61,7 @@ internal class EmbyPlaybackReporter(
         val context = authContext() ?: return@withNewTrace missingTokenFailure()
         logger?.log(
             LogLevel.Debug,
-            tag = embyLogTag,
+            tag = playbackReporterLogTag,
             message = "上报播放进度: mediaId=${report.mediaId.value}, position=${report.position.inWholeSeconds}s, paused=${report.isPaused}",
             context = reporterLogContext("上报播放进度", mapOf(
                 LogContext.EXTRA_PLAYBACK_ITEM_ID to report.mediaId.value,
@@ -90,7 +90,7 @@ internal class EmbyPlaybackReporter(
         val context = authContext() ?: return@withNewTrace missingTokenFailure()
         logger?.log(
             LogLevel.Info,
-            tag = embyLogTag,
+            tag = playbackReporterLogTag,
             message = "上报播放停止: mediaId=${report.mediaId.value}, position=${report.position.inWholeSeconds}s",
             context = reporterLogContext("上报播放停止", mapOf(
                 LogContext.EXTRA_PLAYBACK_ITEM_ID to report.mediaId.value,
@@ -117,7 +117,7 @@ internal class EmbyPlaybackReporter(
         val context = authContext() ?: return@withNewTrace missingTokenFailure()
         logger?.log(
             LogLevel.Info,
-            tag = embyLogTag,
+            tag = playbackReporterLogTag,
             message = "上报观看状态: mediaId=${report.mediaId.value}, status=${report.status}",
             context = reporterLogContext("上报观看状态"),
         )
@@ -146,7 +146,7 @@ internal class EmbyPlaybackReporter(
     }
 
     // 统一构造上报日志上下文：domain 恒为 Playback（本类只做播放状态上报），operation 由调用方给出；
-    // 发出方类名不再进 context——它已在 LogEntry.tag（embyLogTag）里。session 携带服务器名
+    // 发出方类名不再进 context——它已在 LogEntry.tag（playbackReporterLogTag）里。session 携带服务器名
     // （serverInfo.serverName，由 data 层 readSession 从本地服务器记录填充）时，写入 EXTRA_SERVER_NAME
     // extras，供日志查看器操作节点折叠态展示服务器名，与 EmbyDatasource 一致。
     private fun reporterLogContext(operation: String, reportFields: Map<String, String> = emptyMap()): LogContext = LogContext(

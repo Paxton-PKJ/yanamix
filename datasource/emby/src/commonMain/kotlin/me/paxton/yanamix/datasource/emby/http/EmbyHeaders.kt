@@ -37,9 +37,11 @@ internal object EmbyHeaders {
         val headers = linkedMapOf(
             authorization to authorizationValue(clientProfile, clientProfile.deviceId(), authContext.userId),
         )
-        authContext.accessToken?.let { headers[token] = it }
+        authContext.accessToken?.let { headers.putAll(accessTokenHeaders(it)) }
         return headers
     }
+
+    fun accessTokenHeaders(accessToken: String): Map<String, String> = mapOf(token to accessToken)
 
     private fun authorizationValue(
         clientProfile: EmbyClientProfile,

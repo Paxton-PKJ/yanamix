@@ -1,0 +1,400 @@
+package me.paxton.yanamix.feature.details
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import kotlin.time.Duration
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
+import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
+
+private val DetailsPlayButtonWidth = 144.dp
+
+@Composable
+internal fun ActionRow(
+    state: DetailsUiState.Content,
+    appDisplayLanguage: AppDisplayLanguage,
+    onPlay: (MediaRef, Boolean, Duration?) -> Unit,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tracks = state.tracks
+    val selectedSource = state.sources.firstOrNull { it.id == state.selectedTracks.preferredSourceId }
+        ?: state.sources.firstOrNull()
+    val orientationUi = me.paxton.yanamix.ui.adaptive.LocalOrientationUi.current
+    val isPortrait = orientationUi == me.paxton.yanamix.ui.adaptive.OrientationUi.PortraitUi
+
+    if (isPortrait) {
+        // 竖屏 UI：三行居中 —— 第一行播放按钮；第二行三分胶囊（版本/音轨/字幕，无数据段隐藏）；第三行版本标签。
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            // 第一行：播放按钮
+            PlayButton(
+                button = state.playbackButton,
+                modifier = Modifier.width(DetailsPlayButtonWidth),
+                onClick = { state.playbackTargetRef?.let { onPlay(it, true, null) } },
+            )
+            // 第二行：版本 + 音轨 + 字幕合并为单个三分胶囊；任一段无数据则隐藏该段，全无则整胶囊不显示。
+            TrackSegmentedPicker(
+                sources = state.displaySources,
+                versionDisplayNames = versionDisplayNames(state.displaySources, state.versionNameContext()),
+                selectionEnabled = state.trackSelectionEnabled,
+                selectedSourceId = state.selectedTracks.preferredSourceId,
+                tracks = tracks,
+                previewState = state.trackPreviewState,
+                appDisplayLanguage = appDisplayLanguage,
+                selectedAudioTrackId = state.selectedTracks.audioTrackId,
+                selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
+                onSelectSource = onSelectSource,
+                onSelectAudioTrack = onSelectAudioTrack,
+                onSelectSubtitleTrack = onSelectSubtitleTrack,
+                fillWidth = true,
+            )
+            // 第三行：版本标签。切集加载态标签未就绪也保留等高占位，防止下方简介上移侵占其位置（问题②）。
+            ReservedSourceTagRow(selectedSource)
+        }
+    } else {
+        // 横屏 UI：宽度不足时，轨道选择器与版本标签整体换到播放按钮下方。
+        LandscapeActionLayout(
+            modifier = modifier.fillMaxWidth(),
+            playButton = {
+                PlayButton(
+                    button = state.playbackButton,
+                    modifier = Modifier.width(DetailsPlayButtonWidth),
+                    onClick = { state.playbackTargetRef?.let { onPlay(it, true, null) } },
+                )
+            },
+            controls = { stacked, includeSourceTags ->
+                LandscapeActionControls(
+                    state = state,
+                    tracks = tracks,
+                    selectedSource = selectedSource,
+                    appDisplayLanguage = appDisplayLanguage,
+                    stacked = stacked,
+                    includeSourceTags = includeSourceTags,
+                    onSelectAudioTrack = onSelectAudioTrack,
+                    onSelectSubtitleTrack = onSelectSubtitleTrack,
+                    onSelectSource = onSelectSource,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun LandscapeActionLayout(
+    playButton: @Composable () -> Unit,
+    controls: @Composable (stacked: Boolean, includeSourceTags: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val looseConstraints = Constraints(
+            minWidth = 0,
+            maxWidth = Constraints.Infinity,
+            minHeight = 0,
+            maxHeight = constraints.maxHeight,
+        )
+        val gap = spacingS.roundToPx()
+        val playPlaceable = subcompose(LandscapeActionSlot.Play) {
+            Box { playButton() }
+        }.first().measure(looseConstraints)
+        val dividerPlaceable = subcompose(LandscapeActionSlot.Divider) {
+            Box(
+                modifier = Modifier.height(buttonMinHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                VerticalDivider(modifier = Modifier.height(32.dp))
+            }
+        }.first().measure(looseConstraints)
+        val inlineControlsHeaderPlaceable = subcompose(LandscapeActionSlot.InlineControlsHeader) {
+            Box { controls(false, false) }
+        }.first().measure(looseConstraints)
+        val oneLineWidth = playPlaceable.width + gap + dividerPlaceable.width + gap + inlineControlsHeaderPlaceable.width
+        val useOneLine = oneLineWidth <= constraints.maxWidth
+
+        if (useOneLine) {
+            val controlsX = playPlaceable.width + gap + dividerPlaceable.width + gap
+            val inlineControlsPlaceable = subcompose(LandscapeActionSlot.InlineControls) {
+                Box { controls(false, true) }
+            }.first().measure(
+                Constraints(
+                    minWidth = 0,
+                    maxWidth = (constraints.maxWidth - controlsX).coerceAtLeast(0),
+                    minHeight = 0,
+                    maxHeight = constraints.maxHeight,
+                )
+            )
+            val height = maxOf(playPlaceable.height, dividerPlaceable.height, inlineControlsPlaceable.height)
+            layout(width = constraints.maxWidth, height = height) {
+                playPlaceable.placeRelative(0, 0)
+                val dividerX = playPlaceable.width + gap
+                dividerPlaceable.placeRelative(dividerX, 0)
+                inlineControlsPlaceable.placeRelative(controlsX, 0)
+            }
+        } else {
+            val stackedControlsPlaceable = subcompose(LandscapeActionSlot.StackedControls) {
+                Box { controls(true, true) }
+            }.first().measure(
+                Constraints(
+                    minWidth = 0,
+                    maxWidth = constraints.maxWidth,
+                    minHeight = 0,
+                    maxHeight = constraints.maxHeight,
+                )
+            )
+            val height = playPlaceable.height + gap + stackedControlsPlaceable.height
+            layout(width = constraints.maxWidth, height = height) {
+                playPlaceable.placeRelative(0, 0)
+                stackedControlsPlaceable.placeRelative(0, playPlaceable.height + gap)
+            }
+        }
+    }
+}
+
+private enum class LandscapeActionSlot { Play, Divider, InlineControlsHeader, InlineControls, StackedControls }
+
+@Composable
+private fun LandscapeActionControls(
+    state: DetailsUiState.Content,
+    tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
+    selectedSource: MediaSourceInfo?,
+    appDisplayLanguage: AppDisplayLanguage,
+    stacked: Boolean,
+    includeSourceTags: Boolean,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
+) {
+    Column {
+        // 版本/音轨/字幕合并为单个三分胶囊；横屏堆叠时填满宽度，内联时按内容宽度。
+        TrackSegmentedPicker(
+            sources = state.displaySources,
+            versionDisplayNames = versionDisplayNames(state.displaySources, state.versionNameContext()),
+            selectionEnabled = state.trackSelectionEnabled,
+            selectedSourceId = state.selectedTracks.preferredSourceId,
+            tracks = tracks,
+            previewState = state.trackPreviewState,
+            appDisplayLanguage = appDisplayLanguage,
+            selectedAudioTrackId = state.selectedTracks.audioTrackId,
+            selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
+            onSelectSource = onSelectSource,
+            onSelectAudioTrack = onSelectAudioTrack,
+            onSelectSubtitleTrack = onSelectSubtitleTrack,
+            fillWidth = stacked,
+        )
+        if (includeSourceTags) {
+            // 切集加载态标签未就绪也保留等高占位，防止下方简介上移侵占其位置（问题②）。
+            ReservedSourceTagRow(selectedSource)
+        }
+    }
+}
+
+@Composable
+internal fun FavoriteButton(
+    state: DetailsUiState.Content,
+    onToggleFavorite: () -> Unit,
+) {
+    val isFavorite = state.detail.isFavorite
+    YanamixIconButton(
+        onClick = onToggleFavorite,
+        contentDescription = if (isFavorite) "已收藏" else "收藏",
+    ) {
+        Icon(
+            imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+            contentDescription = null,
+            // 收藏红是品牌语义色，不参与对比度校正；未收藏态的中性色按真实背景自适应（ADR-0050）。
+            tint = if (isFavorite) {
+                Color(0xFFE53935)
+            } else {
+                readableOnPageBackground(MaterialTheme.colorScheme.onSurface)
+            },
+        )
+    }
+}
+
+/**
+ * 标记已看 / 取消标记已看主按钮，位于 logo 下方按钮行（与收藏按钮并列）。
+ * 作用于**详情主体**（剧集根 / 电影自身，ADR-0047 §6），与播放按钮（作用于当前播放目标）语义不同：
+ * 选择集 / 季不改变本按钮状态，点它也不改选集。
+ */
+@Composable
+internal fun MarkWatchedButton(
+    isWatched: Boolean,
+    onToggle: () -> Unit,
+    appDisplayLanguage: AppDisplayLanguage,
+) {
+    YanamixIconButton(
+        onClick = onToggle,
+        contentDescription = watchedToggleContentDescription(appDisplayLanguage, isWatched),
+    ) {
+        Icon(
+            imageVector = if (isWatched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+            contentDescription = null,
+            // 已看态用主题强调色（语义色，不校正）；未标记态的中性色按真实背景自适应（ADR-0050）。
+            tint = if (isWatched) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                readableOnPageBackground(MaterialTheme.colorScheme.onSurface)
+            },
+        )
+    }
+}
+
+@Composable
+private fun PlayButton(
+    button: PlaybackButtonState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        modifier = modifier
+            .height(buttonMinHeight)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.primary)
+            .alpha(if (button.enabled) 1f else 0.38f)
+            .clickable(enabled = button.enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 进度填充：按 position/duration 百分比，duration 缺失则不填；与外层共享胶囊裁剪。
+        // 切集时进度比例变化（如 30%→新集 0%）用 animateFloatAsState 平滑伸缩，而非瞬跳。
+        val targetFraction = button.progressFraction ?: 0f
+        val animatedFraction by animateFloatAsState(targetFraction, label = "playButtonProgress")
+        if (animatedFraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .fillMaxWidth(animatedFraction)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+            )
+        }
+        // 文案分两层同布局绘制，按进度切分点互补裁切，各自取所压底色的配对 on 色。
+        // 单色在此处无解：暗色下 primary(L≈0.36) 与 primaryContainer(L≈0.04) 的可读区间不相交，
+        // 任何单一文本色都必然在其中一段跌破 WCAG 4.5:1（原实现两段都用 onPrimary，
+        // 进度覆盖段只有约 1.5:1，进度扫过文字即不可读）。
+        PlayButtonLabel(
+            button = button,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.matchParentSize().clipToProgressSide(animatedFraction, filled = true),
+        )
+        PlayButtonLabel(
+            button = button,
+            color = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.matchParentSize().clipToProgressSide(animatedFraction, filled = false),
+        )
+    }
+}
+
+/**
+ * 按进度切分点裁切绘制：[filled]=true 只画进度填充侧（左），false 只画未填充侧（右）。
+ * 两侧互补，合起来等于完整文案；[fraction] 为 0 或 1 时其中一侧被裁成零宽，
+ * 渲染结果与单色实现一致，故不需要额外分支。
+ */
+private fun Modifier.clipToProgressSide(fraction: Float, filled: Boolean) = drawWithContent {
+    val split = size.width * fraction
+    if (filled) {
+        clipRect(right = split) { this@drawWithContent.drawContent() }
+    } else {
+        clipRect(left = split) { this@drawWithContent.drawContent() }
+    }
+}
+
+/**
+ * 播放按钮的文案层。两层实例共用同一 [button] 与动画规格，故文案切换的 crossfade 同步；
+ * 差异只在 [color] 与外部传入的裁切范围。
+ *
+ * 文案变化（切集导致「播放 / 继续」等文案切换）段内 crossfade，不硬切。
+ * resolving（摘要态剧集，播放目标未定）时渲染进行中指示而非文案：与选轨胶囊的
+ * Loading 相位同一处理方式，避免显示「暂无可播放剧集」这句在摘要态并不成立的话。
+ */
+@Composable
+private fun PlayButtonLabel(
+    button: PlaybackButtonState,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    // 「撑满按钮以承载裁切」与「文案布局」必须分两层：裁切要按按钮全宽算切分点，故外层需 matchParentSize；
+    // 但 AnimatedContent 会把收到的约束原样递给内容，若让它自己撑满，Text 就拿到 minHeight=48dp 精确约束
+    // 被拉满整高、字形绘于节点顶部（曾因此竖直顶对齐）。外层 Box 默认不传递 min 约束，
+    // 内层 AnimatedContent 因此回到 wrap-content 并由 Box 居中，几何与未分段前完全一致。
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        AnimatedContent(
+            targetState = if (button.resolving) null else button.text,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "playButtonText",
+        ) { text ->
+            if (text == null) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = color,
+                )
+            } else {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = color,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = spacingL),
+                )
+            }
+        }
+    }
+}
+
+// 「标记已看」按钮无障碍描述：经 AppDisplayLanguage 分支提供（当前锁定简中，else 为英文回退），
+// 为后续多语言解锁预留唯一入口，与 toCreditCategoryLabel 同构。
+private fun watchedToggleContentDescription(appDisplayLanguage: AppDisplayLanguage, isWatched: Boolean): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese ->
+            if (isWatched) "已看，点击取消标记" else "标记已看"
+        else -> if (isWatched) "Watched — tap to clear" else "Mark as watched"
+    }

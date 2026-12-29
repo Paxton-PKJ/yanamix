@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 class TimelineBoundarySourceTest {
 
     private val source: String by lazy {
-        val path = "src/commonMain/kotlin/me/paxton/yanamix/videoplayer/ui/PlayerOverlayContent.kt"
+        val path = "src/commonMain/kotlin/me/paxton/yanamix/videoplayer/ui/PlayerOverlayTimeline.kt"
         val file = java.io.File(path)
         require(file.isFile) { "cannot locate $path from ${java.io.File(".").absolutePath}" }
         file.readText()

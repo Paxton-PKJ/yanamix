@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 /**
@@ -19,10 +19,7 @@ class RealPlayerInteractionSettingsRepository(
     private val settingsStore: SettingsStore,
 ) : PlayerInteractionSettingsRepository {
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = false
-    }
+    private val json = DataJson.preferences
 
     private val configWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
 

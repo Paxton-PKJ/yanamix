@@ -98,6 +98,76 @@ class AggregateSearchStateTest {
     }
 
     @Test
+    fun refreshKeepsItemsOnlyForTheFailedServerAndAcceptsAnEmptySuccess() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val original = partitioned()
+        val useCase = MutableAggregateContentUseCase(original, progressive = true)
+        val holder = AggregateSearchStateHolder(useCase, scope)
+        holder.updateQuery("series")
+        holder.search()
+        useCase.completePartition(serverA.id)
+        useCase.completePartition(serverB.id)
+        scope.advanceUntilIdle()
+        assertEquals(original.partitions, assertIs<AggregateSearchUiState.Content>(holder.state.value).partitions)
+
+        val failure = PartitionStatus.Degraded(DomainError.ExternalFailure("server unavailable"))
+        useCase.result = ServerPartitioned(
+            listOf(
+                original.partitions[0].copy(items = emptyList(), status = failure),
+                original.partitions[1].copy(items = emptyList()),
+            ),
+        )
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val refreshed = assertIs<AggregateSearchUiState.Content>(holder.state.value)
+        assertFalse(refreshed.isRefreshing)
+        assertEquals(listOf(serverA.id, serverB.id), refreshed.partitions.map { it.server.id })
+        assertEquals(failure, refreshed.partitions[0].status)
+        assertEquals(PartitionStatus.Success, refreshed.partitions[1].status)
+        assertTrue(refreshed.partitions[1].items.isEmpty())
+        assertEquals(original.partitions[0].items, refreshed.partitions[0].items)
+    }
+
+    @Test
+    fun partitionRetryRetainsResultsUntilSuccessAndANewSearchStartsFresh() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val original = partitioned()
+        val useCase = MutableAggregateContentUseCase(original, progressive = true)
+        val holder = AggregateSearchStateHolder(useCase, scope)
+        holder.updateQuery("series")
+        holder.search()
+        useCase.completePartition(serverA.id)
+        useCase.completePartition(serverB.id)
+        scope.advanceUntilIdle()
+        fun content() = assertIs<AggregateSearchUiState.Content>(holder.state.value)
+        val a = original.partitions[0]
+        val b = original.partitions[1]
+        val failed = PartitionStatus.Degraded(DomainError.ExternalFailure("server unavailable"))
+        useCase.result = ServerPartitioned(listOf(a.copy(status = failed, items = emptyList()), b))
+
+        holder.retryPartition(serverA)
+        assertEquals(listOf(a.copy(status = PartitionStatus.Loading), b), content().partitions)
+        scope.advanceUntilIdle()
+        assertEquals(listOf(a.copy(status = failed), b), content().partitions)
+
+        val replacement = a.copy(items = listOf(mediaResult(serverA.id, "a2", "New result")))
+        useCase.result = ServerPartitioned(listOf(replacement, b))
+        holder.retryPartition(serverA)
+        scope.advanceUntilIdle()
+        assertEquals(listOf(replacement, b), content().partitions)
+
+        useCase.result = ServerPartitioned(listOf(a.copy(status = failed, items = emptyList())))
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(listOf(replacement.copy(status = failed)), content().partitions)
+        holder.updateQuery("different")
+        holder.search()
+        scope.advanceUntilIdle()
+        assertEquals(useCase.result.partitions, content().partitions)
+    }
+
+    @Test
     fun forceRefreshFromErrorStateFallsBackToFullLoad() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
@@ -175,7 +245,7 @@ class AggregateSearchStateTest {
      * - [searchCount] 记录重读实际发生的次数。
      */
     private class MutableAggregateContentUseCase(
-        private val result: ServerPartitioned<SearchResult>,
+        var result: ServerPartitioned<SearchResult>,
         failFirstLoad: Boolean = false,
         private val progressive: Boolean = false,
     ) : AggregateContentUseCase {

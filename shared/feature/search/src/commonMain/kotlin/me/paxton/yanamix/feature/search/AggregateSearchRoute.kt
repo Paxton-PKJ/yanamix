@@ -31,7 +31,8 @@ import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
-import me.paxton.yanamix.domain.aggregation.replacePartition
+import me.paxton.yanamix.domain.aggregation.preserveItemsFrom
+import me.paxton.yanamix.domain.aggregation.replacePartitionKeepingItems
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -50,8 +51,9 @@ import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
-import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
+import me.paxton.yanamix.data.retry.PartitionRetryTracker
+import me.paxton.yanamix.data.retry.retryContentLoad
+import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -105,9 +107,7 @@ class AggregateSearchStateHolder(
 
     private var loadJob: Job? = null
     private var loadGeneration = 0L
-    private val partitionRetryJobs = mutableMapOf<String, Job>()
-    private var partitionRetrySequence = 0L
-    private val partitionRetryTokens = mutableMapOf<String, Long>()
+    private val partitionRetries = PartitionRetryTracker<String>()
 
     fun updateQuery(query: String) {
         val current = _state.value
@@ -168,7 +168,7 @@ class AggregateSearchStateHolder(
         val current = _state.value as? AggregateSearchUiState.Content ?: return
         val generation = loadGeneration
         val key = server.id.value
-        val retryToken = beginPartitionRetry(key)
+        val retryToken = partitionRetries.begin(key)
         replacePartitionIfCurrent(
             generation = generation,
             query = current.query,
@@ -189,12 +189,12 @@ class AggregateSearchStateHolder(
                     includePeople = current.options.includeActors,
                 )
             }
-            if (isCurrentPartitionRetry(key, retryToken)) {
+            if (partitionRetries.isCurrent(key, retryToken)) {
                 replacePartitionIfCurrent(generation, current.query, current.options, result)
             }
-            finishPartitionRetry(key, retryToken)
+            partitionRetries.finish(key, retryToken)
         }
-        partitionRetryJobs[key] = job
+        partitionRetries.attach(key, job)
         job.start()
     }
 
@@ -261,7 +261,7 @@ class AggregateSearchStateHolder(
         server: ServerProfile,
     ) {
         val key = server.id.value
-        val retryToken = beginPartitionRetry(key)
+        val retryToken = partitionRetries.begin(key)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val result = retryContentLoad(
                 initialFailureCount = 1,
@@ -269,12 +269,12 @@ class AggregateSearchStateHolder(
             ) {
                 aggregateContentUseCase.searchPartition(server, query, options.mediaTypes, options.includeActors)
             }
-            if (isCurrentPartitionRetry(key, retryToken)) {
+            if (partitionRetries.isCurrent(key, retryToken)) {
                 replacePartitionIfCurrent(generation, query, options, result)
             }
-            finishPartitionRetry(key, retryToken)
+            partitionRetries.finish(key, retryToken)
         }
-        partitionRetryJobs[key] = job
+        partitionRetries.attach(key, job)
         job.start()
     }
 
@@ -286,7 +286,7 @@ class AggregateSearchStateHolder(
     ) {
         if (!isCurrentRequest(generation, query, options)) return
         val current = _state.value as? AggregateSearchUiState.Content ?: return
-        val snapshot = ServerPartitioned(current.partitions).replacePartition(partition)
+        val snapshot = ServerPartitioned(current.partitions).replacePartitionKeepingItems(partition)
         _state.value = snapshot.toContentState(query, options)
     }
 
@@ -297,26 +297,8 @@ class AggregateSearchStateHolder(
         loadGeneration++
         loadJob?.cancel()
         loadJob = null
-        partitionRetryJobs.values.forEach(Job::cancel)
-        partitionRetryJobs.clear()
-        partitionRetryTokens.clear()
+        partitionRetries.cancelAll()
         return loadGeneration
-    }
-
-    private fun beginPartitionRetry(key: String): Long {
-        partitionRetryJobs.remove(key)?.cancel()
-        val token = ++partitionRetrySequence
-        partitionRetryTokens[key] = token
-        return token
-    }
-
-    private fun isCurrentPartitionRetry(key: String, token: Long): Boolean =
-        partitionRetryTokens[key] == token
-
-    private fun finishPartitionRetry(key: String, token: Long) {
-        if (partitionRetryTokens[key] != token) return
-        partitionRetryTokens.remove(key)
-        partitionRetryJobs.remove(key)
     }
 
     private fun ServerPartitioned<SearchResult>.toContentState(
@@ -341,15 +323,6 @@ private val SearchOptions.mediaTypes: Set<MediaType>
         if (includeMovies) add(MediaType.Movie)
         if (includeSeries) add(MediaType.Series)
     }
-
-private fun <T> ServerPartitioned<T>.preserveItemsFrom(
-    previous: List<ServerPartition<T>>,
-): ServerPartitioned<T> = copy(
-    partitions = partitions.map { partition ->
-        val old = previous.firstOrNull { it.server.id == partition.server.id }
-        if (old == null) partition else partition.copy(items = old.items)
-    },
-)
 
 sealed interface AggregateSearchUiState {
     val query: String

@@ -4,11 +4,11 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 /**
- * `emby.servers` 的唯一读写入口：键名、DTO 与 Json 配置只在这里定义。
+ * `emby.servers` 的唯一读写入口：键名与 DTO 在这里定义，Json 配置复用 [DataJson.preferences]。
  *
  * 此前服务器仓储、会话读取、图片 token 解析与选轨各有一套 DTO，必填项各不相同：缺 `session.userName`
  * 的记录在前两处解码失败，在后两处照常解析——同一份数据一处报错、另一处继续把 token 交出去（分支 2 第 9 项）。
@@ -48,10 +48,7 @@ internal class ServerRecordStore(
 
         // 与此前 RealServerRepository 的配置一致：忽略未知键以兼容新旧版本互读；不写默认值，使旧算法字段
         // 在迁移写回时从 JSON 中清除（见 [ServerRecordDto.usageCount]）。
-        val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = false
-        }
+        val json = DataJson.preferences
     }
 }
 

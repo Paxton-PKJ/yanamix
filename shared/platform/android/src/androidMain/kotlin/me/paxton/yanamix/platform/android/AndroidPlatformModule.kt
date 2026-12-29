@@ -20,6 +20,7 @@ import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.file.JvmAppFileSystem
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -202,7 +203,7 @@ object AndroidSystemLanguageProvider : SystemLanguageProvider {
     override fun currentLanguageTag(): String = Locale.getDefault().toLanguageTag()
 }
 
-class AndroidAppFileSystem(context: Context) : AppFileSystem {
+class AndroidAppFileSystem(context: Context) : JvmAppFileSystem() {
     override val directories: AppDirectories = AppDirectories(
         cache = FileRef(context.cacheDir.absolutePath),
         database = FileRef(File(context.filesDir, "database").absolutePath),
@@ -219,42 +220,6 @@ class AndroidAppFileSystem(context: Context) : AppFileSystem {
         directories.downloads.toFile().ensureDirectory()
         directories.fonts.toFile().ensureDirectory()
         directories.logs.toFile().ensureDirectory()
-    }
-
-    override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {
-        file.toFile().exists()
-    }
-
-    override suspend fun readBytes(file: FileRef): ByteArray = withContext(Dispatchers.IO) {
-        file.toFile().readBytes()
-    }
-
-    override suspend fun writeBytes(file: FileRef, bytes: ByteArray) = withContext(Dispatchers.IO) {
-        val target = file.toFile()
-        target.parentFile?.ensureDirectory()
-        target.writeBytes(bytes)
-    }
-
-    override suspend fun delete(file: FileRef) = withContext(Dispatchers.IO) {
-        val target = file.toFile()
-        if (target.exists()) {
-            check(target.delete()) { "Failed to delete ${target.absolutePath}" }
-        }
-    }
-
-    override suspend fun deleteRecursively(directory: FileRef, allowedRoot: FileRef) = withContext(Dispatchers.IO) {
-        val root = allowedRoot.toFile().canonicalFile
-        val target = directory.toFile().canonicalFile
-        check(target != root && target.toPath().startsWith(root.toPath())) {
-            "Refusing to recursively delete ${target.absolutePath} outside ${root.absolutePath}"
-        }
-        if (target.exists()) {
-            check(target.deleteRecursively()) { "Failed to recursively delete ${target.absolutePath}" }
-        }
-    }
-
-    override suspend fun createDirectories(directory: FileRef) = withContext(Dispatchers.IO) {
-        directory.toFile().ensureDirectory()
     }
 }
 

@@ -2,10 +2,44 @@ package me.paxton.yanamix.domain.aggregation
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 
 class ServerPartitionedTest {
+    @Test
+    fun refreshSkeletonUsesCurrentOrderAndRetainsOnlyMatchingServers() {
+        val a = server("a")
+        val b = server("b")
+        val previous = listOf(
+            ServerPartition(a, listOf("old-a"), PartitionStatus.Success),
+            ServerPartition(b, listOf("old-b"), PartitionStatus.Success),
+            ServerPartition(server("removed"), listOf("gone"), PartitionStatus.Success),
+        )
+        val loading = ServerPartition(b, emptyList<String>(), PartitionStatus.Loading)
+        val added = ServerPartition(server("new"), emptyList<String>(), PartitionStatus.Loading)
+        val ready = ServerPartition(a, emptyList<String>(), PartitionStatus.Success)
+        val skeleton = ServerPartitioned(listOf(loading, added, ready))
+
+        assertEquals(
+            listOf(loading.copy(items = listOf("old-b")), added, ready),
+            skeleton.preserveItemsFrom(previous).partitions,
+        )
+    }
+
+    @Test
+    fun refreshPrefersPartialResultsAndDoesNotChangePlainReplacement() {
+        val old = ServerPartition(server("a"), listOf("old"), PartitionStatus.Success)
+        val original = ServerPartitioned(listOf(old))
+        val loading = old.copy(items = emptyList(), status = PartitionStatus.Loading)
+        val partial = old.copy(items = listOf("new"), status = PartitionStatus.Degraded(DomainError.ExternalFailure("partial")))
+
+        assertEquals(old.copy(status = PartitionStatus.Loading), original.replacePartitionKeepingItems(loading).partitions.single())
+        assertEquals(partial, original.replacePartitionKeepingItems(partial).partitions.single())
+        assertEquals(loading, original.replacePartition(loading).partitions.single())
+        assertEquals(original, original.replacePartitionKeepingItems(loading.copy(server = server("unknown"))))
+    }
+
     @Test
     fun replacePartitionKeepsPersistentServerOrder() {
         val first = server("first")

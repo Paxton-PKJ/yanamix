@@ -1,0 +1,68 @@
+package me.paxton.yanamix.appshell
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import me.paxton.yanamix.appshell.navigation.AppNavigationState
+import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
+import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.network.NetworkState
+import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
+import me.paxton.yanamix.ui.adaptive.OrientationUi
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
+import me.paxton.yanamix.ui.foundation.component.PageBackAction
+import me.paxton.yanamix.ui.adaptive.WindowSizeClass
+import me.paxton.yanamix.ui.adaptive.LayoutProfile
+import me.paxton.yanamix.ui.adaptive.InputProfile
+
+@Composable
+internal fun DiagnosticsEntryContent(
+    nav: AppNavigationState,
+    padding: PaddingValues,
+    strings: AppShellStrings,
+    navigationLayout: YanamixNavigationLayout,
+    windowContentTopPadding: Dp,
+    orientationUi: OrientationUi,
+    uiFormFactor: UiFormFactor,
+    windowSizeClass: WindowSizeClass,
+    layoutProfile: LayoutProfile,
+    inputProfile: InputProfile,
+    adaptiveLayoutSize: AdaptiveLayoutSize,
+    isTv: Boolean,
+    platformServices: PlatformServices,
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig,
+    dataDiagnosticsConfig: DataDiagnosticsConfig,
+    networkState: NetworkState,
+) {
+    PageBackAction(
+        backLabel = AppRoute.Diagnostics.backLabel(strings) ?: strings.back,
+        onBack = { nav.goBack() },
+        layout = navigationLayout,
+        contentPadding = padding,
+        contentTopInset = windowContentTopPadding,
+        title = subPageTitleDiagnostics(),
+    ) { backAwarePadding ->
+        Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+            DiagnosticsRoute(
+                windowSizeClass = windowSizeClass,
+                layoutProfile = layoutProfile,
+                inputProfile = inputProfile,
+                adaptiveLayoutSize = adaptiveLayoutSize,
+                uiFormFactor = uiFormFactor,
+                isTv = isTv,
+                orientationUi = orientationUi,
+                platformDiagnostics = platformServices.toDiagnosticsUiState(
+                    platformDiagnosticsConfig = platformDiagnosticsConfig,
+                    dataDiagnosticsConfig = dataDiagnosticsConfig,
+                    networkState = networkState,
+                ),
+            )
+        }
+    }
+}

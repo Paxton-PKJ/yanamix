@@ -12,7 +12,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import kotlin.text.encodeToByteArray
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.domain.error.DomainError
@@ -316,7 +316,7 @@ class RealIconPackRepository(
             is DomainResult.Failure -> return DomainResult.Failure(result.error)
         }
         val remotePack = try {
-            json.decodeFromString(RemoteIconPackDto.serializer(), packText)
+            DataJson.protocol.decodeFromString(RemoteIconPackDto.serializer(), packText)
         } catch (error: SerializationException) {
             logFailure("parse_pack", error)
             return DomainResult.Failure(
@@ -569,7 +569,7 @@ class RealIconPackRepository(
 
     companion object {
         private const val iconPacksKey = "iconPacks.v1"
-        private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
+        private val json = DataJson.preferences
 
         fun iconPackIdFor(sourceUrl: String): IconPackId = IconPackId("icon-pack-${stableHash(sourceUrl)}")
     }

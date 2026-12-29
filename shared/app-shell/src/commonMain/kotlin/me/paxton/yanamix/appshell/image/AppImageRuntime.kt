@@ -27,6 +27,7 @@ import kotlinx.coroutines.isActive
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupImageInterceptor
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.domain.image.ImageRequestPolicy
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -49,6 +50,7 @@ internal data class AppImageRuntimeInput(
     val tokenResolver: ServerTokenResolver,
     val logger: AppLogger?,
     val startupProbe: LibraryStartupProbe?,
+    val requestPolicy: ImageRequestPolicy,
 )
 
 internal fun interface AppImageRuntimeFactory {
@@ -67,7 +69,7 @@ internal val LocalAppImageRuntimeFactory = staticCompositionLocalOf<AppImageRunt
 internal fun createAppImageRuntime(input: AppImageRuntimeInput): AppImageRuntime =
     buildAppImageRuntime(
         logger = input.logger,
-        createClient = { createImageHttpClient(input.tokenResolver, input.logger) },
+        createClient = { createImageHttpClient(input.tokenResolver, input.requestPolicy, input.logger) },
         createDiskCache = {
             DiskCache.Builder()
                 .directory("${input.cacheDirectory}/images".toPath())

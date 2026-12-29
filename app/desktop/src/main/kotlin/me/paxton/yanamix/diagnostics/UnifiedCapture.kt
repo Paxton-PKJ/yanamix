@@ -1,6 +1,5 @@
 package me.paxton.yanamix.diagnostics
 
-import com.sun.jna.Native
 import com.sun.jna.ptr.LongByReference
 import java.awt.Toolkit
 import java.lang.management.ManagementFactory
@@ -117,7 +116,7 @@ internal class UnifiedCapture private constructor(
     private val queue: DiagnosticEventQueue?,
 ) : AutoCloseable {
     val captureId: String = directory.fileName.toString()
-    private val qpc = Native.load("kernel32", GcQpcLibrary::class.java)
+    private val qpc = GcQpcLibrary.INSTANCE
     private val frequency = LongByReference().also {
         check(qpc.QueryPerformanceFrequency(it) && it.value > 0) { "QPC frequency unavailable" }
     }.value

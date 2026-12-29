@@ -16,14 +16,14 @@ kotlin {
             implementation(libs.ktor.serialization.kotlinxJson)
             implementation(libs.koin.core)
         }
-        androidMain.dependencies {
-            implementation(libs.ktor.client.okhttp)
-        }
-        getByName("desktopMain") {
+        val jvmMain by creating {
+            dependsOn(commonMain.get())
             dependencies {
                 implementation(libs.ktor.client.okhttp)
             }
         }
+        getByName("androidMain").dependsOn(jvmMain)
+        getByName("desktopMain").dependsOn(jvmMain)
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.ktor.client.mock)

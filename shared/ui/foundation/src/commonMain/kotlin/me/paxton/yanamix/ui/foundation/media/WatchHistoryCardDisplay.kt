@@ -6,7 +6,9 @@ import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
-import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.watchHistoryEpisode
+import me.paxton.yanamix.domain.media.watchHistoryTarget
+import me.paxton.yanamix.domain.media.watchHistoryTitle
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
@@ -73,20 +75,16 @@ fun watchHistorySectionTitle(
 }
 
 fun MediaItem.toWatchHistoryNavigation(): WatchHistoryNavigation {
-    val series = seriesRef
-    return if (type == MediaType.Episode && series != null) {
-        WatchHistoryNavigation(detailsRef = series, playbackTargetRef = ref)
-    } else {
-        WatchHistoryNavigation(detailsRef = ref, playbackTargetRef = null)
-    }
+    val target = watchHistoryTarget()
+    return WatchHistoryNavigation(detailsRef = target.detailsRef, playbackTargetRef = target.playbackTargetRef)
 }
 
 /**
  * 继续观看卡图片回落顺序按类型区分：Episode 优先本集 Primary；Movie 优先 Backdrop / Thumbnail，
  * 再回落 Primary 海报。两类条目都只在首选不可用时取任意首图。
  */
-fun MediaItem.watchHistoryImageUrl(): String? = when (type) {
-    MediaType.Episode ->
+fun MediaItem.watchHistoryImageUrl(): String? = when {
+    watchHistoryEpisode() != null ->
         images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
             ?: images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
             ?: images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
@@ -98,15 +96,12 @@ fun MediaItem.watchHistoryImageUrl(): String? = when (type) {
             ?: images.firstOrNull()?.url
 }
 
-private fun MediaItem.watchHistoryTitle(): String =
-    if (type == MediaType.Episode) seriesTitle?.takeIf { it.isNotBlank() } ?: title else title
-
 private fun MediaItem.watchHistorySubtitle(): String? {
-    if (type != MediaType.Episode) return null
-    val season = seasonNumber?.let { "S${it.toString().padStart(2, '0')}" }
-    val episode = episodeNumber?.let { "E${it.toString().padStart(2, '0')}" }
+    val episodeInfo = watchHistoryEpisode() ?: return null
+    val season = episodeInfo.seasonNumber?.let { "S${it.toString().padStart(2, '0')}" }
+    val episode = episodeInfo.episodeNumber?.let { "E${it.toString().padStart(2, '0')}" }
     val numberLabel = listOfNotNull(season, episode).joinToString(" · ").takeIf { it.isNotBlank() }
-    val episodeTitle = title.takeIf { it.isNotBlank() }
+    val episodeTitle = episodeInfo.title
     return when {
         numberLabel != null && episodeTitle != null -> "$numberLabel $episodeTitle"
         numberLabel != null -> numberLabel

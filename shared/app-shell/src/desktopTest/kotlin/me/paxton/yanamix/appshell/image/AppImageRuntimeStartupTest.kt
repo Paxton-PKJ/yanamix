@@ -33,6 +33,7 @@ import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeServerRepository
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.domain.image.ImageRequestPolicy
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.repository.*
 import me.paxton.yanamix.platform.api.PlatformServices
@@ -127,6 +128,7 @@ class AppImageRuntimeStartupTest {
             single<LibraryCategoryPreferenceRepository> { fixture.preferences }
             single<DataChangeBus> { fixture.bus }
             single { ServerTokenResolver(get(), get()) }
+            single<ImageRequestPolicy> { TestImageRequestPolicy }
             single<SqlDriver> { createCacheDriver(fileSystem.directories.database.value).also(driver::set) }
             single { SqlCacheLifecycle(YanamixCache(get<SqlDriver>())) }
         }
@@ -134,12 +136,14 @@ class AppImageRuntimeStartupTest {
             override fun close() { closed.incrementAndGet(); runtime.close() }
         }
         val factory = AppImageRuntimeFactory { input ->
+            assertSame(TestImageRequestPolicy, input.requestPolicy)
             calls.incrementAndGet()
             entered.complete(Unit)
             release.await()
             own(createAppImageRuntime(input)).also(built::set)
         }
         val replacement = AppImageRuntimeFactory { input ->
+            assertSame(TestImageRequestPolicy, input.requestPolicy)
             calls.incrementAndGet()
             replacementEntered.complete(Unit)
             replacementRelease.await()

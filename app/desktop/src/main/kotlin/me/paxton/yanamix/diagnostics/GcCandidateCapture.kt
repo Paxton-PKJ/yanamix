@@ -25,6 +25,12 @@ internal const val GC_CANDIDATE_WORKTREE = "yanamix.diagnostics.gcCandidateWorkt
 internal interface GcQpcLibrary : StdCallLibrary {
     fun QueryPerformanceCounter(value: LongByReference): Boolean
     fun QueryPerformanceFrequency(value: LongByReference): Boolean
+
+    companion object {
+        val INSTANCE: GcQpcLibrary by lazy {
+            Native.load("kernel32", GcQpcLibrary::class.java)
+        }
+    }
 }
 
 internal enum class GcCandidateMode(val value: String) {
@@ -63,7 +69,7 @@ internal class GcCandidateCapture private constructor(
 ) : AutoCloseable {
     private var sequence = 0L
     private var closed = false
-    private val qpc = Native.load("kernel32", GcQpcLibrary::class.java)
+    private val qpc = GcQpcLibrary.INSTANCE
     private val frequency = LongByReference().also {
         check(qpc.QueryPerformanceFrequency(it)) { "QueryPerformanceFrequency failed" }
         check(it.value > 0) { "Invalid QPC frequency" }

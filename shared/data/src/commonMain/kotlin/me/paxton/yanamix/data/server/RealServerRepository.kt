@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
@@ -811,10 +811,7 @@ class RealServerRepository(
         // 仅用于把旧版“最多显示 6 台”的既有可见结果迁入新列表；新版展示与排序没有条数上限。
         private const val LegacySidebarVisibleServerCount = 6
 
-        private val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = false
-        }
+        private val json = DataJson.preferences
 
         fun tokenKey(serverId: ServerId): String = "emby.token.${serverId.value}"
 

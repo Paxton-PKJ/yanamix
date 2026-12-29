@@ -1,24 +1,5 @@
 package me.paxton.yanamix.videoplayer.ui.platform
 
-import com.sun.jna.Pointer
-import com.sun.jna.Structure
-
-/**
- * Win32 `WINDOWPOS`（`WM_WINDOWPOSCHANGING`/`CHANGED` 的 lParam 指向的结构）。JNA 5.13 的
- * jna-platform 未内置该结构，故自定义。字段顺序与 winuser.h 一致。修改 [flags] 后 `write()` 即可让系统
- * 采纳（如加 `SWP_NOMOVE|SWP_NOSIZE` 否决此次几何改动）。
- */
-@Structure.FieldOrder("hwnd", "hwndInsertAfter", "x", "y", "cx", "cy", "flags")
-internal class WindowPos(pointer: Pointer) : Structure(pointer) {
-    @JvmField var hwnd: Pointer? = null
-    @JvmField var hwndInsertAfter: Pointer? = null
-    @JvmField var x: Int = 0
-    @JvmField var y: Int = 0
-    @JvmField var cx: Int = 0
-    @JvmField var cy: Int = 0
-    @JvmField var flags: Int = 0
-}
-
 /**
  * 标记「当前这次 overlay `SetWindowPos` 是本应用自己发起的同步」。
  *

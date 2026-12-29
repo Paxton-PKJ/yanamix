@@ -210,6 +210,9 @@ class LibraryAppColdStartupTest {
                     // The fake data module has no image-auth or SQL binding. Supply the same
                     // public production factories, with only in-memory settings and temp paths.
                     single { ServerTokenResolver(get(), get()) }
+                    single<me.paxton.yanamix.domain.image.ImageRequestPolicy> {
+                        me.paxton.yanamix.appshell.image.TestImageRequestPolicy
+                    }
                     single<SqlDriver> {
                         createCacheDriver(fileSystem.directories.database.value).also(driver::set)
                     }

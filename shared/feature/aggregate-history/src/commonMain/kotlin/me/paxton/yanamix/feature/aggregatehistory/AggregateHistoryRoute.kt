@@ -31,7 +31,8 @@ import me.paxton.yanamix.data.aggregation.ServerResourceUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
-import me.paxton.yanamix.domain.aggregation.replacePartition
+import me.paxton.yanamix.domain.aggregation.preserveItemsFrom
+import me.paxton.yanamix.domain.aggregation.replacePartitionKeepingItems
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -55,8 +56,9 @@ import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
-import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
+import me.paxton.yanamix.data.retry.PartitionRetryTracker
+import me.paxton.yanamix.data.retry.retryContentLoad
+import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -114,9 +116,7 @@ class AggregateHistoryStateHolder(
     private var dirty = false
     private var loadJob: Job? = null
     private var loadGeneration = 0L
-    private val partitionRetryJobs = mutableMapOf<String, Job>()
-    private var partitionRetrySequence = 0L
-    private val partitionRetryTokens = mutableMapOf<String, Long>()
+    private val partitionRetries = PartitionRetryTracker<String>()
 
     // 手动刷新的页级 isRefreshing 归属（ADR-0043）：它表示「用户那次刷新还没拿到答复」，
     // 与数据层的 Resource.isRevalidating 是两个轴，不得合并（ADR-0066 §2）。
@@ -161,7 +161,7 @@ class AggregateHistoryStateHolder(
         val current = _state.value as? AggregateHistoryUiState.Content ?: return
         val generation = loadGeneration
         val key = server.id.value
-        val retryToken = beginPartitionRetry(key)
+        val retryToken = partitionRetries.begin(key)
         replacePartitionIfCurrent(
             generation = generation,
             partition = current.partitions.firstOrNull { it.server.id == server.id }
@@ -175,12 +175,12 @@ class AggregateHistoryStateHolder(
             ) {
                 aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.ForceRefresh)
             }
-            if (isCurrentPartitionRetry(key, retryToken)) {
+            if (partitionRetries.isCurrent(key, retryToken)) {
                 replacePartitionIfCurrent(generation, result)
             }
-            finishPartitionRetry(key, retryToken)
+            partitionRetries.finish(key, retryToken)
         }
-        partitionRetryJobs[key] = job
+        partitionRetries.attach(key, job)
         job.start()
     }
 
@@ -304,7 +304,7 @@ class AggregateHistoryStateHolder(
     ): Boolean {
         if (!partition.hasRetryableContentFailure()) return false
         if (resource.isRevalidating) return false
-        if (partitionRetryTokens.containsKey(server.id.value)) return false
+        if (partitionRetries.contains(server.id.value)) return false
         return resource.value == null || cachePolicy == CachePolicy.ForceRefresh
     }
 
@@ -332,7 +332,7 @@ class AggregateHistoryStateHolder(
 
     private fun launchAutomaticPartitionRetry(generation: Long, server: ServerProfile) {
         val key = server.id.value
-        val retryToken = beginPartitionRetry(key)
+        val retryToken = partitionRetries.begin(key)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val result = retryContentLoad(
                 initialFailureCount = 1,
@@ -341,12 +341,12 @@ class AggregateHistoryStateHolder(
                 // 自动重试同样走 ForceRefresh：本分区刚失败过，要的是服务器真值而不是本地快照（ADR-0054）。
                 aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.ForceRefresh)
             }
-            if (isCurrentPartitionRetry(key, retryToken)) {
+            if (partitionRetries.isCurrent(key, retryToken)) {
                 replacePartitionIfCurrent(generation, result)
             }
-            finishPartitionRetry(key, retryToken)
+            partitionRetries.finish(key, retryToken)
         }
-        partitionRetryJobs[key] = job
+        partitionRetries.attach(key, job)
         job.start()
     }
 
@@ -356,15 +356,7 @@ class AggregateHistoryStateHolder(
     ) {
         if (generation != loadGeneration) return
         val current = _state.value as? AggregateHistoryUiState.Content ?: return
-        val previous = current.partitions.firstOrNull { it.server.id == partition.server.id }
-        val retained = if (previous != null && partition.items.isEmpty() &&
-            (partition.status is PartitionStatus.Loading || partition.status is PartitionStatus.Degraded)
-        ) {
-            partition.copy(items = previous.items)
-        } else {
-            partition
-        }
-        val snapshot = ServerPartitioned(current.partitions).replacePartition(retained)
+        val snapshot = ServerPartitioned(current.partitions).replacePartitionKeepingItems(partition)
         _state.value = snapshot.toContentState()
     }
 
@@ -372,29 +364,11 @@ class AggregateHistoryStateHolder(
         loadGeneration++
         loadJob?.cancel()
         loadJob = null
-        partitionRetryJobs.values.forEach(Job::cancel)
-        partitionRetryJobs.clear()
-        partitionRetryTokens.clear()
+        partitionRetries.cancelAll()
         // 新意图会重建全部订阅，旧代号的重新校验记账一并作废，否则上一次的残留会让刷新指示器不落。
         revalidatingServers.clear()
         userRefreshActive = false
         return loadGeneration
-    }
-
-    private fun beginPartitionRetry(key: String): Long {
-        partitionRetryJobs.remove(key)?.cancel()
-        val token = ++partitionRetrySequence
-        partitionRetryTokens[key] = token
-        return token
-    }
-
-    private fun isCurrentPartitionRetry(key: String, token: Long): Boolean =
-        partitionRetryTokens[key] == token
-
-    private fun finishPartitionRetry(key: String, token: Long) {
-        if (partitionRetryTokens[key] != token) return
-        partitionRetryTokens.remove(key)
-        partitionRetryJobs.remove(key)
     }
 
     private fun ServerPartitioned<MediaItem>.toContentState(): AggregateHistoryUiState =
@@ -420,15 +394,6 @@ class AggregateHistoryStateHolder(
         return false
     }
 }
-
-private fun <T> ServerPartitioned<T>.preserveItemsFrom(
-    previous: List<ServerPartition<T>>,
-): ServerPartitioned<T> = copy(
-    partitions = partitions.map { partition ->
-        val old = previous.firstOrNull { it.server.id == partition.server.id }
-        if (old == null) partition else partition.copy(items = old.items)
-    },
-)
 
 sealed interface AggregateHistoryUiState {
     data object Loading : AggregateHistoryUiState

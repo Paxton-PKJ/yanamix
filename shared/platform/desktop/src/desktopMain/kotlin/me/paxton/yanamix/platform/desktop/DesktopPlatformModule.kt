@@ -30,6 +30,7 @@ import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.file.JvmAppFileSystem
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -166,7 +167,7 @@ object DesktopSystemLanguageProvider : SystemLanguageProvider {
 	override fun currentLanguageTag(): String = Locale.getDefault().toLanguageTag()
 }
 
-class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
+class DesktopAppFileSystem(paths: DesktopAppPaths) : JvmAppFileSystem() {
 	override val directories: AppDirectories = AppDirectories(
 		cache = FileRef(paths.cacheDirectory.absolutePath),
 		database = FileRef(paths.databaseDirectory.absolutePath),
@@ -183,42 +184,6 @@ class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
 		paths.downloadsDirectory.ensureDirectory()
 		paths.fontsDirectory.ensureDirectory()
 		paths.logsDirectory.ensureDirectory()
-	}
-
-	override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {
-		file.toFile().exists()
-	}
-
-	override suspend fun readBytes(file: FileRef): ByteArray = withContext(Dispatchers.IO) {
-		file.toFile().readBytes()
-	}
-
-	override suspend fun writeBytes(file: FileRef, bytes: ByteArray) = withContext(Dispatchers.IO) {
-		val target = file.toFile()
-		target.parentFile?.ensureDirectory()
-		target.writeBytes(bytes)
-	}
-
-	override suspend fun delete(file: FileRef) = withContext(Dispatchers.IO) {
-		val target = file.toFile()
-		if (target.exists()) {
-			check(target.delete()) { "Failed to delete ${target.absolutePath}" }
-		}
-	}
-
-	override suspend fun deleteRecursively(directory: FileRef, allowedRoot: FileRef) = withContext(Dispatchers.IO) {
-		val root = allowedRoot.toFile().canonicalFile
-		val target = directory.toFile().canonicalFile
-		check(target != root && target.toPath().startsWith(root.toPath())) {
-			"Refusing to recursively delete ${target.absolutePath} outside ${root.absolutePath}"
-		}
-		if (target.exists()) {
-			check(target.deleteRecursively()) { "Failed to recursively delete ${target.absolutePath}" }
-		}
-	}
-
-	override suspend fun createDirectories(directory: FileRef) = withContext(Dispatchers.IO) {
-		directory.toFile().ensureDirectory()
 	}
 }
 
@@ -511,8 +476,6 @@ private fun desktopCacheDirectory(): File {
 	val overridePath = System.getProperty("yanamix.desktop.cacheDir")?.takeIf { it.isNotBlank() }
 	return overridePath?.let(::File) ?: cacheRoot().resolve("Yanamix")
 }
-
-private fun FileRef.toFile(): File = File(value)
 
 private fun File.ensureDirectory() {
 	if (exists()) {

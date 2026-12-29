@@ -2,13 +2,10 @@ package me.paxton.yanamix.data.cache
 
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.media.MediaItem
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 
 /** One cache payload codec shared by summary/membership readers. */
-internal val cachedMediaJson = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = false
-}
+internal val cachedMediaJson = DataJson.snapshot
 
 // P7.1（ADR-0070 §6 判据 1）：Latest 随旧 suspend latest 读退役删除。活库已存的
 // 'Latest' source_kind 行仍按普通贡献行处理——source_kind 只做字符串比较

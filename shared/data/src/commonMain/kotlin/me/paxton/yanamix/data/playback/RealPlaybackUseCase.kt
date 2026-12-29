@@ -8,7 +8,6 @@ import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
-import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
@@ -32,6 +31,7 @@ import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.PlaybackProgressReportReason
 import me.paxton.yanamix.playback.session.PlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackSessionPrepareRequest
+import me.paxton.yanamix.playback.session.toPlaybackError
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -311,16 +311,6 @@ class RealPlaybackUseCase(
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> = DomainResult.Failure(
         PlaybackError.AuthenticationExpired("No active Emby session for server: ${serverId.value}"),
     )
-
-    private fun DatasourceError.toPlaybackError(): PlaybackError = when (this) {
-        is DatasourceError.AuthenticationFailed,
-        is DatasourceError.InvalidSession,
-        is DatasourceError.PermissionDenied,
-        -> PlaybackError.AuthenticationExpired(message)
-        is DatasourceError.NetworkFailure -> PlaybackError.NetworkFailure(message, cause)
-        is DatasourceError.ResponseFailure -> PlaybackError.ResponseFailure(message)
-        is DatasourceError.Unsupported -> PlaybackError.ReporterUnsupported(message)
-    }
 
     private fun DomainError.toResolverPlaybackError(): PlaybackError = when (this) {
         is PlaybackError -> this

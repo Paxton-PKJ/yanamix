@@ -77,7 +77,7 @@ internal class WindowsVBlankDriver(private val window: WinDef.HWND, private val 
     private var output: ComPointer? = null
     private var monitorId = 0L
     private var comInitialized = false
-    private val qpc by lazy { Native.load("kernel32", GcQpcLibrary::class.java) }
+    private val qpc by lazy { GcQpcLibrary.INSTANCE }
     private val qpcValue = LongByReference()
     private val dwm by lazy { DwmCompositionTiming.Reader() }
     private val frameStatistics by lazy { FrameStatistics() }
