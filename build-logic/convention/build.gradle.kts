@@ -17,10 +17,6 @@ gradlePlugin {
             id = "yanamix.android.application"
             implementationClass = "YanamixAndroidApplicationConventionPlugin"
         }
-        register("androidLibrary") {
-            id = "yanamix.android.library"
-            implementationClass = "YanamixAndroidLibraryConventionPlugin"
-        }
         register("kotlinMultiplatform") {
             id = "yanamix.kotlin.multiplatform"
             implementationClass = "YanamixKotlinMultiplatformConventionPlugin"
@@ -36,10 +32,6 @@ gradlePlugin {
         register("serialization") {
             id = "yanamix.serialization"
             implementationClass = "YanamixSerializationConventionPlugin"
-        }
-        register("quality") {
-            id = "yanamix.quality"
-            implementationClass = "YanamixQualityConventionPlugin"
         }
         register("sqlDelightSqliteWorker") {
             id = "yanamix.sqldelight.sqlite-worker"
