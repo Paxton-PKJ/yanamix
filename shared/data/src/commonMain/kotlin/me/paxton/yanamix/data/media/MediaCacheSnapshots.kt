@@ -1,0 +1,746 @@
+package me.paxton.yanamix.data.media
+
+import me.paxton.yanamix.data.cache.CachedImageOwnerKind
+import me.paxton.yanamix.data.cache.observeInBatches
+import me.paxton.yanamix.data.cache.readEffectiveUserStates
+import me.paxton.yanamix.data.cache.selectInBatches
+import me.paxton.yanamix.data.cache.readMediaSummaries
+import me.paxton.yanamix.data.cache.readMediaSummary
+import me.paxton.yanamix.data.cache.toCachedMediaSummary
+import app.cash.sqldelight.coroutines.asFlow
+import app.cash.sqldelight.coroutines.mapToList
+import app.cash.sqldelight.coroutines.mapToOneOrNull
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlin.coroutines.CoroutineContext
+import kotlinx.serialization.SerializationException
+import me.paxton.yanamix.data.cache.CacheRead
+import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.CachedMediaItem
+import me.paxton.yanamix.data.cache.cachedQueryResult.SelectReactiveSnapshotByKey as CachedMediaListSnapshotRow
+import me.paxton.yanamix.data.cache.CachedPersonList
+import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
+import me.paxton.yanamix.data.cache.CachedPersonListPayload
+import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.MediaMembershipStore
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
+import me.paxton.yanamix.data.cache.cachedMediaJson
+import me.paxton.yanamix.data.cache.toDomain
+import me.paxton.yanamix.data.cache.selectEffectiveUserStates
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreId
+import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaSortField
+import me.paxton.yanamix.domain.media.SortDirection
+import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.PersonSearchItem
+
+internal class MediaCacheSnapshots(
+    sqlCacheLifecycle: SqlCacheLifecycle,
+    private val storageContext: CoroutineContext,
+) {
+    private val cache = sqlCacheLifecycle.sqlCache
+    private val json = cachedMediaJson
+
+    internal fun readCachedLibraries(scope: CacheScope, cacheKey: String): CacheRead<List<LibrarySummary>> {
+        val rows = cache.cachedLibraryQueries.selectReactiveSnapshotByKey(
+            cacheKey = cacheKey,
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+            mapper = ::CachedLibrarySnapshotRow,
+        ).executeAsList()
+        return readCachedLibraries(rows, scope)
+    }
+
+    internal fun observeCachedLibraries(
+        scope: CacheScope,
+        cacheKey: String,
+    ): Flow<CacheRead<List<LibrarySummary>>> =
+        cache.cachedLibraryQueries.selectReactiveSnapshotByKey(
+            cacheKey = cacheKey,
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+            mapper = ::CachedLibrarySnapshotRow,
+        ).asFlow()
+            .mapToList(storageContext)
+            .map { rows -> readCachedLibraries(rows, scope) }
+
+    private fun readCachedLibraries(
+        rows: List<CachedLibrarySnapshotRow>,
+        scope: CacheScope,
+    ): CacheRead<List<LibrarySummary>> {
+        if (rows.isEmpty()) return CacheRead.Miss
+        val lastLoadedAtEpochMs = rows.first().lastLoadedAtEpochMs
+        val libraryRows = rows.filter { it.libraryId != null }
+        if (libraryRows.isEmpty()) return CacheRead.Hit(emptyList(), lastLoadedAtEpochMs)
+        val libraryIds = libraryRows.map { requireNotNull(it.libraryId) }.distinct()
+        val libraries = libraryIds.map { libraryId ->
+            val groupedRows = libraryRows.filter { it.libraryId == libraryId }
+            val first = groupedRows.first()
+            val name = first.libraryName
+                ?: return CacheRead.Corrupt("Cached library $libraryId has no name.")
+            val supportedTypes = first.supportedTypes
+                ?.split(",")
+                ?.filter(String::isNotBlank)
+                ?.map { raw -> MediaType.entries.firstOrNull { it.name == raw } ?: return CacheRead.Corrupt(
+                    "Cached library $libraryId has an unparseable supported type.",
+                ) }
+                ?.toSet()
+                ?: return CacheRead.Corrupt("Cached library $libraryId has no supported types.")
+            val images = mutableListOf<MediaImage>()
+            groupedRows.forEach { row ->
+                val hasImage = row.imageUrl != null || row.imageFullSizeUrl != null || row.imageKind != null
+                if (!hasImage) return@forEach
+                val url = row.imageUrl
+                    ?: return CacheRead.Corrupt("Cached library $libraryId has an incomplete image row.")
+                val kind = MediaImageKind.entries.firstOrNull { it.name == row.imageKind }
+                    ?: return CacheRead.Corrupt("Cached library $libraryId has an unparseable image kind.")
+                images += MediaImage(url = url, fullSizeUrl = row.imageFullSizeUrl ?: url, kind = kind)
+            }
+            LibrarySummary(
+                id = LibraryId(libraryId),
+                serverId = scope.serverId,
+                name = name,
+                supportedTypes = supportedTypes,
+                images = images,
+            )
+        }
+        return CacheRead.Hit(libraries, lastLoadedAtEpochMs)
+    }
+
+    internal fun readCachedItems(scope: CacheScope, cacheKey: String): CacheRead<List<MediaItem>> {
+        val rows = cache.cachedQueryResultQueries.selectReactiveSnapshotByKey(
+            cacheKey = cacheKey,
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+        ).executeAsList()
+        return readCachedItems(rows, scope, cacheKey)
+    }
+
+    internal fun observeCachedItems(scope: CacheScope, cacheKey: String): Flow<CacheRead<List<MediaItem>>> {
+        val snapshot = cache.cachedQueryResultQueries.selectReactiveSnapshotByKey(
+            cacheKey = cacheKey,
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+        )
+        // readCachedItems 经有效用户态查询叠加 PendingOperation，但快照查询本身不依赖该表：离线收藏/已看
+        // 只入队时不会重发，列表停在旧状态。这里只为登记 PendingOperation 表依赖订阅一个仅依赖该表的查询
+        // （asFlow 不执行它），表变化时重发快照；不用 selectEffectiveUserStates，以免用户态写入触发两次重读。
+        val pendingQueue = cache.pendingOperationQueries.countPending()
+        return combine(snapshot.asFlow(), pendingQueue.asFlow()) { query, _ -> query }
+            .mapToList(storageContext)
+            .map { rows -> readCachedItems(rows, scope, cacheKey) }
+    }
+
+    internal fun observeDerivedItems(
+        scope: CacheScope,
+        query: MediaQuery,
+        cacheKey: String,
+        kind: DerivedListKind,
+    ): Flow<CacheRead<List<MediaItem>>> {
+        if (query.libraryId != null || query.sort?.field == MediaSortField.CreatedAt || query.sort?.field == MediaSortField.UpdatedAt) {
+            // MediaItem has no created/updated timestamp. Keep this query on the server-ordered
+            // snapshot instead of silently replacing CreatedAt/UpdatedAt with title order.
+            // P5p（ADR-0069 §4.10）：库标签由页面自带 ParentId 接口提供，成员表不再有库
+            // 维度——带 libraryId 的查询与 CreatedAt/UpdatedAt 同形态退回服务器快照。
+            return observeCachedItems(scope, cacheKey)
+        }
+        val idsQuery = cache.cachedMediaLibraryMembershipQueries
+            .selectAllMediaIds(scope.serverId.value, scope.userId.value)
+        // asFlow registers the query's table dependencies without executing it. The effective-state
+        // query observes both confirmed state and PendingOperation; readDerivedItems still owns the
+        // actual reads, so subscribing adds no readiness/freshness point queries to the SQL budget.
+        val memberAndUserChanges = combine(
+            idsQuery.asFlow(),
+            cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, emptyList()).asFlow(),
+        ) { members, _ -> members }
+        val changes = if (kind == DerivedListKind.WatchHistory) {
+            combine(
+                memberAndUserChanges,
+                cache.cachedMediaDetailQueries.selectByScope(scope.serverId.value, scope.userId.value).asFlow(),
+            ) { members, _ -> members }
+        } else {
+            memberAndUserChanges
+        }
+        return changes
+            .mapToList(storageContext)
+            .map { ids ->
+                readDerivedItems(
+                    scope = scope,
+                    query = query,
+                    cacheKey = cacheKey,
+                    kind = kind,
+                    memberIds = ids.map(::MediaId),
+                )
+            }
+    }
+
+    internal fun readDerivedItems(
+        scope: CacheScope,
+        query: MediaQuery,
+        cacheKey: String,
+        kind: DerivedListKind,
+    ): CacheRead<List<MediaItem>> {
+        if (query.libraryId != null || query.sort?.field == MediaSortField.CreatedAt || query.sort?.field == MediaSortField.UpdatedAt) {
+            // MediaItem has no created/updated timestamp. Keep this query on the server-ordered
+            // snapshot instead of silently replacing CreatedAt/UpdatedAt with title order.
+            // P5p（ADR-0069 §4.10）：库标签由页面自带 ParentId 接口提供，成员表不再有库
+            // 维度——带 libraryId 的查询与 CreatedAt/UpdatedAt 同形态退回服务器快照。
+            return readCachedItems(scope, cacheKey)
+        }
+        val memberIds = cache.cachedMediaLibraryMembershipQueries
+            .selectAllMediaIds(scope.serverId.value, scope.userId.value)
+            .executeAsList()
+            .map(::MediaId)
+        return readDerivedItems(scope, query, cacheKey, kind, memberIds)
+    }
+
+    private fun readDerivedItems(
+        scope: CacheScope,
+        query: MediaQuery,
+        cacheKey: String,
+        kind: DerivedListKind,
+        memberIds: List<MediaId>,
+    ): CacheRead<List<MediaItem>> {
+        val lastLoadedAtEpochMs = derivedLastLoadedAt(scope) ?: return CacheRead.Miss
+        if (memberIds.isEmpty()) return CacheRead.Hit(emptyList(), lastLoadedAtEpochMs)
+        // P5n .2f-b：批量读摘要（`3⌈N/900⌉ + 3` 条语句），替代此前每个成员 3 条的逐条读。
+        // 判定顺序仍按 memberIds 的原顺序遍历，故首个损坏/缺行的成员决定返回哪条 Corrupt——
+        // 与逐条读时「读到第一个坏的就 return」逐字等价，reason 文本也不变。
+        val summaries = cache.readMediaSummaries(scope, memberIds)
+        val memberItems = memberIds.distinct().map { mediaId ->
+            when (val read = summaries[mediaId] ?: CacheRead.Miss) {
+                is CacheRead.Hit -> read.value
+                is CacheRead.Corrupt -> return CacheRead.Corrupt(read.reason)
+                CacheRead.Miss -> return CacheRead.Corrupt("Membership references missing media row: ${mediaId.value}")
+            }
+        }
+        val candidates = memberItems.associateBy { it.ref }.toMutableMap()
+        if (kind == DerivedListKind.WatchHistory) {
+            val seriesById = memberItems.filter { it.type == MediaType.Series }.associateBy { it.ref.mediaId.value }
+            if (seriesById.isNotEmpty()) {
+                // ADR-0069 §4.1: only already-opened series contribute episode context. Top-level
+                // Movie/Series membership is not an episode enumeration, and detail owns this blob.
+                val detailRows = cache.cachedMediaDetailQueries
+                    .selectByScope(scope.serverId.value, scope.userId.value)
+                    .executeAsList().filter { it.media_id in seriesById }
+                // P5n .2f-b：先把所有已开剧集的 payload 解出来，再**一次**批量读它们涉及的全部
+                // 用户态，替代此前「每个 Series 一条 selectEffectiveUserStates」的 O(Series 数)。
+                // 解码顺序与下方消费顺序同为 detailRows 顺序，故首个 Corrupt 仍是同一条。
+                // 解码本身不发 SQL（decodeCachedDetail 只做 JSON 反序列化），提前解不改变语句数。
+                val decodedByMediaId = LinkedHashMap<String, CacheRead.Hit<DecodedMediaDetail>>(detailRows.size)
+                detailRows.forEach { row ->
+                    val series = seriesById.getValue(row.media_id)
+                    when (val read = decodeCachedDetail(row, series.ref)) {
+                        is CacheRead.Hit -> decodedByMediaId[row.media_id] = read
+                        // An old payload version is unavailable context, as on the detail read path.
+                        CacheRead.Miss -> Unit
+                        is CacheRead.Corrupt -> return read
+                    }
+                }
+                // 传给 toCacheRead 的是所有剧集用户态的**并集**。这不改变任何一份详情的还原结果：
+                // CachedMediaDetailPayload.toDomain 只按 id 做键查（`userStates[mediaId.value]`、
+                // `userStates[id]`），从不遍历该 map、也不看它的大小，故超集与精确集等价。
+                val batchedUserStates = cache.readEffectiveUserStates(
+                    scope, decodedByMediaId.values.flatMap { it.value.mediaIds },
+                )
+                detailRows.forEach { row ->
+                    val series = seriesById.getValue(row.media_id)
+                    val decoded = decodedByMediaId[row.media_id] ?: return@forEach
+                    val detail = when (
+                        val read = decoded.value.toCacheRead(
+                            scope, series.ref, batchedUserStates, decoded.lastLoadedAtEpochMs,
+                        )
+                    ) {
+                        is CacheRead.Hit -> read.value
+                        CacheRead.Miss -> return CacheRead.Miss
+                        is CacheRead.Corrupt -> return read
+                    }
+                    detail.episodes.forEach { episode ->
+                        val ref = MediaRef(scope.serverId, episode.id)
+                        // A canonical summary already present in membership keeps precedence.
+                        candidates.getOrPut(ref) {
+                            MediaItem(
+                                ref = ref, title = episode.title, type = MediaType.Episode,
+                                libraryId = series.libraryId, overview = episode.overview,
+                                runtime = episode.runtime, images = episode.images,
+                                watchedState = episode.watchedState, isFavorite = episode.isFavorite,
+                                seriesRef = series.ref, seriesTitle = detail.title,
+                                seasonNumber = episode.seasonNumber, episodeNumber = episode.episodeNumber,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val allItems = candidates.values.toList()
+        val nextEpisodes = if (kind == DerivedListKind.WatchHistory) {
+            allItems
+                .filter { it.watchedState?.status == me.paxton.yanamix.domain.playback.WatchStatus.Watched && !it.hasResumeActivity() }
+                .groupBy { it.seriesRef }
+                .mapNotNull { (seriesRef, watched) ->
+                    val maxEpisode = watched.maxOfOrNull { it.episodeNumber ?: Int.MIN_VALUE } ?: return@mapNotNull null
+                    allItems.filter { candidate ->
+                        candidate.seriesRef == seriesRef &&
+                            (candidate.episodeNumber ?: Int.MIN_VALUE) > maxEpisode &&
+                            candidate.watchedState?.status != me.paxton.yanamix.domain.playback.WatchStatus.Watched
+                    }.minByOrNull { it.episodeNumber ?: Int.MAX_VALUE }
+                }
+                .toSet()
+        } else {
+            emptySet()
+        }
+        val items = allItems.filter { item ->
+            (query.mediaTypes.isEmpty() || item.type in query.mediaTypes) && when (kind) {
+                DerivedListKind.Favorites -> item.isFavorite
+                DerivedListKind.WatchHistory ->
+                    item.hasResumeActivity() || item in nextEpisodes
+            }
+        }
+        val sorted = items.sortedWith(derivedComparator(query))
+        val page = sorted.drop(query.page.offset).let { values -> query.page.limit?.let(values::take) ?: values }
+        return CacheRead.Hit(page, lastLoadedAtEpochMs)
+    }
+
+    private fun MediaItem.hasResumeActivity(): Boolean =
+        watchedState?.status == me.paxton.yanamix.domain.playback.WatchStatus.InProgress ||
+            // SetProgress deliberately does not rewrite watched_status (ADR-0068). Nonzero effective
+            // position is resume activity; a later SetWatched clears it through the existing overlay.
+            // Do not infer completion from any playback percentage or elapsed-time threshold.
+            watchedState?.position?.position?.let { it > kotlin.time.Duration.ZERO } == true
+
+    private fun derivedLastLoadedAt(scope: CacheScope): Long? =
+        MediaMembershipStore(cache).state(scope.serverId, scope.userId).lastRefreshEpochMs
+
+    private fun derivedComparator(query: MediaQuery): Comparator<MediaItem> {
+        val comparator = when (query.sort?.field ?: MediaSortField.Title) {
+            MediaSortField.Title -> compareBy<MediaItem> { it.title }
+            MediaSortField.ReleaseDate -> compareBy { it.productionYear ?: Int.MIN_VALUE }
+            MediaSortField.Runtime -> compareBy { it.runtime?.inWholeMilliseconds ?: Long.MIN_VALUE }
+            MediaSortField.CreatedAt, MediaSortField.UpdatedAt ->
+                error("CreatedAt/UpdatedAt must use the server-ordered snapshot because MediaItem has no timestamp.")
+        }
+        return if (query.sort?.direction == SortDirection.Descending) comparator.reversed() else comparator
+    }
+
+    private fun CachedMediaListSnapshotRow.cachedItemOrNull(): CachedMediaItem? {
+        val mediaId = item_media_id ?: return null // Missing joined row remains a corrupt member, not a shorter list.
+        return CachedMediaItem(
+            server_id = requireNotNull(item_server_id),
+            user_id = requireNotNull(item_user_id),
+            media_id = mediaId,
+            title = requireNotNull(item_title),
+            type = requireNotNull(item_type),
+            library_id = item_library_id,
+            overview = item_overview,
+            runtime_ms = item_runtime_ms,
+            production_year = item_production_year,
+            production_end_year = item_production_end_year,
+            episode_count = item_episode_count,
+            community_rating = item_community_rating,
+            genres = item_genres,
+            content_rating = item_content_rating,
+            tags = item_tags,
+            series_id = item_series_id,
+            series_title = item_series_title,
+            season_number = item_season_number,
+            episode_number = item_episode_number,
+            aggregate_version = requireNotNull(item_aggregate_version),
+            projected_commit_id = requireNotNull(item_projected_commit_id),
+            cached_at_epoch_ms = requireNotNull(item_cached_at_epoch_ms),
+        )
+    }
+
+    private fun readCachedItems(
+        rows: List<CachedMediaListSnapshotRow>,
+        scope: CacheScope,
+        cacheKey: String,
+    ): CacheRead<List<MediaItem>> {
+        if (rows.isEmpty()) return CacheRead.Miss
+        val lastLoadedAtEpochMs = rows.first().metadata_last_refresh_epoch_ms
+        val refs = rows.filter { it.result_media_id != null }
+        if (refs.isEmpty()) return CacheRead.Hit(emptyList(), lastLoadedAtEpochMs)
+        val mediaIds = refs.map { requireNotNull(it.result_media_id) }
+        val items = refs.mapNotNull { it.cachedItemOrNull() }.distinctBy { it.media_id }
+        if (items.size != mediaIds.distinct().size) {
+            // 成员表缺行：快照不自洽。不得只丢缺失的那几条冒充部分成功。
+            return CacheRead.Corrupt(
+                "Query snapshot references ${mediaIds.distinct().size} items but only ${items.size} rows exist.",
+            )
+        }
+        val allImages = mediaIds.selectInBatches { batch ->
+            cache.cachedMediaImageQueries.selectBySourceOwnerIds(
+                scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, cacheKey, batch,
+            ).executeAsList()
+        }
+        val userStates = cache.readEffectiveUserStates(scope, mediaIds)
+        val imagesByMedia = allImages.groupBy { it.owner_id }
+        val itemsById = items.associateBy { it.media_id }
+        val mapped = refs.map { ref ->
+            val mediaId = requireNotNull(ref.result_media_id)
+            val item = itemsById.getValue(mediaId)
+            // null = 该行或其图片有不可接受的枚举/用户态值。整份快照作废，不返回部分成功，
+            // 也不把损坏值默认成 Unknown / Primary / Unwatched / false。
+            item.toDomain(imagesByMedia[mediaId].orEmpty(), userStates[mediaId])
+                ?: return CacheRead.Corrupt(
+                    "Cached item $mediaId has an unparseable type, image kind, watched_status, or no known favorite value.",
+                )
+        }
+        return CacheRead.Hit(mapped, lastLoadedAtEpochMs)
+    }
+
+    /**
+     * 按主键直取单条缓存摘要（ADR-0053）。行不存在 ⇒ [CacheRead.Miss]；行存在但值不可接受
+     * （见 [me.paxton.yanamix.data.cache.toDomain]）⇒ [CacheRead.Corrupt]。
+     * 图片按同一 `media_id` 取全部 kind，故 hero 的 Backdrop/Thumbnail/Primary 选择与真详情同源。
+     */
+    internal fun readCachedMediaSummary(scope: CacheScope, ref: MediaRef): CacheRead<MediaItem> =
+        cache.readMediaSummary(scope, ref.mediaId)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal fun observeCachedMediaSummary(scope: CacheScope, ref: MediaRef): Flow<CacheRead<MediaItem>> {
+        val mediaId = ref.mediaId.value
+        return cache.cachedMediaItemQueries
+            .selectByIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
+            .asFlow()
+            .mapToOneOrNull(storageContext)
+            .flatMapLatest { row ->
+                if (row == null) return@flatMapLatest flowOf(CacheRead.Miss)
+                combine(
+                    cache.cachedMediaImageQueries
+                        .selectByOwnerIds(
+                            scope.serverId.value,
+                            scope.userId.value,
+                            CachedImageOwnerKind.Media.name,
+                            listOf(mediaId),
+                        )
+                        .asFlow()
+                        .mapToList(storageContext),
+                    cache.cachedMediaUserStateQueries
+                        .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, listOf(mediaId))
+                        .asFlow()
+                        .mapToOneOrNull(storageContext),
+                ) { images, userState ->
+                    row.toCachedMediaSummary(images, userState)
+                }
+            }
+            .distinctUntilChanged()
+    }
+
+    /**
+     * 按主键直取整份详情快照（ADR-0056）。
+     *
+     * `payload_version` 不等按 [CacheRead.Miss] 处理而非 [CacheRead.Corrupt]：旧版本写下的行**本身没错**，
+     * 只是结构已经不认了。判损坏会在日志里把一次正常的版本演进说成数据损坏。
+     * 真正的 Corrupt 只留给「版本对得上、却解不出来」——那才是行确实坏了。
+     */
+    internal fun readCachedDetail(scope: CacheScope, ref: MediaRef): CacheRead<MediaDetail> {
+        val row = cache.cachedMediaDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
+            .executeAsOneOrNull()
+        return when (val decoded = decodeCachedDetail(row, ref)) {
+            is CacheRead.Hit -> {
+                // 长剧集的集 id 可远超一批（宿主参数上限见 MediaSummaryBatchSize），走分批读。
+                val userStates = cache.readEffectiveUserStates(scope, decoded.value.mediaIds.toList())
+                decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
+            }
+            CacheRead.Miss -> CacheRead.Miss
+            is CacheRead.Corrupt -> decoded
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal fun observeCachedDetail(scope: CacheScope, ref: MediaRef): Flow<CacheRead<MediaDetail>> =
+        cache.cachedMediaDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
+            .asFlow()
+            .mapToOneOrNull(storageContext)
+            .flatMapLatest { row ->
+                when (val decoded = decodeCachedDetail(row, ref)) {
+                    is CacheRead.Hit -> decoded.value.mediaIds
+                        .observeInBatches(storageContext) { batch ->
+                            cache.cachedMediaUserStateQueries
+                                .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
+                        }
+                        .map { rows ->
+                            decoded.value.toCacheRead(
+                                scope = scope,
+                                ref = ref,
+                                userStates = rows.associateBy { it.media_id },
+                                lastLoadedAtEpochMs = decoded.lastLoadedAtEpochMs,
+                            )
+                        }
+                    CacheRead.Miss -> flowOf(CacheRead.Miss)
+                    is CacheRead.Corrupt -> flowOf(decoded)
+                }
+            }
+            .distinctUntilChanged()
+
+    private fun decodeCachedDetail(
+        row: me.paxton.yanamix.data.cache.CachedMediaDetail?,
+        ref: MediaRef,
+    ): CacheRead<DecodedMediaDetail> {
+        row ?: return CacheRead.Miss
+        if (row.payload_version != CachedMediaDetailPayload.VERSION) return CacheRead.Miss
+        val payload = try {
+            json.decodeFromString<CachedMediaDetailPayload>(row.payload)
+        } catch (error: SerializationException) {
+            return CacheRead.Corrupt("Cached detail ${ref.mediaId.value} payload failed to decode: ${error.message}")
+        } catch (error: IllegalArgumentException) {
+            return CacheRead.Corrupt("Cached detail ${ref.mediaId.value} payload is not valid: ${error.message}")
+        }
+        val mediaIds = buildList {
+            add(ref.mediaId.value)
+            payload.seasons.mapTo(this) { it.id }
+            payload.episodes.mapTo(this) { it.id }
+        }.distinct()
+        return CacheRead.Hit(
+            value = DecodedMediaDetail(payload = payload, mediaIds = mediaIds),
+            lastLoadedAtEpochMs = row.cached_at_epoch_ms,
+        )
+    }
+
+    private fun DecodedMediaDetail.toCacheRead(
+        scope: CacheScope,
+        ref: MediaRef,
+        userStates: Map<String, me.paxton.yanamix.data.cache.CachedMediaUserState>,
+        lastLoadedAtEpochMs: Long,
+    ): CacheRead<MediaDetail> {
+        // null = payload 枚举不可接受，或任一条目缺少权威用户态。整份作废回源，不猜默认值。
+        val detail = payload.toDomain(scope, ref.mediaId, userStates)
+            ?: return CacheRead.Corrupt(
+                "Cached detail ${ref.mediaId.value} carries an unknown enum or incomplete user state.",
+            )
+        return CacheRead.Hit(detail, lastLoadedAtEpochMs)
+    }
+
+    /**
+     * 按主键直取整份人物详情快照（ADR-0059）。与 [readCachedDetail] 逐条同构：
+     * `payload_version` 不等按 [CacheRead.Miss] 处理而非 [CacheRead.Corrupt]——旧版本写下的行本身没错，
+     * 只是结构已经不认了。真正的 Corrupt 只留给「版本对得上、却解不出来」。
+     */
+    internal fun readCachedPersonDetail(scope: CacheScope, ref: PersonRef): CacheRead<PersonDetail> {
+        val row = cache.cachedPersonDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
+            .executeAsOneOrNull()
+        return when (val decoded = decodeCachedPersonDetail(row, ref)) {
+            is CacheRead.Hit -> {
+                val userStates = if (decoded.value.mediaIds.isEmpty()) {
+                    emptyMap()
+                } else {
+                    cache.readEffectiveUserStates(scope, decoded.value.mediaIds.toList())
+                }
+                decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
+            }
+            CacheRead.Miss -> CacheRead.Miss
+            is CacheRead.Corrupt -> decoded
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal fun observeCachedPersonDetail(scope: CacheScope, ref: PersonRef): Flow<CacheRead<PersonDetail>> =
+        cache.cachedPersonDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
+            .asFlow()
+            .mapToOneOrNull(storageContext)
+            .flatMapLatest { row ->
+                when (val decoded = decodeCachedPersonDetail(row, ref)) {
+                    is CacheRead.Hit -> if (decoded.value.mediaIds.isEmpty()) {
+                        flowOf(decoded.value.toCacheRead(scope, ref, emptyMap(), decoded.lastLoadedAtEpochMs))
+                    } else {
+                        decoded.value.mediaIds
+                            .observeInBatches(storageContext) { batch ->
+                                cache.cachedMediaUserStateQueries
+                                    .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
+                            }
+                            .map { rows ->
+                                decoded.value.toCacheRead(
+                                    scope = scope,
+                                    ref = ref,
+                                    userStates = rows.associateBy { it.media_id },
+                                    lastLoadedAtEpochMs = decoded.lastLoadedAtEpochMs,
+                                )
+                            }
+                    }
+                    CacheRead.Miss -> flowOf(CacheRead.Miss)
+                    is CacheRead.Corrupt -> flowOf(decoded)
+                }
+            }
+            .distinctUntilChanged()
+
+    private fun decodeCachedPersonDetail(
+        row: me.paxton.yanamix.data.cache.CachedPersonDetail?,
+        ref: PersonRef,
+    ): CacheRead<DecodedPersonDetail> {
+        row ?: return CacheRead.Miss
+        if (row.payload_version != CachedPersonDetailPayload.VERSION) return CacheRead.Miss
+        val payload = try {
+            json.decodeFromString<CachedPersonDetailPayload>(row.payload)
+        } catch (error: SerializationException) {
+            return CacheRead.Corrupt(
+                "Cached person ${ref.personId.value} payload failed to decode: ${error.message}",
+            )
+        } catch (error: IllegalArgumentException) {
+            return CacheRead.Corrupt(
+                "Cached person ${ref.personId.value} payload is not valid: ${error.message}",
+            )
+        }
+        val mediaIds = (payload.movies + payload.series).map { it.mediaId }.distinct()
+        return CacheRead.Hit(
+            value = DecodedPersonDetail(payload = payload, mediaIds = mediaIds),
+            lastLoadedAtEpochMs = row.cached_at_epoch_ms,
+        )
+    }
+
+    private fun DecodedPersonDetail.toCacheRead(
+        scope: CacheScope,
+        ref: PersonRef,
+        userStates: Map<String, me.paxton.yanamix.data.cache.CachedMediaUserState>,
+        lastLoadedAtEpochMs: Long,
+    ): CacheRead<PersonDetail> {
+        val detail = payload.toDomain(scope, ref.personId, userStates)
+            ?: return CacheRead.Corrupt(
+                "Cached person ${ref.personId.value} carries an unknown enum or incomplete user state.",
+            )
+        return CacheRead.Hit(detail, lastLoadedAtEpochMs)
+    }
+
+    /**
+     * 按查询身份直取演员收藏列表快照（ADR-0059）。版本闸与损坏判据同 [readCachedPersonDetail]。
+     *
+     * **空列表是合法命中**（用户没收藏任何演员）：行存在即 [CacheRead.Hit]，
+     * 与 [emptyListIfSnapshotExists] 对行集表的处理同义——只是这里「快照存在」直接由行本身表达，
+     * 不需要另查 metadata。
+     */
+    internal fun readCachedPersonList(scope: CacheScope, cacheKey: String): CacheRead<List<PersonSearchItem>> {
+        val row = cache.cachedPersonListQueries
+            .selectByKey(scope.serverId.value, scope.userId.value, cacheKey)
+            .executeAsOneOrNull()
+        return readCachedPersonList(row, scope, cacheKey)
+    }
+
+    internal fun observeCachedPersonList(
+        scope: CacheScope,
+        cacheKey: String,
+    ): Flow<CacheRead<List<PersonSearchItem>>> =
+        cache.cachedPersonListQueries
+            .selectByKey(scope.serverId.value, scope.userId.value, cacheKey)
+            .asFlow()
+            .mapToOneOrNull(storageContext)
+            .map { row -> readCachedPersonList(row, scope, cacheKey) }
+
+    private fun readCachedPersonList(
+        row: CachedPersonList?,
+        scope: CacheScope,
+        cacheKey: String,
+    ): CacheRead<List<PersonSearchItem>> {
+        row ?: return CacheRead.Miss
+        if (row.payload_version != CachedPersonListPayload.VERSION) return CacheRead.Miss
+        val payload = try {
+            json.decodeFromString<CachedPersonListPayload>(row.payload)
+        } catch (error: SerializationException) {
+            return CacheRead.Corrupt("Cached person list $cacheKey failed to decode: ${error.message}")
+        } catch (error: IllegalArgumentException) {
+            return CacheRead.Corrupt("Cached person list $cacheKey is not valid: ${error.message}")
+        }
+        val people = payload.toDomain(scope)
+            ?: return CacheRead.Corrupt("Cached person list $cacheKey carries an unusable member.")
+        return CacheRead.Hit(people, row.cached_at_epoch_ms)
+    }
+
+    internal fun readCachedGenres(scope: CacheScope, query: GenreQuery, cacheKey: String): CacheRead<List<Genre>> {
+        val rows = cache.cachedGenreQueries.selectSnapshotByLibrary(
+            libraryId = query.libraryId.value,
+            cacheKey = cacheKey,
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+            mapper = ::CachedGenreSnapshotRow,
+        ).executeAsList()
+        return readCachedGenres(rows, query)
+    }
+
+    internal fun readCachedGenres(
+        rows: List<CachedGenreSnapshotRow>,
+        query: GenreQuery,
+    ): CacheRead<List<Genre>> {
+        if (rows.isEmpty()) return CacheRead.Miss
+        val lastLoadedAtEpochMs = rows.first().lastLoadedAtEpochMs
+        val genreRows = rows.filter { it.genreId != null }
+        if (genreRows.isEmpty()) return CacheRead.Hit(emptyList(), lastLoadedAtEpochMs)
+        val genres = mutableListOf<Genre>()
+        genreRows.groupBy { requireNotNull(it.genreId) }.forEach { (genreId, groupedRows) ->
+            val name = groupedRows.first().genreName
+                ?: return CacheRead.Corrupt("Cached genre $genreId has no name.")
+            val images = mutableListOf<MediaImage>()
+            groupedRows.forEach { row ->
+                val hasImage = row.imageUrl != null || row.imageFullSizeUrl != null || row.imageKind != null
+                if (!hasImage) return@forEach
+                val url = row.imageUrl
+                    ?: return CacheRead.Corrupt("Cached genre $genreId has an incomplete image row.")
+                val kind = MediaImageKind.entries.firstOrNull { it.name == row.imageKind }
+                    ?: return CacheRead.Corrupt("Cached genre $genreId has an unparseable image kind.")
+                images += MediaImage(url = url, fullSizeUrl = row.imageFullSizeUrl ?: url, kind = kind)
+            }
+            genres += Genre(
+                id = GenreId(genreId),
+                serverId = query.serverId,
+                libraryId = query.libraryId,
+                name = name,
+                images = images,
+            )
+        }
+        return CacheRead.Hit(genres, lastLoadedAtEpochMs)
+    }
+
+    /**
+     * 成员行为空时区分「合法空快照」（metadata 在）与「没有快照」（metadata 也不在）。
+     * 回源时间直接取自同一行 metadata，不需要第二次查询。
+     */
+    private fun <T> emptyListIfSnapshotExists(scope: CacheScope, cacheKey: String): CacheRead<List<T>> {
+        val metadata = cache.cacheMetadataQueries
+            .selectByKey(cacheKey, scope.serverId.value, scope.userId.value)
+            .executeAsOneOrNull()
+            ?: return CacheRead.Miss
+        return CacheRead.Hit(emptyList(), metadata.last_refresh_epoch_ms)
+    }
+
+    private data class CachedLibrarySnapshotRow(
+        val lastLoadedAtEpochMs: Long,
+        val libraryId: String?,
+        val libraryName: String?,
+        val supportedTypes: String?,
+        val imageUrl: String?,
+        val imageFullSizeUrl: String?,
+        val imageKind: String?,
+    )
+
+    private data class DecodedMediaDetail(
+        val payload: CachedMediaDetailPayload,
+        val mediaIds: List<String>,
+    )
+
+    private data class DecodedPersonDetail(
+        val payload: CachedPersonDetailPayload,
+        val mediaIds: List<String>,
+    )
+
+}
