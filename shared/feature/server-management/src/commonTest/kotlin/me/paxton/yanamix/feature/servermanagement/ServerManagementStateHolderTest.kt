@@ -346,10 +346,13 @@ class ServerManagementStateHolderTest {
         private val deleteFailure: Throwable? = null,
     ) : ServerCardDetailsCacheStore {
         private val entries = mutableMapOf<String, ServerCardDetailsCache>()
+        var writeCount: Int = 0
+            private set
 
         override suspend fun read(serverId: ServerId): ServerCardDetailsCache? = entries[serverId.value]
 
         override suspend fun write(cache: ServerCardDetailsCache) {
+            writeCount++
             entries[cache.serverId] = cache
         }
 
@@ -364,12 +367,13 @@ class ServerManagementStateHolderTest {
         private val pinUpdateResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val logoutResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val deleteResult: DomainResult<Unit> = DomainResult.Success(Unit),
-        private val currentUsers: Map<ServerId, DomainResult<AuthenticatedUser?>> = emptyMap(),
+        initialCurrentUsers: Map<ServerId, DomainResult<AuthenticatedUser?>> = emptyMap(),
         private val customTagsUpdate: suspend (ServerId, List<String>) -> DomainResult<Unit> = { _, _ ->
             DomainResult.Success(Unit)
         },
     ) : ServerRepository {
         private var storedServers = initialServers
+        val currentUsers = initialCurrentUsers.toMutableMap()
         val pinUpdates = mutableListOf<Pair<ServerId, Boolean>>()
         val currentUserRequests = mutableListOf<ServerId>()
         val customTagUpdates = mutableListOf<Pair<ServerId, List<String>>>()
@@ -759,16 +763,16 @@ class ServerManagementStateHolderTest {
         val loggedOut = server("signed-out", "未登录")
         val serverRepository = MemoryServerRepository(
             initialServers = listOf(loggedIn, loggedOut),
-            currentUsers = mapOf(
+            initialCurrentUsers = mapOf(
                 loggedIn.id to DomainResult.Success(authenticatedUser(restored, "Alice")),
             ),
         )
         val expectedLastPlayed = kotlin.time.Instant.parse("2026-07-10T08:00:00Z")
         val mediaRepository = FakeMediaRepository(
-            countsByServer = mapOf(
+            initialCountsByServer = mapOf(
                 loggedIn.id to DomainResult.Success(collectionCounts(movieCount = 0, seriesCount = 7)),
             ),
-            lastPlayedByServer = mapOf(
+            initialLastPlayedByServer = mapOf(
                 loggedIn.id to DomainResult.Success(expectedLastPlayed),
             ),
         )
@@ -819,12 +823,12 @@ class ServerManagementStateHolderTest {
         val server = server("failure", "失败服").copy(loggedIn = true)
         val serverRepository = MemoryServerRepository(
             initialServers = listOf(server),
-            currentUsers = mapOf(
+            initialCurrentUsers = mapOf(
                 server.id to DomainResult.Failure(DomainError.Unauthorized("session expired")),
             ),
         )
         val mediaRepository = FakeMediaRepository(
-            countsByServer = mapOf(
+            initialCountsByServer = mapOf(
                 server.id to DomainResult.Failure(DomainError.ExternalFailure("count failed")),
             ),
         )
@@ -956,6 +960,259 @@ class ServerManagementStateHolderTest {
         assertTrue(content.message?.contains("corrupted setting") == true)
     }
 
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cardRefreshKeepsCachedFieldsThatFailedToRefresh() = runTest {
+        // 已有（已过期）缓存：用户名 / 计数 / 最近播放都有值。本次只有 currentUser 成功。
+        // 失败字段必须保留旧值，cachedAt 不前移（否则未刷新的旧值会被当作新鲜值再挡 24 小时自动重试）。
+        val server = server("partial", "部分失败服").copy(loggedIn = true)
+        val oldLastPlayed = kotlin.time.Instant.parse("2026-07-01T00:00:00Z")
+        val oldCache = ServerCardDetailsCache(
+            serverId = server.id.value,
+            username = "Old",
+            serverVersion = "4.7.0.0",
+            movieCount = 3,
+            seriesCount = 4,
+            lastPlayedDate = oldLastPlayed.toEpochMilliseconds(),
+            cachedAt = 1L,
+        )
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        cacheStore.write(oldCache)
+        val failures = mutableListOf<ServerCardRefreshFailure>()
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(
+                initialServers = listOf(server),
+                initialCurrentUsers = mapOf(
+                    server.id to DomainResult.Success(authenticatedUser(server.copy(serverVersion = "4.8.0.0"), "Alice")),
+                ),
+            ),
+            mediaRepo = FakeMediaRepository(
+                initialCountsByServer = mapOf(server.id to DomainResult.Failure(DomainError.ExternalFailure("offline"))),
+                initialLastPlayedByServer = mapOf(server.id to DomainResult.Failure(DomainError.ExternalFailure("offline"))),
+            ),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+            notifyCardRefreshFailed = { failures += it },
+        )
+
+        advanceUntilIdle()
+
+        assertEquals(
+            oldCache.copy(username = "Alice", serverVersion = "4.8.0.0"),
+            cacheStore.read(server.id),
+        )
+        // 刷新失败的字段在界面上保留旧缓存值（已过期也保留），失败只经一次性提示告知。
+        val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(server.id)
+        assertEquals("Alice", assertIs<ServerCardFieldState.Ready<String?>>(details.username).value)
+        assertEquals(
+            ServerCardCollectionCounts(movieCount = 3, seriesCount = 4),
+            assertIs<ServerCardFieldState.Ready<ServerCardCollectionCounts>>(details.collectionCounts).value,
+        )
+        assertEquals(oldLastPlayed, assertIs<ServerCardFieldState.Ready<kotlin.time.Instant?>>(details.lastPlayedDate).value)
+        assertEquals(kotlin.time.Instant.fromEpochMilliseconds(1L), details.cachedAt)
+        assertEquals(listOf(server.id), failures.map { it.serverId })
+        assertTrue(failures.single().message.contains("部分失败服"))
+        assertTrue(failures.single().message.contains("offline"))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cardRefreshFailureKeepsShownValuesAndNotifiesOnce() = runTest {
+        // 已显示在线数据后断网手动刷新：三项全部失败，卡片保留刚才显示的值并结束刷新态，只提示一次。
+        val server = server("offline", "断网服").copy(loggedIn = true)
+        val lastPlayed = kotlin.time.Instant.parse("2026-07-10T08:00:00Z")
+        val serverRepository = MemoryServerRepository(
+            initialServers = listOf(server),
+            initialCurrentUsers = mapOf(server.id to DomainResult.Success(authenticatedUser(server, "Alice"))),
+        )
+        val mediaRepository = FakeMediaRepository(
+            initialCountsByServer = mapOf(server.id to DomainResult.Success(collectionCounts(movieCount = 5, seriesCount = 6))),
+            initialLastPlayedByServer = mapOf(server.id to DomainResult.Success(lastPlayed)),
+        )
+        val failures = mutableListOf<ServerCardRefreshFailure>()
+        val holder = ServerManagementStateHolder(
+            serverRepo = serverRepository,
+            mediaRepo = mediaRepository,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+            notifyCardRefreshFailed = { failures += it },
+        )
+        advanceUntilIdle()
+        val online = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(server.id)
+        assertEquals(emptyList<ServerCardRefreshFailure>(), failures)
+
+        val offline = DomainError.ExternalFailure("network unreachable")
+        serverRepository.currentUsers[server.id] = DomainResult.Failure(offline)
+        mediaRepository.countsByServer[server.id] = DomainResult.Failure(offline)
+        mediaRepository.lastPlayedByServer[server.id] = DomainResult.Failure(offline)
+        holder.refreshServer(server.id)
+        advanceUntilIdle()
+
+        val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(server.id)
+        assertEquals(online, details)
+        assertEquals("Alice", assertIs<ServerCardFieldState.Ready<String?>>(details.username).value)
+        assertFalse(details.isRefreshing)
+        assertEquals(listOf(server.id), failures.map { it.serverId })
+        assertTrue(failures.single().message.contains("断网服"))
+        assertTrue(failures.single().message.contains("network unreachable"))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cardRefreshNotifiesOnlyForRealFailures() = runTest {
+        // Unsupported 是数据源不提供该字段，不是刷新失败：不提示。无旧值可保留的真实失败照常显示失败并提示。
+        val unsupportedOnly = server("unsupported", "不支持服").copy(loggedIn = true)
+        val failedNoHistory = server("no-history", "无历史服").copy(loggedIn = true)
+        val failures = mutableListOf<ServerCardRefreshFailure>()
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(
+                initialServers = listOf(unsupportedOnly, failedNoHistory),
+                initialCurrentUsers = mapOf(
+                    unsupportedOnly.id to DomainResult.Success(authenticatedUser(unsupportedOnly, "Alice")),
+                    failedNoHistory.id to DomainResult.Failure(DomainError.ExternalFailure("offline")),
+                ),
+            ),
+            mediaRepo = FakeMediaRepository(),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = MemoryServerCardDetailsCacheStore(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+            notifyCardRefreshFailed = { failures += it },
+        )
+
+        advanceUntilIdle()
+
+        assertEquals(listOf(failedNoHistory.id), failures.map { it.serverId })
+        val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails
+        assertIs<ServerCardFieldState.Failure>(details.getValue(failedNoHistory.id).username)
+        assertIs<ServerCardFieldState.Failure>(details.getValue(unsupportedOnly.id).collectionCounts)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cardRefreshWritesNothingWhenNoCompleteValueExists() = runTest {
+        // 全部失败：不写。无旧缓存且部分失败：失败字段没有可保留的旧值，写入只会把失败固化成
+        // 24 小时有效的 null，同样不写。
+        val allFailed = server("all-failed", "全失败").copy(loggedIn = true)
+        val partialNoCache = server("partial-new", "无缓存部分失败").copy(loggedIn = true)
+        val oldCache = ServerCardDetailsCache(serverId = allFailed.id.value, username = "Old", movieCount = 9, cachedAt = 1L)
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        cacheStore.write(oldCache)
+        val writesBefore = cacheStore.writeCount
+        ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(
+                initialServers = listOf(allFailed, partialNoCache),
+                initialCurrentUsers = mapOf(
+                    allFailed.id to DomainResult.Failure(DomainError.ExternalFailure("offline")),
+                    partialNoCache.id to DomainResult.Success(authenticatedUser(partialNoCache, "Bob")),
+                ),
+            ),
+            mediaRepo = FakeMediaRepository(
+                initialCountsByServer = mapOf(
+                    allFailed.id to DomainResult.Failure(DomainError.ExternalFailure("offline")),
+                    partialNoCache.id to DomainResult.Success(collectionCounts(movieCount = 1, seriesCount = 2)),
+                ),
+                initialLastPlayedByServer = mapOf(
+                    allFailed.id to DomainResult.Failure(DomainError.ExternalFailure("offline")),
+                    partialNoCache.id to DomainResult.Failure(DomainError.ExternalFailure("offline")),
+                ),
+            ),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+
+        advanceUntilIdle()
+
+        assertEquals(writesBefore, cacheStore.writeCount)
+        assertEquals(oldCache, cacheStore.read(allFailed.id))
+        assertEquals(null, cacheStore.read(partialNoCache.id))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cardRefreshWithAllFieldsSucceededAdvancesCachedAt() = runTest {
+        val server = server("ok", "全成功").copy(loggedIn = true)
+        val lastPlayed = kotlin.time.Instant.parse("2026-07-10T08:00:00Z")
+        val cacheStore = MemoryServerCardDetailsCacheStore()
+        cacheStore.write(ServerCardDetailsCache(serverId = server.id.value, username = "Old", cachedAt = 1L))
+        ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(
+                initialServers = listOf(server),
+                initialCurrentUsers = mapOf(server.id to DomainResult.Success(authenticatedUser(server, "Alice"))),
+            ),
+            mediaRepo = FakeMediaRepository(
+                initialCountsByServer = mapOf(server.id to DomainResult.Success(collectionCounts(movieCount = 5, seriesCount = 6))),
+                initialLastPlayedByServer = mapOf(server.id to DomainResult.Success(lastPlayed)),
+            ),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            cacheStore = cacheStore,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+
+        advanceUntilIdle()
+
+        val written = assertNotNull(cacheStore.read(server.id))
+        assertEquals("Alice", written.username)
+        assertEquals(5, written.movieCount)
+        assertEquals(6, written.seriesCount)
+        assertEquals(lastPlayed.toEpochMilliseconds(), written.lastPlayedDate)
+        assertTrue(written.cachedAt > 1L)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun categoryManagerPreferenceReadFailureNeverWritesBack() = runTest {
+        val target = server("s1", "第一台")
+        val preferenceRepo = FailingReadCategoryPreferenceRepository()
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(listOf(target)),
+            mediaRepo = FakeMediaRepository(
+                librariesByServer = mapOf(target.id to listOf(librarySummary("lib-a", "电影"), librarySummary("lib-b", "剧集"))),
+            ),
+            categoryPreferenceRepo = preferenceRepo,
+            cacheStore = MemoryServerCardDetailsCacheStore(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+        advanceUntilIdle()
+
+        holder.openCategoryManager(target)
+        advanceUntilIdle()
+
+        // 仍以默认（全部可见）展示，不阻断弹窗。
+        val ready = assertIs<ServerCategoryManagerPhase.Ready>(
+            assertIs<ServerManagementUiState.Content>(holder.state.value).categoryManager?.phase,
+        )
+        assertEquals(listOf(true, true), ready.categories.map { it.visible })
+        assertEquals(1, preferenceRepo.getCount)
+        assertEquals(0, preferenceRepo.setCount)
+    }
+
     private fun authenticatedUser(server: ServerProfile, displayName: String): AuthenticatedUser = AuthenticatedUser(
         server = server,
         profile = UserProfile(UserId("user-${server.id.value}"), displayName),
@@ -987,9 +1244,11 @@ class ServerManagementStateHolderTest {
     private class FakeMediaRepository(
         private val librariesByServer: Map<ServerId, List<LibrarySummary>> = emptyMap(),
         private val librariesError: DomainError? = null,
-        private val countsByServer: Map<ServerId, DomainResult<MediaCollectionCounts>> = emptyMap(),
-        private val lastPlayedByServer: Map<ServerId, DomainResult<kotlin.time.Instant?>> = emptyMap(),
+        initialCountsByServer: Map<ServerId, DomainResult<MediaCollectionCounts>> = emptyMap(),
+        initialLastPlayedByServer: Map<ServerId, DomainResult<kotlin.time.Instant?>> = emptyMap(),
     ) : MediaRepository {
+        val countsByServer = initialCountsByServer.toMutableMap()
+        val lastPlayedByServer = initialLastPlayedByServer.toMutableMap()
         val collectionCountRequests = mutableListOf<ServerId>()
 
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
@@ -1032,6 +1291,27 @@ class ServerManagementStateHolderTest {
             preference: LibraryCategoryPreference,
         ): DomainResult<Unit> {
             store[serverId] = preference
+            return DomainResult.Success(Unit)
+        }
+    }
+
+    /** 读取恒失败（存储里有用户偏好但解不出），记录读写次数。 */
+    private class FailingReadCategoryPreferenceRepository : LibraryCategoryPreferenceRepository {
+        var getCount: Int = 0
+            private set
+        var setCount: Int = 0
+            private set
+
+        override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> {
+            getCount++
+            return DomainResult.Failure(DomainError.ExternalFailure("preference storage unreadable"))
+        }
+
+        override suspend fun set(
+            serverId: ServerId,
+            preference: LibraryCategoryPreference,
+        ): DomainResult<Unit> {
+            setCount++
             return DomainResult.Success(Unit)
         }
     }

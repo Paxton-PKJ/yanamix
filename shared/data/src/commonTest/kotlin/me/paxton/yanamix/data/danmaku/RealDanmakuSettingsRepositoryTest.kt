@@ -3,6 +3,9 @@ package me.paxton.yanamix.data.danmaku
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -92,6 +95,54 @@ class RealDanmakuSettingsRepositoryTest {
         val updated = repo.observeFonts().first()
         assertEquals(1, updated.size)
         assertEquals("x", updated[0].id)
+    }
+
+    @Test
+    fun sources_undecodableStoredValueIsNotOverwritten() = runTest {
+        // 存储里有用户自建源，但当前版本解不出（格式损坏或字段不兼容）。读取不得把「只含内置源」的列表写回，
+        // 否则一次解码失败就永久丢掉用户的源。
+        val store = MemorySettingsStore()
+        val raw = """[{"providerId":"dandanplay-compatible","name":"我的源","address":"https://x.example""""
+        store.writeString("danmaku.sources", raw)
+
+        val sources = createRepo(store).getSources()
+
+        assertEquals(listOf("dandanplay"), sources.map { it.providerId })
+        assertEquals(raw, store.readString("danmaku.sources"))
+    }
+
+    @Test
+    fun sources_decodeFailureIsLoggedAsWarning() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("danmaku.sources", "{not json")
+        val levels = mutableListOf<LogLevel>()
+        val causes = mutableListOf<Throwable?>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                levels += level
+                causes += cause
+            }
+        }
+
+        RealDanmakuSettingsRepository(settingsStore = store, logger = logger).getSources()
+
+        assertEquals(listOf(LogLevel.Warning), levels)
+        assertTrue(causes.single() is kotlinx.serialization.SerializationException)
+    }
+
+    @Test
+    fun sources_decodedListMissingBuiltinIsBackfilledOnce() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString(
+            "danmaku.sources",
+            """[{"providerId":"dandanplay-compatible","name":"我的源","address":"https://x.example"}]""",
+        )
+
+        val sources = createRepo(store).getSources()
+
+        assertEquals(listOf("dandanplay", "dandanplay-compatible"), sources.map { it.providerId })
+        val reloaded = createRepo(store).getSources()
+        assertEquals(sources, reloaded)
     }
 
     private class MemorySettingsStore : SettingsStore {

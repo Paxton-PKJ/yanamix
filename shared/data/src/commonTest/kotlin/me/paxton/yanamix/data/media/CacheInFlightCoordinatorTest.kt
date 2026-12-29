@@ -2,11 +2,14 @@ package me.paxton.yanamix.data.media
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 
 class CacheInFlightCoordinatorTest {
@@ -226,6 +229,63 @@ class CacheInFlightCoordinatorTest {
         release.complete(Unit)
         assertEquals("first", first.await())
         assertEquals("second", second.await())
+    }
+
+    @Test
+    fun producerCancelledWhileIdentityLockIsHeldStillReleasesJoiner() = runTest {
+        // 生产者被取消时，同一 identity 的锁正被另一协程（在 commit 临界区内）持有。
+        // 收尾的 withLock 若可被取消打断，就跳过 entry.result.cancel(...)，加入者永远停在 await。
+        val coordinator = CacheInFlightCoordinator()
+        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        val commitReady = CompletableDeferred<CacheCommitIfCurrent>()
+        val insideCommit = CompletableDeferred<Unit>()
+        val releaseCommit = CompletableDeferred<Unit>()
+
+        val producer = launch {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    commitReady.complete(commitIfCurrent)
+                    awaitCancellation()
+                },
+            )
+        }
+        testScheduler.runCurrent()
+        val joiner = backgroundScope.async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { "replacement" },
+            )
+        }
+        testScheduler.runCurrent()
+        // 持锁者：经生产者的 commit 回调进入 identity 临界区并停在其中。
+        backgroundScope.launch {
+            commitReady.await().invoke {
+                insideCommit.complete(Unit)
+                releaseCommit.await()
+                false
+            }
+        }
+        insideCommit.await()
+
+        producer.cancel()
+        testScheduler.runCurrent()
+        val producerExitedWhileLockHeld = producer.isCompleted
+        releaseCommit.complete(Unit)
+        // runCurrent 而不是 advanceUntilIdle：持锁者与加入者在 backgroundScope，advanceUntilIdle 只剩后台任务时即停。
+        testScheduler.runCurrent()
+
+        assertTrue(producer.isCancelled)
+        assertTrue(joiner.isCompleted, "joiner must be released after the producer's cleanup acquires the lock")
+        assertFalse(producerExitedWhileLockHeld, "the producer's cleanup must wait for the held identity lock")
+        assertEquals("replacement", joiner.await())
+        // 参与计数已归零、identity 已移除：同 identity 的新请求重新成为生产者。
+        assertEquals(
+            "fresh",
+            coordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { "fresh" },
+        )
     }
 
     @Test

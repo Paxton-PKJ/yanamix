@@ -7,12 +7,18 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class RealDanmakuSettingsRepository(
     private val settingsStore: SettingsStore,
+    private val logger: AppLogger? = null,
 ) : DanmakuSettingsRepository {
 
     private val json = Json {
@@ -51,8 +57,17 @@ class RealDanmakuSettingsRepository(
         val stored = if (raw != null) {
             try {
                 json.decodeFromString<List<DanmakuSourceDto>>(raw).map { it.toDomain() }
-            } catch (_: Exception) {
-                emptyList()
+            } catch (error: SerializationException) {
+                // 存储里有值但解不出：仍只用内置源运行（与此前展示一致），但不写回，原始字符串保持原样；
+                // 写回只含内置源的列表会永久丢掉用户自建的源。失败经日志暴露，不冒充「没有自建源」。
+                logger?.log(
+                    LogLevel.Warning,
+                    TAG,
+                    "弹幕源设置解码失败，本次仅使用内置源，存储原值未改动",
+                    cause = error,
+                    context = LogContext(domain = LogDomain.Danmaku),
+                )
+                return listOf(BUILTIN_DANDANPLAY_ENTRY)
             }
         } else {
             emptyList()
@@ -140,6 +155,7 @@ class RealDanmakuSettingsRepository(
         "$KEY_BINDING_PREFIX$serverId.$mediaId"
 
     companion object {
+        private const val TAG = "RealDanmakuSettingsRepository"
         private const val KEY_CONFIG = "danmaku.config"
         private const val KEY_SOURCES = "danmaku.sources"
         private const val KEY_BLOCKLIST = "danmaku.blocklist"

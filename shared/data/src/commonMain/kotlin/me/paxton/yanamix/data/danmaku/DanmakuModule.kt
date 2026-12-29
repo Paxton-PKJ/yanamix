@@ -9,7 +9,7 @@ import org.koin.dsl.module
 
 val danmakuModule = module {
     single {
-        RealDanmakuSettingsRepository(settingsStore = get<SettingsStore>())
+        RealDanmakuSettingsRepository(settingsStore = get<SettingsStore>(), logger = getOrNull())
     } bind DanmakuSettingsRepository::class
 
     single {

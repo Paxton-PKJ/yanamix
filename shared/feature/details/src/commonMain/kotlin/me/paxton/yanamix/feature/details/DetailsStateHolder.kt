@@ -148,13 +148,17 @@ class DetailsStateHolder(
     }
 
     private suspend fun refreshFailedOperations(store: PendingOperationStore) {
+        if (_state.value !is DetailsUiState.Content) return
+        val allFailed = store.failedOperations()
+        // 读队列会挂起；挂起期间选集、已看、选轨都可能已变。按挂起后的最新状态过滤并只替换本字段，
+        // 不拿挂起前的快照整体写回。
         val current = _state.value as? DetailsUiState.Content ?: return
         val mediaIds = buildSet {
             add(ref.mediaId.value)
             current.detail.seasons.forEach { add(it.id.value) }
             current.detail.episodes.forEach { add(it.id.value) }
         }
-        val failed = store.failedOperations().filter { it.serverId == ref.serverId.value && it.entityId in mediaIds }
+        val failed = allFailed.filter { it.serverId == ref.serverId.value && it.entityId in mediaIds }
         if (current.failedOperations != failed) _state.value = current.copy(failedOperations = failed)
     }
 
@@ -702,7 +706,7 @@ class DetailsStateHolder(
         preserveOnError: DetailsUiState.Content?,
         renegotiateTracks: Boolean,
     ) {
-        val previous = _state.value as? DetailsUiState.Content
+        var previous = _state.value as? DetailsUiState.Content
         if (preserveOnError != null && detailResource.origin != Resource.Origin.Server) {
             when {
                 detailResource.isRevalidating -> {
@@ -719,6 +723,8 @@ class DetailsStateHolder(
         val fullDetail = detailResource.value
         if (fullDetail != null) {
             val detail = fullDetail.withResolvedLibraryId()
+            // 补解析 libraryId 会挂起；挂起期间用户可能已切季、选集或改已看。投影要继承的是挂起后的最新状态。
+            previous = _state.value as? DetailsUiState.Content
             val content = projectContent(
                 detail = detail,
                 hasFullDetailFields = true,

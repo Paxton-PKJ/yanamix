@@ -1,6 +1,6 @@
 package me.paxton.yanamix.data.server
 
-import kotlinx.coroutines.CancellationException
+import me.paxton.yanamix.data.mapStorageErrors
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -767,16 +767,10 @@ class RealServerRepository(
         )
     }
 
-    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
-        block()
-    } catch (error: CancellationException) {
-        // ADR-0068 §12 的 P4d 先例（同仓储层的另三处映射都已有这一条）：取消不得伪装成用户可见的
-        // 存储失败。本类此前漏了它，于是任何取消都会被报成 ExternalFailure("Server repository
-        // storage failure.")，界面上是一条并不存在的错误。
-        throw error
-    } catch (error: Throwable) {
-        storageFailure<T>("Server repository storage failure.", error)
-    }
+    // ADR-0068 §12 的 P4d 先例：取消不得伪装成用户可见的存储失败（由 mapStorageErrors 重抛）。
+    // 本类此前漏过这一条，任何取消都会被报成 ExternalFailure("Server repository storage failure.")。
+    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
+        mapStorageErrors({ error -> storageFailure<T>("Server repository storage failure.", error) }) { block() }
 
     private fun <T> storageFailure(
         message: String,

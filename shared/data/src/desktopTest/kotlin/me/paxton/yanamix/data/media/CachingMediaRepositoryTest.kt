@@ -1969,8 +1969,11 @@ class CachingMediaRepositoryTest {
             assertTrue(
                 failures.isEmpty(),
                 failures.joinToString { failure ->
-                    val error = failure.error
-                    if (error is DomainError.ExternalFailure) "${error.message} cause=${error.cause}" else error.message
+                    when (val error = failure.error) {
+                        is DomainError.StorageFailure -> "${error.message} cause=${error.cause}"
+                        is DomainError.ExternalFailure -> "${error.message} cause=${error.cause}"
+                        else -> error.message
+                    }
                 },
             )
             results.forEach { result -> assertEquals(expected, assertSuccess(result)) }
@@ -10383,15 +10386,14 @@ class CachingMediaRepositoryTest {
         // 或固定毫秒阈值证明并发。
         private val onRead: (Int) -> Unit = {},
     ) : () -> Long {
-        private var value = startNs
-        var reads = 0
-            private set
+        private val sequence = AtomicInteger()
+        val reads: Int get() = sequence.get()
 
         override fun invoke(): Long {
-            reads++
-            value += stepNs
-            onRead(reads)
-            return value
+            // 回调会放行另一个线程。先取得本次序号，不能在回调后读到对方推进的时间。
+            val index = sequence.incrementAndGet()
+            onRead(index)
+            return startNs + index * stepNs
         }
     }
 
@@ -11039,13 +11041,16 @@ class CachingMediaRepositoryTest {
             assertFalse(extras.hasTiming("business_lock_wait_ns"))
             assertFalse(extras.hasTiming("write_ns"))
             assertEquals(LogContext.CACHE_TIMING_COVERAGE_NONE, extras[LogContext.CACHE_TIMING_COVERAGE])
-            assertIs<CancellationException>(thrown.get(), "取消按原调用契约传播，不得被改成存储失败")
+            // 协调器收尾在 NonCancellable 内等同一把锁（工作记录 c521d49c 第 4 项）：B 放锁前 A 不会退出，
+            // 此前可被取消打断的收尾会跳过参与计数归还。取消的传播在 A 退出后核对。
+            assertFalse(taskA.isCompleted, "A 的协调器收尾须等 B 放锁，不得跳过")
         } finally {
             gate.releaseAll()
         }
 
         assertSuccess(requestB.await())
         taskA.join()
+        assertIs<CancellationException>(thrown.get(), "取消按原调用契约传播，不得被改成存储失败")
         val extrasB = commitTimingExtras(
             commitTimingSummaries(logger, CacheRefreshIntent.ForceRefresh).single(),
         )
@@ -11618,38 +11623,41 @@ class CachingMediaRepositoryTest {
             taskA.cancel()
             testScheduler.runCurrent()
 
-            val extras = participationExtras(
-                participationSummaries(logger).single {
-                    it.context?.extras?.get(LogContext.EXTRA_CACHE_INTENT) == CacheRefreshIntent.DefaultMiss.name
-                },
-            )
-            assertEquals("true", extras["cache.participation.produced"], "A 是生产者，确实进过 produce")
-            assertEquals("1", extras["cache.participation.produce_calls"])
-            assertEquals("true", extras["cache.participation.commit_entered"])
-            assertEquals("1", extras["cache.participation.commit_calls"])
-            assertEquals("cancelled", extras["cache.participation.outcome"])
-            assertTrue(extras.hasParticipation("before_produce_ns"), "$extras")
-            assertTrue(extras.hasParticipation("produce_ns"), "$extras")
-            assertTrue(extras.hasParticipation("commit_ns"), "$extras")
-            assertTrue(extras.hasParticipation("post_commit_ns"), "$extras")
-            assertFalse(extras.hasParticipation("session_check_ns"), "停在取锁处 ⇒ 回调从未执行")
-            assertTrue(
-                extras["cache.participation.interrupted"]!!.contains("commit_ns"),
-                "被挡住的提交段必须列进 interrupted: $extras",
-            )
-            assertIs<CancellationException>(thrown.get(), "取消按原调用契约传播")
-            // 与 CT.1 的记录各说各的：那边把这段等待记在 coordinator_enter。
+            // 与 CT.1 的记录各说各的：那边把这段等待记在 coordinator_enter。CT.1 记录在取锁抛出时即落定。
             val commit = commitTimingExtras(
                 commitTimingSummaries(logger, CacheRefreshIntent.DefaultMiss).single(),
             )
             assertEquals(LogContext.CACHE_TIMING_OUTCOME_CANCELLED, commit[LogContext.CACHE_TIMING_OUTCOME])
             assertTrue(commit.timingNs("coordinator_enter_ns") != null, "$commit")
+            // 协调器收尾在 NonCancellable 内等同一把锁（工作记录 c521d49c 第 4 项）：B 放锁前 A 不会退出 execute，
+            // 参与记录（execute 返回或抛出之后才发）在 A 退出后核对。
+            assertFalse(taskA.isCompleted, "A 的协调器收尾须等 B 放锁，不得跳过")
         } finally {
             gate.releaseAll()
         }
 
         assertSuccess(requestB.await())
         taskA.join()
+        val extras = participationExtras(
+            participationSummaries(logger).single {
+                it.context?.extras?.get(LogContext.EXTRA_CACHE_INTENT) == CacheRefreshIntent.DefaultMiss.name
+            },
+        )
+        assertEquals("true", extras["cache.participation.produced"], "A 是生产者，确实进过 produce")
+        assertEquals("1", extras["cache.participation.produce_calls"])
+        assertEquals("true", extras["cache.participation.commit_entered"])
+        assertEquals("1", extras["cache.participation.commit_calls"])
+        assertEquals("cancelled", extras["cache.participation.outcome"])
+        assertTrue(extras.hasParticipation("before_produce_ns"), "$extras")
+        assertTrue(extras.hasParticipation("produce_ns"), "$extras")
+        assertTrue(extras.hasParticipation("commit_ns"), "$extras")
+        assertTrue(extras.hasParticipation("post_commit_ns"), "$extras")
+        assertFalse(extras.hasParticipation("session_check_ns"), "停在取锁处 ⇒ 回调从未执行")
+        assertTrue(
+            extras["cache.participation.interrupted"]!!.contains("commit_ns"),
+            "被挡住的提交段必须列进 interrupted: $extras",
+        )
+        assertIs<CancellationException>(thrown.get(), "取消按原调用契约传播")
     }
 
     /**

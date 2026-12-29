@@ -23,7 +23,8 @@ sealed interface ServerManagementUiState {
         val aggregationManagerOpen: Boolean = false,
         // 每服务器侧边栏钉选独立立即保存；只禁用正在保存的那一个开关，不阻塞登录／测试连接等操作。
         val sidebarPinUpdatesInProgress: Set<ServerId> = emptySet(),
-        // 用户名和媒体统计按服务器、按字段独立加载；失败保留原始 DomainResult.Failure，卡片仍可继续操作。
+        // 用户名和媒体统计按服务器、按字段独立加载；刷新失败的字段保留旧值，没有旧值时才保留原始
+        // DomainResult.Failure，卡片仍可继续操作。
         val cardDetails: Map<ServerId, ServerCardDetails> = emptyMap(),
         val usernameVisibility: ServerUsernameVisibilityState = ServerUsernameVisibilityState.Loading,
         val usernameVisibilityUpdatesInProgress: Set<ServerId> = emptySet(),
@@ -65,6 +66,12 @@ data class ServerCardDetails(
     val serverVersion: String? = null,
     val cachedAt: kotlin.time.Instant? = null,
     val isRefreshing: Boolean = false,
+)
+
+/** 卡片详情刷新失败的一次性提示；[message] 已按锁定显示语言生成。 */
+data class ServerCardRefreshFailure(
+    val serverId: ServerId,
+    val message: String,
 )
 
 data class ServerCardCollectionCounts(

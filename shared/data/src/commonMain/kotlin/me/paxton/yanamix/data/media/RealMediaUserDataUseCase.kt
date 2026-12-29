@@ -1,6 +1,6 @@
 package me.paxton.yanamix.data.media
 
-import kotlinx.coroutines.CancellationException
+import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationStore
@@ -58,13 +58,10 @@ class RealMediaUserDataUseCase(
         }
     }
 
-    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
-        block()
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Throwable) {
-        DomainResult.Failure(DomainError.ExternalFailure("Media user data storage failure.", error.message))
-    }
+    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
+        mapStorageErrors({ error ->
+            DomainResult.Failure(DomainError.ExternalFailure("Media user data storage failure.", error.message))
+        }) { block() }
 
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> = DomainResult.Failure(
         DomainError.Unauthorized("No active Emby session for server: ${serverId.value}"),

@@ -11,6 +11,7 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -569,6 +570,39 @@ class DetailsStateHolderTest {
 
         assertEquals(listOf(movieRef), userData.markedWatchedRefs)
         assertEquals(listOf(movieRef), userData.markedUnwatchedRefs)
+    }
+
+    @Test
+    fun seasonSelectionMadeWhileDetailProjectionSuspendsIsNotRolledBack() = runTest {
+        // 缓存资源到达后，投影前要挂起补解析 libraryId。若投影沿用挂起前取的旧快照，
+        // 挂起期间用户切到第 2 季的选择会被整体写回打回第 1 季。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val detail = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(
+                episode("e-1-1", season = 1, number = 1, status = WatchStatus.Unwatched),
+                episode("e-2-1", season = 2, number = 1, status = WatchStatus.Unwatched),
+            ),
+        )
+        val repo = MutableMediaRepository(detail)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        assertEquals(1, assertIs<DetailsUiState.Content>(holder.state.value).selectedSeasonNumber)
+
+        repo.libraryIdGate = CompletableDeferred()
+        scope.launch {
+            repo.resourceUpdates.emit(Resource(detail, Resource.Origin.Cache, Instant.fromEpochMilliseconds(3_000L), false, null))
+        }
+        scope.runCurrent()
+        holder.selectSeason(2)
+        assertEquals(2, assertIs<DetailsUiState.Content>(holder.state.value).selectedSeasonNumber)
+
+        repo.libraryIdGate?.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val final = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(2, final.selectedSeasonNumber)
+        assertEquals(listOf("e-2-1"), final.seasonEpisodes.map { it.id.value })
     }
 
     @Test
@@ -2339,8 +2373,13 @@ class DetailsStateHolderTest {
         var failNext: Boolean = failFirstLoad
         var detailsCount: Int = 0
         var gate: CompletableDeferred<Unit>? = null
+        var libraryIdGate: CompletableDeferred<Unit>? = null
         val resourceUpdates = MutableSharedFlow<Resource<MediaDetail>>()
         val favoriteWrites = mutableListOf<Pair<MediaRef, Boolean>>()
+        override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<me.paxton.yanamix.domain.id.LibraryId?> {
+            libraryIdGate?.await()
+            return DomainResult.Success(null)
+        }
         override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
         override suspend fun search(query: me.paxton.yanamix.domain.media.SearchQuery) = error("not needed")

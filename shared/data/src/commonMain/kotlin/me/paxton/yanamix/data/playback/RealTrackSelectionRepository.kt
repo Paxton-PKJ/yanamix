@@ -1,6 +1,6 @@
 package me.paxton.yanamix.data.playback
 
-import kotlinx.coroutines.CancellationException
+import me.paxton.yanamix.data.mapStorageErrors
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
@@ -78,13 +78,10 @@ class RealTrackSelectionRepository(
     private fun selectionKey(serverId: ServerId, userId: String): String =
         "trackSelection.${serverId.value}.$userId"
 
-    private suspend inline fun <T> withStorageErrorMapping(block: () -> DomainResult<T>): DomainResult<T> = try {
-        block()
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Throwable) {
-        DomainResult.Failure(DomainError.ExternalFailure("Track selection storage failure.", error.message))
-    }
+    private suspend inline fun <T> withStorageErrorMapping(block: () -> DomainResult<T>): DomainResult<T> =
+        mapStorageErrors({ error ->
+            DomainResult.Failure(DomainError.ExternalFailure("Track selection storage failure.", error.message))
+        }) { block() }
 
     private fun UserTrackSelectionDto.toDomain(): UserTrackSelection = UserTrackSelection(
         videoTrackId = videoTrackId,

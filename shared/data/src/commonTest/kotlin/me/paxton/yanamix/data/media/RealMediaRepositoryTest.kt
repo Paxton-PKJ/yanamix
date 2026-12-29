@@ -192,6 +192,31 @@ class RealMediaRepositoryTest {
         assertIs<DomainError.ResponseFailure>(resource.lastFailure)
     }
 
+    @Test
+    fun cancellationInsideStorageMappingIsRethrownNotMappedToFailure() = runTest {
+        // 取消是结构化并发的控制流，不得被映射成「存储失败」交给界面。
+        val serverId = ServerId("server-1")
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore, serverId)
+        val cancellation = kotlinx.coroutines.CancellationException("caller left")
+        val repository = RealMediaRepository(
+            object : FakeLibraryDatasource() {
+                override suspend fun libraries(
+                    session: DatasourceAuthSession,
+                    query: LibraryQuery,
+                ): DatasourceResult<List<LibrarySummary>> = throw cancellation
+            },
+            settingsStore,
+            tokenStore,
+        )
+
+        val thrown = kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> {
+            repository.libraries(LibraryQuery(serverId))
+        }
+        assertEquals(cancellation, thrown)
+    }
+
     private open class FakeLibraryDatasource : MediaDatasource {
         var collectionCountsUserId: String? = null
             private set

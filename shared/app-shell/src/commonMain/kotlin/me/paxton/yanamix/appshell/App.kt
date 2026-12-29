@@ -1111,6 +1111,15 @@ private fun AppShell(
             writeDisplayMode = { mode ->
                 settingsStore.writeString(ServerDisplayModeKey, mode.name)
             },
+            notifyCardRefreshFailed = { failure ->
+                snackbarManager.show(
+                    AppSnackbarMessage(
+                        text = failure.message,
+                        severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
+                        dedupeKey = "server-card-refresh-failed:${failure.serverId.value}",
+                    ),
+                )
+            },
         )
     }
     val serverManagementState by serverManagementHolder.state.collectAsState()

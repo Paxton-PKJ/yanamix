@@ -14,6 +14,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.text.encodeToByteArray
+import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.icon.IconPack
@@ -484,15 +485,12 @@ class RealIconPackRepository(
         settingsStore.writeString(iconPacksKey, json.encodeToString(IconPackRecordsDto(records)))
     }
 
-    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
-        block()
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Throwable) {
-        DomainResult.Failure(
-            DomainError.ExternalFailure(iconPackRepositoryStrings().localStorageFailed, error.toErrorCause()),
-        )
-    }
+    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
+        mapStorageErrors({ error ->
+            DomainResult.Failure(
+                DomainError.ExternalFailure(iconPackRepositoryStrings().localStorageFailed, error.toErrorCause()),
+            )
+        }) { block() }
 
     companion object {
         private const val iconPacksKey = "iconPacks.v1"
