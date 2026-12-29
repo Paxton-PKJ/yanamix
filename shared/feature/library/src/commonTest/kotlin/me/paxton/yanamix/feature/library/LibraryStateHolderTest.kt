@@ -7,6 +7,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -14,13 +15,16 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
-import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
@@ -35,11 +39,11 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 
 /**
@@ -56,7 +60,293 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
  * 继续观看过滤：电影按自身 libraryId（平库可信）或经 Ancestors 归属（parentId 不可靠时）、剧集经 seriesId 归属映射；未解析保留
  */
 class LibraryStateHolderTest {
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun initialAndLaterResourcesUseOneProducerAcrossAttributionCommitGate() = runTest {
+        val owner = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val attributionEntered = CompletableDeferred<Unit>()
+        val attributionRelease = CompletableDeferred<Unit>()
+        val starts = mutableMapOf<String, Int>()
+        val policies = mutableListOf<CachePolicy>()
+        val base = ReactiveLibraryRepository(
+            libraries = reactiveResource(listOf(library)),
+            watchHistory = reactiveResource(emptyList()),
+            sections = mutableMapOf(),
+        )
+        val repo = object : MediaRepository by base {
+            override fun observeLibraries(query: LibraryQuery): Flow<Resource<List<LibrarySummary>>> = flow {
+                starts["libraries"] = (starts["libraries"] ?: 0) + 1
+                emit(reactiveResource(listOf(library), isRevalidating = true))
+                emit(reactiveResource(listOf(library.copy(name = "renamed"))))
+            }
+            override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> = flow {
+                starts["history"] = (starts["history"] ?: 0) + 1
+                emit(reactiveResource(listOf(episode("old", "series")), isRevalidating = true))
+                emit(reactiveResource(listOf(movie("new-history", library.id.value))))
+            }
+            override fun observeBrowse(query: MediaQuery): Flow<Resource<List<MediaItem>>> = flow {
+                starts["browse"] = (starts["browse"] ?: 0) + 1
+                policies += query.cachePolicy
+                emit(reactiveResource(listOf(movie("old-rail", library.id.value)), isRevalidating = true))
+                emit(reactiveResource(listOf(movie("new-rail", library.id.value))))
+                emit(reactiveResource(
+                    listOf(movie("new-rail", library.id.value)),
+                    failure = me.paxton.yanamix.domain.error.DomainError.ExternalFailure("later failure"),
+                ))
+            }
+            override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> {
+                attributionEntered.complete(Unit)
+                attributionRelease.await()
+                return DomainResult.Success(library.id)
+            }
+        }
+        try {
+            val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, owner, TestDataChangeBus())
+            owner.runCurrent()
+            assertTrue(attributionEntered.isCompleted)
+            assertIs<LibraryUiState.Loading>(holder.state.value)
+            assertTrue(holder.categories.value.isEmpty(), "uncommitted producers must not mutate category snapshots")
+            assertEquals(mapOf("libraries" to 1, "history" to 1, "browse" to 1), starts)
+            attributionRelease.complete(Unit)
+            owner.advanceUntilIdle()
+            assertEquals(mapOf("libraries" to 1, "history" to 1, "browse" to 1), starts)
+            val partial = assertIs<LibraryUiState.Partial>(holder.state.value)
+            assertEquals("new-rail", partial.sections.single().items.single().ref.mediaId.value)
+            assertEquals("new-history", partial.watchHistoryItems.single().ref.mediaId.value)
+            assertEquals("renamed", partial.sections.single().library.name)
+            assertEquals("later failure", partial.errors.single().message)
+            holder.forceRefresh()
+            owner.advanceUntilIdle()
+            assertEquals(mapOf("libraries" to 2, "history" to 2, "browse" to 2), starts)
+            assertEquals(listOf(CachePolicy.Default, CachePolicy.ForceRefresh), policies)
+            assertFalse(assertIs<LibraryUiState.Partial>(holder.state.value).isRefreshing)
+        } finally {
+            owner.coroutineContext[Job]?.cancel()
+            owner.advanceUntilIdle()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun neverLoadedAndLoadedEmptyLibraryProduceDifferentUi() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val repo = ReactiveLibraryRepository(
+            libraries = reactiveResource(value = null, isRevalidating = true),
+            watchHistory = reactiveResource(value = emptyList(), loadedAt = 1_000L),
+            sections = mutableMapOf(
+                library.id to MutableStateFlow(reactiveResource(value = null, isRevalidating = true)),
+            ),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+
+        assertIs<LibraryUiState.Loading>(holder.state.value)
+
+        repo.libraries.value = reactiveResource(value = listOf(library), loadedAt = 1_000L)
+        scope.runCurrent()
+        repo.sections.getValue(library.id).value = reactiveResource(value = emptyList(), loadedAt = 1_000L)
+        scope.advanceUntilIdle()
+
+        val content = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(emptyList(), content.sections.single().items)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun databaseEmissionUpdatesRailWithoutSettingUserRefreshing() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val section = MutableStateFlow(
+            reactiveResource(
+                value = listOf(movie("cached", library.id.value)),
+                loadedAt = 1_000L,
+                isRevalidating = true,
+            ),
+        )
+        val repo = ReactiveLibraryRepository(
+            libraries = reactiveResource(
+                value = listOf(library),
+                loadedAt = 1_000L,
+                isRevalidating = true,
+            ),
+            watchHistory = reactiveResource(
+                value = emptyList(),
+                loadedAt = 1_000L,
+                isRevalidating = true,
+            ),
+            sections = mutableMapOf(library.id to section),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        section.value = reactiveResource(
+            value = listOf(movie("updated", library.id.value)),
+            loadedAt = 2_000L,
+            isRevalidating = true,
+        )
+        scope.advanceUntilIdle()
+
+        val content = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(listOf("updated"), content.sections.single().items.map { it.ref.mediaId.value })
+        assertEquals(listOf("updated"), content.latestItems.map { it.ref.mediaId.value })
+        assertFalse(content.isRefreshing)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun libraryListEmissionAddsAndObservesANewRail() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val first = lib("lib-a", "电影")
+        val second = lib("lib-b", "剧集")
+        val sections = mutableMapOf(
+            first.id to MutableStateFlow(
+                reactiveResource(value = listOf(movie("m-a", first.id.value)), loadedAt = 1_000L),
+            ),
+            second.id to MutableStateFlow(
+                reactiveResource(value = listOf(movie("m-b", second.id.value)), loadedAt = 2_000L),
+            ),
+        )
+        val repo = ReactiveLibraryRepository(
+            libraries = reactiveResource(value = listOf(first), loadedAt = 1_000L),
+            watchHistory = reactiveResource(value = emptyList(), loadedAt = 1_000L),
+            sections = sections,
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        assertEquals(listOf(first.id), assertIs<LibraryUiState.Content>(holder.state.value).sections.map { it.library.id })
+
+        repo.libraries.value = reactiveResource(value = listOf(first, second), loadedAt = 2_000L)
+        scope.advanceUntilIdle()
+
+        val content = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(listOf(first.id, second.id), content.sections.map { it.library.id })
+        assertEquals(listOf("m-b"), content.sections[1].items.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun libraryListEmissionRemovingTheLastLibraryClearsOldContent() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val repo = ReactiveLibraryRepository(
+            libraries = reactiveResource(value = listOf(library), loadedAt = 1_000L),
+            watchHistory = reactiveResource(value = emptyList(), loadedAt = 1_000L),
+            sections = mutableMapOf(
+                library.id to MutableStateFlow(
+                    reactiveResource(value = listOf(movie("m-a", library.id.value)), loadedAt = 1_000L),
+                ),
+            ),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        repo.libraries.value = reactiveResource(value = emptyList(), loadedAt = 2_000L)
+        scope.advanceUntilIdle()
+
+        assertIs<LibraryUiState.Empty>(holder.state.value)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun railContentSurvivesRevalidationFailureAsDegradedPartial() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val cached = listOf(movie("cached", library.id.value))
+        val repo = ReactiveLibraryRepository(
+            libraries = reactiveResource(value = listOf(library), loadedAt = 1_000L),
+            watchHistory = reactiveResource(value = emptyList(), loadedAt = 1_000L),
+            sections = mutableMapOf(
+                library.id to MutableStateFlow(
+                    reactiveResource(
+                        value = cached,
+                        loadedAt = 1_000L,
+                        failure = me.paxton.yanamix.domain.error.DomainError.ExternalFailure("offline"),
+                    ),
+                ),
+            ),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+
+        val partial = assertIs<LibraryUiState.Partial>(holder.state.value)
+        assertEquals(cached, partial.sections.single().items)
+        assertIs<SectionStatus.Degraded>(partial.sections.single().status)
+        assertFalse(partial.isRefreshing)
+    }
     private val serverId = ServerId("s1")
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun initiallyEmptyLibrariesKeepTheirProducerForLaterMembership() = runTest {
+        val owner = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val repo = ReactiveLibraryRepository(
+            libraries = reactiveResource(emptyList()),
+            watchHistory = reactiveResource(emptyList()),
+            sections = mutableMapOf(library.id to MutableStateFlow(reactiveResource(listOf(movie("new", library.id.value))))),
+        )
+        try {
+            val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, owner, TestDataChangeBus())
+            owner.advanceUntilIdle()
+            assertIs<LibraryUiState.Empty>(holder.state.value)
+            repo.libraries.value = reactiveResource(listOf(library))
+            owner.advanceUntilIdle()
+            assertEquals("new", assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.single().ref.mediaId.value)
+            repo.libraries.value = reactiveResource(emptyList())
+            owner.advanceUntilIdle()
+            assertIs<LibraryUiState.Empty>(holder.state.value)
+            repo.libraries.value = reactiveResource(listOf(library))
+            owner.advanceUntilIdle()
+            assertEquals("new", assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.single().ref.mediaId.value)
+        } finally {
+            owner.coroutineContext[Job]?.cancel()
+            owner.advanceUntilIdle()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun revalidationTerminalFailureAndRecoveryFollowTheInitialResourceForEverySource() = runTest {
+        val owner = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val cached = listOf(movie("cached", library.id.value))
+        val section = MutableStateFlow(reactiveResource(cached, isRevalidating = true))
+        val repo = ReactiveLibraryRepository(
+            libraries = reactiveResource(listOf(library), isRevalidating = true),
+            watchHistory = reactiveResource(cached, isRevalidating = true),
+            sections = mutableMapOf(library.id to section),
+        )
+        try {
+            val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, owner, TestDataChangeBus())
+            owner.advanceUntilIdle()
+            assertIs<LibraryUiState.Content>(holder.state.value)
+            val failure = me.paxton.yanamix.domain.error.DomainError.ExternalFailure("offline")
+            section.value = reactiveResource(null, failure = failure)
+            repo.watchHistory.value = reactiveResource(null, failure = failure)
+            repo.libraries.value = reactiveResource(null, failure = failure)
+            owner.advanceUntilIdle()
+            val partial = assertIs<LibraryUiState.Partial>(holder.state.value)
+            assertEquals(3, partial.errors.size)
+            assertEquals(cached, partial.sections.single().items)
+            assertEquals(cached, partial.watchHistoryItems)
+            assertIs<SectionStatus.Degraded>(partial.sections.single().status)
+            // The initial true was observed in this producer: a terminal success clears each error
+            // without needing a second artificial revalidating emission after the commit.
+            section.value = reactiveResource(cached)
+            repo.watchHistory.value = reactiveResource(cached)
+            repo.libraries.value = reactiveResource(listOf(library))
+            owner.advanceUntilIdle()
+            assertIs<LibraryUiState.Content>(holder.state.value)
+            assertIs<SectionStatus.Loaded>(assertIs<LibraryUiState.Content>(holder.state.value).sections.single().status)
+        } finally {
+            owner.coroutineContext[Job]?.cancel()
+            owner.advanceUntilIdle()
+        }
+    }
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -305,62 +595,26 @@ class LibraryStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun cachedContentRefreshedSilentlyReplacesRailsWithoutLoadingOrNetwork() = runTest {
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val bus = TestDataChangeBus()
+    fun ownerCancellationDuringInitialAttributionPreventsLateSnapshotCommit() = runTest {
+        val owner = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
         val repo = FakeMediaRepository(
-            libraries = listOf(lib("lib-a", "电影")),
-            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-old", "lib-a"))),
+            libraries = listOf(library),
+            watchHistory = listOf(episode("late", "series")),
+            sectionsByLibrary = mapOf(library.id to listOf(movie("rail", library.id.value))),
+            itemLibrary = mapOf(MediaId("series") to library.id),
         )
-        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, bus)
-        scope.advanceUntilIdle()
-
-        val before = assertIs<LibraryUiState.Content>(holder.state.value)
-        assertEquals(listOf("m-old"), before.sections.single().items.map { it.ref.mediaId.value })
-
-        // 后台 SWR 刷新把新快照写进了本地缓存，并广播事件。
-        repo.sectionsOverride = mapOf(LibraryId("lib-a") to listOf(movie("m-new", "lib-a")))
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
-        scope.advanceUntilIdle()
-
-        // 内容换成了新快照，且全程停在 Content——没有回到 Loading、没有置 isRefreshing。
-        val after = assertIs<LibraryUiState.Content>(holder.state.value)
-        assertEquals(listOf("m-new"), after.sections.single().items.map { it.ref.mediaId.value })
-        assertEquals(false, after.isRefreshing)
-        // 零网络：rail 与继续观看都走 CacheOnly。ADR-0052 起 watchHistory 也是缓存端点，
-        // 故它同样被读回（而非跳过），但携带的是 CacheOnly ⇒ 仓储只读本地快照、不回源。
-        assertEquals(CachePolicy.CacheOnly, repo.lastBrowseCachePolicy)
-        assertEquals(CachePolicy.CacheOnly, repo.lastWatchHistoryCachePolicy)
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun cachedRefreshIgnoresAnotherUserButAcceptsLegacyNullUserId() = runTest {
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val bus = TestDataChangeBus()
-        val repo = FakeMediaRepository(
-            libraries = listOf(lib("lib-a", "电影")),
-            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-old", "lib-a"))),
-        )
-        val holder = LibraryStateHolder(
-            repo,
-            MemoryCategoryPreferenceRepository(),
-            serverId,
-            scope,
-            bus,
-            currentUserId = UserId("user-1"),
-        )
-        scope.advanceUntilIdle()
-        val before = repo.browseCallCount
-
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse, UserId("user-2")))
-        scope.advanceUntilIdle()
-        assertEquals(before, repo.browseCallCount)
-
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
-        scope.advanceUntilIdle()
-        assertTrue(repo.browseCallCount > before)
-        assertEquals(CachePolicy.CacheOnly, repo.lastBrowseCachePolicy)
+        val release = CompletableDeferred<Unit>()
+        repo.attributionGate = release
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, owner, TestDataChangeBus())
+        owner.runCurrent()
+        assertEquals(1, repo.resolveItemLibraryIdCallCount)
+        assertIs<LibraryUiState.Loading>(holder.state.value)
+        owner.coroutineContext[Job]?.cancel()
+        release.complete(Unit)
+        owner.advanceUntilIdle()
+        assertTrue(holder.categories.value.isEmpty())
+        assertIs<LibraryUiState.Loading>(holder.state.value)
     }
 
     @Test
@@ -434,85 +688,6 @@ class LibraryStateHolderTest {
         assertEquals(listOf("m-b"), partial.sections[1].items.map { it.ref.mediaId.value })
         assertIs<SectionStatus.Degraded>(partial.sections[1].status)
         assertFalse(partial.isRefreshing)
-    }
-
-    /**
-     * ADR-0062 v1.1（缺陷三）：静默重读时**单个库** CacheOnly 未命中，不得阻断其它库的更新。
-     *
-     * 旧行为「任一库未命中就整次 return」在 ADR-0062 之后成了稳定故障：失败分区带旧 items + Degraded
-     * 留在 allSections 里，而未命中缓存的库往往正是刚失败的那个——于是其它库落库触发的静默重读
-     * 每次都撞上 return，本地明明有新快照的库也一起不更新。那就是用户报的「刷新失败后某些本地内容不加载」。
-     */
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun silentCacheReloadReplacesHitLibrariesEvenWhenAnotherLibraryMissesCache() = runTest {
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val bus = TestDataChangeBus()
-        val first = lib("lib-a", "电影")
-        val second = lib("lib-b", "剧集")
-        val repo = FakeMediaRepository(
-            libraries = listOf(first, second),
-            sectionsByLibrary = mapOf(
-                first.id to listOf(movie("m-a", first.id.value)),
-                second.id to listOf(movie("m-b", second.id.value)),
-            ),
-        )
-        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, bus)
-        scope.advanceUntilIdle()
-        assertIs<LibraryUiState.Content>(holder.state.value)
-
-        // 后台把新快照写进了本地缓存，但 lib-b 在缓存里没有快照（CacheOnly 未命中）。
-        repo.sectionsOverride = mapOf(
-            first.id to listOf(movie("m-a-new", first.id.value)),
-            second.id to listOf(movie("m-b-new", second.id.value)),
-        )
-        repo.cacheOnlyMissFor += second.id
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
-        scope.advanceUntilIdle()
-
-        val after = assertIs<LibraryUiState.Content>(holder.state.value)
-        // 命中的库换新；未命中的库保留原样（不清空、不降级），而不是两个库一起原地不动。
-        assertEquals(listOf("m-a-new"), after.sections[0].items.map { it.ref.mediaId.value })
-        assertEquals(listOf("m-b"), after.sections[1].items.map { it.ref.mediaId.value })
-    }
-
-    /**
-     * ADR-0062 v1.1（缺陷五）：静默缓存重读**不得清除** errors。
-     *
-     * 重读拿到的只是本地快照，不代表网络已恢复——失败是否解除只由「下一次真加载成功」决定。
-     * 旧行为下 rebuilt 为 Content 时走 `else -> rebuilt`，把 Partial 直接替换成 Content，胶囊提示随之消失。
-     */
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun silentCacheReloadKeepsPartialErrorsWhileRefreshingContent() = runTest {
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val bus = TestDataChangeBus()
-        val first = lib("lib-a", "电影")
-        val second = lib("lib-b", "剧集")
-        val repo = FakeMediaRepository(
-            libraries = listOf(first, second),
-            sectionsByLibrary = mapOf(
-                first.id to listOf(movie("m-a", first.id.value)),
-                second.id to listOf(movie("m-b", second.id.value)),
-            ),
-            failBrowseFor = second.id,
-        )
-        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, bus)
-        scope.advanceUntilIdle()
-        val before = assertIs<LibraryUiState.Partial>(holder.state.value)
-        assertEquals("剧集", before.errors.single().libraryName)
-
-        // 缓存此刻两库都有快照（CacheOnly 会命中），但网络是否恢复无从得知。
-        repo.failBrowseFor = null
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
-        scope.advanceUntilIdle()
-
-        val after = assertIs<LibraryUiState.Partial>(holder.state.value)
-        // 内容换成了本地快照、失败分区 status 归位，但「本轮有失败」这一事实必须保留——胶囊提示不能被
-        // 一次零网络的缓存重读宣布解决。
-        assertEquals(listOf("m-b"), after.sections[1].items.map { it.ref.mediaId.value })
-        assertEquals(SectionStatus.Loaded, after.sections[1].status)
-        assertEquals("剧集", after.errors.single().libraryName)
     }
 
     /**
@@ -673,47 +848,6 @@ class LibraryStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun supersededSilentCacheReloadCannotOverwriteForceRefreshResult() = runTest {
-        // 静默缓存重读不是新意图、不自增代号：若期间 forceRefresh 接管，它的迟到提交必须被拦掉，
-        // 否则「后台刷新回传」会把用户手动刷新拿到的新值换回旧快照。
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val repo = FakeMediaRepository(
-            libraries = listOf(lib("lib-a", "电影")),
-            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-old", "lib-a"))),
-        )
-        val bus = TestDataChangeBus()
-        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, bus)
-        scope.advanceUntilIdle()
-        assertIs<LibraryUiState.Content>(holder.state.value)
-
-        // 静默重读挂在 browse 上（CacheOnly 读到的是旧快照 m-old）。
-        val silentGate = CompletableDeferred<Unit>()
-        repo.browseGate = silentGate
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
-        scope.advanceUntilIdle()
-
-        // forceRefresh 取代：拿到新值 m-fresh 并提交。
-        repo.browseGate = null
-        repo.sectionsOverride = mapOf(LibraryId("lib-a") to listOf(movie("m-fresh", "lib-a")))
-        holder.forceRefresh()
-        scope.advanceUntilIdle()
-        assertEquals(
-            listOf("m-fresh"),
-            assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.map { it.ref.mediaId.value },
-        )
-
-        // 放开静默重读的门闩：它读到的是被 override 前捕获的旧结果，绝不能覆盖 m-fresh。
-        silentGate.complete(Unit)
-        scope.advanceUntilIdle()
-        assertEquals(
-            listOf("m-fresh"),
-            assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.map { it.ref.mediaId.value },
-            "被取代的静默缓存重读不得覆盖 forceRefresh 的结果",
-        )
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
     fun supersededDirtyWatchHistoryReloadKeepsDirtyFlagInsteadOfCommitting() = runTest {
         // 脏标记重读被主加载取代时：不提交、且**不清脏**（脏契约是「只有成功取得真值才清」）。
         // 证法——取代后放开旧门闩，再次 onVisible 必须仍会发起一次重读（说明脏位没被静默清掉）。
@@ -750,44 +884,6 @@ class LibraryStateHolderTest {
         assertTrue(
             repo.watchHistoryCallCount > callsBeforeSecondVisible,
             "被取代的脏重读不得清脏：下次可见仍应重试",
-        )
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun dirtyWatchHistoryReloadMergesIntoLatestSilentlyReloadedSections() = runTest {
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val libraryId = LibraryId("lib-a")
-        val repo = FakeMediaRepository(
-            libraries = listOf(lib(libraryId.value, "电影")),
-            sectionsByLibrary = mapOf(libraryId to listOf(movie("m-old", libraryId.value))),
-        )
-        val bus = TestDataChangeBus()
-        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, bus)
-        scope.advanceUntilIdle()
-
-        bus.emit(DataChangeEvent.WatchedChanged(MediaRef(serverId, MediaId("m-old")), watched = true))
-        scope.advanceUntilIdle()
-        val watchGate = CompletableDeferred<Unit>()
-        repo.watchHistoryGate = watchGate
-        holder.onVisible()
-        scope.advanceUntilIdle()
-
-        repo.watchHistoryGate = null
-        repo.sectionsOverride = mapOf(libraryId to listOf(movie("m-new", libraryId.value)))
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
-        scope.advanceUntilIdle()
-        assertEquals(
-            listOf("m-new"),
-            assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.map { it.ref.mediaId.value },
-        )
-
-        watchGate.complete(Unit)
-        scope.advanceUntilIdle()
-        assertEquals(
-            listOf("m-new"),
-            assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.map { it.ref.mediaId.value },
-            "继续观看局部重读必须合并到提交时最新状态，不能回退刚完成的 rail 缓存更新",
         )
     }
 
@@ -1147,6 +1243,40 @@ class LibraryStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun recommendationUsesEpisodeSeriesAttributionForLibraryAffinity() = runTest {
+        // 证明 Holder 把 itemLibraryById（祖先链归属）作为输入传给推荐纯入口：在看剧集经 seriesRef
+        // 归属到 lib-b 后，lib-b 获得库亲和权重，其候选应凭亲和排前。
+        // 若归属未传入（空 attribution），两条候选同分（score 全 0）会退化为原序 [c-a, c-b]——本测据此区分。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集")),
+            watchHistory = listOf(episode("ep-w", seriesId = "se-w")),
+            sectionsByLibrary = mapOf(
+                LibraryId("lib-a") to listOf(movie("c-a", "lib-a")),
+                LibraryId("lib-b") to listOf(movie("c-b", "lib-b")),
+            ),
+            itemLibrary = mapOf(MediaId("se-w") to LibraryId("lib-b")),
+        )
+        // 该用例自持作用域承载 Holder 的长期 collector；finally 里显式取消并推进，避免新增
+        // 无限 collector 泄漏（不依赖测试框架收尾）。
+        try {
+            val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+            advanceUntilIdle()
+
+            val ids = assertIs<LibraryUiState.Content>(holder.state.value).latestItems.map { it.ref.mediaId.value }
+            assertEquals(
+                listOf("c-b", "c-a"),
+                ids,
+                "在看剧集经 seriesRef 归属到 lib-b 后，lib-b 候选应凭库亲和排前（证明 Holder 传递了 attribution）",
+            )
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun continueWatchingFiltersMoviesAndEpisodesAndPreservesUnresolved() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val episodeInB = episode("ep-b", seriesId = "se-b")
@@ -1372,9 +1502,42 @@ class LibraryStateHolderTest {
         seriesRef = MediaRef(serverId, MediaId(seriesId)),
     )
 
+    private fun <T> reactiveResource(
+        value: T?,
+        loadedAt: Long? = null,
+        isRevalidating: Boolean = false,
+        failure: me.paxton.yanamix.domain.error.DomainError? = null,
+    ) = Resource(
+        value = value,
+        origin = if (value == null) Resource.Origin.None else Resource.Origin.Cache,
+        lastLoadedAt = loadedAt?.let(kotlin.time.Instant::fromEpochMilliseconds),
+        isRevalidating = isRevalidating,
+        lastFailure = failure,
+    )
+
+    private class ReactiveLibraryRepository(
+        libraries: Resource<List<LibrarySummary>>,
+        watchHistory: Resource<List<MediaItem>>,
+        val sections: MutableMap<LibraryId, MutableStateFlow<Resource<List<MediaItem>>>>,
+    ) : MediaRepository {
+        val libraries = MutableStateFlow(libraries)
+        val watchHistory = MutableStateFlow(watchHistory)
+
+        override fun observeLibraries(query: LibraryQuery): Flow<Resource<List<LibrarySummary>>> = libraries
+        override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> = watchHistory
+        override fun observeBrowse(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+            sections.getValue(requireNotNull(query.libraryId))
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = error("not used")
+        override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = error("not used")
+        override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = error("not used")
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = error("not used")
+        override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = error("not used")
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = error("not used")
+    }
+
     private class FakeMediaRepository(
         private val libraries: List<LibrarySummary>,
-        private val latest: List<MediaItem> = emptyList(),
         private val watchHistory: List<MediaItem> = emptyList(),
         private val sectionsByLibrary: Map<LibraryId, List<MediaItem>> = emptyMap(),
         private val itemLibrary: Map<MediaId, LibraryId> = emptyMap(),
@@ -1465,10 +1628,16 @@ class LibraryStateHolderTest {
                 }
             }
 
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(latest)
+        override fun observeLibraries(query: LibraryQuery): Flow<Resource<List<LibrarySummary>>> =
+            if (query.cachePolicy == CachePolicy.CacheOnly) {
+                flowOf(successResource(librariesOverride ?: libraries))
+            } else {
+                observeSuspend { libraries(query) }
+            }
 
-        override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
+        // P7.1b（ADR-0070 §6 判据 1）：接口的 suspend watchHistory 已删除；本实现只服务
+        // observeWatchHistory 的 observeSuspend { watchHistory(query) }，随之下沉为 private。
+        private suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
             resistingCancellation {
                 watchHistoryStarted.complete(Unit)
                 watchHistoryCallCount++
@@ -1488,7 +1657,20 @@ class LibraryStateHolderTest {
                 }
             }
 
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+        override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+            if (query.cachePolicy == CachePolicy.CacheOnly) {
+                when {
+                    cacheOnlyMissWatchHistory -> flowOf(failureResource("cache miss"))
+                    failWatchHistory -> flowOf(failureResource("watch history failed"))
+                    else -> flowOf(successResource(watchHistoryOverride ?: watchHistory))
+                }
+            } else {
+                observeSuspend { watchHistory(query) }
+            }
+
+        // P7.1（ADR-0070 §6 判据 1）：接口的 suspend browse 已删除；本实现只服务
+        // observeBrowse 的 observeSuspend { browse(query) }，随之下沉为 private。
+        private suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
             resistingCancellation {
                 browseCallCount++
                 lastBrowseCachePolicy = query.cachePolicy
@@ -1510,6 +1692,18 @@ class LibraryStateHolderTest {
                 DomainResult.Success(source[query.libraryId].orEmpty())
             }
 
+        override fun observeBrowse(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+            if (query.cachePolicy == CachePolicy.CacheOnly) {
+                when {
+                    query.libraryId in cacheOnlyMissFor -> flowOf(failureResource("cache miss"))
+                    query.libraryId == failBrowseFor || query.libraryId in failBrowseForLibraries ->
+                        flowOf(failureResource("browse failed"))
+                    else -> flowOf(successResource((sectionsOverride ?: sectionsByLibrary)[query.libraryId].orEmpty()))
+                }
+            } else {
+                observeSuspend { browse(query) }
+            }
+
         override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
             resistingCancellation {
                 resolveItemLibraryIdCallCount++
@@ -1524,6 +1718,37 @@ class LibraryStateHolderTest {
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = unsupported()
         override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = unsupported()
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = unsupported()
+
+        private fun <T> observeSuspend(load: suspend () -> DomainResult<T>): Flow<Resource<T>> = flow {
+            emit(
+                when (val result = load()) {
+                    is DomainResult.Success -> successResource(result.value)
+                    is DomainResult.Failure -> Resource(
+                        value = null,
+                        origin = Resource.Origin.None,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = result.error,
+                    )
+                },
+            )
+        }
+
+        private fun <T> successResource(value: T): Resource<T> = Resource(
+            value = value,
+            origin = Resource.Origin.Cache,
+            lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(1_000L),
+            isRevalidating = false,
+            lastFailure = null,
+        )
+
+        private fun <T> failureResource(message: String): Resource<T> = Resource(
+            value = null,
+            origin = Resource.Origin.None,
+            lastLoadedAt = null,
+            isRevalidating = false,
+            lastFailure = me.paxton.yanamix.domain.error.DomainError.ExternalFailure(message),
+        )
 
         private fun unsupported(): Nothing = error("not needed for this test")
     }

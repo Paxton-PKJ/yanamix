@@ -1,0 +1,2 @@
+CREATE INDEX CachedMediaLibraryMembership_local_intent_idx
+ON CachedMediaLibraryMembership(server_id, user_id, media_id) WHERE local_intent = 1;

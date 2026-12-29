@@ -1,6 +1,9 @@
 package me.paxton.yanamix.data.image
 
 import io.ktor.http.Url
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -36,10 +39,16 @@ sealed interface ServerImageRequestResolution {
     ) : ServerImageRequestResolution
 }
 
-class ServerTokenResolver(
+class ServerTokenResolver internal constructor(
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
+    private val cpuDispatcher: CoroutineDispatcher,
+    private val ownershipPrefix: (String) -> String?,
 ) {
+    constructor(settingsStore: SettingsStore, tokenStore: TokenStore) : this(
+        settingsStore, tokenStore, Dispatchers.Default, ::urlOwnershipPrefix,
+    )
+
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun resolveAll(): List<ServerImageAuth> {
@@ -58,13 +67,12 @@ class ServerTokenResolver(
     }
 
     suspend fun resolveRequest(url: String): ServerImageRequestResolution {
-        val record = readRecords()
-            .filter { url.belongsTo(it.normalizedBaseUrl()) }
-            // 最长匹配按**归一化后**的长度比：同一台服务器写成 `https://h:443` 与 `https://h` 归一后等长，
-            // 用原始串长度会让「多写了默认端口」的记录凭空胜出，把请求判给错误的服务器（同主机不同子路径
-            // 部署时，如 `https://h` 与 `https://h/emby`，这个差别是实质的）。
-            .maxByOrNull { urlOwnershipPrefix(it.normalizedBaseUrl())?.length ?: 0 }
-            ?: return ServerImageRequestResolution.Public
+        // Storage retains its caller context. JSON/URL work must also leave the UI when a store
+        // returns immediately (for example after an in-memory read); suspend alone does not do that.
+        val raw = settingsStore.readString(SERVERS_KEY)
+        val record = withContext(cpuDispatcher) {
+            selectOwner(url, decodeRecords(raw))
+        } ?: return ServerImageRequestResolution.Public
         val serverId = ServerId(record.id)
         val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
         val token = tokenStore.read(RealServerRepository.tokenKey(serverId))
@@ -95,21 +103,34 @@ class ServerTokenResolver(
     }
 
     private suspend fun readRecords(): List<ServerRecordDto> {
-        val raw = settingsStore.readString(SERVERS_KEY) ?: return emptyList()
-        return json.decodeFromString(ServerRecordsDto.serializer(), raw).servers
+        val raw = settingsStore.readString(SERVERS_KEY)
+        return withContext(cpuDispatcher) { decodeRecords(raw) }
+    }
+
+    private fun decodeRecords(raw: String?): List<ServerRecordDto> =
+        raw?.let { json.decodeFromString(ServerRecordsDto.serializer(), it).servers } ?: emptyList()
+
+    private fun selectOwner(url: String, records: List<ServerRecordDto>): ServerRecordDto? {
+        if (records.isEmpty()) return null
+        val candidate = ownershipPrefix(url) ?: return null
+        var selected: ServerRecordDto? = null
+        var longestPrefix = -1
+        for (record in records) {
+            val owner = ownershipPrefix(record.normalizedBaseUrl()) ?: continue
+            if (owner.length > longestPrefix && (candidate == owner || candidate.startsWith("$owner/"))) {
+                // Compare normalized lengths, retain the first equal-length match, and return the
+                // original record: explicit default ports must neither win ties nor alter baseUrl.
+                selected = record
+                longestPrefix = owner.length
+            }
+        }
+        return selected
     }
 
     private fun ServerRecordDto.normalizedBaseUrl(): String = baseUrl.trimEnd('/')
 
     /** 显示名：空白视同缺失，避免图片日志挂上一个空白 chip。 */
     private fun ServerRecordDto.displayName(): String? = name?.takeIf { it.isNotBlank() }
-
-    private fun String.belongsTo(baseUrl: String): Boolean =
-        urlOwnershipPrefix(this)?.let { candidate ->
-            urlOwnershipPrefix(baseUrl)?.let { owner ->
-                candidate == owner || candidate.startsWith("$owner/")
-            }
-        } ?: false
 
     private companion object {
         const val SERVERS_KEY = "emby.servers"

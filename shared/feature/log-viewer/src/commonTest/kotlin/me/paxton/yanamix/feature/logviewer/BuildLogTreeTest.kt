@@ -12,6 +12,23 @@ import me.paxton.yanamix.platform.api.logging.LogLevel
 class BuildLogTreeTest {
 
     @Test
+    fun standaloneEntriesWithIdenticalContentHaveDistinctKeys() {
+        val first = LogEntry(
+            timestamp = 1_000L,
+            level = LogLevel.Warning,
+            tag = "Cache",
+            message = "相同内容",
+            sequence = 1L,
+        )
+        val second = first.copy(sequence = 2L)
+
+        val keys = buildLogTree(listOf(first, second))
+            .map(::logNodeKey)
+
+        assertEquals(2, keys.toSet().size, "独立日志事件即使内容完全相同也必须拥有不同 key")
+    }
+
+    @Test
     fun operationExtractsServerNameFromExtras() {
         // 业务日志带服务器名 extras（数据源层 embyLogContext 注入），操作节点应提取出来供折叠态展示。
         val logs = listOf(
@@ -137,6 +154,290 @@ class BuildLogTreeTest {
         assertEquals(LogContext.CACHE_RESULT_REFRESHED, operation.cacheResult)
     }
 
+    @Test
+    fun commitBreadcrumbWithCacheClassificationDoesNotChangeGroupingOrLabels() {
+        // R3 回归（DB.3）：`.12` 提交阶段记录转正后多了 cache.identity / kind / intent 三个 extras。
+        // 这三个键**不参与**查看器的任何派生——不是分组键、不是标签来源、不是终态判据。本用例给同一组
+        // 样本分别在有/无这三个 extras 两种形态下建树，逐项比对节点结构、标签与子节点数：
+        // 若将来有人把 cache.identity 接进标签或分组，两侧会出现差异，本用例即红。
+        val withClassification = listOf(
+            refreshStatusLog(timestamp = 4_000L, status = LogContext.REFRESH_STATUS_SUCCESS),
+            commitBreadcrumbLog(timestamp = 3_000L),
+            httpLog(timestamp = 2_500L, status = "200"),
+            cacheResultLog(
+                timestamp = 2_000L,
+                operation = "获取收藏列表",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+            businessLog(timestamp = 1_000L, operation = "获取收藏列表", serverName = "Demo"),
+        )
+        val withoutClassification = withClassification.map { entry ->
+            if (entry.message.startsWith("后台刷新已取得服务器数据")) {
+                entry.copy(
+                    context = LogContext(
+                        domain = LogDomain.Library,
+                        operation = null,
+                        extras = null,
+                    ),
+                )
+            } else {
+                entry
+            }
+        }
+
+        val withNode = assertSingleOperation(buildLogTree(withClassification))
+        val withoutNode = assertSingleOperation(buildLogTree(withoutClassification))
+
+        assertEquals(withoutNode.title, withNode.title, "三个 extras 不得改变操作节点标题")
+        assertEquals(withoutNode.domain, withNode.domain, "不得改变域冒泡")
+        assertEquals(withoutNode.cacheResult, withNode.cacheResult, "不得改变陈旧刷新终态派生")
+        assertEquals(withoutNode.serverName, withNode.serverName)
+        assertEquals(withoutNode.finalHttpStatus, withNode.finalHttpStatus)
+        assertEquals(withoutNode.entryCount, withNode.entryCount, "不得改变节点内条目数（仍并入同一节点）")
+        assertEquals(
+            withoutNode.children.count { it is OperationChild.Request },
+            withNode.children.count { it is OperationChild.Request },
+            "提交阶段记录不得新开请求子节点",
+        )
+        // 与基线一致：陈旧命中 + success ⇒ 「缓存已刷新」，提交阶段记录不参与该派生。
+        assertEquals(LogContext.CACHE_RESULT_REFRESHED, withNode.cacheResult)
+    }
+
+    @Test
+    fun commitTimingSummaryDoesNotChangeGroupingLabelsOrTerminal() {
+        // R3 回归（CT.1，ADR-0075）：一次提交尝试新增的 `cache.timing.*` 分段耗时汇总，是一条第
+        // Verbose 业务日志，带 domain 与 cache.identity/kind/intent，但**不写** refresh.status /
+        // cache.result / cache.commit。本用例给同一组样本分别在有/无这条汇总两种形态下建树，逐项
+        // 比对：若将来有人把 cache.timing 接进标签合成、变更层派生或干脆让它冒充终态，两侧会出现
+        // 差异，本用例即红。
+        val withSummary = listOf(
+            refreshStatusLog(timestamp = 5_000L, status = LogContext.REFRESH_STATUS_SUCCESS),
+            commitTimingSummaryLog(timestamp = 4_000L),
+            commitBreadcrumbLog(timestamp = 3_000L),
+            httpLog(timestamp = 2_500L, status = "200"),
+            cacheResultLog(
+                timestamp = 2_000L,
+                operation = "获取收藏列表",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+            businessLog(timestamp = 1_000L, operation = "获取收藏列表", serverName = "Demo"),
+        )
+        val withoutSummary = withSummary.filterNot { it.message.startsWith("缓存提交阶段耗时") }
+
+        val withNode = assertSingleOperation(buildLogTree(withSummary))
+        val withoutNode = assertSingleOperation(buildLogTree(withoutSummary))
+
+        assertEquals(withoutNode.title, withNode.title, "耗时汇总不得改变操作节点标题")
+        assertEquals(withoutNode.domain, withNode.domain, "不得改变域冒泡")
+        assertEquals(
+            withoutNode.cacheResult,
+            withNode.cacheResult,
+            "不得改变陈旧刷新终态派生（它不写 refresh.status）",
+        )
+        assertEquals(withoutNode.serverName, withNode.serverName)
+        assertEquals(withoutNode.finalHttpStatus, withNode.finalHttpStatus)
+        assertEquals(
+            withoutNode.children.count { it is OperationChild.Request },
+            withNode.children.count { it is OperationChild.Request },
+            "耗时汇总不得新开请求子节点",
+        )
+        // 它并入同一操作节点（同一 traceId），因此节点条目数恰好多一条——除此之外结构不变。
+        assertEquals(withoutNode.entryCount + 1, withNode.entryCount, "应并入同一节点而非另起一个")
+        // 与基线一致：陈旧命中 + success ⇒ 「缓存已刷新」，耗时汇总不参与该派生。
+        assertEquals(LogContext.CACHE_RESULT_REFRESHED, withNode.cacheResult)
+        // 层派生：带 domain 的业务日志 ⇒ Business；不得因为它带 cache.timing.* 就被判成缓存层。
+        val summaryEntry = withSummary.single { it.message.startsWith("缓存提交阶段耗时") }
+        assertEquals(LogLayer.Business, summaryEntry.deriveLayer())
+    }
+
+    @Test
+    fun participationSummaryDoesNotChangeGroupingLabelsOrTerminal() {
+        // R3 回归（CT.1b，ADR-0075）：一次协调器参与的**外围**耗时汇总同样是第 Verbose 业务日志，
+        // 带 domain 与 cache.identity/kind/intent，但**不写** refresh.status / cache.result /
+        // cache.commit。三种形态各建一次树并逐项比对：成功、取消、以及被标 invalid 的记录——
+        // 后者最容易被人当成「需要特殊呈现」而误接进标签合成。
+        //
+        // extras 的键名在此刻意写成字面量：本用例要钉住的正是**实际写上线**的键名，
+        // 常量与字面量的一致性由 `:shared:data` 侧的组件测试负责。
+        listOf("成功" to participationSummaryLog(4_000L, outcome = "returned", result = "success"),
+            "取消" to participationSummaryLog(4_000L, outcome = "cancelled", result = null),
+            "invalid" to participationSummaryLog(
+                4_000L,
+                outcome = "returned",
+                result = "success",
+                extra = mapOf(
+                    "cache.participation.measurement_invalid" to "true",
+                    "cache.participation.invalid_reason" to "clock_error:IllegalStateException",
+                    "cache.participation.missing_boundaries" to "t0,t3",
+                ),
+            )).forEach { (label, summary) ->
+            val withSummary = listOf(
+                refreshStatusLog(timestamp = 5_000L, status = LogContext.REFRESH_STATUS_SUCCESS),
+                summary,
+                commitTimingSummaryLog(timestamp = 3_500L),
+                commitBreadcrumbLog(timestamp = 3_000L),
+                httpLog(timestamp = 2_500L, status = "200"),
+                cacheResultLog(
+                    timestamp = 2_000L,
+                    operation = "获取收藏列表",
+                    cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+                ),
+                businessLog(timestamp = 1_000L, operation = "获取收藏列表", serverName = "Demo"),
+            )
+            val withoutSummary = withSummary.filterNot { it.message.startsWith("缓存协调器参与耗时") }
+
+            val withNode = assertSingleOperation(buildLogTree(withSummary))
+            val withoutNode = assertSingleOperation(buildLogTree(withoutSummary))
+
+            assertEquals(withoutNode.title, withNode.title, "$label：参与汇总不得改变操作节点标题")
+            assertEquals(withoutNode.domain, withNode.domain, "$label：不得改变域冒泡")
+            assertEquals(
+                withoutNode.cacheResult,
+                withNode.cacheResult,
+                "$label：不得改变陈旧刷新终态派生（它不写 refresh.status）",
+            )
+            assertEquals(withoutNode.serverName, withNode.serverName, "$label")
+            assertEquals(withoutNode.finalHttpStatus, withNode.finalHttpStatus, "$label")
+            assertEquals(
+                withoutNode.children.count { it is OperationChild.Request },
+                withNode.children.count { it is OperationChild.Request },
+                "$label：参与汇总不得新开请求子节点",
+            )
+            // 它并入同一操作节点（同一 traceId），因此节点条目数恰好多一条——除此之外结构不变。
+            assertEquals(withoutNode.entryCount + 1, withNode.entryCount, "$label：应并入同一节点")
+            // 与基线一致：陈旧命中 + success ⇒ 「缓存已刷新」，参与汇总不参与该派生。
+            assertEquals(LogContext.CACHE_RESULT_REFRESHED, withNode.cacheResult, "$label")
+            // 层派生：带 domain 的业务日志 ⇒ Business；不得因为它带 cache.participation.* 就被判成缓存层。
+            assertEquals(LogLayer.Business, summary.deriveLayer(), "$label")
+        }
+    }
+
+    @Test
+    fun staleHitWithRefreshFailedYieldsStaleRefreshFailed() {
+        // 陈旧命中 + 后台刷新失败（refresh.status=failed）：cacheResult 合成为 STALE_REFRESH_FAILED，
+        // 折叠态标签从「陈旧缓存·刷新中」切换为「陈旧缓存·刷新失败」——刷新有终态了，不能说还在刷。
+        val logs = listOf(
+            refreshStatusLog(timestamp = 2_000L, status = LogContext.REFRESH_STATUS_FAILED),
+            cacheResultLog(
+                timestamp = 1_000L,
+                operation = "获取继续观看",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals(LogContext.CACHE_RESULT_STALE_REFRESH_FAILED, operation.cacheResult)
+    }
+
+    @Test
+    fun staleHitWithRefreshCancelledYieldsStaleRefreshCancelled() {
+        // 陈旧命中 + 后台刷新被取消（refresh.status=cancelled，页面订阅停止 / 作用域取消）：
+        // cacheResult 合成为 STALE_REFRESH_CANCELLED。被取消的刷新不会再有终态，留成 HIT_STALE
+        // 就是永久的「陈旧缓存·刷新中」（真机 09-24：81 个陈旧命中里 31 个如此）。
+        val logs = listOf(
+            refreshStatusLog(timestamp = 2_000L, status = LogContext.REFRESH_STATUS_CANCELLED),
+            cacheResultLog(
+                timestamp = 1_000L,
+                operation = "获取继续观看",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals(LogContext.CACHE_RESULT_STALE_REFRESH_CANCELLED, operation.cacheResult)
+    }
+
+    @Test
+    fun staleHitJoinedWithRefreshSuccessBecomesRefreshed() {
+        // 并入者（coordination=joined）自己等到的结果同样经 logBackgroundRefreshResult 写入**它自己的
+        // trace**（真机 09-20 3/6、09-24 2/4 的 joined 盒子带 success），故协调角色不参与标签合成：
+        // 同一个盒子里 joined + refresh.status=success 应当就是 REFRESHED，而不是任何「已并入」标签。
+        val logs = listOf(
+            refreshStatusLog(timestamp = 3_000L, status = LogContext.REFRESH_STATUS_SUCCESS),
+            coordinationLog(timestamp = 2_000L, coordination = LogContext.CACHE_COORDINATION_JOINED),
+            cacheResultLog(
+                timestamp = 1_000L,
+                operation = "获取继续观看",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals(LogContext.CACHE_RESULT_REFRESHED, operation.cacheResult)
+    }
+
+    @Test
+    fun staleHitJoinedWithoutStatusStaysStale() {
+        // 并入者还没等到结果（盒内只有 joined、无任何 refresh.status）：保持 HIT_STALE，
+        // 折叠态仍是「陈旧缓存·刷新中」——「刷新中」只留给真正还没结束的刷新。
+        val logs = listOf(
+            coordinationLog(timestamp = 2_000L, coordination = LogContext.CACHE_COORDINATION_JOINED),
+            cacheResultLog(
+                timestamp = 1_000L,
+                operation = "获取继续观看",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals(LogContext.CACHE_RESULT_HIT_STALE, operation.cacheResult)
+    }
+
+    @Test
+    fun staleHitRefreshSuccessOutranksFailedAndCancelled() {
+        // 优先序 success > failed > cancelled：成功说明缓存确实更新了，这是对用户最重要的事实。
+        // 三态同盒在真实日志里不该发生（同一盒子只会有一条终态），此护栏钉住顺序不被调换——
+        // 调换后既有的单态测试全绿、行为却相反。
+        val logs = listOf(
+            refreshStatusLog(timestamp = 4_000L, status = LogContext.REFRESH_STATUS_CANCELLED),
+            refreshStatusLog(timestamp = 3_000L, status = LogContext.REFRESH_STATUS_FAILED),
+            refreshStatusLog(timestamp = 2_000L, status = LogContext.REFRESH_STATUS_SUCCESS),
+            cacheResultLog(
+                timestamp = 1_000L,
+                operation = "获取继续观看",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals(LogContext.CACHE_RESULT_REFRESHED, operation.cacheResult)
+    }
+
+    @Test
+    fun staleHitProducerWithRefreshSuccessStillBecomesRefreshed() {
+        // 反向护栏：陈旧命中 + coordination=producer（本次自己发起刷新）+ refresh.status=success
+        // 必须仍是 REFRESHED，joined 分支不得误伤真正的刷新发起者。
+        val logs = listOf(
+            LogEntry(
+                timestamp = 3_000L,
+                level = LogLevel.Debug,
+                tag = "CachingMediaRepository",
+                message = "后台刷新成功，缓存已更新: 获取继续观看",
+                context = LogContext(
+                    domain = LogDomain.Library,
+                    operation = null,
+                    extras = mapOf(LogContext.EXTRA_REFRESH_STATUS to LogContext.REFRESH_STATUS_SUCCESS),
+                ),
+                traceId = "trace-1",
+            ),
+            coordinationLog(timestamp = 2_000L, coordination = LogContext.CACHE_COORDINATION_PRODUCER),
+            cacheResultLog(
+                timestamp = 1_000L,
+                operation = "获取继续观看",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals(LogContext.CACHE_RESULT_REFRESHED, operation.cacheResult)
+    }
+
     // ---- 标签体系（ADR-0048）：域冒泡 / 层派生 / 图片来源汇总 ----
 
     @Test
@@ -174,6 +475,39 @@ class BuildLogTreeTest {
         val operation = assertSingleOperation(buildLogTree(logs))
 
         assertEquals("浏览媒体内容", operation.title)
+    }
+
+    @Test
+    fun operationNodeTitleTakesTheLatestOperation() {
+        // 契约：操作节点标题归**编排层**——取「带 operation 的条目中时间最晚者」。同一 trace 内出现两个
+        // 不同 operation 取值是离线写队列补发 / 成员投影同步接入 trace 作用域后的常态（编排层写业务目的
+        // 如「同步收藏队列操作」，数据源层写「设置收藏状态」），故取法必须写明而非依赖输入顺序。
+        // 本条编码既有行为（最新在前输入下两种取法一致），作用是把契约钉住，不是抓缺陷。
+        val logs = listOf(
+            businessLog(timestamp = 3_000L, operation = "同步收藏队列操作", serverName = null),
+            httpLog(timestamp = 2_000L, status = "200"),
+            businessLog(timestamp = 1_000L, operation = "设置收藏状态", serverName = null),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals("同步收藏队列操作", operation.title)
+    }
+
+    @Test
+    fun operationNodeTitleIsIndependentOfInputOrdering() {
+        // 主判据：标题取法不得依赖输入顺序。同一批数据按**时间升序**喂入（违反 buildLogTree 的最新在前
+        // 契约，仅作为暴露「顺序副产物」的探针）：若取法写成「序中首个非空 operation」，会取到最早的
+        // 「设置收藏状态」；写明为「带 operation 者中时间最晚」后，仍应得到「同步收藏队列操作」。
+        val logs = listOf(
+            businessLog(timestamp = 1_000L, operation = "设置收藏状态", serverName = null),
+            httpLog(timestamp = 2_000L, status = "200"),
+            businessLog(timestamp = 3_000L, operation = "同步收藏队列操作", serverName = null),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals("同步收藏队列操作", operation.title)
     }
 
     @Test
@@ -511,11 +845,160 @@ class BuildLogTreeTest {
         traceId = "trace-1",
     )
 
+    // 后台刷新终态日志：CachingMediaRepository.logBackgroundRefreshResult / logBackgroundRefreshCancelled
+    // 写入，与陈旧命中日志共享同一 traceId。status 取值见 LogContext.REFRESH_STATUS_*。
+    private fun refreshStatusLog(timestamp: Long, status: String): LogEntry = LogEntry(
+        timestamp = timestamp,
+        level = LogLevel.Debug,
+        tag = "CachingMediaRepository",
+        message = "后台刷新终态 $status",
+        context = LogContext(
+            domain = LogDomain.Library,
+            operation = null,
+            extras = mapOf(LogContext.EXTRA_REFRESH_STATUS to status),
+        ),
+        traceId = "trace-1",
+    )
+
+    // 协调器日志：CacheInFlightCoordinator 经 DataModule 的观察者写入，同一盒子内与缓存结果日志
+    // 共享 traceId。coordination 取值见 LogContext.CACHE_COORDINATION_PRODUCER / _JOINED。
+    private fun coordinationLog(timestamp: Long, coordination: String): LogEntry = LogEntry(
+        timestamp = timestamp,
+        level = LogLevel.Debug,
+        tag = "CacheInFlightCoordinator",
+        message = "缓存请求协调: $coordination",
+        context = LogContext(
+            domain = LogDomain.Library,
+            extras = mapOf(LogContext.EXTRA_CACHE_COORDINATION to coordination),
+        ),
+        traceId = "trace-1",
+    )
+
+    /**
+     * 陈旧刷新的**提交阶段记录**（DB.3 把它从临时诊断转正，并补 cache.identity / kind / intent）。
+     *
+     * 它是本次刷新里的一条普通业务日志：domain=Library、operation=null、无 requestId，因此应当并入
+     * 原操作节点、不新开请求子节点、也不改变任何折叠态标签。
+     */
+    private fun commitBreadcrumbLog(timestamp: Long): LogEntry = LogEntry(
+        timestamp = timestamp,
+        level = LogLevel.Verbose,
+        tag = "CachingMediaRepository",
+        message = "后台刷新已取得服务器数据，进入缓存提交: Favorites",
+        context = LogContext(
+            domain = LogDomain.Library,
+            operation = null,
+            extras = mapOf(
+                LogContext.EXTRA_CACHE_IDENTITY to "deadbeef",
+                LogContext.EXTRA_CACHE_KIND to "Favorites",
+                LogContext.EXTRA_CACHE_INTENT to "StaleRevalidate",
+            ),
+        ),
+        traceId = "trace-1",
+    )
+
+    /**
+     * CT.1（ADR-0075）一次提交尝试的分段耗时汇总，extras 取**生产实际写出的完整键集**。
+     *
+     * 刻意带全 `cache.timing.*` 与分类键：本用例要证明的正是「带全了也不改变查看器的任何派生」，
+     * 只放一两个键会漏掉将来某个键被接进标签合成的情形。
+     */
+    private fun commitTimingSummaryLog(timestamp: Long): LogEntry = LogEntry(
+        timestamp = timestamp,
+        level = LogLevel.Verbose,
+        tag = "CachingMediaRepository",
+        message = "缓存提交阶段耗时：Favorites completed（StaleRevalidate），共 12ms",
+        context = LogContext(
+            domain = LogDomain.Library,
+            operation = null,
+            extras = mapOf(
+                LogContext.EXTRA_CACHE_IDENTITY to "deadbeef",
+                LogContext.EXTRA_CACHE_KIND to "Favorites",
+                LogContext.EXTRA_CACHE_INTENT to "StaleRevalidate",
+                LogContext.CACHE_TIMING_VERSION to "ct1a",
+                LogContext.CACHE_TIMING_PATH to "items",
+                LogContext.CACHE_TIMING_OUTCOME to LogContext.CACHE_TIMING_OUTCOME_COMPLETED,
+                LogContext.CACHE_TIMING_COVERAGE to LogContext.CACHE_TIMING_COVERAGE_ITEMS_BODY,
+                LogContext.CACHE_TIMING_TOTAL_NS to "12000000",
+                LogContext.CACHE_TIMING_COORDINATOR_ENTER_NS to "100000",
+                LogContext.CACHE_TIMING_SESSION_CHECK_NS to "200000",
+                LogContext.CACHE_TIMING_BUSINESS_LOCK_WAIT_NS to "300000",
+                LogContext.CACHE_TIMING_WRITE_NS to "11000000",
+                LogContext.CACHE_TIMING_UNACCOUNTED_NS to "400000",
+                LogContext.CACHE_TIMING_TX_ENTER_NS to "100000",
+                LogContext.CACHE_TIMING_TX_BODY_NS to "10500000",
+                LogContext.CACHE_TIMING_TX_EXIT_NS to "300000",
+                LogContext.CACHE_TIMING_WRITE_OTHER_NS to "100000",
+                LogContext.CACHE_TIMING_BODY_ROWS_NS to "8000000",
+                LogContext.CACHE_TIMING_BODY_REPROJECT_NS to "500000",
+                LogContext.CACHE_TIMING_BODY_RETIRE_VERSIONS_NS to "200000",
+                LogContext.CACHE_TIMING_GC_SCOPE_TOTAL_NS to "1500000",
+                LogContext.CACHE_TIMING_GC_COMMITS_NS to "100000",
+                LogContext.CACHE_TIMING_BODY_METADATA_NS to "200000",
+                LogContext.CACHE_TIMING_BODY_OTHER_NS to "0",
+                LogContext.CACHE_TIMING_GC_CONTRIBUTION_NS to "400000",
+                LogContext.CACHE_TIMING_GC_MEDIA_ITEM_NS to "400000",
+                LogContext.CACHE_TIMING_GC_USER_STATE_NS to "300000",
+                LogContext.CACHE_TIMING_GC_IMAGE_NS to "300000",
+                LogContext.CACHE_TIMING_GC_SCOPE_OTHER_NS to "100000",
+                LogContext.CACHE_TIMING_INTERRUPTED to "tx_exit_ns",
+                LogContext.CACHE_TIMING_ITEMS_WRITE_CALLS to "1",
+                LogContext.CACHE_TIMING_ITEMS_SIZE to "20",
+                LogContext.CACHE_TIMING_LAST_PHASE to "tx_exit_ns",
+            ),
+        ),
+        traceId = "trace-1",
+    )
+
+    /**
+     * CT.1b（ADR-0075）一次协调器参与的外围耗时汇总，extras 取**生产实际写出的完整键集**。
+     *
+     * 键名用字面量而不是 `LogContext` 常量：本文件在 `log-viewer` 模块，本用例要钉住的正是
+     * **实际写上线**的键名（常量与字面量的一致性由 `:shared:data` 侧负责）。
+     */
+    private fun participationSummaryLog(
+        timestamp: Long,
+        outcome: String,
+        result: String?,
+        extra: Map<String, String> = emptyMap(),
+    ): LogEntry = LogEntry(
+        timestamp = timestamp,
+        level = LogLevel.Verbose,
+        tag = "CachingMediaRepository",
+        message = "缓存协调器参与耗时：Favorites $outcome（StaleRevalidate），共 9ms",
+        context = LogContext(
+            domain = LogDomain.Library,
+            operation = null,
+            extras = buildMap {
+                put(LogContext.EXTRA_CACHE_IDENTITY, "deadbeef")
+                put(LogContext.EXTRA_CACHE_KIND, "Favorites")
+                put(LogContext.EXTRA_CACHE_INTENT, "StaleRevalidate")
+                put("cache.participation.version", "cp1")
+                put("cache.participation.site", "resource_observe")
+                put("cache.participation.produced", "true")
+                put("cache.participation.produce_calls", "1")
+                put("cache.participation.commit_entered", "true")
+                put("cache.participation.commit_calls", "1")
+                put("cache.participation.outcome", outcome)
+                result?.let { put("cache.participation.result", it) }
+                put("cache.participation.total_ns", "9000000")
+                put("cache.participation.before_produce_ns", "1000000")
+                put("cache.participation.produce_ns", "7000000")
+                put("cache.participation.after_produce_ns", "1000000")
+                put("cache.participation.pre_commit_ns", "1000000")
+                put("cache.participation.commit_ns", "5000000")
+                put("cache.participation.post_commit_ns", "1000000")
+                put("cache.participation.clock_reads", "6")
+                putAll(extra)
+            },
+        ),
+        traceId = "trace-1",
+    )
+
     private fun businessLog(
         timestamp: Long,
         operation: String,
-        serverName: String?,
-        pageScope: String? = null,
+        serverName: String?,        pageScope: String? = null,
     ): LogEntry = LogEntry(
         timestamp = timestamp,
         level = LogLevel.Debug,

@@ -1,0 +1,207 @@
+package me.paxton.yanamix.videoplayer.ui
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import kotlinx.coroutines.delay
+
+/**
+ * 全页锁定时叠加在播放页上的**唯一**应用内操作层：一块吞掉指针事件的全屏透明遮罩 + 一颗「解除」按钮。
+ *
+ * 遮罩为什么必须吞指针：锁定后页面所有常规控件/手势/Popup 都已不组合，但视频 surface 与宿主仍在其下；
+ * 遮罩把一切点击/双击/拖动吞掉，保证「锁定后唯一应用操作就是解除」不依赖「下面恰好没有响应者」这一脆弱前提。
+ * 它**始终保留**，不随解除按钮的自动隐藏而消失——隐藏不等于解锁，也绝不放行底层。
+ *
+ * 解除按钮与锁定按钮是**同一颗按钮的两态**：同一 [PlayerSideActionColumn]（上槽）、同一 48dp 圆角矩形、
+ * 同一半透明底衬，只有图标（[Icons.Filled.LockOpen]）与语义标签（「解除锁定 / Unlock」）不同；下槽用等高
+ * [androidx.compose.foundation.layout.Spacer] 保位，使它精确落在锁定按钮原来的矩形上，不因少一颗截图按钮而位移。
+ * 外观与高亮由 [PlayerSideActionButton] 的显式圆角矩形 shape 决定（不再是 Material3 默认圆形 IconButton 的圆高亮）。
+ *
+ * 自动隐藏（与常规控件同一节奏，复用 [OverlayAutoHideDelay] / [OverlayFadeDuration]）：入锁先可见，鼠标静止
+ * 3 秒后淡出、再 300ms 后隐藏。任何真实指针活动（移动/进入/按下）立即唤醒并复位倒计时；鼠标静止即便停在按钮
+ * 上也照样隐藏。隐藏时按钮**不组合**（不留隐形点击热点）：隐藏态下的首个点击/触摸只会把它唤醒，不会同次解除、
+ * 播放或 seek；唤醒后下一次点击才正常解除。根上的活动观察器**只观察、不消费**，因此可见按钮的正常点击不被提前吞掉。
+ *
+ * 为什么按钮要主动请求焦点、以及退路：锁定时整棵常规控件子树已卸载，键盘焦点会落到无处可去；不主动聚焦则
+ * Tab/Enter 这条唯一的应用内解除路径起步就被卡住。聚焦状态写回 [lockState]（`isUnlockFocused`），供 App 根键
+ * 门控判断是否把 Enter/Space 放行给**这颗**按钮。自动隐藏后按钮不组合，[PlayerPageLockState.requestUnlockFocus]
+ * 会先经锁层登记的**显现回调**把按钮带回来（并标记待聚焦），锁层在按钮重新组合后落焦点——故自动隐藏不会让
+ * 「按 Tab 找回解除」这条退路失效。
+ */
+@Composable
+fun PlayerPageLockOverlay(
+    onUnlock: () -> Unit,
+    lockState: PlayerPageLockState,
+    modifier: Modifier = Modifier,
+) {
+    val unlockLabel = localizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
+    val focusRequester = remember { FocusRequester() }
+
+    // 可见性状态机：入锁先可见；静止 3 秒 → 淡出 300ms → 隐藏。任何真实指针活动经 interactionVersion 复位。
+    var visibility by remember { mutableStateOf(OverlayVisibilityState.Visible) }
+    var interactionVersion by remember { mutableIntStateOf(0) }
+    // 键盘退路请求焦点时置位：等解除按钮重新组合后再落焦点（自动隐藏态下按钮此前不在组合树中）。
+    var pendingFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(interactionVersion) {
+        visibility = OverlayVisibilityState.Visible
+        delay(OverlayAutoHideDelay)
+        visibility = OverlayVisibilityState.FadingOut
+        delay(OverlayFadeDuration)
+        if (visibility == OverlayVisibilityState.FadingOut) {
+            visibility = OverlayVisibilityState.Hidden
+        }
+    }
+
+    // 隐藏时按钮不组合，焦点自然不在它上面：显式清掉标记，使 App 根键门控在隐藏态消费 Enter/Space（不穿透、
+    // 也不误解锁），而不是读到已卸载按钮的过期焦点。
+    LaunchedEffect(visibility) {
+        if (visibility == OverlayVisibilityState.Hidden) {
+            lockState.isUnlockFocused = false
+        }
+    }
+
+    val targetAlpha = when (visibility) {
+        OverlayVisibilityState.Visible -> 1f
+        OverlayVisibilityState.FadingOut, OverlayVisibilityState.Hidden -> 0f
+    }
+    val unlockAlpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(durationMillis = OverlayFadeDuration.inWholeMilliseconds.toInt()),
+        label = "unlockAlpha",
+    )
+
+    // 登记焦点请求器 + 显现回调：根门控按 Tab 时经 lockState.requestUnlockFocus() 先请这里把按钮带回来
+    // （置可见 + 复位倒计时 + 标记待聚焦），再由下方 effect 在重组后落焦点。卸载时清掉登记与焦点标记。
+    DisposableEffect(lockState, focusRequester) {
+        lockState.attachUnlockFocusRequester(focusRequester) {
+            visibility = OverlayVisibilityState.Visible
+            interactionVersion++
+            pendingFocus = true
+        }
+        onDispose {
+            lockState.attachUnlockFocusRequester(null)
+            lockState.isUnlockFocused = false
+        }
+    }
+
+    // 按钮重新组合后落焦点。keyed on visibility：隐藏→显现使 effect 在按钮已组合后重启；pendingFocus 变化
+    // 亦触发（例如按钮本就在组合中、仅被抢走焦点时）。
+    LaunchedEffect(visibility, pendingFocus) {
+        if (pendingFocus && visibility != OverlayVisibilityState.Hidden) {
+            focusRequester.requestFocus()
+            pendingFocus = false
+        }
+    }
+
+    // 入锁即把焦点交给解除按钮，让 Enter/Tab 起步可用（与既有行为一致）。走与 Tab 相同的「先显现再聚焦」路径。
+    LaunchedEffect(Unit) { lockState.requestUnlockFocus() }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            // 活动观察器：只观察、不消费，保证可见按钮的正常点击不被提前吞掉。哪些指针事件算「真实活动」的
+            // 判据与坑见下方 event 处理处。
+            .pointerInput(Unit) {
+                // 上一事件看到的指针位置：用来识别「按钮被自己隐藏移除时 Compose 补发的合成重派发」。
+                // 后者是一次**位置未变**的纯 Move（指针其实没动）；任何真实移动——哪怕测试注入的传送式 moveTo——
+                // 都会让位置相对上一事件改变。故不能只看单次事件内的 positionChanged（传送式 moveTo 的
+                // previousPosition 恒等于 position，会连同真实移动一起漏掉）。
+                var lastPointerPosition: Offset? = null
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val position = event.changes.firstOrNull()?.position
+                        // 合成重派发 = 位置与上一事件相同的纯 Move。为何要滤掉它：解除按钮因自动隐藏被移除时，
+                        // 指针下的悬停目标改变，Compose 会向本根补发这样一条 Move（类型非 Exit）——若照单全收，
+                        // 按钮会在刚隐藏的同一刻被自己移除诱发的合成事件唤醒，「鼠标停在按钮上」永远隐藏不掉
+                        // （T8 实测退化为此）。Enter/Press/Release/Scroll 即便位置未变也照常算活动（首次移入、
+                        // 隐藏态首击都要能唤醒）。
+                        val syntheticReplay = event.type == PointerEventType.Move &&
+                            position != null && position == lastPointerPosition
+                        val genuineActivity = event.changes.isNotEmpty() &&
+                            event.type != PointerEventType.Exit &&
+                            !syntheticReplay
+                        if (position != null) lastPointerPosition = position
+                        if (genuineActivity) {
+                            visibility = OverlayVisibilityState.Visible
+                            interactionVersion++
+                        }
+                    }
+                }
+            },
+    ) {
+        // 透明遮罩：始终保留，消费一切指针变化（含隐藏后与显示时按钮之外区域）。即便下方将来出现其它响应者，
+        // 锁定态也不放行任何一次点击/拖动。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            event.changes.forEach { change -> change.consume() }
+                        }
+                    }
+                },
+        )
+        // 隐藏态不组合按钮（非隐形热点）；由上方观察器唤醒后重新组合。
+        if (visibility != OverlayVisibilityState.Hidden) {
+            PlayerSideActionColumn(
+                top = PlayerSideAction(
+                    icon = Icons.Filled.LockOpen,
+                    label = unlockLabel,
+                    onClick = onUnlock,
+                    modifier = Modifier
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { lockState.isUnlockFocused = it.isFocused }
+                        // 激活键**成对消费**：KeyDown 只吞不下手，KeyUp 才真正解除。若在 KeyDown 就解除，锁层会在
+                        // 同一按键的 KeyUp 到达前卸载，KeyUp 便落到底层节点（可能激活底层按钮）。改为 KeyUp 解除 +
+                        // Down/Up 都消费，杜绝该穿透；解锁只发生一次（KeyUp）。
+                        // 带 Alt 时不算激活：Alt+Space 之类的系统组合不解除（App 根门控也会先把它拦下）。
+                        .onPreviewKeyEvent { event ->
+                            if (!event.isAltPressed && isPageLockActivationKey(event.key)) {
+                                if (event.type == KeyEventType.KeyUp) onUnlock()
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                ),
+                bottom = null,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = spacingL),
+                alpha = unlockAlpha,
+            )
+        }
+    }
+}

@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
  */
 class StorageBackedLogger(
     private val delegate: AppLogger,
-    private val storage: InMemoryLogStorage,
+    private val sink: LogSink,
     private val scope: CoroutineScope,
 ) : AppLogger {
     override fun log(
@@ -34,7 +34,7 @@ class StorageBackedLogger(
 
         // 异步写入存储，不阻塞日志调用
         scope.launch(Dispatchers.Default) {
-            storage.append(
+            sink.append(
                 LogEntry(
                     timestamp = timestamp,
                     level = level,

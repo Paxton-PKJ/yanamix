@@ -9,16 +9,46 @@ import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
  * 领域说明：Emby 的一集可能有多个版本文件，每个文件各自带一到多条音轨/字幕轨，而视频轨通常只有一条。
  * 因此「换版本」＝换文件（画质/容器/编码随之变化），与「换视频轨」（同一文件内换流）是两件事。
  *
- * 接收者取 [MediaSourceInfo] 而非 `PlayerMediaSource`（ADR-0057）：本文件两个函数读的全是
- * 文件固有字段（tracks / container / mimeType / id），从不碰 `uri` 或 delivery，故本地缓存还原的
+ * 接收者取 [MediaSourceInfo] 而非 `PlayerMediaSource`（ADR-0057）：展示函数读的全是
+ * 文件固有字段（path / tracks / container / mimeType / id），从不碰 `uri` 或 delivery，故本地缓存还原的
  * [me.paxton.yanamix.videoplayer.api.CachedPlaybackSource] 能走**同一套**渲染，
  * 不产生第二条 UI 代码路径。
  */
 
-/** 版本标题：优先用视频轨的 title/displayName（Emby 常写成「1080p HEVC 国语内嵌」这类版本名）。 */
+/**
+ * 版本标题回退链：视频轨 title / displayName → 容器 → mimeType → id。
+ * 有文件路径时，版本选择器应改用 [versionDisplayNames] 的清洗结果，而不是这条回退链。
+ */
 fun MediaSourceInfo.versionTitle(): String {
     val video = tracks.video.firstOrNull()
     return video?.title ?: video?.displayName ?: container?.uppercase() ?: mimeType ?: id
+}
+
+fun MediaSourceInfo.versionTitle(displayNames: Map<String, String>): String =
+    displayNames[id] ?: versionTitle()
+
+/**
+ * 为一组媒体版本生成选择器 displayName。
+ *
+ * 有路径时基于原始文件名做减法清洗；没有路径时回退到 [versionTitle]。
+ * 多版本洗成同名时，冲突项会保守回退，保证每条仍可区分。
+ */
+fun versionDisplayNames(
+    sources: List<MediaSourceInfo>,
+    context: MediaVersionNameContext,
+): Map<String, String> {
+    if (sources.isEmpty()) return emptyMap()
+    val originals = sources.associate { source ->
+        source.id to originalFileNameFromPath(source.path)
+    }
+    val fallbacks = sources.associate { source ->
+        source.id to source.versionTitle()
+    }
+    return resolveVersionDisplayNames(
+        originalFileNamesById = originals,
+        context = context,
+        fallbackById = fallbacks,
+    )
 }
 
 /**

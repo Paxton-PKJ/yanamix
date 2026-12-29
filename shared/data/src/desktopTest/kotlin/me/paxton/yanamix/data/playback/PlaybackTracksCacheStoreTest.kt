@@ -1,13 +1,17 @@
 package me.paxton.yanamix.data.playback
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import java.util.concurrent.Executors
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.data.cache.CachedPlaybackTracksPayload
 import me.paxton.yanamix.data.cache.YanamixCache
@@ -51,7 +55,7 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun roundTripsEveryFieldTheTrackCapsuleAndMediaInfoRowsActuallyRender() {
+    fun roundTripsEveryFieldTheTrackCapsuleAndMediaInfoRowsActuallyRender() = runTest {
         write(playback())
 
         val sources = assertNotNull(store.read(ref, userId))
@@ -85,7 +89,7 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun neverPersistsSessionBoundFieldsBecauseTheyExpireWithTheSession() {
+    fun neverPersistsSessionBoundFieldsBecauseTheyExpireWithTheSession() = runTest {
         // 本轮最关键的一条：会话性字段**在磁盘上根本不存在**，而不是「存了但读的时候记得别用」。
         // 断言直接打在原始 JSON 上——这样即便以后有人给 CachedPlaybackSource 补上 uri 字段，
         // 只要 payload 里没写，这条仍然守得住。
@@ -112,12 +116,12 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun readMissIsNullSoTheCallerFallsBackToARealNegotiation() {
+    fun readMissIsNullSoTheCallerFallsBackToARealNegotiation() = runTest {
         assertNull(store.read(MediaRef(serverId, MediaId("never-played")), userId))
     }
 
     @Test
-    fun payloadVersionMismatchReadsAsMissRatherThanCorruption() {
+    fun payloadVersionMismatchReadsAsMissRatherThanCorruption() = runTest {
         // 版本不等 = 旧版本写的行本身没错，只是结构已经不认了 ⇒ 未命中，回源重建。
         write(playback())
         val original = assertNotNull(
@@ -143,7 +147,7 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun undecodablePayloadReadsAsMissInsteadOfHalfASource() {
+    fun undecodablePayloadReadsAsMissInsteadOfHalfASource() = runTest {
         cache.cachedPlaybackTracksQueries.insertOrReplace(
             server_id = serverId.value,
             user_id = userId.value,
@@ -159,7 +163,7 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun cacheIsScopedPerUserSoASecondAccountNeverSeesTheFirstOnesTracks() {
+    fun cacheIsScopedPerUserSoASecondAccountNeverSeesTheFirstOnesTracks() = runTest {
         write(playback())
 
         assertNull(store.read(ref, UserId("someone-else")))
@@ -167,7 +171,7 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun sameFileDirectAndTranscodedVariantsShareOneCacheOwner() {
+    fun sameFileDirectAndTranscodedVariantsShareOneCacheOwner() = runTest {
         write(
             playback(
                 sources = listOf(
@@ -194,7 +198,7 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun differentFilesCoexistAndACompleteRefreshRemovesMissingFiles() {
+    fun differentFilesCoexistAndACompleteRefreshRemovesMissingFiles() = runTest {
         write(
             playback(sources = listOf(source(mediaSourceId = "file-1"), source(mediaSourceId = "file-2"))),
         )
@@ -208,7 +212,7 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun sourceWithoutProvenIdentityDoesNotEraseExistingCache() {
+    fun sourceWithoutProvenIdentityDoesNotEraseExistingCache() = runTest {
         write(playback())
         write(playback(sources = listOf(source(mediaSourceId = null))))
 
@@ -216,11 +220,66 @@ class PlaybackTracksCacheStoreTest {
     }
 
     @Test
-    fun emptySourceListIsNotWrittenAtAll() {
+    fun emptySourceListIsNotWrittenAtAll() = runTest {
         // 空来源还原不出任何可显示内容。写一个空行只会让下次读出「这个文件没有轨道」——那是假话。
         write(playback(sources = emptyList()))
 
         assertNull(store.read(ref, userId))
+    }
+
+    /**
+     * 入口 9：`resolvePlayback` 在详情页 Holder 的协程里写这份缓存，即 Compose 主线程调度器上。
+     * 这里断言语句实际执行的线程名恰为注入的存储线程，而不是调用方线程。
+     */
+    @Test
+    fun writeRunsOnInjectedStorageContext() = runTest {
+        val executor = Executors.newSingleThreadExecutor { Thread(it, "yanamix-tracks-probe") }
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { YanamixCache.Schema.create(it) }
+        try {
+            val threads = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val recordingStore = PlaybackTracksCacheStore(
+                cache = YanamixCache(
+                    object : app.cash.sqldelight.db.SqlDriver by driver {
+                        override fun execute(
+                            identifier: Int?,
+                            sql: String,
+                            parameters: Int,
+                            binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?,
+                        ): app.cash.sqldelight.db.QueryResult<Long> {
+                            threads += Thread.currentThread().name
+                            return driver.execute(identifier, sql, parameters, binders)
+                        }
+
+                        override fun <R> executeQuery(
+                            identifier: Int?,
+                            sql: String,
+                            mapper: (app.cash.sqldelight.db.SqlCursor) -> app.cash.sqldelight.db.QueryResult<R>,
+                            parameters: Int,
+                            binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?,
+                        ): app.cash.sqldelight.db.QueryResult<R> {
+                            threads += Thread.currentThread().name
+                            return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+                        }
+                    },
+                ),
+                clock = { 1_000L },
+                storageContext = executor.asCoroutineDispatcher(),
+            )
+            val callerThread = Thread.currentThread().name
+
+            recordingStore.write(ref, userId, playback(), playback().toPlayerMedia())
+
+            assertTrue(threads.isNotEmpty(), "本用例必须真的产生语句，否则线程断言是空转")
+            assertEquals(
+                setOf("yanamix-tracks-probe"),
+                threads.toSet(),
+                "播放信息缓存的写入必须整体跑在注入的存储上下文上",
+            )
+            assertNotEquals(callerThread, threads.first())
+        } finally {
+            executor.shutdown()
+            driver.close()
+        }
     }
 
     private fun playback(
@@ -233,7 +292,7 @@ class PlaybackTracksCacheStoreTest {
         playSessionId = "session-secret",
     )
 
-    private fun write(playback: DatasourcePlayback) {
+    private suspend fun write(playback: DatasourcePlayback) {
         store.write(ref, userId, playback, playback.toPlayerMedia())
     }
 

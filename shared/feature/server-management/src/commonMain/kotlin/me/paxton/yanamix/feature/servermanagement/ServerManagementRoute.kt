@@ -12,6 +12,7 @@ fun ServerManagementRoute(
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
     activeServerId: me.paxton.yanamix.domain.id.ServerId? = null,
+    blockedServerIds: Set<me.paxton.yanamix.domain.id.ServerId> = emptySet(),
     requestedEditServerId: me.paxton.yanamix.domain.id.ServerId? = null,
     onRequestedEditServerHandled: () -> Unit = {},
     onSidebarServersChanged: () -> Unit = {},
@@ -23,6 +24,7 @@ fun ServerManagementRoute(
     ServerManagementScreen(
         state = state,
         activeServerId = activeServerId,
+        blockedServerIds = blockedServerIds,
         requestedEditServerId = requestedEditServerId,
         onRequestedEditServerHandled = onRequestedEditServerHandled,
         onRetry = { holder.retry() },

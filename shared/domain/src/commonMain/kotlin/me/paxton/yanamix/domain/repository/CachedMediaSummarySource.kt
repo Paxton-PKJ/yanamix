@@ -1,5 +1,8 @@
 package me.paxton.yanamix.domain.repository
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
@@ -25,6 +28,17 @@ import me.paxton.yanamix.domain.media.PersonDetail
  */
 interface CachedMediaSummarySource {
     suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem>
+
+    fun observeCachedSummary(ref: MediaRef): Flow<Resource<MediaItem>> =
+        flowOf(
+            Resource(
+                value = null,
+                origin = Resource.Origin.None,
+                lastLoadedAt = null,
+                isRevalidating = false,
+                lastFailure = DomainError.Unsupported("Reactive cached summaries are not supported by this source."),
+            ),
+        )
 
     /**
      * 条目级**完整详情**的本地缓存读（ADR-0056）。与 [cachedSummary] 同为零网络、同按主键直取，

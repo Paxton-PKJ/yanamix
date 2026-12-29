@@ -64,27 +64,48 @@ internal class WindowsMediampMediaPlayerFactory(
         // mediamp-mpv-runtime-windows-x64 jar 解包 DLL）并执行 mpv_create/initialize，
         // 属阻塞型初始化工作，切到 IO 线程避免卡住 Compose 主线程。
         val mediampPlayer = withContext(Dispatchers.IO) {
+            val customOptions = extractMpvOptionsForBackend(engineSettings.mpvOptionsText)
+            // hook 内只记录必需配置的 false 返回，不直接抛出：false 不会中止构造，需等构造返回、
+            // 拿到 player 引用后再 close 并报错（见下方 requiredFailure 分支）。
+            // 若 hook 自身抛 Throwable，则由上游 JvmMpvMediampPlayer 构造的 try/catch 关闭该实例句柄
+            // 后原样重抛（已核 0.5.1 发布实现）；本处不承诺 factory 取消或其它清理失败路径同样零泄漏。
+            var requiredFailure: String? = null
             // context 参数仅 Android 使用（native 层只对其做 global ref），桌面端传占位对象。
-            MpvMediampPlayer(
+            val player = MpvMediampPlayer(
                 context = Any(),
                 parentCoroutineContext = EmptyCoroutineContext,
                 mainDispatcher = mainDispatcher,
-            ).also { player ->
-                val handle = player.impl as MPVHandle
-                mediampRequiredColorOptions().forEach { (name, value) ->
-                    require(handle.setPropertyString(name, value)) {
-                        "MediaMP runtime rejected $name=$value."
+                // 上游在自身默认 options 之后、mpv_initialize 之前调用本 hook，这是写入初始化专用
+                // 选项的唯一时机：这类选项（例如 config-dir 决定去哪个目录读配置文件）只在
+                // initialize 阶段生效，构造后再写为时已晚——本轮实测运行期写 config/config-dir 会被
+                // mpv 接受并如实回读，但配置文件不会再被加载。
+                configureOptions = { handle ->
+                    mediampRequiredColorOptions().forEach { (name, value) ->
+                        if (!handle.option(name, value) && requiredFailure == null) {
+                            requiredFailure = "MediaMP runtime rejected $name=$value."
+                        }
                     }
-                }
-                // MediaMP 其余 PGS profile 已与已验证的 Windows mpv 路径一致，只有
-                // blend-subtitles 默认为 no；video 会在视频坐标/色彩路径中合成图形字幕。
-                if (!handle.setPropertyString("blend-subtitles", "video")) {
-                    player.close()
-                    error("MediaMP runtime rejected blend-subtitles=video.")
-                }
-                applyCacheSettings(handle, cacheSettings)
-                applyCustomMpvOptions(handle, extractMpvOptionsForBackend(engineSettings.mpvOptionsText))
+                    // MediaMP 其余 PGS profile 已与已验证的 Windows mpv 路径一致，只有
+                    // blend-subtitles 默认为 no；video 会在视频坐标/色彩路径中合成图形字幕。
+                    if (!handle.option("blend-subtitles", "video") && requiredFailure == null) {
+                        requiredFailure = "MediaMP runtime rejected blend-subtitles=video."
+                    }
+                    applyCacheSettings(handle, cacheSettings, handle::option)
+                    // 用户有效项最后写入，覆盖上游默认与上面的项目必需项（含重复键原顺序）。
+                    applyCustomMpvOptions(handle, customOptions)
+                },
+            )
+            requiredFailure?.let { message ->
+                player.close()
+                error(message)
             }
+            // 上游在 initialize 之后又固定写了四个键，会覆盖 hook 内已生效的用户值；
+            // 按用户原顺序只重放这四个（见 [mediampPostInitializeOverrideKeys]）。
+            applyCustomMpvOptions(
+                player.impl as MPVHandle,
+                mpvOptionsReappliedAfterInitialize(customOptions),
+            )
+            player
         }
         return DesktopMediampMediaPlayer(
             mediamp = mediampPlayer,
@@ -107,6 +128,28 @@ internal fun applyCustomMpvOptions(handle: MPVHandle, options: List<MpvOption>) 
         }
     }
 }
+
+/**
+ * 上游 `JvmMpvMediampPlayer.configureNativeHandle` 在 `mpv_initialize()` **之后**固定写这四个键
+ * （`save-position-on-quit=no`、`force-window=no`、`idle=yes`、`keep-open=always`）。
+ *
+ * 项目把用户选项移到 initialize 之前的 hook 后，这四个键的用户值会被上述写入覆盖，因此构造返回后
+ * 必须按用户原顺序重放它们。**只重放这四个**：其余用户键在 hook 内已经生效，也避免对 list/append
+ * 类选项重复追加。
+ */
+internal val mediampPostInitializeOverrideKeys: Set<String> = setOf(
+    "save-position-on-quit",
+    "force-window",
+    "idle",
+    "keep-open",
+)
+
+/**
+ * 从用户有效项中挑出 [mediampPostInitializeOverrideKeys]，保持原声明顺序与重复项
+ * （末次写入在 mpv 侧生效）。
+ */
+internal fun mpvOptionsReappliedAfterInitialize(options: List<MpvOption>): List<MpvOption> =
+    options.filter { it.name in mediampPostInitializeOverrideKeys }
 
 internal fun mediampRequiredColorOptions(): List<Pair<String, String>> = listOf(
     "gpu-dumb-mode" to "no",
@@ -180,8 +223,16 @@ private const val DISK_MODE_BACKWARD_METADATA_BYTES = 64L * 1024 * 1024
  *
  * `demuxer-cache-dir` 按需下发：**这是项目选择而非 mpv 的必填项**（mpv 文档标注为 Optional，
  * 留空时它自行选择系统临时目录）。显式给目录是为了统一管理临时文件位置、便于排查。
+ *
+ * @param writeOption 写入单个属性的入口。默认 [MPVHandle.setPropertyString]（运行期属性写入）；
+ * 工厂在上游 `configureOptions` hook 内改传 [MPVHandle.option]，使同一组配置在 `mpv_initialize`
+ * 之前以选项形式生效。只替换写入入口，配置计算、常量、目录与告警语义不变。
  */
-internal fun applyCacheSettings(handle: MPVHandle, settings: PlayerCacheSettings) {
+internal fun applyCacheSettings(
+    handle: MPVHandle,
+    settings: PlayerCacheSettings,
+    writeOption: (String, String) -> Boolean = handle::setPropertyString,
+) {
     // 写失败不阻断播放（只是回退体验退回上游默认），但显式记录，不静默吞掉。
     val properties = buildList {
         add("cache-secs" to settings.forwardDuration.toDouble(DurationUnit.SECONDS).toString())
@@ -203,7 +254,7 @@ internal fun applyCacheSettings(handle: MPVHandle, settings: PlayerCacheSettings
         add("demuxer-donate-buffer" to "no")
     }
     properties.forEach { (name, value) ->
-        if (!handle.setPropertyString(name, value)) {
+        if (!writeOption(name, value)) {
             System.err.println("[Yanamix mediamp][warn] mpv rejected $name=$value; cache behaviour falls back to upstream defaults")
         }
     }
@@ -246,6 +297,9 @@ private fun installMediampLogBridge(logSink: MpvLogSink) {
     activeLogSink.set(logSink)
     if (!logBridgeInstalled.compareAndSet(false, true)) return
     MPVHandle.setLogHandler { message ->
+        me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.engineLog(
+            "mediamp", message.prefix, message.level.toString(), message.line,
+        )
         if (message.level <= MPVLog.INFO) {
             val severity = when {
                 message.level <= MPVLog.ERROR -> "error"

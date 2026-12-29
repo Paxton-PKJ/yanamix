@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -55,6 +56,7 @@ import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
@@ -884,7 +886,7 @@ class CrossServerDetailsStateHolderTest {
                         ServerPartition<MediaMatch>(
                             matches[1].server,
                             emptyList(),
-                            PartitionStatus.Degraded(DomainError.ExternalFailure("offline")),
+                            PartitionStatus.Degraded(DomainError.NetworkFailure("offline")),
                         ),
                     ),
                 ),
@@ -907,11 +909,18 @@ class CrossServerDetailsStateHolderTest {
 
     private class FakeMediaRepository(private val detail: MediaDetail) : MediaRepository {
         override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
-        override suspend fun latest(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
-        override suspend fun browse(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
         override suspend fun search(query: me.paxton.yanamix.domain.media.SearchQuery) = error("not needed")
         override suspend fun details(ref: MediaRef) = DomainResult.Success(detail)
+        override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = flowOf(
+            Resource(
+                value = detail,
+                origin = Resource.Origin.Server,
+                lastLoadedAt = Instant.fromEpochMilliseconds(1_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
         override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef) = error("not needed")
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean) = DomainResult.Success(Unit)
     }

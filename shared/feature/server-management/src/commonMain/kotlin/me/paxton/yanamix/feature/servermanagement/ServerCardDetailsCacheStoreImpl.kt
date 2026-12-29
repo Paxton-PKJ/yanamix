@@ -36,6 +36,10 @@ class ServerCardDetailsCacheStoreImpl(
         settingsStore.writeString(cacheKey(serverId), null)
     }
 
+    suspend fun measureBytes(serverIds: Iterable<ServerId>): Long = serverIds.sumOf { serverId ->
+        settingsStore.readString(cacheKey(serverId))?.encodeToByteArray()?.size?.toLong() ?: 0L
+    }
+
     private fun cacheKey(serverId: ServerId): String =
         "server_card_details_cache_${serverId.value}"
 }

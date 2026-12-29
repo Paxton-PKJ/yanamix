@@ -1,10 +1,9 @@
 package me.paxton.yanamix.data
 
+import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlin.coroutines.EmptyCoroutineContext
-import me.paxton.yanamix.data.experiment.StorageDispatcherExperiment
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
 import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
@@ -12,6 +11,10 @@ import me.paxton.yanamix.data.aggregation.RealAggregateContentUseCase
 import me.paxton.yanamix.data.aggregation.RealEvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.RealFindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
+import me.paxton.yanamix.data.sync.PendingOperationStore
+import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
+import me.paxton.yanamix.data.sync.SyncQueueObserver
+import me.paxton.yanamix.data.sync.enqueueProgress
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeMediaRepository
@@ -24,6 +27,7 @@ import me.paxton.yanamix.data.icon.RealIconPackRepository
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
+import me.paxton.yanamix.data.media.SharedScopeMediaGc
 import me.paxton.yanamix.data.media.stableLogId
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
@@ -55,8 +59,10 @@ import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
+import me.paxton.yanamix.playback.session.PlaybackProgressSink
 import me.paxton.yanamix.playback.session.PlaybackSessionManager
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
@@ -135,9 +141,24 @@ val dataRealServerModule = module {
     single {
         DefaultPlaybackSessionManager(
             dataChangeBus = get<DataChangeBus>(),
+            progressSink = PlaybackProgressSink { report ->
+                // 进度入队是本地用户状态的第三处写入口（另两处：CachingMediaRepository.setFavorite、
+                // RealMediaUserDataUseCase.writeWatchState）。它不包 trace 时，入队日志没有操作节点，
+                // 在查看器里就是一条「本地操作已入队」素行——真机实测剩 4 条，全是 kind=SetProgress。
+                // 此前漏掉的原因：排查时按「enqueue 这个函数名的调用点」搜，而进度走的是另一个函数名
+                // enqueueProgress，前者的字面量搜不到它。
+                // 注：本注释刻意不写出那两个带括号的调用形态，免得下次同款 grep 被这行命中。
+                withNewTrace {
+                    get<PendingOperationStore>().enqueueProgress(report)
+                    me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
+                }
+            },
         )
     } bind PlaybackSessionManager::class
-    single {
+    // SettingsRepository launches loadFromStore() from init. Keep its lifecycle explicit at the
+    // application boundary: settings must be created by the production module, not only when a
+    // particular screen happens to resolve a theme dependency.
+    single(createdAtStart = true) {
         SettingsRepository(
             store = get<SettingsStore>(),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -149,13 +170,42 @@ val dataRealServerModule = module {
         val settings = get<SettingsRepository>()
         ImageSizeTierProvider { settings.mediaImageQuality.value }
     }
-    single {
+    // 唯一 SqlDriver（CT.5d）：YanamixCache 与 SharedScopeMediaGc 必须共用同一个实例——同一路径的
+    // 两个 driver 各自开连接，不构成同一条事务。工厂只在这里调用一次，初始化与迁移仍由它完成。
+    single<SqlDriver> {
         val platformServices = get<me.paxton.yanamix.platform.api.PlatformServices>()
-        val cacheDir = platformServices.fileSystem.directories.cache.value
-        val driver = createCacheDriver(cacheDir)
-        YanamixCache(driver)
+        val databaseDir = platformServices.fileSystem.directories.database.value
+        createCacheDriver(databaseDir)
     }
-    single { SqlCacheLifecycle(get<YanamixCache>()) }
+    single { YanamixCache(get<SqlDriver>()) }
+    single { SharedScopeMediaGc(get<SqlDriver>()) }
+    // 两处 storageContext 的生产值都是 Dispatchers.IO（ADR-0051 v1.2）：队列写入口与缓存清理
+    // 都由页面 Holder / LaunchedEffect 发起，即 Compose 主线程调度器。
+    single { SqlCacheLifecycle(get<YanamixCache>(), storageContext = Dispatchers.IO) }
+    single { PendingOperationStore(get<YanamixCache>(), logger = getOrNull(), storageContext = Dispatchers.IO) }
+    single(createdAtStart = true) {
+        PendingOperationSynchronizer(
+            store = get<PendingOperationStore>(),
+            datasource = get(),
+            settingsStore = get<SettingsStore>(),
+            tokenStore = get<TokenStore>(),
+            networkMonitor = get<me.paxton.yanamix.platform.api.PlatformServices>().networkMonitor,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            logger = getOrNull(),
+        ).also { it.start() }
+    }
+    // ADR-0072 决策 C：同步中心唯一状态源。无 createdAtStart——Koin 的 single 在首次被解析时
+    // 才构造，构造那一刻起 SQL 订阅随 SharingStarted.Eagerly 常驻（.4 的生产接线断言届时补）。
+    single {
+        SyncQueueObserver(
+            cache = get<YanamixCache>(),
+            blockedServers = get<PendingOperationSynchronizer>().blockedServers,
+            networkState = get<me.paxton.yanamix.platform.api.PlatformServices>().networkMonitor.state,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            // 生产值 Dispatchers.IO（同 storageContext，ADR-0051）
+            context = Dispatchers.IO,
+        )
+    }
     single {
         val logger = getOrNull<me.paxton.yanamix.platform.api.logging.AppLogger>()
         CacheInFlightCoordinator { event ->
@@ -202,33 +252,38 @@ val dataRealServerModule = module {
             invalidateInFlightCache = { serverId ->
                 get<CacheInFlightCoordinator>().invalidateServer(serverId.value)
             },
+            discardPendingOperations = { serverId ->
+                get<PendingOperationStore>().deleteByServer(serverId.value)
+            },
+            cpuDispatcher = Dispatchers.Default,
+            onSessionUpdated = { serverId ->
+                get<PendingOperationSynchronizer>().onSessionUpdated(serverId)
+                get<CachingMediaRepository>().onSessionUpdated(serverId)
+            },
         )
     } bind ServerRepository::class
     single {
         CachingMediaRepository(
             datasource = get(),
-            cache = get<YanamixCache>(),
+            sqlCacheLifecycle = get<SqlCacheLifecycle>(),
+            sharedScopeMediaGc = get<SharedScopeMediaGc>(),
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
             refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             dataChangeBus = get<DataChangeBus>(),
             inFlightCoordinator = get<CacheInFlightCoordinator>(),
+            pendingOperationStore = get<PendingOperationStore>(),
             logger = getOrNull(),
-            // 生产值为 Dispatchers.IO（ADR-0051）。StorageDispatcherExperiment 是临时 A/B 装置，
-            // 缺省不生效；用完随其它实验装置一并删除（见 docs/stage-follow-ups.md）。
-            storageContext = if (StorageDispatcherExperiment.forceCallerThread) {
-                EmptyCoroutineContext
-            } else {
-                Dispatchers.IO
-            },
+            // 生产值 Dispatchers.IO（ADR-0051）
+            storageContext = Dispatchers.IO,
         )
     } binds arrayOf(MediaRepository::class, CachedMediaSummarySource::class)
     single {
         RealMediaUserDataUseCase(
-            datasource = get(),
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
             dataChangeBus = get<DataChangeBus>(),
+            pendingOperationStore = get<PendingOperationStore>(),
         )
     } bind MediaUserDataUseCase::class
     single {
@@ -265,6 +320,17 @@ val dataRealServerModule = module {
     single {
         RealResolvePlaybackTargetUseCase(mediaRepository = get())
     } bind ResolvePlaybackTargetUseCase::class
+    // 播放信息文件固有部分的缓存（ADR-0057）。真实 app 走 SQL；fake 分支不注入（见 dataFakeModule），
+    // 那里返回 NotFound 是真实答复而非降级。
+    // 单独成 definition 而非内联在 RealPlaybackUseCase 里：生产装配的 storageContext 需要被单独取出断言
+    // （DataModuleTest），内联时没有可解析的句柄。生产值 Dispatchers.IO（ADR-0051 v1.2）。
+    single {
+        PlaybackTracksCacheStore(
+            cache = get<YanamixCache>(),
+            logger = getOrNull<AppLogger>(),
+            storageContext = Dispatchers.IO,
+        )
+    }
     single {
         RealPlaybackUseCase(
             datasource = get(),
@@ -275,12 +341,7 @@ val dataRealServerModule = module {
             sessionManager = get<PlaybackSessionManager>(),
             playerFactory = get<MediaPlayerFactory>(),
             trackSelectionRepository = get<TrackSelectionRepository>(),
-            // 播放信息文件固有部分的缓存（ADR-0057）。真实 app 走 SQL；fake 分支不注入（见下方 fake module），
-            // 那里返回 NotFound 是真实答复而非降级。
-            playbackTracksCache = PlaybackTracksCacheStore(
-                cache = get<YanamixCache>(),
-                logger = getOrNull<AppLogger>(),
-            ),
+            playbackTracksCache = get<PlaybackTracksCacheStore>(),
             playbackCacheCoordinator = get<CacheInFlightCoordinator>(),
         )
     } binds arrayOf(PlaybackUseCase::class, CachedPlaybackTracksSource::class)

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -51,7 +52,7 @@ fun LogViewerRoute(
     source: LogViewerSource = LogViewerSource.App,
     onSourceSelected: (LogViewerSource) -> Unit = {},
 ) {
-    // 首次加载已移至 Holder init 块，避免切换标签回到页面时因组合重入触发额外加载。
+    // 首次加载已移至 Holder init 块，避免切换标签回到页面时因重组重入触发额外加载。
     // 暂停后切走再回来应保持静止画面，不应有任何加载闪烁。
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -68,7 +69,7 @@ fun LogViewerRoute(
                     MpvLogViewerBody(holder = mpvHolder)
                 } else {
                     // 理论不可达（无 mpvHolder 时切换器不显示，选中态无从变成 Mpv），但仍回落到应用日志
-                    // 而不是抛异常或留空白页：日志查看器是排查工具，它自己先崩掉最没有价值。
+                    // 而不是抛异常或留空白页：日志查看器是排查工具，它自己先崩溃最没有价值。
                     AppLogViewerBody(holder = holder, trailingActions = trailingActions)
                 }
             }
@@ -108,8 +109,8 @@ private fun MpvLogViewerBody(holder: MpvLogViewerStateHolder) {
  * 日志源切换器。
  *
  * 用 [PrimaryTabRow] 而非 chip 或分段按钮：这是「同一屏的两个平级视图」，与项目里 `LibraryBrowserTabRow`、
- * 弹幕面板的用法同构；而 chip 在本页已被用作**筛选**语汇（mpv 侧的等级/模块 chip），源切换若也用 chip
- * 会与筛选混作一谈。用 `PrimaryTabRow` 而非已废弃的 `TabRow`（后者会产生弃用告警）。
+ * 弹幕面板的用法同构；而 chip 在本页已被用作**筛选**词汇（mpv 侧的等级/模块 chip），源切换若也用 chip
+ * 会与筛选混作一谈。用 `PrimaryTabRow` 而非已废弃的 `TabRow`（后者会产生弃用警告）。
  */
 @Composable
 private fun LogViewerSourceTabs(
@@ -151,6 +152,7 @@ fun LogViewerTrailingActions(
     // 弹出为独立窗口（桌面独占）。null=当前端无此能力（Android / TV），按钮整体不显示，
     // 镜像「播放器后端子页」按能力显隐的既有口径。
     onDetachToWindow: (() -> Unit)? = null,
+    onRevealLogDirectory: (() -> Unit)? = null,
     showLevelFilter: Boolean = true,
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
@@ -165,6 +167,16 @@ fun LogViewerTrailingActions(
                         simplifiedChinese = "弹出为独立窗口",
                         english = "Open in separate window",
                     ),
+                )
+            }
+        }
+
+        // 打开日志目录：页外动作，放在「弹出独立窗口」之后、「暂停自动刷新」之前
+        if (onRevealLogDirectory != null) {
+            IconButton(onClick = onRevealLogDirectory) {
+                Icon(
+                    imageVector = Icons.Outlined.FolderOpen,
+                    contentDescription = localizedAppText("打开日志目录", "Open log folder"),
                 )
             }
         }

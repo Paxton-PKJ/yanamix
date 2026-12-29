@@ -76,9 +76,8 @@ include(
     ":shared:feature:settings",
     ":shared:feature:diagnostics",
     ":shared:feature:log-viewer",
+    ":shared:feature:sync-center",
 
     ":datasource:datasource-api",
     ":datasource:emby",
-
-    ":experiments:transparent-overlay-probe",
 )

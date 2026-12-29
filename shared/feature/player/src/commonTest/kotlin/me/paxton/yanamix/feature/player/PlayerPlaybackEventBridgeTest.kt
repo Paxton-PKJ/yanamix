@@ -105,6 +105,22 @@ class PlayerPlaybackEventBridgeTest {
     }
 
     @Test
+    fun failedStartThenStoppedReturnsFailureAndProgressIsStillForwarded() = runTest {
+        val useCase = RecordingPlaybackUseCase(
+            startResult = DomainResult.Failure(me.paxton.yanamix.domain.error.PlaybackError.NetworkFailure("offline")),
+            stopResult = DomainResult.Failure(me.paxton.yanamix.domain.error.PlaybackError.NetworkFailure("offline")),
+        )
+        val bridge = bridge(useCase)
+
+        assertIs<DomainResult.Failure>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(12.seconds))))
+        val terminal = bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped))
+
+        assertIs<DomainResult.Failure>(terminal)
+        assertEquals(listOf(12.seconds), useCase.progressPositions)
+    }
+
+    @Test
     fun startedStatePreservesFractionalResumePosition() = runTest {
         val useCase = RecordingPlaybackUseCase()
         val resumePosition = 12.seconds + 345.milliseconds
@@ -252,7 +268,10 @@ class PlayerPlaybackEventBridgeTest {
         override fun observe(ref: MediaRef): Flow<UserTrackSelection?> = flow { emit(storage[ref]) }
     }
 
-    private class RecordingPlaybackUseCase : PlaybackUseCase {
+    private class RecordingPlaybackUseCase(
+        private val startResult: DomainResult<Unit> = DomainResult.Success(Unit),
+        private val stopResult: DomainResult<Unit> = DomainResult.Success(Unit),
+    ) : PlaybackUseCase {
         val startedPositions = mutableListOf<Duration>()
         val progressPositions = mutableListOf<Duration>()
         val progressReasons = mutableListOf<PlaybackProgressReason>()
@@ -267,7 +286,7 @@ class PlayerPlaybackEventBridgeTest {
 
         override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
             startedPositions += position
-            return DomainResult.Success(Unit)
+            return startResult
         }
 
         override suspend fun reportProgress(
@@ -289,7 +308,7 @@ class PlayerPlaybackEventBridgeTest {
 
         override suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
             stoppedPositions += position
-            return DomainResult.Success(Unit)
+            return stopResult
         }
 
         override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {

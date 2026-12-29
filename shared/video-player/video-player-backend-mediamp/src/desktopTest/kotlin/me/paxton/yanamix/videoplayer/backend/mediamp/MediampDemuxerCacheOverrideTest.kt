@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
+import org.junit.Assume.assumeTrue
 import org.openani.mediamp.mpv.MPVHandle
 
 /**
@@ -148,6 +149,80 @@ class MediampDemuxerCacheOverrideTest {
                     "temp-file mode must use the internal metadata budget for demuxer-max-back-bytes",
                 )
             }
+        }
+    }
+
+    /**
+     * C3 的写入入口注入验证：`applyCacheSettings` 的配置计算完全不变，只把写入入口从默认的
+     * `handle::setPropertyString` 换成传入的 `writeOption`（工厂在上游 `configureOptions` hook 内
+     * 改传 `handle::option`，使缓存在 `mpv_initialize` 之前生效）。
+     *
+     * 用记录型 writer 覆盖两种存储模式，逐项核对属性名、取值与顺序都不变。
+     *
+     * 关于 native：`MPVHandle(Any())` 会真实创建（尚未 `initialize` 的）native mpv 句柄，因此本用例
+     * 依赖 Windows-only 的 native runtime，非 Windows 上以 Assume 显式跳过。本用例不调用 `initialize`，
+     * 也不经该句柄读写属性——writer 只记录，句柄仅作非空入参，末尾 `close()` 释放。
+     */
+    @Test
+    fun cacheSettingsUseTheInjectedOptionWriter() {
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
+        // MPVHandle(Any()) 会真实创建 native 句柄（mpv_create），但本用例不 initialize、也不经它读写属性；
+        // writer 只记录，句柄仅作非空入参，末尾 close 释放。
+        val handle = MPVHandle(Any())
+        try {
+            val memoryWrites = mutableListOf<Pair<String, String>>()
+            applyCacheSettings(
+                handle,
+                PlayerCacheSettings(
+                    forwardDuration = 4.minutes,
+                    storage = PlayerCacheStorage.Memory(
+                        forwardCapacityBytes = 256L * 1024 * 1024,
+                        backwardCapacityBytes = 128L * 1024 * 1024,
+                    ),
+                    diskCacheDir = null,
+                ),
+                writeOption = { name, value ->
+                    memoryWrites += name to value
+                    true
+                },
+            )
+            assertEquals(
+                listOf(
+                    "cache-secs" to "240.0",
+                    "demuxer-max-bytes" to (256L * 1024 * 1024).toString(),
+                    "demuxer-max-back-bytes" to (128L * 1024 * 1024).toString(),
+                    "demuxer-donate-buffer" to "no",
+                ),
+                memoryWrites,
+                "the memory-mode property computation must be unchanged when the writer is injected",
+            )
+
+            val diskWrites = mutableListOf<Pair<String, String>>()
+            applyCacheSettings(
+                handle,
+                PlayerCacheSettings(
+                    forwardDuration = 2.minutes,
+                    storage = PlayerCacheStorage.TempFile(fileSizeLimitBytes = 4L * 1024 * 1024 * 1024),
+                    diskCacheDir = null,
+                ),
+                writeOption = { name, value ->
+                    diskWrites += name to value
+                    true
+                },
+            )
+            assertEquals(
+                listOf(
+                    "cache-secs" to "120.0",
+                    "demuxer-max-bytes" to (128L * 1024 * 1024).toString(),
+                    "demuxer-max-back-bytes" to (64L * 1024 * 1024).toString(),
+                    "cache-on-disk" to "yes",
+                    "demuxer-donate-buffer" to "no",
+                ),
+                diskWrites,
+                "the disk-mode property computation must be unchanged when the writer is injected",
+            )
+        } finally {
+            handle.close()
         }
     }
 

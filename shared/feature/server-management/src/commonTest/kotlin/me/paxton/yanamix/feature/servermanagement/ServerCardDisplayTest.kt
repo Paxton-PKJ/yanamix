@@ -20,6 +20,8 @@ class ServerCardDisplayTest {
         pinned = "钉住",
         showUsername = "显示用户名",
         showLastPlayed = "显示上次观看时间",
+        signedOut = "未登录",
+        loginExpired = "登录失效",
         lastPlayedDays = { "${it}天前" },
         movies = "电影数量",
         series = "剧集数量",
@@ -162,8 +164,48 @@ class ServerCardDisplayTest {
             serverGridCardMetadataPresentation(server, details, false, true, now, strings),
         )
         assertEquals(
-            null,
+            ServerGridCardMetadataPresentation(showSessionDot = true, text = "未登录", sessionBlocked = true),
             serverGridCardMetadataPresentation(server.copy(loggedIn = false), details, true, true, now, strings),
+        )
+    }
+
+    @Test
+    fun gridMetadataShowsLoginExpiredForBlockedServer() {
+        val server = ServerProfile(
+            id = ServerId("blocked"),
+            name = "Blocked",
+            baseUrl = "https://blocked",
+            loggedIn = true,
+        )
+        val details = ServerCardDetails(username = ServerCardFieldState.Ready("noxtap"))
+
+        assertEquals(
+            ServerGridCardMetadataPresentation(showSessionDot = true, text = "登录失效", sessionBlocked = true),
+            serverGridCardMetadataPresentation(server, details, true, false, kotlin.time.Instant.parse("2026-07-12T12:00:00Z"), strings, blocked = true),
+        )
+    }
+
+    @Test
+    fun gridMetadataShowsAuthenticatedUsernameWithoutBlockedMarker() {
+        val server = ServerProfile(
+            id = ServerId("authenticated"),
+            name = "Authenticated",
+            baseUrl = "https://authenticated",
+            loggedIn = true,
+        )
+        val details = ServerCardDetails(username = ServerCardFieldState.Ready("noxtap"))
+
+        assertEquals(
+            ServerGridCardMetadataPresentation(showSessionDot = true, text = "noxtap"),
+            serverGridCardMetadataPresentation(
+                server = server,
+                details = details,
+                usernameVisible = true,
+                lastPlayedVisible = false,
+                now = kotlin.time.Instant.parse("2026-07-12T12:00:00Z"),
+                strings = strings,
+                blocked = false,
+            ),
         )
     }
 

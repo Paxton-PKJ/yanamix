@@ -2,6 +2,7 @@ plugins {
     id("yanamix.kotlin.multiplatform")
     id("yanamix.serialization")
     alias(libs.plugins.sqldelight)
+    id("yanamix.sqldelight.sqlite-worker")
 }
 
 kotlin {
@@ -51,10 +52,27 @@ kotlin {
     }
 }
 
+// Gradle 默认不把命令行 `-D` 透传给 fork 出来的测试 JVM，故显式转发这一个属性。
+// 用途：`DerivedReadCostBenchmarkTest` 是代价基线而非行为测试（最大一档要发 6 万条 SQL），
+// 默认跳过、按需开启，不进每次全量门禁。只转发这一个具名属性，不做通配转发。
+tasks.withType<Test>().configureEach {
+    providers.systemProperty("yanamix.bench.derivedRead").orNull?.let { value ->
+        systemProperty("yanamix.bench.derivedRead", value)
+    }
+}
+
 sqldelight {
     databases {
         create("YanamixCache") {
             packageName.set("me.paxton.yanamix.data.cache")
+            schemaOutputDirectory.set(
+                layout.projectDirectory.dir("src/commonMain/sqldelight/databases"),
+            )
+            migrationOutputDirectory.set(
+                layout.buildDirectory.dir("generated/sqldelight/migrations"),
+            )
+            deriveSchemaFromMigrations.set(false)
+            verifyMigrations.set(true)
         }
     }
 }

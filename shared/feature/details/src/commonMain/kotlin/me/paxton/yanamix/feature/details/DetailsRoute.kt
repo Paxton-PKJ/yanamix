@@ -18,6 +18,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
+import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 
 /**
  * 详情页路由。ADR-0031 §4.2 P-T6：当 [dynamicThemeEnabled]（由 `detailDynamicThemeEnabled` 驱动）开启时，
@@ -57,6 +58,12 @@ fun DetailsRoute(
     onPlay: (MediaRef, Boolean, kotlin.time.Duration?) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onCrossServerMatchClick: (MediaRef) -> Unit,
+    onToggleFavorite: (MediaRef) -> Unit = { holder.toggleFavorite() },
+    onToggleWatched: (MediaRef) -> Unit = { holder.toggleWatched() },
+    onToggleEpisodeFavorite: (MediaRef) -> Unit = { holder.toggleEpisodeFavorite(it) },
+    onToggleEpisodeWatched: (MediaRef) -> Unit = { holder.toggleEpisodeWatched(it) },
+    onToggleSeasonFavorite: (me.paxton.yanamix.domain.id.MediaId) -> Unit = { holder.toggleSeasonFavorite(it) },
+    onToggleSeasonWatched: (me.paxton.yanamix.domain.id.MediaId) -> Unit = { holder.toggleSeasonWatched(it) },
     onGenreClick: (LibraryId?, GenreRef) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     dynamicThemeEnabled: Boolean,
@@ -69,11 +76,19 @@ fun DetailsRoute(
      */
     onPageBackdropChange: (String?) -> Unit = {},
     onTopButtonThemeChange: (Boolean?) -> Unit = {},
+    onRetryFailed: (Long) -> Unit = {},
+    onDiscardFailed: (Long) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    /**
+     * 页面过渡登记表。媒体信息栏等切页动画结束（含登记空档）后再组合，避免进场滑动期
+     * 把全部版本的逐轨卡片算进 C1/C2。预览 / 单测不传则立即展示。
+     */
+    pageTransitions: PageTransitionRegistry? = null,
 ) {
     // 封面取色协程作用域：属本条目组合，随条目出栈销毁；与 holder 数据加载作用域隔离，仅服务 UI 取色。
     val scope = rememberCoroutineScope()
     val state by holder.state.collectAsState()
+    val stateRef = (state as? DetailsUiState.Content)?.detail?.ref
 
     // 封面取色种子：随本 Details 栈条目组合初始化；保留上次成功值，取色失败不回退全局（ADR-0031 §4.3）。
     var coverSeed by remember { mutableStateOf<Color?>(null) }
@@ -104,6 +119,8 @@ fun DetailsRoute(
         onSceneSeedChange(if (dynamicThemeEnabled) coverSeed else null)
     }
 
+    val mediaInfoEnabled = rememberPageContentSettled(pageTransitions)
+
     DetailsScreen(
         state = state,
         onRetry = { holder.retry() },
@@ -118,14 +135,16 @@ fun DetailsRoute(
         onSelectAudioTrack = { holder.selectAudioTrack(it) },
         onSelectSubtitleTrack = { holder.selectSubtitleTrack(it) },
         onSelectSource = { holder.selectSource(it) },
-        onToggleFavorite = { holder.toggleFavorite() },
+        onToggleFavorite = { stateRef?.let(onToggleFavorite) },
         onClearFavoriteError = { holder.clearFavoriteError() },
-        onToggleWatched = { holder.toggleWatched() },
+        onToggleWatched = { stateRef?.let(onToggleWatched) },
         onClearWatchedError = { holder.clearWatchedError() },
-        onToggleEpisodeFavorite = { holder.toggleEpisodeFavorite(it) },
-        onToggleEpisodeWatched = { holder.toggleEpisodeWatched(it) },
-        onToggleSeasonFavorite = { holder.toggleSeasonFavorite(it) },
-        onToggleSeasonWatched = { holder.toggleSeasonWatched(it) },
+        onRetryFailed = onRetryFailed,
+        onDiscardFailed = onDiscardFailed,
+        onToggleEpisodeFavorite = onToggleEpisodeFavorite,
+        onToggleEpisodeWatched = onToggleEpisodeWatched,
+        onToggleSeasonFavorite = onToggleSeasonFavorite,
+        onToggleSeasonWatched = onToggleSeasonWatched,
         onBack = onBack,
         contentPadding = contentPadding,
         frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
@@ -133,5 +152,16 @@ fun DetailsRoute(
         onTopButtonThemeChange = onTopButtonThemeChange,
         onGenreClick = onGenreClick,
         onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,
+        mediaInfoEnabled = mediaInfoEnabled,
+    )
+}
+
+@Composable
+private fun rememberPageContentSettled(registry: PageTransitionRegistry?): Boolean {
+    if (registry == null) return true
+    val gate = remember { PageContentSettleGate() }
+    return gate.isSettled(
+        registrationEpoch = registry.registrationEpoch,
+        running = registry.running,
     )
 }

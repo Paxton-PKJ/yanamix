@@ -72,7 +72,9 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material.icons.filled.SkipNext
@@ -170,8 +172,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.mediaselect.MediaVersionNameContext
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 import me.paxton.yanamix.ui.mediaselect.trackLanguageCodeSummary
+import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
 import me.paxton.yanamix.ui.mediaselect.versionTags
 import me.paxton.yanamix.ui.mediaselect.versionTitle
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
@@ -189,8 +193,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
-private val OverlayAutoHideDelay = 3.seconds
-private val OverlayFadeDuration = 300.milliseconds
+// OverlayAutoHideDelay / OverlayFadeDuration 已上移到 PlayerSideActions.kt：锁定层的解除按钮需要复用
+// 同一节奏，不能各拍一份时长。
 private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
@@ -236,7 +240,8 @@ private const val PlaybackSpeedMaxPercent = 400
 private const val PlaybackSpeedButtonStepPercent = 10
 private const val PlaybackSpeedTickStepPercent = 25
 // 三个圆角矩形按钮的半透明深色底透明度（Q11 共识：具名常量，便于统一调节可见度）。
-private const val PlaybackSpeedButtonBackgroundAlpha = 0.35f
+// internal（非 private）：右侧中部入口按钮（PlayerSideActions.kt）沿用同一档底衬透明度，避免出现第二份数值。
+internal const val PlaybackSpeedButtonBackgroundAlpha = 0.35f
 // 展开轮盘可见档位数（奇数，中心档与收起态数值按钮对齐）。上下各留 (n/2) 档空白供首/末档滚到中心。
 private const val PlaybackSpeedWheelVisibleTicks = 5
 // 展开轮盘中心高亮窗透明度（微弱高亮，标示当前选中档所在的中心行）。
@@ -377,8 +382,11 @@ enum class OverlayVisibilityState {
  *
  * 职责：
  * - 只依赖 commonMain 可用的 Local（LocalInputProfile 等）
- * - 不直接持有 MediaPlayer 实例（由调用者传递 state/position）
+ * - 不直接持有 MediaPlayer 实例（由调用者传递 state 与 positionProvider）
  * - 提供纯 UI 展示和回调接口
+ *
+ * 位置以 `positionProvider` 传入，组合期只在控件条可见时由 [PlayerPositionReadScope] 读取：位置事件不重跑本函数体，
+ * 控件隐藏时也不重跑控件条；Touch 手势在事件回调中按需读取最新值。
  *
  * 使用场景：
  * - 桌面端：透明 overlay 窗口渲染此内容
@@ -387,7 +395,7 @@ enum class OverlayVisibilityState {
 @Composable
 fun PlayerOverlayContent(
     state: PlayerState,
-    position: PlayerPosition,
+    positionProvider: () -> PlayerPosition,
     buffering: PlayerBufferingState,
     tracks: PlayerTracks,
     selected: SelectedTrackState,
@@ -418,6 +426,7 @@ fun PlayerOverlayContent(
     // 选集抽屉的数据源与切集回调。episodeContext 非空（剧集且有同季/同剧集列表）时右侧控件组显示
     // 选集入口按钮，点开右侧抽屉列出全部集；点击某集经 onPlayEpisode(opaque id) 原地切集。movie 无此二者。
     episodeContext: PlayerEpisodeContext? = null,
+    mediaTitle: String? = null,
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
@@ -441,11 +450,27 @@ fun PlayerOverlayContent(
     // 变速（VideoPlayerUi 据 capabilities.supportsPlaybackSpeedChange 门控）→ 整列隐藏（Q12 镜像能力门控）。
     currentSpeed: PlaybackSpeed = PlaybackSpeed.Normal,
     onSpeedSelected: ((Float) -> Unit)? = null,
+    // 截图入口（宿主下发）：null = 不显示入口（后端无截图能力 / 平台无保存能力 / 当前媒体无视频轨）。
+    onScreenshot: (() -> Unit)? = null,
+    // 截图动作进行中 / 换集窗口内：入口可见但禁用。默认 true，未接线的装配保持既有按钮语义。
+    screenshotEnabled: Boolean = true,
+    // 页面会话锁态。宿主（app-shell → PlayerRoute）持有并下发，本层只读。锁定时整棵 overlay 不再组合。
+    // 必填：锁态必须来自页面会话那一份共享实例，给默认值会退化成「每个 overlay 自带一份互不相干的锁」。
+    pageLock: PlayerPageLockState,
+    // 锁入口回调（宿主下发）：非空时工具栏显示锁定按钮。锁定的前置动作（取消在途截图、抑制 native 统计）
+    // 由宿主在回调里完成后才真正置锁，overlay 不直接改锁态——否则会在前置失败时把用户困在锁定态。
+    onRequestLock: (() -> Unit)? = null,
     // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
     // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
     batteryPercent: Int? = null,
     modifier: Modifier = Modifier,
 ) {
+    // 锁定保留视频、字幕与弹幕：整棵 overlay（顶栏、信息簇、控件条、倍速列、手势 HUD、缓冲/加载提示，
+    // 以及其中全部 Popup/下拉菜单）在此不再组合；锁前展开的菜单随之卸载，解锁后以默认（收起）状态重建。
+    // 视频 surface 与弹幕 composable 不在这棵子树内——前者由平台内容原样挂载（组合调用点不变），
+    // 后者继续绘制。解除按钮由 PlayerRoute 在更外层提供，不依赖本 overlay 是否组合。
+    if (pageLock.isLocked) return
+
     val strings = playerOverlayStrings()
     val inputProfile = LocalInputProfile.current
 
@@ -475,7 +500,8 @@ fun PlayerOverlayContent(
 
     // pointerInput(Unit) 仅在首次组合捕获一次 lambda；手势内读取的最新值/回调经 rememberUpdatedState 透传
     // （State 身份稳定，读 .value 恒为最新），避免换集/参数变化后手势仍用旧值。
-    val positionState = rememberUpdatedState(position)
+    // 位置 provider 同样经 rememberUpdatedState 透传；这里只保存 provider，不在组合期读取位置值。
+    val positionProviderState = rememberUpdatedState(positionProvider)
     val brightnessState = rememberUpdatedState(brightnessFraction)
     val volumeState = rememberUpdatedState(volumeFraction)
     val onSeekState = rememberUpdatedState(onSeek)
@@ -581,8 +607,8 @@ fun PlayerOverlayContent(
                 if (inputProfile == InputProfile.Touch && !menuExpanded && !speedWheelExpanded) {
                     Modifier.pointerInput(Unit) {
                         detectPlayerTouchGestures(
-                            currentPositionMillis = { positionState.value.position.inWholeMilliseconds },
-                            currentDurationMillis = { positionState.value.duration?.inWholeMilliseconds ?: 0L },
+                            currentPositionMillis = { positionProviderState.value().position.inWholeMilliseconds },
+                            currentDurationMillis = { positionProviderState.value().duration?.inWholeMilliseconds ?: 0L },
                             // 亮度/音量手势门控：开关关闭时把 fraction 视作 null，直接落入既有「惰性手势」路径
                             // （不预览、不提交、不显 HUD），无需改动手势识别与换算数学。
                             currentBrightness = {
@@ -680,101 +706,104 @@ fun PlayerOverlayContent(
                 .padding(horizontal = spacingL, vertical = spacingM),
         )
 
-        // 底部对齐：控件条（可自动隐藏）
+        // 底部对齐：控件条（可自动隐藏）。位置只在控件条可见时、于独立读取作用域内订阅。
         if (visibilityState != OverlayVisibilityState.Hidden) {
             CompositionLocalProvider(LocalOverlayWindowOrigin provides overlayWindowOrigin) {
-                PlayerOverlayControls(
-                    state = state,
-                    position = position,
-                    cachedRanges = buffering.cachedRanges,
-                    tracks = tracks,
-                    selected = selected,
-                    sources = sources,
-                    commandError = commandError,
-                    seekPreviewImageUrl = seekPreviewImageUrl,
-                    showSeekPreviewThumbnails = interactionOptions.showSeekPreviewThumbnails,
-                    onPlayPause = {
-                        onUserInteraction()
-                        onPlayPause()
-                    },
-                    onSeek = { seekPos ->
-                        onUserInteraction()
-                        onSeek(seekPos)
-                    },
-                    onVideoSelected = {
-                        onUserInteraction()
-                        onVideoSelected(it)
-                    },
-                    onAudioSelected = {
-                        onUserInteraction()
-                        onAudioSelected(it)
-                    },
-                    onSubtitleSelected = {
-                        onUserInteraction()
-                        onSubtitleSelected(it)
-                    },
-                    onSourceSelected = {
-                        onUserInteraction()
-                        onSourceSelected(it)
-                    },
-                    onToggleStats = onToggleStats?.let { toggle ->
-                        {
+                PlayerPositionReadScope(positionProvider) { position ->
+                    PlayerOverlayControls(
+                        state = state,
+                        position = position,
+                        cachedRanges = buffering.cachedRanges,
+                        tracks = tracks,
+                        selected = selected,
+                        sources = sources,
+                        commandError = commandError,
+                        seekPreviewImageUrl = seekPreviewImageUrl,
+                        showSeekPreviewThumbnails = interactionOptions.showSeekPreviewThumbnails,
+                        onPlayPause = {
                             onUserInteraction()
-                            toggle()
-                        }
-                    },
-                    isFullscreen = isFullscreen,
-                    onToggleFullscreen = onToggleFullscreen?.let { toggle ->
-                        {
+                            onPlayPause()
+                        },
+                        onSeek = { seekPos ->
                             onUserInteraction()
-                            toggle()
-                        }
-                    },
-                    onMenuExpandedChange = { expanded ->
-                        menuExpanded = expanded
-                        onUserInteraction()
-                    },
-                    episodeLabel = episodeLabel,
-                    showEpisodeNavigation = showEpisodeNavigation,
-                    onPlayPrevious = onPlayPrevious?.let { play ->
-                        {
+                            onSeek(seekPos)
+                        },
+                        onVideoSelected = {
                             onUserInteraction()
-                            play()
-                        }
-                    },
-                    onPlayNext = onPlayNext?.let { play ->
-                        {
+                            onVideoSelected(it)
+                        },
+                        onAudioSelected = {
                             onUserInteraction()
-                            play()
-                        }
-                    },
-                    episodeContext = episodeContext,
-                    onPlayEpisode = onPlayEpisode?.let { play ->
-                        { episodeId ->
+                            onAudioSelected(it)
+                        },
+                        onSubtitleSelected = {
                             onUserInteraction()
-                            play(episodeId)
-                        }
-                    },
-                    danmakuPanelContent = danmakuPanelContent,
-                    danmakuIconState = danmakuIconState,
-                    strings = strings,
-                    contentColor = Color.White,
-                    errorColor = MaterialTheme.colorScheme.error,
-                    alpha = overlayAlpha,
-                    overlayViewportSize = overlayViewportSize,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.72f * overlayAlpha),
+                            onSubtitleSelected(it)
+                        },
+                        onSourceSelected = {
+                            onUserInteraction()
+                            onSourceSelected(it)
+                        },
+                        onToggleStats = onToggleStats?.let { toggle ->
+                            {
+                                onUserInteraction()
+                                toggle()
+                            }
+                        },
+                        isFullscreen = isFullscreen,
+                        onToggleFullscreen = onToggleFullscreen?.let { toggle ->
+                            {
+                                onUserInteraction()
+                                toggle()
+                            }
+                        },
+                        onMenuExpandedChange = { expanded ->
+                            menuExpanded = expanded
+                            onUserInteraction()
+                        },
+                        episodeLabel = episodeLabel,
+                        showEpisodeNavigation = showEpisodeNavigation,
+                        onPlayPrevious = onPlayPrevious?.let { play ->
+                            {
+                                onUserInteraction()
+                                play()
+                            }
+                        },
+                        onPlayNext = onPlayNext?.let { play ->
+                            {
+                                onUserInteraction()
+                                play()
+                            }
+                        },
+                        episodeContext = episodeContext,
+                        versionNameContext = overlayVersionNameContext(mediaTitle, episodeContext),
+                        onPlayEpisode = onPlayEpisode?.let { play ->
+                            { episodeId ->
+                                onUserInteraction()
+                                play(episodeId)
+                            }
+                        },
+                        danmakuPanelContent = danmakuPanelContent,
+                        danmakuIconState = danmakuIconState,
+                        strings = strings,
+                        contentColor = Color.White,
+                        errorColor = MaterialTheme.colorScheme.error,
+                        alpha = overlayAlpha,
+                        overlayViewportSize = overlayViewportSize,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.72f * overlayAlpha),
+                                    ),
                                 ),
-                            ),
-                        )
-                        .padding(horizontal = spacingL, vertical = spacingM),
-                )
+                            )
+                            .padding(horizontal = spacingL, vertical = spacingM),
+                    )
+                }
             }
         }
 
@@ -814,6 +843,43 @@ fun PlayerOverlayContent(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = spacingL),
+            )
+        }
+
+        // 右侧中部：锁定 / 截图两个入口（纵向，锁定在上、截图在下）。走共享 PlayerSideActionColumn，
+        // 使几何与锁定层（PlayerPageLockOverlay）的解除按钮**同源**——同一 48dp 槽 + 同一间距，
+        // 锁定前后上槽落在同一矩形。与底栏同口径跟随 overlayAlpha 淡入淡出、Hidden 时不组合；
+        // 锁定态整棵 overlay 已提前 return（整列不组合）。位置相对**播放器区域**（本 Box）垂直居中、右对齐：
+        // 窗口态与全屏态一致，且避开底栏（已移出）与顶部右上的 Anime4K / 信息簇。
+        if (visibilityState != OverlayVisibilityState.Hidden && (onRequestLock != null || onScreenshot != null)) {
+            PlayerSideActionColumn(
+                top = onRequestLock?.let { request ->
+                    PlayerSideAction(
+                        icon = Icons.Filled.Lock,
+                        label = strings.lock,
+                        onClick = {
+                            onUserInteraction()
+                            request()
+                        },
+                    )
+                },
+                bottom = onScreenshot?.let { take ->
+                    // 能力已由宿主门控（onScreenshot 非空＝后端支持截图 + 平台有保存器 + 有视频轨）；
+                    // 这里叠加忙态 / 换集窗口 / 锁定前置的可用性：这些时刻入口可见但禁用，不排队也不隐藏。
+                    PlayerSideAction(
+                        icon = Icons.Filled.PhotoCamera,
+                        label = strings.screenshot,
+                        enabled = screenshotEnabled && state != PlayerState.Released,
+                        onClick = {
+                            onUserInteraction()
+                            take()
+                        },
+                    )
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = spacingL),
+                alpha = overlayAlpha,
             )
         }
 
@@ -1615,6 +1681,7 @@ internal fun PlayerOverlayControls(
     onPlayPrevious: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
     episodeContext: PlayerEpisodeContext? = null,
+    versionNameContext: MediaVersionNameContext = MediaVersionNameContext(),
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
@@ -1674,6 +1741,7 @@ internal fun PlayerOverlayControls(
             onPlayPrevious = onPlayPrevious,
             onPlayNext = onPlayNext,
             episodeContext = episodeContext,
+            versionNameContext = versionNameContext,
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
@@ -2266,6 +2334,7 @@ private fun PlayerControlRow(
     onPlayPrevious: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
     episodeContext: PlayerEpisodeContext? = null,
+    versionNameContext: MediaVersionNameContext = MediaVersionNameContext(),
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
@@ -2326,6 +2395,7 @@ private fun PlayerControlRow(
                 SourceMenu(
                     sources = sources,
                     selected = selected,
+                    versionNameContext = versionNameContext,
                     strings = strings,
                     contentColor = contentColor,
                     expanded = expandedMenu == PlayerOptionMenu.Source,
@@ -2396,6 +2466,8 @@ private fun PlayerControlRow(
                     onPlayEpisode = onPlayEpisode,
                 )
             }
+            // 截图入口与锁入口已移到播放器**右侧中部**的两个独立圆角矩形按钮（见 PlayerOverlayContent 顶层
+            // Box 的 CenterEnd 列）；底栏不再重复呈现。
             if (onToggleStats != null) {
                 PlayerIconButton(
                     icon = Icons.Filled.QueryStats,
@@ -2420,6 +2492,7 @@ private fun PlayerControlRow(
 private fun SourceMenu(
     sources: List<PlayerMediaSource>,
     selected: SelectedTrackState,
+    versionNameContext: MediaVersionNameContext,
     strings: PlayerOverlayStrings,
     contentColor: Color,
     expanded: Boolean,
@@ -2435,9 +2508,11 @@ private fun SourceMenu(
         overlayViewportSize = overlayViewportSize,
         onExpandedChange = onExpandedChange,
     ) { closeMenu ->
+        val displayNames = versionDisplayNames(sources, versionNameContext)
         sources.forEach { source ->
             SourceMenuItem(
                 source = source,
+                displayName = source.versionTitle(displayNames),
                 selected = selected.sourceId == source.id,
                 onClick = {
                     closeMenu()
@@ -2456,6 +2531,7 @@ private fun SourceMenu(
 @Composable
 private fun SourceMenuItem(
     source: PlayerMediaSource,
+    displayName: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -2467,7 +2543,7 @@ private fun SourceMenuItem(
             .padding(horizontal = spacingM, vertical = spacingS),
     ) {
         Text(
-            text = source.versionTitle(),
+            text = displayName,
             style = MaterialTheme.typography.bodyMedium,
             color = if (selected) {
                 MaterialTheme.colorScheme.primary
@@ -2484,6 +2560,19 @@ private fun SourceMenuItem(
             }
         }
     }
+}
+
+internal fun overlayVersionNameContext(
+    mediaTitle: String?,
+    episodeContext: PlayerEpisodeContext?,
+): MediaVersionNameContext {
+    val current = episodeContext?.current
+    return MediaVersionNameContext(
+        mediaTitle = if (episodeContext != null) episodeContext.seriesTitle else mediaTitle,
+        seasonNumber = current?.seasonNumber,
+        episodeNumber = current?.episodeNumber,
+        isEpisode = episodeContext != null,
+    )
 }
 
 /** 版本规格标签：与详情页 SourceTag 同一视觉（surface 实心底 + outlineVariant 描边）。 */
@@ -3421,6 +3510,10 @@ internal data class PlayerOverlayStrings(
     val source: String,
     val subtitlesOff: String,
     val statsOverlay: String,
+    // 截图按钮的提示与无障碍标签。
+    val screenshot: String,
+    // 锁定入口按钮的提示与无障碍标签（解除按钮的文字由 PlayerPageLockOverlay 自带）。
+    val lock: String,
     val fullscreen: String,
     val exitFullscreen: String,
     val buffering: String,
@@ -3451,6 +3544,8 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     source = localizedAppText(simplifiedChinese = "版本", english = "Version"),
     subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
     statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
+    screenshot = localizedAppText(simplifiedChinese = "截图", english = "Screenshot"),
+    lock = localizedAppText(simplifiedChinese = "锁定页面", english = "Lock page"),
     fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
     exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
     buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),

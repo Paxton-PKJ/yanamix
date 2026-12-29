@@ -9,8 +9,47 @@ CREATE TABLE CachedLibrary (
     PRIMARY KEY (cache_key, server_id, user_id, library_id)
 );
 
+CREATE INDEX CachedLibrary_scope_idx
+ON CachedLibrary(server_id, user_id);
+
 selectByKey:
 SELECT * FROM CachedLibrary WHERE cache_key = ? AND server_id = ? AND user_id = ?;
+
+selectKnownLibraryId:
+SELECT DISTINCT library_id FROM CachedLibrary
+WHERE server_id = ? AND user_id = ? AND library_id = ?;
+
+-- metadata 轴按库枚举的库清单来源（ADR-0069 §4.6）。跨 cache_key 取并集：库列表可能由多个
+-- 查询键写入，枚举需要的是「这个 scope 已知的全部顶层库」，不是某一次查询的快照。
+-- ORDER BY 使枚举顺序稳定，条目跨库重复时的归属归属于同一个库。
+selectLibraryIdsByScope:
+SELECT DISTINCT library_id FROM CachedLibrary
+WHERE server_id = ? AND user_id = ?
+ORDER BY library_id;
+
+selectReactiveSnapshotByKey:
+SELECT
+    metadata.last_refresh_epoch_ms AS metadata_last_refresh_epoch_ms,
+    library.library_id AS library_id,
+    library.name AS library_name,
+    library.supported_types AS library_supported_types,
+    image.url AS image_url,
+    image.full_size_url AS image_full_size_url,
+    image.kind AS image_kind
+FROM CacheMetadata AS metadata
+LEFT JOIN CachedLibrary AS library
+    ON library.cache_key = metadata.cache_key
+    AND library.server_id = metadata.server_id
+    AND library.user_id = metadata.user_id
+LEFT JOIN CachedMediaImage AS image
+    ON image.server_id = library.server_id
+    AND image.user_id = library.user_id
+    AND image.owner_kind = 'Library'
+    AND image.owner_id = library.library_id
+    AND image.source_key = library.cache_key
+WHERE metadata.cache_key = :cacheKey
+    AND metadata.server_id = :serverId
+    AND metadata.user_id = :userId;
 
 insertOrReplace:
 INSERT OR REPLACE INTO CachedLibrary (

@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.junit.Assume.assumeTrue
 import org.openani.mediamp.mpv.MPVHandle
 
 /**
@@ -24,7 +25,7 @@ class MediampRuntimeDecoderMatrixTest {
 
     @Test
     fun declaredDecodersAndDemuxersExistInTheLoadedRuntime() {
-        if (!isWindows) return
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
         runBlocking {
             val player = withTimeout(60_000) { windowsMediampTestFactory().createPlayer() }
             try {

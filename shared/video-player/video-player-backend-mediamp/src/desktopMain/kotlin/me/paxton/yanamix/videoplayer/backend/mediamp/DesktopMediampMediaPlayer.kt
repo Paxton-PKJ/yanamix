@@ -2,8 +2,10 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -31,7 +33,10 @@ import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
+import me.paxton.yanamix.videoplayer.api.PlayerScreenshotSupport
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerStatsOverlayVisibilitySupport
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
 import me.paxton.yanamix.videoplayer.api.PlayerSurfacePlatform
@@ -46,9 +51,12 @@ import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevels
 import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
 import me.paxton.yanamix.videoplayer.api.mpv.DiskCacheCutoff
+import org.openani.mediamp.ExperimentalMediampApi
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.PlaybackEvent
 import org.openani.mediamp.PlaybackException
+import org.openani.mediamp.features.NetworkStats
+import org.openani.mediamp.features.Screenshots
 import org.openani.mediamp.features.PlaybackSpeed as MediampPlaybackSpeed
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MpvMediampPlayer
@@ -89,6 +97,24 @@ import org.openani.mediamp.source.UriMediaData
  * MediaMP 流的观察在 [scope]（Default 调度器）中进行，事件经 [SharedFlow][events] 分发给宿主的多个
  * 收集器（PlayerRoute 桥 / VideoPlayerUi / 弹幕），replay=32 与 backend-mpv 对齐，保证 load 早期事件
  * 不因收集器晚挂而丢失。
+ *
+ * ## 缓冲速率（NetworkStats）
+ * 公共 `PlayerBufferingState.downloadRateBytesPerSec` 的值只来自上游实验接口 `NetworkStats`（见
+ * [mediampNetworkRateOrNull]），不再自行轮询 mpv `cache-speed`：上游内部就是同一个属性，并且它额外
+ * 知道「本媒体是不是网络源」——本地文件保持 [NetworkStats.UNKNOWN_SPEED]，映射为公共 null。
+ *
+ * 订阅按**每次 load 的生命周期**管理，而不是常驻：
+ * - 进入新的 Loading 边界前先取消并等待上一媒体的订阅（[cancelNetworkStatsCollector]），清空速率与启用位；
+ * - 只有 `setMediaData` 成功返回（上游已在 open 内 reset 过 NetworkStats）之后才启动新订阅，
+ *   失败/取消的装载不启动，速率保持 null；
+ * - stop / release 同样在各自的终态事件之前停止并清空。
+ *
+ * 数据竞争的口径：`downloadRateBytesPerSec` / `networkRateActive` 与「读值 + 发射
+ * [PlayerEvent.BufferingChanged]」都在 [bufferingMutex] 下；边界清空与边界状态事件在同一把锁内完成，
+ * 所以旧媒体的速率要么在边界事件之前完整发出，要么只能读到已清空的 null，不会跨过边界。
+ * 锁顺序只有 `commandMutex → bufferingMutex` 与 `commandMutex → statsOverlayMutex`：速率订阅协程只写字段，
+ * 永不取 commandMutex；也不在 bufferingMutex 内等待 setMediaData、切状态机线程或 join 订阅任务。
+ * 统计 OSD 的抑制/恢复只取 [statsOverlayMutex]（不取 commandMutex），见该字段的说明。
  */
 internal class DesktopMediampMediaPlayer(
     internal val mediamp: MpvMediampPlayer,
@@ -108,7 +134,7 @@ internal class DesktopMediampMediaPlayer(
      * 只区分播放器实例、跨集不变。故只有这里知道「一次新的播放开始了」。
      */
     private val logSink: MpvLogSink = MpvLogSink.Noop,
-) : MediaPlayer, VideoEnhancementSupport {
+) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport {
     private val handle: MPVHandle = mediamp.impl as MPVHandle
     private val enhancementController = MpvVideoEnhancementController(handle) { line ->
         logSink.write(
@@ -124,6 +150,27 @@ internal class DesktopMediampMediaPlayer(
         get() = enhancementController.mode
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val commandMutex = Mutex()
+
+    /**
+     * 保护 [downloadRateBytesPerSec]、[networkRateActive]，以及 [emitBufferingSnapshot] 的
+     * 「读值 + 发射 BufferingChanged」。
+     *
+     * 见类注释「缓冲速率」：边界清空必须与边界状态事件同锁，旧快照才不可能跨过媒体边界。
+     * 本锁只做字段读写与事件发射，**不得**包住 setMediaData、状态机线程切换或订阅 join。
+     */
+    private val bufferingMutex = Mutex()
+
+    /**
+     * 当前媒体的下载速率（字节/秒）；null＝该指标不可用（本地文件、上游缺 NetworkStats、尚未启用）。
+     * 只在持有 [bufferingMutex] 时读写。
+     */
+    private var downloadRateBytesPerSec: Long? = null
+
+    /** [networkStatsJob] 是否属于当前媒体：装载成功才置位，装载/停止/释放边界清位。 */
+    private var networkRateActive = false
+
+    /** 当前媒体的速率订阅；由 [commandMutex] 下的装载/停止/释放路径管理。 */
+    private var networkStatsJob: Job? = null
 
     /**
      * 本次会话是否已因触达上限 / 剩余空间下限而停止落盘。
@@ -160,7 +207,40 @@ internal class DesktopMediampMediaPlayer(
     @Volatile
     private var firstFrameEmitted = false
 
+    /**
+     * 保护统计 OSD 的可变位（[statsOverlayVisible] / [statsOverlaySuppressed] / [statsOverlayClosed]）
+     * 与两个 native 写入（`osd-font-size` / `osd-msg1`）。
+     *
+     * ## 为什么与 [commandMutex] 分开
+     *
+     * 全页锁定的前置 `setStatsOverlaySuppressed` 曾在 [commandMutex] 下，与 [load] 争同一把锁。而 MediaMP 0.5
+     * 的 Windows 首次 open 是 surface-dependent：没有渲染环境时 `setMediaData` 一直挂到 redrawer 就绪
+     * （≈首帧），期间 `load` 一直持锁。于是「缓冲中点锁定」的抑制只能排在整段 load 之后，锁态要等首帧才发布
+     * （用户症状；复现见 `MediampLockDuringLoadSuppressionTest`）。抑制只是两次独立的 mpv 属性写，不改变播放
+     * 状态机，也不需要与命令路径串行，故单独用本锁。
+     *
+     * ## 锁序（唯一方向，绝不反向）
+     *
+     * `commandMutex → statsOverlayMutex`：[toggleStatsOverlay] 与 [release] 在持 [commandMutex] 时取本锁；
+     * [setStatsOverlaySuppressed] **只**取本锁，绝不取 [commandMutex]。因此不会死锁。
+     */
+    private val statsOverlayMutex = Mutex()
+
+    /** 用户请求的统计 OSD 可见性（设置意图）。只在 [statsOverlayMutex] 下读写。 */
     private var statsOverlayVisible = false
+
+    /** 全页锁定期间的统计 OSD 抑制位；不改变 [statsOverlayVisible]（用户请求）。只在 [statsOverlayMutex] 下读写。 */
+    private var statsOverlaySuppressed = false
+
+    /**
+     * 关闭门：release 在调用 `mediamp.close()` **之前**、经 [statsOverlayMutex] 置真。此后任何抑制/恢复写一律
+     * 拒绝，不再触碰 [handle]。
+     *
+     * 为什么必须有显式标志而不是复用 `state == Released`：`close()` 提交 Released 后把 native 拆除交给自己的
+     * 后台线程，状态观察器与 [release] 的末尾置位都是**异步**的；只看 `state` 会让「close 已开始但状态尚未更新」
+     * 的窗口里仍有 writer 写已拆除的 handle。见 [release]。
+     */
+    private var statsOverlayClosed = false
 
     override fun setVideoEnhancementViewport(width: Int, height: Int) {
         enhancementCommandScope.launch { enhancementController.setViewport(width, height) }
@@ -196,6 +276,7 @@ internal class DesktopMediampMediaPlayer(
         observePosition()
         observeSpeed()
         observeBuffering()
+        if (me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.isEnabled) observeVideoDiagnostics()
     }
 
     /**
@@ -243,7 +324,10 @@ internal class DesktopMediampMediaPlayer(
                 System.err.println("[Yanamix mediamp][warn] failed to re-enable cache-on-disk for the new media")
             }
         }
-        transitionTo(PlayerState.Loading)
+        // 媒体边界：先停掉上一媒体仍在收集的速率订阅（join 不在 bufferingMutex 内），再在同一把锁下
+        // 清空速率并发出 Loading——旧媒体的值不可能跨过这个边界（见类注释「缓冲速率」）。
+        cancelNetworkStatsCollector()
+        clearNetworkRateAndTransition(PlayerState.Loading)
 
         // 轨道预选以 mpv 属性形式先行写入（idle 态下 aid/vid/sid 属性对下一次 loadfile 生效）：
         // 显式选择写序数；未选择写回 "auto" 恢复 mpv 默认自动选择，防止上一集的显式选择残留。
@@ -298,6 +382,9 @@ internal class DesktopMediampMediaPlayer(
         currentMedia = media
         session = newSession
         loadInProgress = false
+        // setMediaData 已成功返回：上游在 open 内完成过 NetworkStats reset 并按 URI 判定了网络源，
+        // 此刻开始订阅才读得到**本媒体**的速率。失败/取消的装载不会走到这里，速率保持边界清空值。
+        startNetworkStatsCollector()
         // setMediaData 返回即 Ready 已提交（媒体已打开、元数据可读）。播放意图已随 open 下发，
         // 因此这里按意图直接给出终态，无需再补一次 resume（v1 的 loadfile-on-resume 已废除）。
         transitionTo(if (desiredPlaying) PlayerState.Playing else PlayerState.Ready)
@@ -334,7 +421,9 @@ internal class DesktopMediampMediaPlayer(
         onMachineThread { mediamp.stopPlayback() }
         session = null
         currentMedia = null
-        transitionTo(PlayerState.Stopped)
+        // 会话边界：清空速率并停用，且先于 Stopped 事件（见类注释「缓冲速率」）。
+        cancelNetworkStatsCollector()
+        clearNetworkRateAndTransition(PlayerState.Stopped)
         PlayerResult.Success(Unit)
     }
 
@@ -456,21 +545,122 @@ internal class DesktopMediampMediaPlayer(
         if (session == null) {
             return@withLock fail(PlayerError.InvalidState("Cannot toggle the stats overlay before media is loaded."))
         }
-        val nextVisible = !statsOverlayVisible
-        val fontApplied = handle.setPropertyString(
-            MEDIAMP_OSD_FONT_SIZE_PROPERTY,
-            (if (nextVisible) mediampStatsOverlayOsdFontSize() else MEDIAMP_OSD_FONT_SIZE_DEFAULT).toString(),
-        )
-        val bodyApplied = handle.setPropertyString(
-            MEDIAMP_STATS_OVERLAY_OSD_PROPERTY,
-            if (nextVisible) MEDIAMP_STATS_OVERLAY_OSD_TEMPLATE else MEDIAMP_STATS_OVERLAY_OSD_CLEARED,
-        )
-        if (!fontApplied || !bodyApplied) {
+        // 与 [setStatsOverlaySuppressed] 串行：两者都写 `osd-font-size` / `osd-msg1`，必须互斥（见
+        // [statsOverlayMutex]）。本方法已在 commandMutex 内，取 stats 锁即锁序 command → stats，不反向。
+        val rejected = statsOverlayMutex.withLock {
+            // 字号跟随用户**请求位**（这是用户设置）；正文额外叠加当前抑制态——抑制生效时即便请求打开，
+            // 正文仍保持清空，解锁后按请求位恢复。
+            val nextVisible = !statsOverlayVisible
+            val fontApplied = writeStatsOverlayFontSize(nextVisible)
+            val bodyApplied = writeStatsOverlayBody(nextVisible && !statsOverlaySuppressed)
+            if (fontApplied && bodyApplied) {
+                statsOverlayVisible = nextVisible
+                false
+            } else {
+                true
+            }
+        }
+        if (rejected) {
+            // 失败与历史一致走 fail()（公共状态切 Error + ErrorOccurred）；在 stats 锁之外发，不把事件
+            // 发射拉进锁内。
             return@withLock fail(PlayerError.BackendFailure("mpv rejected the stats overlay OSD update."))
         }
-        statsOverlayVisible = nextVisible
         PlayerResult.Success(Unit)
     }
+
+    // ------------------------------------------------ stats overlay suppression
+
+    /**
+     * 临时抑制 native 统计 OSD 的**呈现**，供「全页锁定」使用。见 [PlayerStatsOverlayVisibilitySupport] 的契约。
+     *
+     * **只取 [statsOverlayMutex]，不取 [commandMutex]**：这样它在 [load] 在途（缓冲中）时**不等待整段 open
+     * 完成**——`load` 在 `mediamp.setMediaData` 挂起期间一直持有 [commandMutex]，若本方法也取该锁，就得等到
+     * open 结束（≈首帧）才能抑制。改取 stats 锁后，本方法只与同样写 `osd-font-size`/`osd-msg1` 的
+     * [toggleStatsOverlay] 串行，二者不交错（见 [statsOverlayMutex] 的说明与 `MediampLockDuringLoadSuppressionTest`）。
+     * 此处只描述实现性质，不作任何时长承诺（未做延迟测量）。
+     *
+     * 抑制**只改统计正文**（`osd-msg1`）：
+     * - **不写** `osd-font-size`——字号是用户设置，锁定/解锁切换不得改动它；
+     * - 不写任何字幕属性；
+     * - `statsOverlayVisible`（用户请求的可见性）保持不变，解除时按它恢复正文。
+     *
+     * 失败是**局部**结果：不走 [fail]（那会把公共状态切到 [PlayerState.Error]），而是直接返回 Failure，
+     * 调用方据此决定是否放弃锁定。**只有写成功后才更新抑制标志**——失败不留半个抑制态。
+     *
+     * 释放门：release 在 close 之前经本锁置 [statsOverlayClosed]。本方法持锁后先查该位，关闭后一律拒绝写入，
+     * 绝不触碰已拆除的 [handle]。
+     */
+    override suspend fun setStatsOverlaySuppressed(suppressed: Boolean): PlayerResult<Unit> =
+        statsOverlayMutex.withLock {
+            if (statsOverlayClosed || isReleased()) {
+                return@withLock PlayerResult.Failure(
+                    PlayerError.InvalidState("Cannot change the stats overlay after the player was released."),
+                )
+            }
+            if (!writeStatsOverlayBody(visible = statsOverlayVisible && !suppressed)) {
+                return@withLock PlayerResult.Failure(
+                    PlayerError.BackendFailure("mpv rejected the stats overlay OSD update."),
+                )
+            }
+            statsOverlaySuppressed = suppressed
+            PlayerResult.Success(Unit)
+        }
+
+    /** 把统计字号写进 native（用户请求可见 → 标定字号；否则回默认）。调用方持有 [statsOverlayMutex]。 */
+    private fun writeStatsOverlayFontSize(visible: Boolean): Boolean =
+        handle.setPropertyString(
+            MEDIAMP_OSD_FONT_SIZE_PROPERTY,
+            (if (visible) mediampStatsOverlayOsdFontSize() else MEDIAMP_OSD_FONT_SIZE_DEFAULT).toString(),
+        )
+
+    /** 把统计**正文**写进 native（可见 → 模板；否则清空）。调用方持有 [statsOverlayMutex]。 */
+    private fun writeStatsOverlayBody(visible: Boolean): Boolean =
+        handle.setPropertyString(
+            MEDIAMP_STATS_OVERLAY_OSD_PROPERTY,
+            if (visible) MEDIAMP_STATS_OVERLAY_OSD_TEMPLATE else MEDIAMP_STATS_OVERLAY_OSD_CLEARED,
+        )
+
+    // ------------------------------------------------------------ screenshot
+
+    /**
+     * 截取当前视频帧（PNG 字节 + 实际像素尺寸）。见 [PlayerScreenshotSupport] 的契约。
+     *
+     * **与 load / stop / release / 其它命令共用 [commandMutex]**：截图必须在「当前媒体与渲染环境都还稳定」
+     * 时取，不能与换集或释放并发——否则可能拿到上一集的帧，或在已拆除的渲染环境上读像素。忙时**不排队**：
+     * 重复点击由调用方（PlayerRoute）在动作进行中禁用入口解决，这里的串行只保证与命令路径不交错。
+     *
+     * 失败一律为**局部**结果，绝不走 [fail]（它会把公共状态切到 [PlayerState.Error] 并发出
+     * [PlayerEvent.ErrorOccurred]，打断正在播放的画面），也不用 [invalidReleased]（它属于「释放后仍调用
+     * 命令链」的语义，截图失败应带自己的原因）。
+     */
+    override suspend fun captureScreenshot(): PlayerResult<PlayerScreenshot> = commandMutex.withLock {
+        if (isReleased()) {
+            return@withLock screenshotFailure(
+                PlayerError.InvalidState("Cannot capture a screenshot after the player was released."),
+            )
+        }
+        val media = currentMedia
+        if (session == null || media == null) {
+            return@withLock screenshotFailure(
+                PlayerError.InvalidState("Cannot capture a screenshot before a media is loaded."),
+            )
+        }
+        if (media.tracks.video.isEmpty()) {
+            return@withLock screenshotFailure(
+                PlayerError.InvalidState("The current media ${media.id} has no video track to capture."),
+            )
+        }
+        val feature = mediamp.features[Screenshots.Key]
+            ?: return@withLock screenshotFailure(
+                PlayerError.UnsupportedOperation(
+                    "This MediaMP runtime does not expose the screenshots feature.",
+                ),
+            )
+        // 上游 takeScreenshot 只写文件（且丢弃底层成功位），因此真正结果由 MediampScreenshot 校验得出。
+        MediampScreenshot.capture { path -> feature.takeScreenshot(path) }
+    }
+
+    private fun <T> screenshotFailure(error: PlayerError): PlayerResult<T> = PlayerResult.Failure(error)
 
     // --------------------------------------------------------------- surface
 
@@ -511,7 +701,20 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun release(): PlayerResult<Unit> {
         commandMutex.withLock {
             if (isReleased()) return@withLock
-            // close() 内部提交 Released 后把 native 拆除交给自己的后台线程（v2 spec §4），
+            // 释放边界前置：close() 提交 Released 后把 native 拆除交给自己的后台线程（v2 spec §4），
+            // 状态观察器可能在 close() 返回前就收到 Released 并发出 StateChanged(Released)。若此刻速率
+            // 尚未清空，边界事件之后仍可能发出带本媒体速率的 BufferingChanged，违背「清空先于边界事件」
+            // （见类注释「缓冲速率」）。因此**先**停订阅并在 bufferingMutex 下清空/停用速率，再 close。
+            // 这里只清字段、不改变公共状态：Released 的发出留在末尾（同一次清空，幂等）。
+            cancelNetworkStatsCollector()
+            bufferingMutex.withLock {
+                downloadRateBytesPerSec = null
+                networkRateActive = false
+            }
+            // 统计 OSD 关闭门：在 close 之前经 stats 锁立起显式关闭位。任何**已进入**
+            // setStatsOverlaySuppressed 的 native 写会先完成（本 withLock 与之串行），此后新来的抑制/恢复
+            // 一律被拒，不再触碰即将拆除的 handle。不能只依赖异步 state==Released（见字段说明）。
+            statsOverlayMutex.withLock { statsOverlayClosed = true }
             // 本身可在任意线程调用且幂等；仍切 IO 线程，避免宿主主线程承担任何同步部分。
             withContext(Dispatchers.IO) {
                 mediamp.close()
@@ -520,7 +723,9 @@ internal class DesktopMediampMediaPlayer(
             currentMedia = null
             session = null
             withContext(mediamp.mainDispatcher) { enhancementController.restore() }
-            transitionTo(PlayerState.Released)
+            // 释放边界状态事件：与清空同锁发出（字段已在上面清空，此处重复清空幂等）。订阅协程已在上方
+            // 停止，不再产生迟样本；观察协程随后由 scope.cancel() 收尾。
+            clearNetworkRateAndTransition(PlayerState.Released)
         }
         scope.cancel()
         enhancementCommandScope.cancel()
@@ -626,9 +831,33 @@ internal class DesktopMediampMediaPlayer(
     }
 
     /**
-     * 缓冲态与缓冲速率。v2 起缓冲是 state 的正交轴（Buffering feature 的 isBuffering 已废弃并转发
-     * 到该轴），因此这里直接取 state.isBuffering，不再订阅该 feature。
+     * 缓冲态与缓冲区间/磁盘用量。v2 起缓冲是 state 的正交轴（Buffering feature 的 isBuffering 已废弃并
+     * 转发到该轴），因此这里直接取 state.isBuffering，不再订阅该 feature。
+     *
+     * 下载速率**不在这里**：它来自上游 NetworkStats 流（见类注释），经 [startNetworkStatsCollector]
+     * 按媒体订阅后写入 [downloadRateBytesPerSec]。本函数只负责另外两项。
+     *
+     * 1 秒节奏是 `demuxer-cache-state`（可 seek 的一段或多段区间、临时文件占用）的采样周期：
+     * 该属性是 NODE 类型，MediaMP 占用了唯一的 native 监听槽，适配器无法为它单独挂属性变更回调，
+     * 只能按固定节奏主动读。它是 UI 刷新节奏，不是超时或重试上限；循环只随 [scope] 结束。
      */
+    /**
+     * 仅统一采集期间：每 2 秒读一次 mpv 的帧率、硬解、VO 与丢帧计数，写入 JFR EngineLog（source=mediamp.props）。
+     * 用于区分视频侧丢帧与弹幕/呈现侧显示保持；2 秒是诊断采样分辨率，不是超时或上限，循环随 [scope] 结束。
+     * 读取条件与 [observeBuffering] 的属性轮询相同；不可用的属性记为 null，不补默认值。
+     */
+    private fun observeVideoDiagnostics() {
+        scope.launch {
+            while (currentCoroutineContext().isActive) {
+                delay(2_000)
+                if (session != null && !isReleased()) {
+                    val message = VIDEO_DIAGNOSTIC_PROPERTIES.joinToString(";") { name -> name + "=" + handle.getPropertyString(name) }
+                    me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.engineLog("mediamp.props", "", "info", message)
+                }
+            }
+        }
+    }
+
     private fun observeBuffering() {
         scope.launch {
             launch {
@@ -636,10 +865,6 @@ internal class DesktopMediampMediaPlayer(
                     emitBufferingSnapshot(isBuffering = snapshot.isBuffering)
                 }
             }
-            // The 1s cadence is the cache-speed sampling granularity: mpv publishes no property-change
-            // event the adapter can subscribe to (MediaMP owns the single native listener slot), so the
-            // rate is polled. It is a UI refresh cadence, not a timeout or retry limit; the loop ends
-            // only with the player scope.
             while (currentCoroutineContext().isActive) {
                 delay(1_000)
                 if (session != null && !isReleased()) {
@@ -649,21 +874,76 @@ internal class DesktopMediampMediaPlayer(
         }
     }
 
+    /**
+     * 启动当前媒体的 NetworkStats 订阅。
+     *
+     * 调用方持有 `commandMutex`，且 `setMediaData` 已成功返回——上游在 open 内先 reset NetworkStats、
+     * 再按 URI 判定媒体是否网络源，只有此刻开始订阅才读得到本媒体的速率。装载失败/被取消不会调用本
+     * 方法，速率保持边界清空值 null。
+     *
+     * 缺 NetworkStats（非 mpv 后端或上游能力变化）时保持 null 并置 `networkRateActive = false`，
+     * 不静默替换成别的来源。
+     */
+    @OptIn(ExperimentalMediampApi::class)
+    private suspend fun startNetworkStatsCollector() {
+        val speedFlow = mediamp.features[NetworkStats.Key]?.downloadSpeedBytesPerSecond
+        bufferingMutex.withLock {
+            downloadRateBytesPerSec = null
+            networkRateActive = speedFlow != null
+        }
+        if (speedFlow == null) return
+        networkStatsJob = scope.launch {
+            speedFlow.collect { rawSpeed ->
+                val rate = mediampNetworkRateOrNull(rawSpeed)
+                bufferingMutex.withLock {
+                    // 清位后到达的迟样本不得写回：订阅已在边界前 cancelAndJoin，这里是第二道保证。
+                    if (networkRateActive) downloadRateBytesPerSec = rate
+                }
+            }
+        }
+    }
+
+    /**
+     * 停止上一媒体的速率订阅。调用方持有 `commandMutex`；**不得**在持有 [bufferingMutex] 时调用
+     * （join 期间订阅协程还需要那把锁写字段）。
+     */
+    private suspend fun cancelNetworkStatsCollector() {
+        val job = networkStatsJob ?: return
+        networkStatsJob = null
+        job.cancelAndJoin()
+    }
+
+    /**
+     * 媒体/会话边界：清空速率并停用，与 [next] 状态事件在同一把 [bufferingMutex] 下完成。这样旧快照
+     * 要么在边界事件之前完整发出，要么只能读到已清空的 null——不会出现「边界之后仍带上一媒体的值」。
+     */
+    private suspend fun clearNetworkRateAndTransition(next: PlayerState) {
+        bufferingMutex.withLock {
+            downloadRateBytesPerSec = null
+            networkRateActive = false
+            transitionTo(next)
+        }
+    }
+
     private suspend fun emitBufferingSnapshot(isBuffering: Boolean) {
         // 一次属性读同时供「缓存区间」与「临时文件上限判定」使用：两者都出自 demuxer-cache-state，
         // 分开读会多一次 JNI 调用且两值可能来自不同时刻。**两个字段用途严格分离**——
         // seekable-ranges 决定显示什么，file-cache-bytes 只用于限制磁盘占用。
         val cacheState = handle.getPropertyString("demuxer-cache-state")
         enforceDiskCacheCutoff(cacheState)
-        emit(
-            PlayerEvent.BufferingChanged(
-                PlayerBufferingState(
-                    isBuffering = isBuffering,
-                    cachedRanges = DemuxerCacheStateParser.parseSeekableRanges(cacheState),
-                    downloadRateBytesPerSec = readCacheSpeed(),
+        // 读速率字段与发射在 bufferingMutex 内成对完成：边界清空与边界事件也在同一把锁内，
+        // 因此这里读到的值要么完全属于本次媒体边界之前，要么已是被清空后的 null。
+        bufferingMutex.withLock {
+            emit(
+                PlayerEvent.BufferingChanged(
+                    PlayerBufferingState(
+                        isBuffering = isBuffering,
+                        cachedRanges = DemuxerCacheStateParser.parseSeekableRanges(cacheState),
+                        downloadRateBytesPerSec = downloadRateBytesPerSec,
+                    ),
                 ),
-            ),
-        )
+            )
+        }
     }
 
     /**
@@ -708,13 +988,6 @@ internal class DesktopMediampMediaPlayer(
             null
         }
     }
-
-    // MediaMP's Windows runtime exposes mpv's cache-speed property. Zero is a real idle rate, while a
-    // missing/invalid native value remains null so the shared API does not invent a metric for other backends.
-    private fun readCacheSpeed(): Long? =
-        handle.getPropertyDouble("cache-speed")
-            .takeIf { it.isFinite() && it >= 0.0 }
-            ?.toLong()
 
     /**
      * 缓存区间的语义与取值依据（emitBufferingSnapshot 直接读属性后调用解析器，这里集中说明）：
@@ -787,7 +1060,14 @@ internal class DesktopMediampMediaPlayer(
     }
 
     private suspend fun emit(event: PlayerEvent) {
-        eventSink.emit(event)
+        val diagnosticId = me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.begin("mediamp.emit", event)
+        var completed = false
+        try {
+            eventSink.emit(event)
+            completed = true
+        } finally {
+            me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.end("mediamp.emit", event, diagnosticId, completed)
+        }
     }
 
     private fun isReleased(): Boolean = _state.value == PlayerState.Released
@@ -796,3 +1076,9 @@ internal class DesktopMediampMediaPlayer(
         PlayerError.InvalidState("Cannot use MediaMP player after release."),
     )
 }
+
+private val VIDEO_DIAGNOSTIC_PROPERTIES = listOf(
+    "container-fps", "estimated-vf-fps", "display-fps", "video-sync", "hwdec-current", "current-vo",
+    "video-params/w", "video-params/h", "frame-drop-count", "decoder-frame-drop-count",
+    "vo-delayed-frame-count", "mistimed-frame-count", "vsync-jitter", "avsync",
+)

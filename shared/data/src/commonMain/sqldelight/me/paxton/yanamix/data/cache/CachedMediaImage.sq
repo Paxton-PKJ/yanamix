@@ -37,6 +37,21 @@ DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND owner_kind 
 deleteBySourceKeys:
 DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND source_key IN ?;
 
+-- P5o.1 (ADR-0069 §4.8.1): membership itself is the GC root — any member row protects, regardless of local_intent.
+deleteBySourceKeysExceptMediaOwnerIds:
+DELETE FROM CachedMediaImage
+WHERE server_id = :serverId AND user_id = :userId
+AND source_key IN :sourceKeys
+AND (owner_kind != 'Media' OR (
+    owner_id NOT IN :protectedOwnerIds
+    AND NOT EXISTS (
+        SELECT 1 FROM CachedMediaLibraryMembership AS member
+        WHERE member.server_id = CachedMediaImage.server_id
+          AND member.user_id = CachedMediaImage.user_id
+          AND member.media_id = CachedMediaImage.owner_id
+    )
+));
+
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Each owner set is evaluated once for the scope instead of as a correlated scan per image.
 DELETE FROM CachedMediaImage

@@ -18,6 +18,7 @@ kotlin {
             // 故本模块不会因新增平台 mpv 后端而改动。
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(projects.shared.ui.foundation)
+            implementation(libs.koin.compose)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)

@@ -12,16 +12,26 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 /**
  * 详情页顶部大图未就绪时的占位底测试。
@@ -79,14 +89,114 @@ class DetailsHeroPlaceholderDesktopTest {
         return root.getRGB(root.width / 2, root.height / 10)
     }
 
+    /**
+     * 主按钮（详情主体已看）的无障碍描述：与生产同一 `AppDisplayLanguage` 分支抄写，
+     * 不引用生产私有函数；集卡片（「标记本集已看」）与季卡片（「标记此季已看：…」）描述与本标签不同，
+     * 因此按本标签命中的必是主按钮。
+     */
+    private fun primaryWatchedContentDescription(isWatched: Boolean): String =
+        when (AppLanguageSettings.lockedDisplayLanguage) {
+            AppDisplayLanguage.SimplifiedChinese ->
+                if (isWatched) "已看，点击取消标记" else "标记已看"
+            else -> if (isWatched) "Watched — tap to clear" else "Mark as watched"
+        }
+
+    /**
+     * 根与集已看态相反的剧集夹具：用来证明主按钮读主体、集卡片按钮读该集。
+     * 根 watchedState 必须挂在根自身 ref/mediaId 上（userId 固定 user-1），不得复制集身份。
+     */
+    private fun seriesDetail(rootStatus: WatchStatus, episodeStatus: WatchStatus): MediaDetail {
+        val serverId = ServerId("server-1")
+        val seriesRef = MediaRef(serverId, MediaId("series-1"))
+        return MediaDetail(
+            ref = seriesRef,
+            title = "测试剧集",
+            type = MediaType.Series,
+            seasons = listOf(SeasonSummary(MediaId("season-1"), "第一季", seasonNumber = 1)),
+            episodes = listOf(
+                EpisodeSummary(
+                    id = MediaId("e1"),
+                    title = "第 1 集",
+                    seasonNumber = 1,
+                    episodeNumber = 1,
+                    watchedState = WatchedState(serverId, UserId("user-1"), MediaId("e1"), episodeStatus),
+                ),
+            ),
+            watchedState = WatchedState(serverId, UserId("user-1"), seriesRef.mediaId, rootStatus),
+        )
+    }
+
+    @Test
+    fun primaryWatchedButtonUsesSeriesStateNotPlaybackEpisode() = runComposeUiTest {
+        val series = seriesDetail(rootStatus = WatchStatus.Unwatched, episodeStatus = WatchStatus.Watched)
+        val episodeRef = MediaRef(series.ref.serverId, MediaId("e1"))
+        var toggleCount = 0
+        setContent {
+            HeroUnderTest(
+                frostedPageBackgroundEnabled = true,
+                state = DetailsUiState.Content(
+                    detail = series,
+                    selectedSeasonNumber = 1,
+                    seasonEpisodes = series.episodes,
+                    playbackTargetRef = episodeRef,
+                    selectedEpisodeRef = episodeRef,
+                ),
+                onToggleWatched = { toggleCount++ },
+            )
+        }
+        waitForIdle()
+
+        // 主体未看、当前播放目标集已看：主按钮必须显示主体态（未看）——生产若改回播放目标优先，
+        // 这里会找不到「标记已看」而失败。
+        onNodeWithContentDescription(primaryWatchedContentDescription(isWatched = false), useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performClick()
+        waitForIdle()
+
+        assertEquals(1, toggleCount, "点击详情主体主按钮应触发一次回调")
+    }
+
+    @Test
+    fun primaryWatchedButtonStaysWatchedWithUnwatchedSelectedEpisode() = runComposeUiTest {
+        val series = seriesDetail(rootStatus = WatchStatus.Watched, episodeStatus = WatchStatus.Unwatched)
+        val episodeRef = MediaRef(series.ref.serverId, MediaId("e1"))
+        var toggleCount = 0
+        setContent {
+            HeroUnderTest(
+                frostedPageBackgroundEnabled = true,
+                state = DetailsUiState.Content(
+                    detail = series,
+                    selectedSeasonNumber = 1,
+                    seasonEpisodes = series.episodes,
+                    playbackTargetRef = episodeRef,
+                    selectedEpisodeRef = episodeRef,
+                ),
+                onToggleWatched = { toggleCount++ },
+            )
+        }
+        waitForIdle()
+
+        // 主体已看、当前播放目标集未看：主按钮必须保持已看态。
+        onNodeWithContentDescription(primaryWatchedContentDescription(isWatched = true), useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performClick()
+        waitForIdle()
+
+        assertEquals(1, toggleCount, "点击详情主体主按钮应触发一次回调")
+    }
+
     @Composable
-    private fun HeroUnderTest(frostedPageBackgroundEnabled: Boolean) {
+    private fun HeroUnderTest(
+        frostedPageBackgroundEnabled: Boolean,
+        state: DetailsUiState.Content = DetailsUiState.Content(detail = detail),
+        onToggleWatched: () -> Unit = {},
+    ) {
         // 站位色代表「导航壳铺在页面之下的整窗毛玻璃底」：本模块测不到真正的壳层背景层，
         // 但只要 hero 不铺自己的底，取到的就是它。
         Box(Modifier.fillMaxSize().background(BackdropStandIn)) {
             MaterialTheme(colorScheme = lightColorScheme()) {
                 DetailsScreen(
-                    state = DetailsUiState.Content(detail = detail),
+                    state = state,
                     onRetry = {},
                     onRefresh = {},
                     onPlay = { _, _, _ -> },
@@ -98,7 +208,7 @@ class DetailsHeroPlaceholderDesktopTest {
                     onSelectSource = {},
                     onToggleFavorite = {},
                     onClearFavoriteError = {},
-                    onToggleWatched = {},
+                    onToggleWatched = onToggleWatched,
                     onClearWatchedError = {},
                     onBack = {},
                     frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,

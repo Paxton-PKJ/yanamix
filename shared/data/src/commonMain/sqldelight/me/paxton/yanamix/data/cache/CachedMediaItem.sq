@@ -15,21 +15,14 @@ CREATE TABLE CachedMediaItem (
     genres TEXT,
     content_rating TEXT,
     tags TEXT,
-    -- 观看态（ADR-0052）：四列全为 NULL 即 watchedState == null，藉此区分「无观看记录」与
-    -- 「有记录但 status=Unwatched」——MediaBrowseSheets 的「播放状态」筛选依赖这个区分。
-    watched_status TEXT,
-    playback_position_ms INTEGER,
-    playback_duration_ms INTEGER,
-    last_played_epoch_ms INTEGER,
-    -- 收藏态（ADR-0053）：0/1。可空**只表示「本行写于该列存在之前」**——收藏是 Boolean，没有
-    -- 「无记录」这一态，所以 NULL 不是合法业务值，读到即判该行损坏（CacheMappers.toDomain 返回 null）。
-    -- 不能只靠递增缓存键使旧行失效：条目级读（cachedMediaSummary）按 media_id 直取、绕过查询快照，
-    -- 键递增管不到那种行。
-    is_favorite INTEGER,
+    -- 观看态与收藏态（ADR-0065）：P7.3 起只存于 CachedMediaUserState（独立表），
+    -- 本表的 legacy 回退列已随 8.sqm 删除——独立表 NULL 即判损坏（CacheMappers.toDomain
+    -- 返回 null），回源取真值；「无观看记录」与「有记录但 Unwatched」的区分由独立表行的
+    -- 存在与否表达（ADR-0065 §5）。
     -- 集归属（ADR-0054）：仅 Episode 行有值。继续观看卡与收藏「集」卡的**主标题、副标题和点击目标**
     -- 全靠这四列——`watchHistoryTitle()` 取 series_title、`watchHistorySubtitle()` 取季/集号、
     -- `toWatchHistoryNavigation()` 靠 series_id 决定「进剧集页并定位该集」而不是「进集自身」。
-    -- 与 is_favorite 相反，这里 **NULL 是合法值**（电影 / 剧集 / 季本来就没有集归属），故不判该行损坏；
+    -- 这里 **NULL 是合法值**（电影 / 剧集 / 季本来就没有集归属），故不判该行损坏；
     -- 旧行（写于本列存在之前）由 watchHistory 缓存键递增到 v2 使其失效后重拉。
     series_id TEXT,
     series_title TEXT,
@@ -51,42 +44,24 @@ INSERT OR IGNORE INTO CachedMediaItem (
     server_id, user_id, media_id, title, type, library_id, overview,
     runtime_ms, production_year, production_end_year, episode_count, community_rating,
     genres, content_rating, tags,
-    watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms,
-    is_favorite,
     series_id, series_title, season_number, episode_number,
     aggregate_version, projected_commit_id, cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
-updateProjected:
-UPDATE CachedMediaItem SET
-    title = :title,
-    type = :type,
-    library_id = :libraryId,
-    overview = :overview,
-    runtime_ms = :runtimeMs,
-    production_year = :productionYear,
-    production_end_year = :productionEndYear,
-    episode_count = :episodeCount,
-    community_rating = :communityRating,
-    genres = :genres,
-    content_rating = :contentRating,
-    tags = :tags,
-    watched_status = :watchedStatus,
-    playback_position_ms = :playbackPositionMs,
-    playback_duration_ms = :playbackDurationMs,
-    last_played_epoch_ms = :lastPlayedEpochMs,
-    is_favorite = :isFavorite,
-    series_id = :seriesId,
-    series_title = :seriesTitle,
-    season_number = :seasonNumber,
-    episode_number = :episodeNumber,
-    aggregate_version = :aggregateVersion,
-    projected_commit_id = :projectedCommitId,
-    cached_at_epoch_ms = :cachedAtEpochMs
-WHERE server_id = :serverId AND user_id = :userId AND media_id = :mediaId;
+insertOrReplaceProjected:
+INSERT OR REPLACE INTO CachedMediaItem (
+    server_id, user_id, media_id, title, type, library_id, overview,
+    runtime_ms, production_year, production_end_year, episode_count, community_rating,
+    genres, content_rating, tags,
+    series_id, series_title, season_number, episode_number,
+    aggregate_version, projected_commit_id, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 deleteByMediaId:
 DELETE FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id = ?;
+
+deleteByMediaIds:
+DELETE FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Materializing the scope's owner set avoids a correlated full scan per candidate row.
@@ -95,6 +70,57 @@ WHERE server_id = :serverId AND user_id = :userId
 AND media_id NOT IN (
     SELECT media_id FROM CachedQueryResult
     WHERE server_id = :serverId AND user_id = :userId
+);
+
+deleteUnreferencedByScopeWithProtectedMediaIds:
+DELETE FROM CachedMediaItem
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+)
+AND media_id NOT IN :protectedMediaIds;
+
+deleteUnreferencedByScopeWithPendingOperations:
+-- Query unbounded membership roots in SQL instead of expanding them into SQLite host parameters.
+-- P5o.1 (ADR-0069 §4.8.1): membership itself is the GC root — any member row protects, regardless of local_intent.
+DELETE FROM CachedMediaItem
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+)
+AND NOT EXISTS (
+    SELECT 1 FROM CachedMediaLibraryMembership AS member
+    WHERE member.server_id = CachedMediaItem.server_id
+      AND member.user_id = CachedMediaItem.user_id
+      AND member.media_id = CachedMediaItem.media_id
+)
+AND NOT EXISTS (
+    SELECT 1 FROM PendingOperation
+    WHERE PendingOperation.server_id = :serverId
+      AND PendingOperation.user_id = :userId
+      AND PendingOperation.entity_id = CachedMediaItem.media_id
+      AND PendingOperation.state IN ('Pending', 'InFlight')
+);
+
+deleteUnreferencedByScopeWithProtectedMediaIdsAndPendingOperations:
+DELETE FROM CachedMediaItem
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (SELECT media_id FROM CachedQueryResult WHERE server_id = :serverId AND user_id = :userId)
+AND media_id NOT IN :protectedMediaIds
+AND NOT EXISTS (
+    SELECT 1 FROM CachedMediaLibraryMembership AS member
+    WHERE member.server_id = CachedMediaItem.server_id
+      AND member.user_id = CachedMediaItem.user_id
+      AND member.media_id = CachedMediaItem.media_id
+)
+AND NOT EXISTS (
+    SELECT 1 FROM PendingOperation
+    WHERE PendingOperation.server_id = :serverId
+      AND PendingOperation.user_id = :userId
+      AND PendingOperation.entity_id = CachedMediaItem.media_id
+      AND PendingOperation.state IN ('Pending', 'InFlight')
 );
 
 deleteByServer:

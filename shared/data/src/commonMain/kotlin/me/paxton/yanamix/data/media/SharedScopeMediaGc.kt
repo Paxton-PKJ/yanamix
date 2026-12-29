@@ -1,0 +1,80 @@
+package me.paxton.yanamix.data.media
+
+import app.cash.sqldelight.TransacterImpl
+import app.cash.sqldelight.db.SqlDriver
+import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+
+/**
+ * 三张媒体材料表共享一次保护根集合。调用方必须已经持有目标写入的外层事务。
+ * 本组件不接入DI，不负责image/commit GC，也不新增事务、线程切换或挂起点。
+ * 异常必须穿过拥有者事务；调用方不得吞掉异常后继续提交部分结果。
+ */
+internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
+    fun deleteUnreferencedMediaRows(
+        scope: CacheScope,
+        detailProtectedMediaIds: List<String>,
+        timing: CacheCommitTiming? = null,
+    ) {
+        check(driver.currentTransaction() != null) {
+            when (AppLanguageSettings.lockedDisplayLanguage) {
+                AppDisplayLanguage.SimplifiedChinese -> "共享保护根清理必须在已有数据库事务内执行。"
+                else -> "Shared-root cleanup requires an existing database transaction."
+            }
+        }
+        val serverId = scope.serverId.value
+        val userId = scope.userId.value
+        execute(CREATE_ROOTS)
+        execute(FILL_DATABASE_ROOTS, serverId, userId, serverId, userId, serverId, userId)
+        for (mediaId in detailProtectedMediaIds) {
+            // 只对已存在的相同media_id不插入；不使用通用OR IGNORE吞其他约束错误。
+            execute(FILL_DETAIL_ROOT, mediaId, mediaId)
+        }
+        timing.measureOrRun(CommitTimingPhase.GcContribution) {
+            execute(DELETE_CONTRIBUTIONS, serverId, userId)
+        }
+        timing.measureOrRun(CommitTimingPhase.GcMediaItem) {
+            execute(DELETE_ITEMS, serverId, userId)
+        }
+        timing.measureOrRun(CommitTimingPhase.GcUserState) {
+            execute(DELETE_USER_STATE, serverId, userId)
+        }
+        // 不放finally：body失败时保留原异常；正常DROP失败同样传播给外层事务。
+        execute(DROP_ROOTS)
+        // 沿用SQLDelight的事务内去重/外层提交后通知；零删除也登记，和原生成查询一致。
+        notifyQueries(NOTIFY_ID) { emit ->
+            emit("CachedMediaItemContribution")
+            emit("CachedMediaItem")
+            emit("CachedMediaUserState")
+        }
+    }
+
+    private fun execute(sql: String, vararg values: String) {
+        // TEMP对象每次重建；identifier=null，不缓存绑定到旧TEMP schema的prepared statement。
+        driver.execute(identifier = null, sql = sql, parameters = values.size) {
+            values.forEachIndexed { index, value -> bindString(index, value) }
+        }.value
+    }
+
+    private companion object {
+        // "SharedScopeMediaGc.deleteUnreferencedMediaRows" 的稳定String.hashCode。
+        // 主审已核对当前生成查询未使用该值；同一操作统一登记三表以复用事务去重。
+        const val NOTIFY_ID = -2_086_202_141
+        const val CREATE_ROOTS = "CREATE TEMP TABLE YanamixScopeGcRoots (media_id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID"
+        val FILL_DATABASE_ROOTS = """
+            INSERT INTO temp.YanamixScopeGcRoots(media_id)
+            SELECT media_id FROM CachedQueryResult WHERE server_id = ? AND user_id = ?
+            UNION
+            SELECT media_id FROM CachedMediaLibraryMembership WHERE server_id = ? AND user_id = ?
+            UNION
+            SELECT entity_id FROM PendingOperation
+            WHERE server_id = ? AND user_id = ? AND state IN ('Pending', 'InFlight')
+        """.trimIndent()
+        const val FILL_DETAIL_ROOT = "INSERT INTO temp.YanamixScopeGcRoots(media_id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM temp.YanamixScopeGcRoots WHERE media_id = ?)"
+        const val DELETE_CONTRIBUTIONS = "DELETE FROM CachedMediaItemContribution WHERE server_id = ? AND user_id = ? AND media_id NOT IN (SELECT media_id FROM temp.YanamixScopeGcRoots)"
+        const val DELETE_ITEMS = "DELETE FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id NOT IN (SELECT media_id FROM temp.YanamixScopeGcRoots)"
+        const val DELETE_USER_STATE = "DELETE FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id NOT IN (SELECT media_id FROM temp.YanamixScopeGcRoots)"
+        const val DROP_ROOTS = "DROP TABLE temp.YanamixScopeGcRoots"
+    }
+}

@@ -1,0 +1,211 @@
+DROP TABLE IF EXISTS CachedLibrary;
+DROP TABLE IF EXISTS CachedGenre;
+DROP TABLE IF EXISTS CachedMediaItem;
+DROP TABLE IF EXISTS CachedMediaImage;
+DROP TABLE IF EXISTS CachedQueryResult;
+DROP TABLE IF EXISTS CacheMetadata;
+DROP TABLE IF EXISTS ItemLibraryAttribution;
+DROP TABLE IF EXISTS CachedMediaUserState;
+DROP TABLE IF EXISTS CachedMediaDetail;
+DROP TABLE IF EXISTS CachedPlaybackTracks;
+DROP TABLE IF EXISTS CachedMediaItemContribution;
+DROP TABLE IF EXISTS CachedMediaContributionCommit;
+DROP TABLE IF EXISTS CachedPersonDetail;
+DROP TABLE IF EXISTS CachedPersonList;
+
+CREATE TABLE CachedLibrary (
+    cache_key TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    library_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    supported_types TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (cache_key, server_id, user_id, library_id)
+);
+
+CREATE INDEX CachedLibrary_scope_idx
+ON CachedLibrary(server_id, user_id);
+
+CREATE TABLE CachedGenre (
+    cache_key TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    library_id TEXT NOT NULL,
+    genre_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (cache_key, server_id, user_id, library_id, genre_id)
+);
+
+CREATE INDEX CachedGenre_scope_idx
+ON CachedGenre(server_id, user_id);
+
+CREATE TABLE CachedMediaItem (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    type TEXT NOT NULL,
+    library_id TEXT,
+    overview TEXT,
+    runtime_ms INTEGER,
+    production_year INTEGER,
+    production_end_year INTEGER,
+    episode_count INTEGER,
+    community_rating REAL,
+    genres TEXT,
+    content_rating TEXT,
+    tags TEXT,
+    watched_status TEXT,
+    playback_position_ms INTEGER,
+    playback_duration_ms INTEGER,
+    last_played_epoch_ms INTEGER,
+    is_favorite INTEGER,
+    series_id TEXT,
+    series_title TEXT,
+    season_number INTEGER,
+    episode_number INTEGER,
+    aggregate_version INTEGER NOT NULL,
+    projected_commit_id INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+
+CREATE TABLE CachedMediaImage (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    url TEXT NOT NULL,
+    full_size_url TEXT,
+    kind TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, owner_kind, owner_id, source_key, kind)
+);
+
+CREATE TABLE CachedQueryResult (
+    cache_key TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (cache_key, media_id, server_id, user_id)
+);
+
+CREATE INDEX CachedQueryResult_scope_media_idx
+ON CachedQueryResult(server_id, user_id, media_id);
+
+CREATE TABLE CacheMetadata (
+    cache_key TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    family_key TEXT,
+    last_refresh_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (cache_key, server_id, user_id)
+);
+
+CREATE INDEX CacheMetadata_scope_family_idx
+ON CacheMetadata(server_id, user_id, family_key, cache_key);
+
+CREATE TABLE ItemLibraryAttribution (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    library_id TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, item_id)
+);
+
+CREATE INDEX ItemLibraryAttribution_scope_library_idx
+ON ItemLibraryAttribution(server_id, user_id, library_id, item_id);
+
+CREATE TABLE CachedMediaUserState (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    watched_status TEXT,
+    playback_position_ms INTEGER,
+    playback_duration_ms INTEGER,
+    last_played_epoch_ms INTEGER,
+    is_favorite INTEGER,
+    unplayed_item_count INTEGER,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+
+CREATE TABLE CachedMediaDetail (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+
+CREATE TABLE CachedPlaybackTracks (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id, source_key)
+);
+
+CREATE TABLE CachedMediaContributionCommit (
+    commit_id INTEGER PRIMARY KEY AUTOINCREMENT
+);
+
+CREATE TABLE CachedMediaItemContribution (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    commit_id INTEGER NOT NULL,
+    title TEXT,
+    type TEXT,
+    library_id TEXT,
+    overview TEXT,
+    runtime_ms INTEGER,
+    production_year INTEGER,
+    production_end_year INTEGER,
+    episode_count INTEGER,
+    community_rating REAL,
+    genres TEXT,
+    content_rating TEXT,
+    tags TEXT,
+    favorite_hint INTEGER,
+    series_id TEXT,
+    series_title TEXT,
+    season_number INTEGER,
+    episode_number INTEGER,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id, source_key)
+);
+
+CREATE TABLE CachedPersonDetail (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, person_id)
+);
+
+CREATE TABLE CachedPersonList (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, cache_key)
+);

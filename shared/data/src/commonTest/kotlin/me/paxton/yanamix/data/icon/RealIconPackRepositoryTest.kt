@@ -403,9 +403,11 @@ class RealIconPackRepositoryTest {
         val recursiveDeletes = mutableListOf<Pair<String, String>>()
         override val directories: AppDirectories = AppDirectories(
             cache = FileRef("/cache"),
+            database = FileRef("/database"),
             settings = FileRef("/settings"),
             downloads = FileRef("/downloads"),
             fonts = FileRef("/fonts"),
+            logs = FileRef("/logs"),
         )
 
         override suspend fun exists(file: FileRef): Boolean {

@@ -6,15 +6,20 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
 import me.paxton.yanamix.data.cache.CacheClearResult
 import me.paxton.yanamix.data.cache.CacheComponent
 import me.paxton.yanamix.data.cache.CacheMaintenance
 import me.paxton.yanamix.data.cache.CacheSizeMeasurement
+import me.paxton.yanamix.data.cache.ClearableCacheSizeMeasurement
+import me.paxton.yanamix.data.cache.UserContentSizeMeasurement
+import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
@@ -68,8 +73,51 @@ class SettingsStateHolderTest {
 
         val content = holder.content()
         assertFalse(content.isClearingCache)
-        assertEquals(30L, content.cacheSizeBytes)
+        assertEquals(30L, content.cacheSize.clearable.totalBytes)
+        assertEquals(9L, content.cacheSize.userContent.totalBytes)
+        assertEquals(39L, content.cacheSize.totalBytes)
         assertEquals(null, content.cacheClearError)
+    }
+
+    @Test
+    fun initialMeasurementCannotOverwritePostClearMeasurement() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val initialStarted = CompletableDeferred<Unit>()
+        val releaseInitial = CompletableDeferred<Unit>()
+        val initialMeasurement = measurement(clearableBytes = 100L, userContentBytes = 10L)
+        val postClearMeasurement = measurement(clearableBytes = 20L, userContentBytes = 10L)
+        val store = MemorySettingsStore()
+        store.writeString(PlaybackLanguageSettings.preferredAudioLanguageKey, "ja")
+        store.writeString(PlaybackLanguageSettings.preferredSubtitleLanguageKey, "zh-CN")
+        val maintenance = object : CacheMaintenance {
+            private var measureCalls = 0
+
+            override suspend fun clearAll(): CacheClearResult = CacheClearResult(CacheComponent.entries.toSet())
+
+            override suspend fun measure(): CacheSizeMeasurement {
+                measureCalls++
+                return if (measureCalls == 1) {
+                    initialStarted.complete(Unit)
+                    releaseInitial.await()
+                    initialMeasurement
+                } else {
+                    postClearMeasurement
+                }
+            }
+        }
+        val holder = newHolder(store, maintenance, dispatcher)
+        runCurrent()
+        initialStarted.await()
+
+        holder.clearCache()
+        runCurrent()
+        releaseInitial.complete(Unit)
+        advanceUntilIdle()
+
+        val content = holder.content()
+        assertEquals(postClearMeasurement, content.cacheSize)
+        assertEquals("ja", content.preferredAudioLanguage)
+        assertEquals("zh-CN", content.preferredSubtitleLanguage)
     }
 
     private fun newHolder(
@@ -86,6 +134,19 @@ class SettingsStateHolderTest {
 
     private fun SettingsStateHolder.content(): SettingsUiState.Content = state.value as SettingsUiState.Content
 
+    private fun measurement(clearableBytes: Long, userContentBytes: Long): CacheSizeMeasurement = CacheSizeMeasurement(
+        clearable = ClearableCacheSizeMeasurement(
+            sqlDatabaseBytes = clearableBytes,
+            imageDiskBytes = 0L,
+            playerDiskBytes = 0L,
+            serverCardDetailsBytes = 0L,
+        ),
+        userContent = UserContentSizeMeasurement(
+            danmakuFontBytes = userContentBytes,
+            iconPackBytes = 0L,
+        ),
+    )
+
     private class FakeCacheMaintenance(
         private val clearFailure: Throwable? = null,
         private val measurementsBeforeFailure: Int? = null,
@@ -93,18 +154,29 @@ class SettingsStateHolderTest {
         var clearCalls = 0
         private var measureCalls = 0
 
-        override fun clearAll(): CacheClearResult {
+        override suspend fun clearAll(): CacheClearResult {
             clearCalls++
             clearFailure?.let { throw it }
             return CacheClearResult(CacheComponent.entries.toSet())
         }
 
-        override fun measure(): CacheSizeMeasurement {
+        override suspend fun measure(): CacheSizeMeasurement {
             measureCalls++
             if (measurementsBeforeFailure != null && measureCalls > measurementsBeforeFailure) {
                 error("measure failed")
             }
-            return CacheSizeMeasurement(sqlDatabaseBytes = 10L, imageDiskBytes = 20L)
+            return CacheSizeMeasurement(
+                clearable = ClearableCacheSizeMeasurement(
+                    sqlDatabaseBytes = 10L,
+                    imageDiskBytes = 20L,
+                    playerDiskBytes = 0L,
+                    serverCardDetailsBytes = 0L,
+                ),
+                userContent = UserContentSizeMeasurement(
+                    danmakuFontBytes = 4L,
+                    iconPackBytes = 5L,
+                ),
+            )
         }
     }
 

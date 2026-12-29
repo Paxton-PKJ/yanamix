@@ -14,9 +14,10 @@ import kotlinx.coroutines.sync.withLock
  */
 class InMemoryLogStorage(
     private val maxCapacity: Int = 5000,
-) : LogStorage {
+) : LogStorage, LogSink {
     private val buffer = ArrayDeque<LogEntry>(maxCapacity.coerceAtMost(5000))
     private val mutex = Mutex()
+    private var nextSequence = 0L
 
     /**
      * 变更信号载体。`replay = 1` 使**订阅者一订阅就立刻收到一条**（初始由 [MutableSharedFlow.tryEmit] 预置，
@@ -35,16 +36,35 @@ class InMemoryLogStorage(
     /**
      * 添加一条日志到缓冲区。当容量超过限制时，自动移除最旧的条目。
      */
-    suspend fun append(entry: LogEntry) {
-        mutex.withLock {
+    override suspend fun append(entry: LogEntry) {
+        appendAndAssignSequence(entry)
+    }
+
+    /**
+     * 为条目分配当前内存视图中的身份并写入缓冲区。序号分配与缓冲区写入共用同一把锁，
+     * 因此并发 append 仍严格保持唯一、单调的写入序列。
+     */
+    internal suspend fun appendAndAssignSequence(entry: LogEntry): LogEntry {
+        val sequencedEntry = mutex.withLock {
+            val assigned = entry.copy(sequence = nextSequence++)
             if (buffer.size >= maxCapacity) {
                 buffer.removeFirst()
             }
-            buffer.addLast(entry)
+            buffer.addLast(assigned)
+            assigned
         }
         // 在锁外发射：订阅者收到信号会立刻回来 readRecentLogs（同一把锁），锁内发射对
         // MutableSharedFlow 而言虽不会重入死锁，但会把消费方的读取延后到本次写入之外，语义更干净。
         notifyChanged()
+        return sequencedEntry
+    }
+
+    /**
+     * 为从磁盘恢复的条目分配序号，但不把历史灌入当前进程的环形缓冲区。
+     * PersistentLogStorage 用它与实时 append 共享同一计数器，避免两段各自编号后相撞。
+     */
+    internal suspend fun assignSequence(entry: LogEntry): LogEntry = mutex.withLock {
+        entry.copy(sequence = nextSequence++)
     }
 
     override suspend fun readRecentLogs(maxCount: Int, minLevel: LogLevel?): List<LogEntry> = mutex.withLock {

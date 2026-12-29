@@ -13,10 +13,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -34,12 +34,14 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +49,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,20 +63,33 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
+import me.paxton.yanamix.appshell.diagnostics.LibraryNavigationStartupDiagnostics
+import me.paxton.yanamix.ui.foundation.component.LocalNavigationWorkObserver
+import me.paxton.yanamix.ui.foundation.component.NavigationWorkStage
+import me.paxton.yanamix.ui.foundation.component.ObserveNavigationComposition
+import me.paxton.yanamix.ui.foundation.component.observeNavigationWork
 import me.paxton.yanamix.appshell.di.platformFakeModule
-import me.paxton.yanamix.appshell.image.ImageLoadLoggingInterceptor
-import me.paxton.yanamix.appshell.image.createImageHttpClient
+import me.paxton.yanamix.appshell.image.AppImageRuntimeInput
+import me.paxton.yanamix.appshell.image.prepareAppImageStartup
+import me.paxton.yanamix.appshell.image.appImageRuntimeOrSplash
+import me.paxton.yanamix.appshell.image.rememberAppImageRuntimeOwner
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
-import me.paxton.yanamix.appshell.navigation.PageTransitionFrameProbe
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.SceneThemeTarget
+import me.paxton.yanamix.appshell.theme.rememberResolvedColorScheme
+import me.paxton.yanamix.appshell.theme.AnimatedSceneTheme
 import me.paxton.yanamix.appshell.theme.PageTransitionThemeTargetCoordinator
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerImageRequestResolution
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
+import me.paxton.yanamix.data.sync.PendingOperationStore
+import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
+import me.paxton.yanamix.data.sync.SyncAttention
+import me.paxton.yanamix.data.sync.SyncQueueObserver
+import me.paxton.yanamix.data.sync.SyncQueueSnapshot
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
@@ -101,6 +117,8 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.media.MediaListFilter
@@ -130,7 +148,9 @@ import me.paxton.yanamix.feature.favorites.AggregateFavoritesStateHolder
 import me.paxton.yanamix.feature.favorites.FavoritesRoute
 import me.paxton.yanamix.feature.favorites.FavoritesStateHolder
 import me.paxton.yanamix.feature.library.LibraryRoute
+import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
 import me.paxton.yanamix.feature.library.LibraryStateHolder
+import me.paxton.yanamix.feature.library.LibraryWorkloadDiagnostics
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserRoute
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserStateHolder
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserUiState
@@ -140,7 +160,9 @@ import me.paxton.yanamix.feature.librarybrowser.MediaListUiState
 import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
 import me.paxton.yanamix.feature.persondetails.PersonDetailsStateHolder
 import me.paxton.yanamix.feature.persondetails.PersonDetailsUiState
+import me.paxton.yanamix.feature.player.LocalPlayerDiagnosticScenario
 import me.paxton.yanamix.feature.player.PlayerRoute
+import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 import me.paxton.yanamix.feature.search.AggregateSearchRoute
 import me.paxton.yanamix.feature.search.AggregateSearchStateHolder
 import me.paxton.yanamix.feature.search.SearchRoute
@@ -149,6 +171,8 @@ import me.paxton.yanamix.feature.servermanagement.ServerDisplayMode
 import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
+import me.paxton.yanamix.feature.servermanagement.ServerLoginDialog
+import me.paxton.yanamix.feature.servermanagement.ServerManagementUiState
 import me.paxton.yanamix.feature.servermanagement.ServerCardDetailsCacheStoreImpl
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
@@ -175,18 +199,17 @@ import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
+import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
-import coil3.ImageLoader
-import coil3.compose.setSingletonImageLoaderFactory
-import coil3.disk.DiskCache
-import coil3.memory.MemoryCache
-import coil3.network.ktor3.KtorNetworkFetcherFactory
-import kotlin.time.TimeSource
+import me.paxton.yanamix.feature.synccenter.PendingOperationStoreSyncQueueActions
+import me.paxton.yanamix.feature.synccenter.SyncCenterContent
+import me.paxton.yanamix.feature.synccenter.SyncCenterStateHolder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -213,6 +236,12 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationItem
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationBadge
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationBadgeSeverity
+import me.paxton.yanamix.ui.foundation.component.YanamixSideSheet
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
+import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
@@ -240,11 +269,10 @@ import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.image.nextImagePageVisitToken
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
-import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
-import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.foundation.experiment.ContentExperiment
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import me.paxton.yanamix.ui.foundation.transition.Register
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
@@ -255,6 +283,8 @@ import org.koin.compose.koinInject
 import org.koin.core.module.Module
 import org.koin.dsl.bind
 import me.paxton.yanamix.platform.api.file.AppFileSystem
+import me.paxton.yanamix.platform.api.file.canRevealDirectory
+import me.paxton.yanamix.platform.api.file.revealDirectory
 import org.koin.dsl.module
 
 val fakePlayerBackendModule: Module = mediaPlayerBackendModule { FakeMediaPlayerFactory() }
@@ -294,6 +324,11 @@ fun YanamixApp(
     // Koin 容器**之外**或之上；而 mpv 的日志 handler 本身就是进程级单槽，实例唯一性由此天然成立。
     // 这也沿用了本函数既有的插槽范式（`detachedWindowRenderer` / `playerVideoSurface`）。
     mpvLogStore: MpvLogStore? = null,
+    // 平台实际配置给播放器的磁盘缓存目录。null 表示当前后端未配置 disk-backed cache。
+    playerDiskCacheDirectoryPath: String? = null,
+    // 启动工作负载探针（Task 1）：默认 null = 生产关闭，不启动帧采样 effect、不加 Coil interceptor、
+    // Holder 不接收诊断接缝。非空时由应用入口创建并在退出后一次性导出。
+    startupProbe: LibraryStartupProbe? = null,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -338,6 +373,9 @@ fun YanamixApp(
                     retainPlayerContentOnExit = retainPlayerContentOnExit,
                     detachedWindowRenderer = detachedWindowRenderer,
                     mpvLogStore = mpvLogStore,
+                    playerDiskCacheDirectoryPath = playerDiskCacheDirectoryPath,
+                    hasRealDataSource = datasourceModule != null,
+                    startupProbe = startupProbe,
                 )
             }
         }
@@ -366,7 +404,7 @@ private fun ResolvedYanamixTheme(content: @Composable () -> Unit) {
         selectedPalette.seedColor
     }
 
-    val colorScheme = resolveColorScheme(
+    val colorScheme = rememberResolvedColorScheme(
         mode = themeMode,
         systemInDark = systemInDark,
         seed = seed,
@@ -482,8 +520,28 @@ private fun AppShell(
     retainPlayerContentOnExit: Boolean,
     detachedWindowRenderer: DetachedWindowRenderer?,
     mpvLogStore: MpvLogStore?,
+    playerDiskCacheDirectoryPath: String?,
+    hasRealDataSource: Boolean,
+    startupProbe: LibraryStartupProbe?,
 ) {
     val appScope = rememberCoroutineScope()
+    // 启动探针与 feature 层共用同一原点/时钟；关闭时整个对象为 null，不构成任何记录路径。
+    val libraryWorkloadDiagnostics = remember(startupProbe) {
+        startupProbe?.let { probe ->
+            LibraryWorkloadDiagnostics(clock = probe::nowNanos, sink = probe::recordSpan)
+        }
+    }
+    // 帧采样：仅探针启用时进入。持续到组合结束/取消，不设截止时间、阈值或“自动判稳”。
+    // withFrameNanos 的时间戳是帧回调时间，不是 GPU present；探针同时保留自己取到的时刻。
+    if (startupProbe != null) {
+        SideEffect { startupProbe.marker("app.shell.commit") }
+        LaunchedEffect(startupProbe) {
+            while (true) {
+                withFrameNanos { frameTimeNanos -> startupProbe.recordFrame(frameTimeNanos) }
+            }
+        }
+    }
+    val snackbarManager = remember { AppSnackbarManager() }
     // 根页 Holder 的作用域：在 appScope 之上并入固定页面归属，使该页 Holder 内一切协程发出的日志自动
     // 带上「哪个页面发起的」（ADR-0048 决策 15）。
     //
@@ -541,14 +599,21 @@ private fun AppShell(
     val serverRepo = koinInject<ServerRepository>()
     var activeServerUserId by remember { mutableStateOf<UserId?>(null) }
     LaunchedEffect(serverRepo, activeServer?.id, activeServer?.loggedIn) {
-        val server = activeServer
-        activeServerUserId = if (server?.loggedIn == true) {
-            when (val result = serverRepo.currentUser(server.id)) {
-                is DomainResult.Success -> result.value?.profile?.id
-                is DomainResult.Failure -> null
+        // 壳层的 LaunchedEffect / rememberCoroutineScope 是组合作用域、拿不到页面归属（本仓既有教训），
+        // 故这段会话解析显式标为「会话恢复」来源；否则其「恢复会话」操作节点在查看器里退回业务域
+        // 「服务器」，与其它服务器操作无从区分（实测一次会话 11 个这样的节点全部无归属）。
+        // 只在此处填、不在 RealServerRepository.currentUser 里填：后者是通用方法，另一个调用点
+        // （ServerManagementStateHolder）跑在 serverManagementPageScope 上，无条件覆盖会把它错标。
+        withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
+            val server = activeServer
+            activeServerUserId = if (server?.loggedIn == true) {
+                when (val result = serverRepo.currentUser(server.id)) {
+                    is DomainResult.Success -> result.value?.profile?.id
+                    is DomainResult.Failure -> null
+                }
+            } else {
+                null
             }
-        } else {
-            null
         }
     }
     val mediaRepo = koinInject<MediaRepository>()
@@ -633,6 +698,23 @@ private fun AppShell(
     }
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
+    val pendingOperationStore = if (hasRealDataSource) {
+        koinInject<PendingOperationStore>()
+    } else {
+        null
+    }
+    val pendingOperationSynchronizer = if (hasRealDataSource) {
+        koinInject<PendingOperationSynchronizer>()
+    } else {
+        null
+    }
+    // 同步中心的唯一状态源（ADR-0072 决策 C）。与 store / synchronizer 同档可空：无真实数据源时
+    // 队列本身不存在，导航项与 sheet 也就没有可显示的积压。
+    val syncQueueObserver = if (hasRealDataSource) {
+        koinInject<SyncQueueObserver>()
+    } else {
+        null
+    }
     val dataChangeBus = koinInject<DataChangeBus>()
     val aggregateContentUseCase = koinInject<AggregateContentUseCase>()
     val evaluateCrossServerEpisodeCopiesUseCase = koinInject<EvaluateCrossServerEpisodeCopiesUseCase>()
@@ -641,6 +723,28 @@ private fun AppShell(
     val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
     val networkState by platformServices.networkMonitor.state.collectAsState()
+    val blockedSyncServers = pendingOperationSynchronizer?.blockedServers?.collectAsState()?.value ?: emptySet()
+    // 同步中心的队列快照。直接收 observer.state（`replay = 1` 的 SharedFlow）：**首次发射之前没有值**，
+    // 故初值给 null —— 它对应 .3 的 Loading（「未读到」），不是「队列为空」（ADR-0072 决策 C 同一考虑）。
+    //
+    // 但壳层**不再读整份快照**：它只需要「同步项角标 + 失败行 id 集合」两样（[SyncQueueShellUiState]），
+    // 于是没有壳层 UI 意义的原字段变化（标题 / attemptCount / 摘要…）不再让 AppShell 重新执行。
+    // 业务上报、SyncQueueObserver 与 SyncCenterStateHolder 的订阅、快照形状**均不变**；源仍是同一个 observer。
+    val syncShellUiState: SyncQueueShellUiState? = rememberSyncQueueShellUiState(syncQueueObserver?.state).value
+    // 同步中心内容 holder：在壳层记住**一次**（切标签不重建，同聚合历史 holder 的策略）——holder 内部对
+    // 队列的订阅只建一次，若随标签重建，「订阅建立次数」就会随切换标签增长（.3 的 SubscriptionCount 判据）。
+    val syncCenterHolder = remember(syncQueueObserver, pendingOperationStore, serverRepo) {
+        if (syncQueueObserver != null && pendingOperationStore != null) {
+            SyncCenterStateHolder(
+                queue = syncQueueObserver.state,
+                actions = PendingOperationStoreSyncQueueActions(pendingOperationStore),
+                serverRepository = serverRepo,
+                scope = appScope,
+            )
+        } else {
+            null
+        }
+    }
 
     // 场景动态主题上下文（ADR-0031 §4.2 P-T6 / §4.3 P-T8，v1.6 导航壳覆盖）：在此收集与
     // ResolvedYanamixTheme 同源的主题流，并接收 LibraryRoute/DetailsRoute 经 onSceneSeedChange 回传的
@@ -662,30 +766,30 @@ private fun AppShell(
     val frostedSidebarScrimAlpha by settingsRepository.frostedSidebarScrimAlpha.collectAsState()
     // 背景模糊半径（外观设置，仅毛玻璃开启时生效）：用户可调模糊强度，下发导航壳。
     val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
-    // 媒体图片尺寸档位：仅供临时性能探针标注样本（决定每张图的纹理面积，是 C2 成因之一）。
-    // 该档位的生效路径在下方 LaunchedEffect（切档清缓存），本处只读不改行为。用完随探针一起删除。
-    val mediaImageQuality by settingsRepository.mediaImageQuality.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
     val aggregateUserIds = remember { mutableStateMapOf<me.paxton.yanamix.domain.id.ServerId, UserId>() }
     LaunchedEffect(serverRepo, aggregationEnabled) {
-        if (!aggregationEnabled) {
-            aggregateUserIds.clear()
-        } else {
-            when (val result = serverRepo.servers()) {
-                is DomainResult.Success -> {
-                    val resolved = buildMap {
-                        result.value.filter { it.participatesInAggregation && it.loggedIn }.forEach { server ->
-                            when (val user = serverRepo.currentUser(server.id)) {
-                                is DomainResult.Success -> user.value?.profile?.id?.let { put(server.id, it) }
-                                is DomainResult.Failure -> Unit
+        // 同上：聚合模式的逐服务器会话解析同属壳层会话恢复，标为「会话恢复」来源。
+        withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
+            if (!aggregationEnabled) {
+                aggregateUserIds.clear()
+            } else {
+                when (val result = serverRepo.servers()) {
+                    is DomainResult.Success -> {
+                        val resolved = buildMap {
+                            result.value.filter { it.participatesInAggregation && it.loggedIn }.forEach { server ->
+                                when (val user = serverRepo.currentUser(server.id)) {
+                                    is DomainResult.Success -> user.value?.profile?.id?.let { put(server.id, it) }
+                                    is DomainResult.Failure -> Unit
+                                }
                             }
                         }
+                        aggregateUserIds.clear()
+                        aggregateUserIds.putAll(resolved)
                     }
-                    aggregateUserIds.clear()
-                    aggregateUserIds.putAll(resolved)
+                    is DomainResult.Failure -> aggregateUserIds.clear()
                 }
-                is DomainResult.Failure -> aggregateUserIds.clear()
             }
         }
     }
@@ -768,7 +872,7 @@ private fun AppShell(
 
     // 独立日志窗口不属于主导航壳的场景动态主题子树，始终使用全局色源；保留单独 globalScheme
     // 供 DetachedWindowRenderer 下发，避免媒体库/详情 seed 扩散到第二窗口（ADR-0049）。
-    val globalScheme: ColorScheme = resolveColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
+    val globalScheme: ColorScheme = rememberResolvedColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
 
     // 场景主题解析目标使用结构稳定的输入值，而非每次重组新建的 ColorScheme 实例。顶层 tab transition
     // running 时协调器保持切换开始前已提交目标；真正 idle 后直接提交本次重组看到的 latest target，
@@ -802,19 +906,7 @@ private fun AppShell(
         registrationEpoch = pageTransitions.registrationEpoch,
         transitionRunning = tabTransitionRunning || pageTransitions.running,
     )
-    // 临时性能实验探针（缺陷 ④ 单变量 A/B/C），未设 -Dyanamix.experiment.blurDp 时完全不启动。用完必须删除。
-    PageTransitionFrameProbe(
-        pageTransitions = pageTransitions,
-        appLogger = appLogger,
-        routeLabel = currentRoute::class.simpleName ?: "unknown",
-        // 三个开关逐条记进样本：否则中途改设置后两批数据无法归因（2026-08-24 那轮正因此作废）。
-        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
-        libraryCoverColorEnabled = libraryDynamicThemeEnabled,
-        detailCoverColorEnabled = detailDynamicThemeEnabled,
-        // 图片尺寸档位同理：它决定每张图的纹理面积，是 C2 的成因之一（见探针该参数的说明）。
-        mediaImageQualityLabel = mediaImageQuality.name,
-    )
-    val sceneTarget: ColorScheme = resolveColorScheme(
+    val sceneTarget: ColorScheme = rememberResolvedColorScheme(
         mode = committedSceneThemeTarget.themeMode,
         systemInDark = committedSceneThemeTarget.systemInDark,
         seed = committedSceneThemeTarget.seed,
@@ -826,7 +918,7 @@ private fun AppShell(
     // 目标与当前各字段结构相等时无实际动画。
     // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到全局目标，
     // 不再用 sceneSeed!=null 条件切换（条件切换会在 null 边界闪切，违反「过渡而非闪切」）。
-    val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)
+    // AnimatedSceneTheme below owns the frame-by-frame reads; AppShell only reads the target.
 
     // 播放页 ColorScheme（ADR-0031 §4.1 v1.11）：始终深色沉浸方案，但强调色跟随用户调色板种子色。
     // isDark = true 固定深色（不受全局 themeMode / 场景 sceneSeed 影响，保持沉浸式播放本意）；
@@ -835,7 +927,7 @@ private fun AppShell(
     // 不改动播放页表面明度（零表面回归）。globalSeed 恒非空（系统强调色或调色板种子色，见上方 §2.6 色源），
     // 故播放页强调色始终经 dynamicColorScheme 由种子色 tonal 派生。
     val playerColorScheme: ColorScheme =
-        resolveColorScheme(ThemeMode.Dark, systemInDark = true, seed = globalSeed, amoled = false)
+        rememberResolvedColorScheme(ThemeMode.Dark, systemInDark = true, seed = globalSeed, amoled = false)
 
     val tokenResolver = koinInject<ServerTokenResolver>()
     val imageSourceResolutionCache = remember { ImageSourceResolutionCache() }
@@ -863,55 +955,94 @@ private fun AppShell(
             }
         }
     }
-    val cacheDir = platformServices.fileSystem.directories.cache.value
-    val imageDiskCache = remember(cacheDir) {
-        DiskCache.Builder()
-            .directory("$cacheDir/images".toPath())
-            .fileSystem(FileSystem.SYSTEM)
-            .maxSizeBytes(512L * 1024 * 1024)
-            .build()
-    }
+    val appDirectories = platformServices.fileSystem.directories
+    val cacheDir = appDirectories.cache.value
     val imagePlatformContext = coil3.compose.LocalPlatformContext.current
     val failedImageRegistry = remember { FailedImageRegistry() }
-    val imageLoader = remember(cacheDir, tokenResolver, appLogger) {
-        val imageHttpClient = createImageHttpClient(tokenResolver, appLogger)
-        ImageLoader.Builder(imagePlatformContext)
-            .components {
-                // 图片加载日志主体：覆盖全部请求（含缓存命中）并按「页面 + 图片类型」归组。
-                // 必须在 fetcher 之前注册，才能拦到缓存命中的请求（Ktor 拦截器只见走网络的）。
-                if (appLogger != null) add(ImageLoadLoggingInterceptor(appLogger))
-                add(KtorNetworkFetcherFactory(httpClient = imageHttpClient))
-            }
-            .memoryCache {
-                MemoryCache.Builder()
-                    .maxSizePercent(imagePlatformContext, 0.25)
-                    .build()
-            }
-            .diskCache { imageDiskCache }
-            .build()
+    val imageRuntimeOwner = rememberAppImageRuntimeOwner(
+        AppImageRuntimeInput(imagePlatformContext, cacheDir, tokenResolver, appLogger, startupProbe),
+    )
+
+    // 诊断自动播放场景（仅桌面统一采集显式提供）：离开 Splash 后在当前活动服务器上直接打开指定条目并全屏。
+    val diagnosticScenario = LocalDiagnosticPlaybackScenario.current
+    val playerDiagnosticScenario = remember(diagnosticScenario) { diagnosticScenario?.toPlayerScenario() }
+    // 原有偏好/服务器读取及最短展示计时与图片 runtime 并行；ready 只是导航的额外条件。
+    var sideNavigationExpandedPreference by remember { mutableStateOf<Boolean?>(null) }
+    var sideNavigationExpandedPreferenceReady by remember { mutableStateOf(false) }
+    var startupServerResult by remember(nav) { mutableStateOf<DomainResult<ServerProfile?>?>(null) }
+    var startupNavigationCompleted by remember(nav) { mutableStateOf(false) }
+    // Startup reads and the original minimum belong to this navigation lifetime, independently
+    // of image-runtime replacement. An unfinished navigation reuses this single prepared result.
+    LaunchedEffect(nav) {
+        startupServerResult = prepareAppImageStartup(SplashMinDisplayMs) {
+            sideNavigationExpandedPreference = settingsStore.readBoolean(SideNavigationExpandedKey)
+            sideNavigationExpandedPreferenceReady = true
+            serverRepo.activeServer()
+        }
     }
-    // 同一 ImageLoader 实例同时作为 Coil 单例（供未传 imageLoader 的 Coil 调用）与 LocalImageLoader。
-    setSingletonImageLoaderFactory { imageLoader }
+    val navigationWorkObserver = if (startupProbe == null) null else remember(startupProbe) {
+        LibraryNavigationStartupDiagnostics(startupProbe)
+    }
+    LaunchedEffect(nav, startupServerResult, imageRuntimeOwner) {
+        if (startupNavigationCompleted) return@LaunchedEffect
+        val activeServerResult = startupServerResult ?: return@LaunchedEffect
+        imageRuntimeOwner.await()
+        when (activeServerResult) {
+            is DomainResult.Success -> {
+                val server = activeServerResult.value
+                if (server == null) {
+                    nav.navigateTo(AppRoute.ServerManagement)
+                } else {
+                    // 只恢复身份，不调用 activateServer 或写入侧栏成员。
+                    nav.setActiveServer(server)
+                    nav.navigateTo(AppRoute.Library)
+                    diagnosticScenario?.let { scenario ->
+                        scenario.mark("open_player:server=${server.id.value}", -1, true, null)
+                        nav.navigateTo(AppRoute.Player(MediaRef(server.id, MediaId(scenario.mediaId)), startPosition = scenario.start))
+                    }
+                }
+            }
+            is DomainResult.Failure -> nav.navigateTo(AppRoute.ServerManagement)
+        }
+        startupNavigationCompleted = true
+    }
+    // 未就绪时不组合任何图片消费者或预热路径，避免 null LocalImageLoader 创建默认 loader。
+    val imageRuntime = appImageRuntimeOrSplash(imageRuntimeOwner, splash = { SplashContent() }) ?: return
+    val imageLoader = imageRuntime.imageLoader
+    val imageDiskCache = imageRuntime.diskCache
+    // appImageRuntimeOrSplash registers this exact loader before composing any Coil consumer.
     val sqlCacheLifecycle = koinInject<SqlCacheLifecycle>()
+    val serverCardDetailsCacheStore = remember(settingsStore) { ServerCardDetailsCacheStoreImpl(settingsStore) }
     val cacheCleaner = remember(
         sqlCacheLifecycle,
         imageDiskCache,
         imageLoader,
         failedImageRegistry,
-        cacheDir,
+        appDirectories,
+        playerDiskCacheDirectoryPath,
+        serverCardDetailsCacheStore,
+        serverRepo,
     ) {
         CacheCleaner(
             sqlCacheLifecycle = sqlCacheLifecycle,
-            sqlCacheSizeBytes = {
-                listOf(
-                    "yanamix_cache.db",
-                    "yanamix_cache.db-wal",
-                    "yanamix_cache.db-shm",
-                ).sumOf { fileName ->
-                    FileSystem.SYSTEM.metadataOrNull("$cacheDir/$fileName".toPath())?.size ?: 0L
-                }
-            },
+            sqlCacheSizeBytes = { sqlDatabaseSizeBytes(FileSystem.SYSTEM, appDirectories) },
             imageDiskCacheSizeBytes = { imageDiskCache.size },
+            playerDiskCacheSizeBytes = {
+                directorySizeBytes(FileSystem.SYSTEM, playerDiskCacheDirectoryPath?.toPath())
+            },
+            serverCardDetailsCacheSizeBytes = {
+                val servers = when (val result = serverRepo.servers()) {
+                    is DomainResult.Success -> result.value
+                    is DomainResult.Failure -> throw IllegalStateException(result.error.message)
+                }
+                serverCardDetailsCacheStore.measureBytes(servers.map { it.id })
+            },
+            danmakuFontSizeBytes = {
+                directorySizeBytes(FileSystem.SYSTEM, appDirectories.fonts.value.toPath())
+            },
+            iconPackSizeBytes = {
+                directorySizeBytes(FileSystem.SYSTEM, "$cacheDir/icon-packs".toPath())
+            },
             clearImageMemoryCache = { imageLoader.memoryCache?.clear() },
             clearImageDiskCache = { imageDiskCache.clear() },
             clearFailedImageState = { failedImageRegistry.clearAll() },
@@ -945,7 +1076,7 @@ private fun AppShell(
             serverRepo = serverRepo,
             mediaRepo = mediaRepo,
             categoryPreferenceRepo = libraryCategoryPreferenceRepo,
-            cacheStore = ServerCardDetailsCacheStoreImpl(settingsStore),
+            cacheStore = serverCardDetailsCacheStore,
             scope = serverManagementPageScope,
             readIconPresentation = {
                 settingsStore.readBoolean(ServerIconPresentationBackgroundKey).toServerIconPresentation()
@@ -982,39 +1113,53 @@ private fun AppShell(
             },
         )
     }
+    val serverManagementState by serverManagementHolder.state.collectAsState()
     val libraryHolder = remember(
         mediaRepo,
         libraryCategoryPreferenceRepo,
         dataChangeBus,
         activeServer?.id,
         activeServer?.loggedIn,
+        libraryWorkloadDiagnostics,
     ) {
         activeServer?.takeIf { it.loggedIn }?.let { server ->
-            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, libraryPageScope, dataChangeBus, activeServerUserId)
+            LibraryStateHolder(
+                mediaRepo = mediaRepo,
+                categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+                serverId = server.id,
+                scope = libraryPageScope,
+                dataChangeBus = dataChangeBus,
+                diagnostics = libraryWorkloadDiagnostics,
+            )
         }
     }
-    val searchHolder = remember(
+    // 根标签首次访问才创建，之后仍由壳层保留（docs/architecture/navigation.md）。
+    // 未访问页的偏好、建议与缓存统计不参与媒体库启动；冻结本代服务器，避免延后创建时读到另一代。
+    val searchHolder by remember(
         mediaRepo,
         libraryCategoryPreferenceRepo,
         settingsStore,
         activeServer?.id,
         activeServer?.loggedIn,
     ) {
-        activeServer?.takeIf { it.loggedIn }?.let { server ->
-            SearchStateHolder(
-                mediaRepo = mediaRepo,
-                categoryPreferenceRepo = libraryCategoryPreferenceRepo,
-                serverId = server.id,
-                scope = searchPageScope,
-                readSetting = settingsStore::readString,
-                writeSetting = settingsStore::writeString,
-            )
+        val server = activeServer?.takeIf { it.loggedIn }
+        lazy {
+            server?.let {
+                SearchStateHolder(
+                    mediaRepo = mediaRepo,
+                    categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+                    serverId = it.id,
+                    scope = searchPageScope,
+                    readSetting = settingsStore::readString,
+                    writeSetting = settingsStore::writeString,
+                )
+            }
         }
     }
     // 收藏页 Holder：与 searchHolder 同策略（根标签 Holder 上提壳层 appScope，切标签不销毁），
     // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏结果需按媒体库分类偏好过滤，
     // 与 SearchStateHolder 一致注入 categoryPreferenceRepo；展示样式经 settingsStore 读写持久化。
-    val favoritesHolder = remember(
+    val favoritesHolder by remember(
         mediaRepo,
         libraryCategoryPreferenceRepo,
         settingsStore,
@@ -1022,17 +1167,19 @@ private fun AppShell(
         activeServer?.id,
         activeServer?.loggedIn,
     ) {
-        activeServer?.takeIf { it.loggedIn }?.let { server ->
-            FavoritesStateHolder(
-                mediaRepo = mediaRepo,
-                serverId = server.id,
-                scope = favoritesPageScope,
-                dataChangeBus = dataChangeBus,
-                categoryPreferenceRepo = libraryCategoryPreferenceRepo,
-                currentUserId = activeServerUserId,
-                readSetting = settingsStore::readString,
-                writeSetting = settingsStore::writeString,
-            )
+        val server = activeServer?.takeIf { it.loggedIn }
+        lazy {
+            server?.let {
+                FavoritesStateHolder(
+                    mediaRepo = mediaRepo,
+                    serverId = it.id,
+                    scope = favoritesPageScope,
+                    dataChangeBus = dataChangeBus,
+                    categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+                    readSetting = settingsStore::readString,
+                    writeSetting = settingsStore::writeString,
+                )
+            }
         }
     }
     // 聚合历史页 Holder（ADR-0042 §6）：内容跨「参与聚合」的多台服务器扇出，不绑定单一活动服务器，
@@ -1044,7 +1191,6 @@ private fun AppShell(
                 aggregateContentUseCase = aggregateContentUseCase,
                 scope = aggregateHistoryPageScope,
                 dataChangeBus = dataChangeBus,
-                currentUserIdForServer = { aggregateUserIds[it] },
             )
         } else {
             null
@@ -1073,7 +1219,6 @@ private fun AppShell(
                 aggregateContentUseCase = aggregateContentUseCase,
                 scope = aggregateFavoritesPageScope,
                 dataChangeBus = dataChangeBus,
-                currentUserIdForServer = { aggregateUserIds[it] },
             )
         } else {
             null
@@ -1081,17 +1226,19 @@ private fun AppShell(
     }
     // Settings 是根标签：Holder 用壳层 appScope 记忆（活在 AnimatedContent 之上，切标签不销毁），
     // 与 Library/Search/ServerManagement 根 Holder 同策略（ADR-0033 D2：根页 Holder 上提壳层）。
-    val settingsHolder = remember(
+    val settingsHolder by remember(
         settingsStore,
         settingsRepository,
         cacheCleaner,
     ) {
-        SettingsStateHolder(
-            settingsStore = settingsStore,
-            settingsRepository = settingsRepository,
-            cacheMaintenance = cacheCleaner,
-            scope = settingsPageScope,
-        )
+        lazy {
+            SettingsStateHolder(
+                settingsStore = settingsStore,
+                settingsRepository = settingsRepository,
+                cacheMaintenance = cacheCleaner,
+                scope = settingsPageScope,
+            )
+        }
     }
 
     // 可见性边界重读派发（ADR-0041 §4）：根标签 Holder（媒体库 / 收藏）常驻壳层 appScope，切标签 / 从子页
@@ -1117,45 +1264,21 @@ private fun AppShell(
         }
     }
 
-    // 开屏（Splash）前置门：在切出 Splash 前一并完成
-    // 1) 侧边栏展开/收起偏好读取——主界面首帧即用最终态，避免侧边栏宽度动画切换
-    // 2) 活动服务器判定——决定进入 Library / ServerManagement
-    // 偏好与服务器判定在 Splash 展示期完成；两者就绪且满足最短展示时长后才 navigate 离开 Splash。
-    // 最短 1s：临时产品观感要求（本地读取过快时开屏几乎一闪而过）；后续可改为可配置或取消固定下限。
-    var sideNavigationExpandedPreference by remember { mutableStateOf<Boolean?>(null) }
-    var sideNavigationExpandedPreferenceReady by remember { mutableStateOf(false) }
-    LaunchedEffect(settingsStore, serverRepo) {
-        val splashStartedAt = TimeSource.Monotonic.markNow()
-        sideNavigationExpandedPreference = settingsStore.readBoolean(SideNavigationExpandedKey)
-        sideNavigationExpandedPreferenceReady = true
-        val activeServerResult = serverRepo.activeServer()
-        val remainingMs = SplashMinDisplayMs - splashStartedAt.elapsedNow().inWholeMilliseconds
-        if (remainingMs > 0) {
-            delay(remainingMs)
-        }
-        when (activeServerResult) {
-            is DomainResult.Success -> {
-                val server = activeServerResult.value
-                if (server == null) {
-                    nav.navigateTo(AppRoute.ServerManagement)
-                } else {
-                    // 当前服务器身份与登录状态独立：即使会话已退出，也恢复该身份并由媒体页展示重新登录态。
-                    // 启动恢复不再调用 activateServer，避免钉选成员或手动顺序之外的隐式写入。
-                    nav.setActiveServer(server)
-                    nav.navigateTo(AppRoute.Library)
-                }
-            }
-            is DomainResult.Failure -> nav.navigateTo(AppRoute.ServerManagement)
-        }
-    }
-
     // 播放器为覆盖在标签 scaffold 之上的全屏层（ADR-0032 §5 / ADR-0033 §6）。全屏状态由 app-shell 持有、
     // 不持久化：退出播放器路由时复位；TV 进入播放器即自动全屏。（try-mpv-overlay 播放器全屏能力并入 Nav3 壳。）
     val activePlayerRoute = currentRoute as? AppRoute.Player
+    // 播放页全页锁态：**页面会话**状态。壳层持有唯一实例并下发给 PlayerRoute——换集与全屏切换保留，
+    // 退出播放页复位、重进默认解锁（见下方 LaunchedEffect(playerActive)）。不用 rememberSaveable：
+    // 锁态是会话内即时状态，进程重建后默认解锁即可。
+    val playerLockState = remember { PlayerPageLockState() }
     val playerExitPresentation = remember { PlayerExitPresentationState() }
     val playerRoute = playerExitPresentation.presentedRoute(activePlayerRoute)
     val playerActive = playerRoute != null
     val playerExitInProgress = activePlayerRoute == null && playerExitPresentation.isRetainingRoute
+    // 退出播放页（含退出滑动动画结束）即复位锁态；重进默认解锁。换集时 playerActive 恒真，故锁态保留。
+    LaunchedEffect(playerActive) {
+        if (!playerActive) playerLockState.unlock()
+    }
     val playerOverlayVisibility = remember { MutableTransitionState(false) }
     playerOverlayVisibility.targetState = activePlayerRoute != null
     LaunchedEffect(playerOverlayVisibility.isIdle, playerOverlayVisibility.currentState) {
@@ -1174,6 +1297,8 @@ private fun AppShell(
         playerFullscreen = when {
             !playerActive -> false
             isTv -> true
+            // 诊断场景复现用户的全屏播放；场景只打开一个播放页。
+            diagnosticScenario != null -> true
             else -> playerFullscreen
         }
     }
@@ -1183,13 +1308,29 @@ private fun AppShell(
         onPlayerFullscreenChanged(fullscreenActive)
     }
 
-    // 标签栏显隐：Splash 前置态（activeTab==null）隐藏；播放器全屏时也隐藏导航骨架与窗口标题栏。
-    val showNavigation = activeTab != null && !fullscreenActive
-    val navigationItems = appNavigationItems(activeTab, aggregationEnabled)
-    val compactNavigationItems = navigationItems.filter { item ->
-        item.id == NavId.ServerManagement ||
-            item.id == NavId.Library ||
-            item.id == NavId.Cache
+    // 标签栏显隐：Splash 前置态（activeTab==null）隐藏；播放器全屏时也隐藏导航骨架与窗口标题栏；
+    // 播放页锁定后壳层一切 chrome 同样不呈现（只留播放画面与播放器内的解除按钮）。
+    val shellChrome = playerPageShellChrome(
+        locked = playerLockState.isLocked,
+        fullscreenActive = fullscreenActive,
+        hasActiveTab = activeTab != null,
+        windowContentTopPadding = windowContentTopPadding,
+    )
+    val showNavigation = shellChrome.navigation
+    val navigationItems = appNavigationItemsWithSyncBadge(activeTab, aggregationEnabled, syncShellUiState?.badge)
+    val compactItems = compactNavigationItems(navigationItems)
+    // side sheet 的**单一**开合状态（ADR-0072 决策 E：横竖屏共用一份，不做两份）。rememberSaveable：
+    // Android 旋转屏幕后 sheet 不应自己关掉。
+    var syncSheetOpen by rememberSaveable { mutableStateOf(false) }
+    // 导航切换自动关闭（ADR-0072 决策 E）：切标签、进任何页面都关掉 sheet——它不是目的地，
+    // 用户离开原页面后它不该还悬在那里。首次组合时本 effect 也会跑一次（false → false，无副作用）。
+    LaunchedEffect(activeTab, currentRoute) {
+        syncSheetOpen = false
+    }
+    // 锁定播放页时立即收起 sync sheet：navigation=false 已使它不呈现，这里再显式关一次状态位，
+    // 避免解锁后它又自己弹回去（锁定期间不应有应用弹窗「挂起等解锁」）。
+    LaunchedEffect(playerLockState.isLocked) {
+        if (playerLockState.isLocked) syncSheetOpen = false
     }
     val navigationLayout = navigationLayoutFor(
         orientationUi = orientationUi,
@@ -1221,6 +1362,7 @@ private fun AppShell(
     var sidebarServersRevision by remember { mutableStateOf(0) }
     imageSourceResolutionCache.activateRevision(sidebarServersRevision)
     var pendingServerLoginId by remember { mutableStateOf<ServerId?>(null) }
+    var inlineLoginServerId by remember { mutableStateOf<ServerId?>(null) }
     var loggedOutServers by remember { mutableStateOf<Map<ServerId, String>>(emptyMap()) }
     var sidebarSorting by remember { mutableStateOf(false) }
     var sidebarSortingExitSignal by remember { mutableStateOf(0) }
@@ -1233,8 +1375,91 @@ private fun AppShell(
     }
 
     fun requestServerLogin(serverId: ServerId) {
-        pendingServerLoginId = serverId
-        nav.navigateTo(AppRoute.ServerManagement)
+        inlineLoginServerId = serverId
+    }
+
+    fun showBlockedServerPrompt(serverId: ServerId) {
+        val serverName = sidebarServers.firstOrNull { it.id == serverId.value }?.name
+            ?: loggedOutServers[serverId]
+            ?: serverId.value
+        appScope.launch {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = strings.syncBlockedServer(serverName),
+                    severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
+                    // ADR-0072 决策 F：动作从「重新登录」改为「查看」→ 开同步中心。重新登录入口移到
+                    // sheet 内的服务器分组头（.3 的「重新登录」按钮经 onReLogin 回到本文件的登录流）。
+                    actionLabel = strings.view,
+                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                    dedupeKey = "sync-blocked:$serverId",
+                    onAction = { syncSheetOpen = true },
+                ),
+            )
+        }
+        // 保留：这是「用户在 Blocked 期间主动发起写操作」时的既有 P4f 行为（见下方 runBlockedAction），
+        // 直接把他带到登录流程，不是上面那条 Snackbar 的动作。ADR-0072 决策 F 只改 Snackbar 动作，
+        // 没有推翻这条主动路径。
+        requestServerLogin(serverId)
+    }
+
+    fun runBlockedAction(serverId: ServerId, action: () -> Unit) {
+        if (serverId.value in blockedSyncServers) {
+            showBlockedServerPrompt(serverId)
+            return
+        }
+        action()
+    }
+
+    fun runBlockedWrite(serverId: ServerId, action: () -> Unit) {
+        if (serverId.value in blockedSyncServers) {
+            showBlockedServerPrompt(serverId)
+            return
+        }
+        action()
+    }
+
+    var announcedBlockedServers by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(blockedSyncServers, sidebarServers, loggedOutServers) {
+        val newlyBlocked = blockedSyncServers - announcedBlockedServers
+        announcedBlockedServers = blockedSyncServers
+        newlyBlocked.forEach { serverId ->
+            val serverName = sidebarServers.firstOrNull { it.id == serverId }?.name
+                ?: loggedOutServers.entries.firstOrNull { it.key.value == serverId }?.value
+                ?: serverId
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = strings.syncBlockedServer(serverName),
+                    severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
+                    // ADR-0072 决策 F：动作「查看」→ 开同步中心；重新登录入口在 sheet 的分组头。
+                    actionLabel = strings.view,
+                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                    dedupeKey = "sync-blocked:$serverId",
+                    onAction = { syncSheetOpen = true },
+                ),
+            )
+        }
+    }
+
+    // 新出现的 Failed 行一次性提示（ADR-0072 决策 F）：去重按 **id 集合差集**，与上面的 Blocked 提示
+    // 同形——反复重组不会重复弹，且不依赖任何时间窗。集合来自壳层投影（与角标同源同帧）；
+    // 未读到（首次发射前）或无源时为空集，与原先 `syncSnapshot ?: emptySet()` 的落点一致。
+    val failedSyncIds = syncShellUiState?.failedIds ?: emptySet<Long>()
+    var announcedFailedIds by remember { mutableStateOf(emptySet<Long>()) }
+    LaunchedEffect(failedSyncIds) {
+        val newlyFailed = newlyFailed(announced = announcedFailedIds, current = failedSyncIds)
+        announcedFailedIds = failedSyncIds
+        if (newlyFailed.isNotEmpty()) {
+            snackbarManager.show(
+                AppSnackbarMessage(
+                    text = strings.syncFailed(newlyFailed.size),
+                    severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
+                    actionLabel = strings.view,
+                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                    dedupeKey = "sync-failed",
+                    onAction = { syncSheetOpen = true },
+                ),
+            )
+        }
     }
 
     fun isServerLoggedIn(serverId: ServerId): Boolean =
@@ -1273,6 +1498,19 @@ private fun AppShell(
         sidebarSortingExitSignal += 1
     }
 
+    // side sheet 同样消费系统返回（ADR-0072 决策 E：返回键关 sheet）。
+    //
+    // **仲裁顺序的依据**：`systemBackHandler` 是实现方注入的 @Composable lambda，Android 两端注入的是
+    // AndroidX `BackHandler`（`app/android-mobile/src/main/kotlin/me/paxton/yanamix/MainActivity.kt:38`、
+    // `app/android-tv/.../MainActivity.kt:39`；桌面走默认空实现 `App.kt:301`，无系统返回键——桌面靠点击
+    // 遮罩关闭）。`BackHandler` 经 `OnBackPressedDispatcher.onBackPressed()` 取「**最后注册且启用**」的回调
+    // （LIFO）。深层子树里的槽位（毛玻璃预览、播放器）注册得更晚，LIFO 下会压过本顶层槽位，因此本文件既有的
+    // 做法不是靠注册顺序，而是**顶层槽位注册 + 深层槽位显式让位**（见下方播放器槽位的 `!sidebarSorting`，
+    // 那是同一条约定的先例）。sheet 沿用同一条约定：下面两处深层槽位都加了 `!syncSheetOpen`。
+    systemBackHandler(syncSheetOpen) {
+        syncSheetOpen = false
+    }
+
     // 每标签一份 SaveableStateHolder 槽位：保存离屏标签子树的 rememberSaveable（含各 NavDisplay 内建
     // SaveableStateHolder 的条目滚动/翻页位置），切回时恢复界面位置（ADR-0033 D2）。系统返回不再在此统一
     // 注册——标签内返回交给各标签 NavDisplay 自身（栈空即交还系统），播放覆盖层返回在其覆盖层内单独注册。
@@ -1294,21 +1532,50 @@ private fun AppShell(
         LocalImageSourceResolutionCache provides imageSourceResolutionCache,
         LocalImageIdentityRevision provides sidebarServersRevision,
         LocalImagePageScope provides imagePageScope,
+        LocalNavigationWorkObserver provides navigationWorkObserver,
     ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        YanamixTheme(colorScheme = effectiveScheme) {
+    // 根级键门控：锁定播放页时消费普通应用键（Tab/方向/F5 等）；仅当解除按钮**确实持有焦点**时才把
+    // Enter/Space 放行给真实的解除处理器，此外只放行明确的 OS 窗口组合 Alt+F4。挂在这里是因为只有根上的
+    // preview 阶段能无条件截住任何焦点路径下的键事件。unlockFocused 惰性读取，避免焦点变化触发整棵重组。
+    Box(
+        modifier = Modifier.fillMaxSize().playerPageLockKeyGate(
+            locked = playerLockState.isLocked,
+            unlockFocused = { playerLockState.isUnlockFocused },
+            onRequestUnlockFocus = { playerLockState.requestUnlockFocus() },
+        ),
+    ) {
+        AnimatedSceneTheme(targetScheme = sceneTarget) {
             // Splash 前置门覆盖侧边栏偏好加载：showNavigation 在 activeTab!=null 时才为 true，
             // 而 navigate 离开 Splash 发生在偏好 ready 之后，故侧边栏首帧即用最终展开态。
             YanamixNavigationScaffold(
                 layout = navigationLayout,
                 items = navigationItems,
-                compactItems = compactNavigationItems,
-                onItemSelected = { id -> navRouteFor(id)?.let { route -> nav.navigateTo(route) } },
+                compactItems = compactItems,
+                // 「同步」项是**动作**不是目的地（ADR-0072 决策 G）：只开 sheet，不切 tab、不动任何标签栈。
+                // 竖屏下同一次点击里 Drawer 会自行收起（foundation 的 `onItemSelected` 之后即收起），
+                // 两段动画并发、不加任何延时的理由见 ADR-0072 v1.4。
+                onItemSelected = { id ->
+                    if (id == NavId.Sync) {
+                        syncSheetOpen = true
+                    } else {
+                        navRouteFor(id)?.let { route -> nav.navigateTo(route) }
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
                 showNavigation = showNavigation,
                 backLabel = backLabel,
                 onBack = { nav.goBack() },
-                contentTopInset = windowContentTopPadding,
+                snackbarHost = {
+                    // 播放页锁定期间不呈现 snackbar。业务消息照常进入 manager（不丢），只是不显示。
+                    if (shellChrome.snackbar) {
+                        AppSnackbarHost(
+                            manager = snackbarManager,
+                            modifier = Modifier.padding(horizontal = spacingM, vertical = spacingM),
+                        )
+                    }
+                },
+                // 顶部内嵌：锁定时归零（标题栏已隐藏，画面铺满客户区）；解锁/全屏既有行为不变。
+                contentTopInset = shellChrome.contentTopInset,
                 // 进入播放器时收起侧边栏（对齐 try-mpv-overlay 合并前行为）：播放覆盖层已渲染在内容区内、
                 // 侧边栏保持可见，收起是为让播放画面获得更大横向空间。playerRoute 作为一次性信号，
                 // 每次进/换播放器触发收起；退出播放器（playerRoute 变 null）不强制展开，沿用用户当前状态。
@@ -1416,6 +1683,40 @@ private fun AppShell(
                 },
                 sidebarSortingExitSignal = sidebarSortingExitSignal,
                 onSidebarSortingChanged = { sidebarSorting = it },
+                // 同步中心 side sheet（ADR-0072 决策 E）：壳层覆盖层，**不是目的地**——经导航壳的
+                // overlay 槽位渲染，故 z 序在内容区、底部栏与竖屏 Drawer 之上。`showNavigation` 参与
+                // 开合判断：播放器全屏时导航面整体隐藏，sheet 也随之压下（回到非全屏即按 syncSheetOpen 恢复）。
+                //
+                // **为什么必须在这个槽位里，而不是像 .4 那样放在壳外同一个 Box 里**：面板的「跟随侧边栏
+                // 毛玻璃」质感由 `Modifier.navigationOverlaySurface` 提供，它读的是导航壳内部 provide 的
+                // `LocalNavigationFrosted`。放在壳外读到的是默认上下文（alpha 恒 0）⇒ 面板永远是纯色平面，
+                // 真机截图里就是那块「纯灰面板」（ADR-0072 决策 E v1.6）。
+                overlay = {
+                    if (syncCenterHolder != null) {
+                        YanamixSideSheet(
+                            open = syncSheetOpen && showNavigation,
+                            onDismissRequest = { syncSheetOpen = false },
+                            scrimContentDescription = strings.syncSheetClose,
+                        ) {
+                            SyncCenterContent(
+                                state = syncCenterHolder.state.collectAsState().value,
+                                onCancel = syncCenterHolder::cancel,
+                                onRetry = syncCenterHolder::retry,
+                                onDiscard = syncCenterHolder::discard,
+                                onClearAll = syncCenterHolder::clearAll,
+                                onConfirmClear = syncCenterHolder::confirmClear,
+                                onDismissClear = syncCenterHolder::dismissClear,
+                                // 重新登录：走既有的内联登录流（与服务器卡片 / Blocked 提示同一入口），
+                                // 并显式关掉 sheet——那是导航切换，下面那条 LaunchedEffect 也会关，
+                                // 这里关一次不依赖时序。
+                                onReLogin = { serverId ->
+                                    syncSheetOpen = false
+                                    requestServerLogin(ServerId(serverId))
+                                },
+                            )
+                        }
+                    }
+                },
             ) { padding ->
                 // Nav3 条目工厂（ADR-0033）：所有可入标签栈的路由在此登记；四个标签共用同一 entryProvider，
                 // 每个标签的 NavDisplay 仅渲染各自栈内条目。Player / Splash 不入栈，不在此登记。
@@ -1428,6 +1729,7 @@ private fun AppShell(
                             ServerManagementRoute(
                                 holder = serverManagementHolder,
                                 activeServerId = activeServer?.id,
+                                blockedServerIds = blockedSyncServers.map(::ServerId).toSet(),
                                 onServerActivated = { server ->
                                     pendingServerLoginId = null
                                     loggedOutServers = loggedOutServers - server.id
@@ -1625,6 +1927,7 @@ private fun AppShell(
                                     serverRepository = serverRepo,
                                     recommendationPreferences = settingsRepository.crossServerRecommendationPreferences,
                                     aggregationEnabledState = settingsRepository.aggregationEnabled,
+                                    pendingOperationStore = pendingOperationStore,
                                 )
                             }
                             // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
@@ -1664,17 +1967,41 @@ private fun AppShell(
                                 DetailsRoute(
                                     holder = holder,
                                     onPlay = { ref, resume, startPosition ->
-                                        // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：Android 竖屏需锁横屏 /
-                                        // 沉浸，桌面竖屏窗口同理由平台侧处理。横屏该回调为空实现，不影响。
-                                        if (orientationUi == OrientationUi.PortraitUi) {
-                                            onPortraitPlayerNavigationRequested()
+                                        if (ref.serverId.value in blockedSyncServers) {
+                                            showBlockedServerPrompt(ref.serverId)
+                                        } else {
+                                            // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：Android 竖屏需锁横屏 /
+                                            // 沉浸，桌面竖屏窗口同理由平台侧处理。横屏该回调为空实现，不影响。
+                                            if (orientationUi == OrientationUi.PortraitUi) {
+                                                onPortraitPlayerNavigationRequested()
+                                            }
+                                            nav.navigateTo(AppRoute.Player(ref, resume, startPosition))
                                         }
-                                        nav.navigateTo(AppRoute.Player(ref, resume, startPosition))
+                                    },
+                                    onToggleFavorite = { ref ->
+                                        runBlockedWrite(ref.serverId) { holder.toggleFavorite() }
+                                    },
+                                    onToggleWatched = { ref ->
+                                        runBlockedWrite(ref.serverId) { holder.toggleWatched() }
+                                    },
+                                    onToggleEpisodeFavorite = { ref ->
+                                        runBlockedWrite(ref.serverId) { holder.toggleEpisodeFavorite(ref) }
+                                    },
+                                    onToggleEpisodeWatched = { ref ->
+                                        runBlockedWrite(ref.serverId) { holder.toggleEpisodeWatched(ref) }
+                                    },
+                                    onToggleSeasonFavorite = { seasonId ->
+                                        runBlockedWrite(serverId) { holder.toggleSeasonFavorite(seasonId) }
+                                    },
+                                    onToggleSeasonWatched = { seasonId ->
+                                        runBlockedWrite(serverId) { holder.toggleSeasonWatched(seasonId) }
                                     },
                                     onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                                     // 「其他服务器上的同一部」命中点击（ADR-0042 surface 4）：导航到对应服务器详情。
                                     // 当前服务器自身在卡片区不可点（onClick=null），不会走到这里。
                                     onCrossServerMatchClick = { matchRef -> nav.navigateTo(AppRoute.Details(matchRef)) },
+                                    onRetryFailed = { operationId -> holder.retryFailed(operationId) },
+                                    onDiscardFailed = { operationId -> holder.discardFailed(operationId) },
                                     onGenreClick = { libraryId, genreRef ->
                                         nav.navigateTo(
                                             AppRoute.MediaList(
@@ -1692,6 +2019,7 @@ private fun AppShell(
                                     onPageBackdropChange = onPageBackdropChange,
                                     onTopButtonThemeChange = { useLightButtons -> detailsUseLightButtons = useLightButtons },
                                     contentPadding = backAwarePadding,
+                                    pageTransitions = pageTransitions,
                                 )
                             }
                         }
@@ -1768,8 +2096,7 @@ private fun AppShell(
                         ) { server, _ ->
                             val holder = nav.entryHolder(route) { scope ->
                                 LibraryBrowserStateHolder(
-                                    mediaRepo, server.id, route.libraryId, route.libraryName, scope, dataChangeBus,
-                                    activeServerUserId.takeIf { server.id == activeServer?.id },
+                                    mediaRepo, server.id, route.libraryId, route.libraryName, scope,
                                 )
                             }
                             // 库名作顶栏标题与返回同行；刷新与返回同行（指针/遥控）。
@@ -1861,8 +2188,6 @@ private fun AppShell(
                                     route.title,
                                     route.filter,
                                     scope,
-                                    dataChangeBus,
-                                    activeServerUserId.takeIf { route.serverId == activeServer?.id },
                                 )
                             }
                             // 列表标题（流派名/文件夹名）与返回同行；刷新与返回同行（指针/遥控）。
@@ -1940,7 +2265,9 @@ private fun AppShell(
                         )
                         // 预览态时系统返回（Android 返回手势 / 遥控返回）优先退出预览，而非退出页面。
                         // 位置固定注册；enabled 仅预览态为 true，非预览态交回默认返回处理。
-                        systemBackHandler(frostedPreviewActive) { frostedPreviewExitSignal += 1 }
+                        // `!syncSheetOpen`：sheet 盖在本页之上时，一次返回应先关 sheet（顶层槽位），
+                        // 而不是退出预览——深层槽位注册更晚，LIFO 下会压过顶层，故显式让位（同 `!sidebarSorting`）。
+                        systemBackHandler(frostedPreviewActive && !syncSheetOpen) { frostedPreviewExitSignal += 1 }
                         PageBackAction(
                             backLabel = AppRoute.AppearanceSettings.backLabel(strings) ?: strings.back,
                             // 预览态点返回箭头先退出预览，否则正常导航返回。满足「可通过返回按钮退出预览」。
@@ -2336,6 +2663,15 @@ private fun AppShell(
                                         }
                                     },
                                     onDetachToWindow = onDetachToWindow,
+                                    onRevealLogDirectory = if (canRevealDirectory) {
+                                        val platformServices = koinInject<PlatformServices>()
+                                        val action: () -> Unit = {
+                                            revealDirectory(platformServices.fileSystem.directories.logs)
+                                        }
+                                        action
+                                    } else {
+                                        null
+                                    },
                                     // mpv 的等级筛选是页内 chip（与模块筛选同形态），顶栏不再重复给一个下拉。
                                     showLevelFilter = !mpvSelected,
                                 )
@@ -2390,6 +2726,9 @@ private fun AppShell(
                                     // （含 rememberSaveableStateHolderNavEntryDecorator 等状态保存装饰器），
                                     // 漏一个就静默丢掉既有行为；包装 entry 只加一层 Provider，风险最小。
                                     NavEntry<AppRoute>(delegate) {
+                                        if (navigationWorkObserver != null) {
+                                            ObserveNavigationComposition(navigationWorkObserver, NavigationWorkStage.Entry)
+                                        }
                                         // 本条目的栈内 enter/exit 过渡是否在跑，就地登记进壳层的页面过渡表：
                                         // 整窗毛玻璃背景据此把换图推迟到滑动结束。Nav3 在每个条目内容外层
                                         // 提供 LocalNavAnimatedContentScope，故这里读到的正是驱动本条目滑动的
@@ -2409,26 +2748,12 @@ private fun AppShell(
                                             LocalImagePageScope provides pageScope,
                                             LocalImagePageVisit provides pageVisit,
                                         ) {
-                                            // 临时性能实验（缺陷 ④ 第 3 步）：把**指定路由**的内容换成等尺寸纯色，
-                                            // Scene / transition / alpha / clip / 布局尺寸全部不变，只把该页自身的绘制成本清零。
-                                            // 按路由而不是一把全换：全换后整个应用只剩纯色块、点不进任何页面，
-                                            // 这一档根本无法操作（已实测确认）。故只换目标页，来源页保持真实可点。
-                                            // 未设 -Pyanamix.experiment.solidContent 时走真实内容，零影响。
-                                            if (ContentExperiment.isSolid(pageScope)) {
-                                                // 整面可点即返回。必需：页面返回按钮（PageBackAction）本身就在页面内容里（ADR-0022），
-                                                // 内容一换成纯色就跟着消失；而点侧边栅同一标签只切指针、**不清栈**
-                                                // （见 AppNavigationState.navigateTo），于是栈顶这一页无路可退。
-                                                // 用整面点击而不是画个按钮：不引入额外 raster，不破坏「等尺寸纯色」。
-                                                Box(
-                                                    Modifier
-                                                        .fillMaxSize()
-                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                        .pointerInput(Unit) {
-                                                            detectTapGestures { nav.goBack() }
-                                                        },
-                                                )
-                                            } else {
+                                            if (navigationWorkObserver == null) {
                                                 delegate.Content()
+                                            } else {
+                                                Box(Modifier.fillMaxSize().observeNavigationWork(navigationWorkObserver, NavigationWorkStage.Entry)) {
+                                                    delegate.Content()
+                                                }
                                             }
                                         }
                                     }
@@ -2471,97 +2796,140 @@ private fun AppShell(
                     exit = slideOutHorizontally(tween()) { it },
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    // 播放器主体：**单一稳定调用点**。窗口态/全屏态切换时，PlayerRoute 始终处于同一组合树位置
-                    // （外层 Box → 内层包裹 Box 的首子节点），只变**修饰符取值**（background 铺色开关、嵌入区
-                    // padding），并只在窗口态**追加/移除尾部兄弟节点** PageBackButton。切勿再按 fullscreen 分成
-                    // 两个结构不同的调用点——那会让全屏切换时 Compose 从一分支销毁 PlayerRoute、在另一分支重建，
-                    // 导致 mpv 播放器 / surface 绑定 / Win32PlayerFullscreenController 整体拆毁重建（画面重载 +
-                    // 全屏错乱，即本次修复目标；对齐 try-mpv-overlay 合并前的单 when 调用点结构）。
+                    // 播放器主体：**单一稳定调用点**。窗口态/全屏态/锁态切换时，PlayerRoute 始终处于同一组合树
+                    // 位置（PlayerOverlayChromeLayout 内容槽的首子节点），只变**修饰符取值**（背景铺色开关、
+                    // 嵌入区 padding / 返回避让），并只在窗口态非锁定**追加/移除尾部兄弟节点** PageBackButton。
+                    // 切勿按 fullscreen/locked 分成两个结构不同的调用点——那会让切换时 Compose 从一分支销毁
+                    // PlayerRoute、在另一分支重建，导致 mpv 播放器 / surface 绑定 / 全屏控制器整体拆毁重建。
                     // 返回避让顶距无条件计算（含 WindowInsets 读取），与 PageBackAction 同口径（pageBackAvoidanceTop）。
                     val avoidanceTop = pageBackAvoidanceTop(navigationLayout, windowContentTopPadding)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            // 窗口态铺不透明页面色盖住底下详情；全屏态不铺色，让视频画布铺满客户区。
-                            // ComposeCanvas 退出期 snapshot 仍在，保持播放器背景；native route 卸载后使用黑色块滑出。
-                            .then(
-                                playerOverlayContainerColor(
-                                    fullscreenActive = fullscreenActive,
-                                    playerContentPresent = playerRoute != null,
-                                    pageColor = MaterialTheme.colorScheme.background,
-                                )?.let { color -> Modifier.background(color) } ?: Modifier,
-                            ),
-                    ) {
-                        // 内层包裹 Box：**始终存在**、位置固定为首子节点，保证 PlayerRoute identity 稳定。
-                        // 嵌入区 padding = 内容区 padding + 窗口态返回避让顶距（两段 padding 叠加，等价于
-                        // PageBackAction 内部的 TopAddedPaddingValues）。窗口态把嵌入区真正下推到返回按钮之下：
-                        // 桌面端 mpv `--wid` 原生子窗口会盖住其边界内一切 Compose 内容（含更高 zIndex 的返回按钮），
-                        // 故必须让嵌入区避开按钮安全区，而非仅靠 zIndex 叠放（对齐 try 合并前 v1.118）。
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(padding)
-                                .then(
-                                    if (fullscreenActive) Modifier else Modifier.padding(top = avoidanceTop),
-                                ),
-                        ) {
-                            // playerRoute 是 active route 或 ComposeCanvas 退出 snapshot；native 路径不会生成 snapshot。
-                            playerRoute?.let { route ->
-                                PlayerRoute(
-                                    mediaRef = route.mediaRef,
-                                    resume = route.resume,
-                                    startPosition = route.startPosition,
-                                    playbackUseCase = playbackUseCase,
-                                    playerFactory = playerFactory,
-                                    trackSelectionRepository = trackSelectionRepository,
-                                    danmakuUseCase = danmakuUseCase,
-                                    danmakuSettingsRepository = danmakuSettingsRepository,
-                                    danmakuFontStore = danmakuFontStore,
-                                    playerInteractionSettingsRepository = playerInteractionSettingsRepository,
-                                    playerEngineSettingsRepository = playerEngineSettingsRepository,
-                                    appLogger = appLogger,
-                                    onExit = { activePlayerRoute?.let(requestPlayerExit) },
-                                    isExiting = playerExitInProgress,
-                                    colorScheme = playerColorScheme,
-                                    isFullscreen = fullscreenActive,
-                                    // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
-                                    onToggleFullscreen = if (isTv) {
-                                        null
-                                    } else {
-                                        { playerFullscreen = !playerFullscreen }
-                                    },
-                                    onPlayEpisode = { episodeRef ->
-                                        nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
-                                    },
-                                    videoSurface = playerVideoSurface,
-                                    seekPreviewProvider = seekPreviewProvider,
+                    PlayerOverlayChromeLayout(
+                        locked = playerLockState.isLocked,
+                        fullscreenActive = fullscreenActive,
+                        contentPadding = padding,
+                        backAvoidanceTop = avoidanceTop,
+                        // 窗口态铺不透明页面色盖住底下详情；全屏态不铺色，让视频画布铺满客户区。
+                        // ComposeCanvas 退出期 snapshot 仍在，保持播放器背景；native route 卸载后使用黑色块滑出。
+                        pageColor = MaterialTheme.colorScheme.background,
+                        playerContentPresent = playerRoute != null,
+                        overlay = {
+                            // 窗口态返回浮层：与其他次级页面同位同式（内容区左上角，横屏避开侧边栏与桌面标题
+                            // 拖拽带）。作为**尾部条件兄弟节点**追加/移除，不改前面 PlayerRoute 的组合位置；
+                            // 锁定/全屏时一并卸载。退出滑动期一并卸载。
+                            val backRoute = playerRoute
+                            if (backRoute != null && shellChrome.pageBackButton) {
+                                PageBackButton(
+                                    backLabel = backRoute.backLabel(strings) ?: strings.back,
+                                    onBack = { activePlayerRoute?.let(requestPlayerExit) },
+                                    layout = navigationLayout,
+                                    contentPadding = padding,
+                                    contentTopInset = windowContentTopPadding,
+                                    modifier = Modifier.align(Alignment.TopStart),
                                 )
+                            }
+                        },
+                    ) {
+                        // playerRoute 是 active route 或 ComposeCanvas 退出 snapshot；native 路径不会生成 snapshot。
+                        playerRoute?.let { route ->
+                            CompositionLocalProvider(LocalPlayerDiagnosticScenario provides playerDiagnosticScenario) {
+                            PlayerRoute(
+                                mediaRef = route.mediaRef,
+                                resume = route.resume,
+                                startPosition = route.startPosition,
+                                playbackUseCase = playbackUseCase,
+                                playerFactory = playerFactory,
+                                trackSelectionRepository = trackSelectionRepository,
+                                danmakuUseCase = danmakuUseCase,
+                                danmakuSettingsRepository = danmakuSettingsRepository,
+                                danmakuFontStore = danmakuFontStore,
+                                playerInteractionSettingsRepository = playerInteractionSettingsRepository,
+                                playerEngineSettingsRepository = playerEngineSettingsRepository,
+                                appLogger = appLogger,
+                                onExit = { activePlayerRoute?.let(requestPlayerExit) },
+                                isExiting = playerExitInProgress,
+                                colorScheme = playerColorScheme,
+                                isFullscreen = fullscreenActive,
+                                // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
+                                onToggleFullscreen = if (isTv) {
+                                    null
+                                } else {
+                                    { playerFullscreen = !playerFullscreen }
+                                },
+                                onPlayEpisode = { episodeRef ->
+                                    runBlockedAction(episodeRef.serverId) {
+                                        nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
+                                    }
+                                },
+                                videoSurface = playerVideoSurface,
+                                seekPreviewProvider = seekPreviewProvider,
+                                // 页面会话锁态：壳层持有唯一实例，路由只读它；换集/全屏不重建本调用点。
+                                pageLock = playerLockState,
+                            )
                             }
                         }
                         // 系统返回：仅在播放态注册（NavDisplay 之后组合，LIFO 优先消费用于退出播放）；退出滑动期
                         // route 已 null → 不再拦截，交回 NavDisplay。位置固定，不随 PageBackButton 增删漂移。
-                        systemBackHandler(activePlayerRoute != null && !sidebarSorting) {
-                            activePlayerRoute?.let(requestPlayerExit)
-                        }
-                        // 窗口态返回浮层：与其他次级页面同位同式（内容区左上角，横屏避开侧边栏与桌面标题拖拽带）。
-                        // 作为**尾部条件兄弟节点**追加/移除，不改前面 PlayerRoute 的组合位置。退出滑动期一并卸载。
-                        val backRoute = playerRoute
-                        if (backRoute != null && !fullscreenActive) {
-                            PageBackButton(
-                                backLabel = backRoute.backLabel(strings) ?: strings.back,
-                                onBack = { activePlayerRoute?.let(requestPlayerExit) },
-                                layout = navigationLayout,
-                                contentPadding = padding,
-                                contentTopInset = windowContentTopPadding,
-                                modifier = Modifier.align(Alignment.TopStart),
-                            )
+                        // `!syncSheetOpen`：sheet 盖在播放器之上时，一次返回应先关 sheet（顶层槽位），
+                        // 而不是退出播放——深层槽位注册更晚，LIFO 下会压过顶层，故显式让位（同 `!sidebarSorting`）。
+                        // 锁定期间仍注册（消费系统返回），但动作是空操作：一次返回既不退出播放也不解锁，
+                        // 只有解除按钮能离开锁定态。不注册会让返回穿透到底层导航。
+                        systemBackHandler(activePlayerRoute != null && !sidebarSorting && !syncSheetOpen) {
+                            if (!playerLockState.isLocked) {
+                                activePlayerRoute?.let(requestPlayerExit)
+                            }
                         }
                     }
                 }
             }
+            // 登录弹窗（重新登录）的呈现门控：锁定播放页时不呈现（登录状态本身不变，仅不显示）。
+            val inlineServer = if (shellChrome.appDialog) {
+                inlineLoginServerId?.let { requestedId ->
+                    (serverManagementState as? ServerManagementUiState.Content)
+                        ?.servers
+                        ?.firstOrNull { it.id == requestedId }
+                }
+            } else {
+                null
+            }
+            inlineServer?.let { server ->
+                ServerLoginDialog(
+                    title = strings.relogin,
+                    initialServerUrl = server.baseUrl,
+                    initialServerName = server.name,
+                    initialAlternateLines = server.alternateLines,
+                    operation = (serverManagementState as? ServerManagementUiState.Content)
+                        ?.operation
+                        ?: me.paxton.yanamix.feature.servermanagement.ServerManagementOperation.Idle,
+                    message = (serverManagementState as? ServerManagementUiState.Content)?.dialogMessage,
+                    confirmText = strings.relogin,
+                    onDismiss = {
+                        inlineLoginServerId = null
+                        serverManagementHolder.clearDialogMessage()
+                    },
+                    onDialogMessageCleared = serverManagementHolder::clearDialogMessage,
+                    onTestConnection = serverManagementHolder::testConnection,
+                    onLogin = { serverName, url, alternateLines, username, password ->
+                        serverManagementHolder.login(
+                            serverName = serverName,
+                            serverUrl = url,
+                            alternateLines = alternateLines,
+                            username = username,
+                            password = password,
+                        ) { authenticated ->
+                            inlineLoginServerId = null
+                            loggedOutServers = loggedOutServers - authenticated.id
+                            if (activeServer?.id == authenticated.id) {
+                                nav.setActiveServer(authenticated)
+                            }
+                            requestSidebarServersRefresh()
+                        }
+                    },
+                )
+            }
         }
-        // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区。
-        if (!fullscreenActive) {
+        // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区；播放页锁定时同样隐藏
+        // （含标题栏让位的那段空白），锁定不改变窗口 placement，只收起应用 chrome。
+        if (shellChrome.windowTitleBar) {
             windowOverlay?.invoke()
         }
     }
@@ -2579,8 +2947,8 @@ private fun AppShell(
         // 跳过重组。主题过渡期间 AppShell 会按帧重组，若不跳过，第二个窗口整棵内容树跟着每帧重建。
         //
         // 关键：key 用**派生 globalScheme 的那几个输入**，不能直接用 globalScheme 本身。
-        // `ColorScheme` 未声明 equals（identity 比较），而 globalScheme 是每次重组重新调 resolveColorScheme
-        // 得到的新实例，拿它当 key 会让这个 remember 永不命中、退化成「每帧重建」——正是它要防的那件事。
+        // `ColorScheme` 未声明 equals（identity 比较）；即使当前按输入记忆，也继续以解析输入表达窗口主题
+        // 的依赖，避免对象重建影响 spec 的保留语义。
         // 这几个输入都是稳定值（枚举 / 布尔 / Color value class），故同一主题状态下 key 集恒定。
         val detachedSpec = remember(
             detachedTitle,
@@ -2918,7 +3286,7 @@ private fun splashStartingLabel(): String =
         else -> "Starting…"
     }
 
-private object NavId {
+internal object NavId {
     const val ServerManagement = "server-management"
     const val Library = "library"
     const val Favorites = "favorites"
@@ -2927,6 +3295,8 @@ private object NavId {
     const val Cache = "cache"
     // 聚合历史顶层入口 id（ADR-0042 §6）：仅聚合模式开启时出现于导航项列表。
     const val AggregateHistory = "aggregate-history"
+    // 同步中心入口 id（ADR-0072 决策 G）：Bottom 区的**动作**项，点击开 side sheet，不是目的地。
+    const val Sync = "sync"
 }
 
 // 侧边栏 / 底部栏高亮由**活动标签**驱动（ADR-0032：activeTab 是高亮的单一事实源），而非 currentRoute。
@@ -2934,9 +3304,27 @@ private object NavId {
 // 进入媒体库栈（navigateToInTab）后 activeTab==Library，媒体库随之高亮。activeTab==null 为 Splash 前置态，
 // 各项均不高亮。
 // aggregationEnabled 为 true 时追加聚合历史顶层入口（ADR-0042 §6）：位于收藏之下、设置之上；关闭时不出现。
-private fun appNavigationItems(
+internal fun appNavigationItems(
     activeTab: NavTab?,
     aggregationEnabled: Boolean,
+    syncSnapshot: SyncQueueSnapshot?,
+): List<YanamixNavigationItem> = appNavigationItemsWithSyncBadge(
+    activeTab = activeTab,
+    aggregationEnabled = aggregationEnabled,
+    syncBadge = syncNavigationBadge(syncSnapshot),
+)
+
+/**
+ * [appNavigationItems] 的**投影输入**版本：直接吞下已折好的角标，其余（项集合、顺序、placement、
+ * 文案、compact 子集归属）与快照版逐字相同——两函数共用同一段 `listOfNotNull`，不复制两份列表实现。
+ *
+ * 壳层现在走这一条：`AppShell` 只读 [SyncQueueShellUiState]（见 `SyncQueueShellUiState.kt`），
+ * 不再为了一个角标订阅整份队列快照。快照版保留给「手上已有快照」的调用方与既有纯函数测试。
+ */
+internal fun appNavigationItemsWithSyncBadge(
+    activeTab: NavTab?,
+    aggregationEnabled: Boolean,
+    syncBadge: YanamixNavigationBadge?,
 ): List<YanamixNavigationItem> = listOfNotNull(
     // 聚合模式开启时，搜索入口更名为“聚合搜索”（ADR-0042 聚合搜索 surface）。新增文案经 appShellStrings 走 i18n 分支。
     YanamixNavigationItem(
@@ -2977,13 +3365,17 @@ private fun appNavigationItems(
     } else {
         null
     },
+    // 同步中心（ADR-0072 决策 G）：Bottom 区的**动作**项，置于「设置」之前。它不是目的地——
+    // `navRouteFor` 对它返回 null（与缓存项同形），点击只把 `syncSheetOpen` 置真：不切 tab、不动任何标签栈，
+    // 故它不进导航地图的目的地表。角标按队列聚合档位（Blocked > Failed > Backlog，决策 D）。
     YanamixNavigationItem(
-        id = NavId.Cache,
-        label = "缓存",
-        icon = Icons.Filled.Storage,
+        id = NavId.Sync,
+        label = appShellStrings().sync,
+        icon = Icons.Filled.Sync,
+        // 它不参与标签高亮推导（不是目的地，没有对应 NavTab）——恒 false，与缓存项同处理。
         selected = false,
-        enabled = false,
-        disabledLabel = "未接入",
+        placement = YanamixNavigationPlacement.Bottom,
+        badge = syncBadge,
     ),
     YanamixNavigationItem(
         id = NavId.Settings,
@@ -2994,16 +3386,68 @@ private fun appNavigationItems(
     ),
 )
 
-private fun navRouteFor(id: String): AppRoute? = when (id) {
+internal fun navRouteFor(id: String): AppRoute? = when (id) {
     NavId.ServerManagement -> AppRoute.ServerManagement
     NavId.Library -> AppRoute.Library
     NavId.Favorites -> AppRoute.Favorites
     NavId.AggregateHistory -> AppRoute.AggregateHistory
     NavId.Search -> AppRoute.Search
     NavId.Settings -> AppRoute.Settings
-    NavId.Cache -> null
+    // 两个「不是目的地」的项：缓存是预留 slot（route 未接入）、同步中心是壳层覆盖层的动作项
+    //（ADR-0072 决策 E/G）。常量与这个 null 分支都**保留**——前者备接入，后者备回滚，届时只改渲染层。
+    NavId.Cache, NavId.Sync -> null
     else -> null
 }
+
+/**
+ * 竖屏底部栏的高频子集。同步中心**不**进这个子集（ADR-0072 决策 G 第 4 条）：底部栏席位有限
+ * （Material ≤5），同步是低频查看动作而非高频切换入口，竖屏经 Drawer 两跳可达即可。
+ *
+ * 缓存占位自 .4 起**不在导航面任何位置**（决策 H），故这里也不再列它。
+ *
+ * 抽成独立函数是为了让「底部栏里到底有哪些项」可被单测直接断言（此前是内联在组合体里的一段 filter，
+ * 只能靠读代码判断）。
+ */
+internal fun compactNavigationItems(items: List<YanamixNavigationItem>): List<YanamixNavigationItem> =
+    items.filter { item ->
+        item.id == NavId.ServerManagement ||
+            item.id == NavId.Library
+    }
+
+/**
+ * 队列快照 → 导航项角标（ADR-0072 决策 D 的判据 + v1.2 写死的档位映射）。
+ *
+ * 逐档显式映射，**不**拿两套枚举的 ordinal 做算术：`SyncAttention` 与
+ * `YanamixNavigationBadgeSeverity` 的成员各自演进，任一侧插入新档位都会让算术映射静默错档。
+ *
+ * `SyncAttention.None` 与「快照还没到」（null）都给 null：正常排队 / 在飞不该亮灯（决策 D 的 ④ 态），
+ * 而「还没读到」也不该先亮一个假角标。
+ */
+internal fun syncNavigationBadge(snapshot: SyncQueueSnapshot?): YanamixNavigationBadge? = when (snapshot?.attention) {
+    null, SyncAttention.None -> null
+    SyncAttention.Backlog -> YanamixNavigationBadge(
+        severity = YanamixNavigationBadgeSeverity.Notice,
+        count = snapshot.attentionCount,
+    )
+
+    SyncAttention.Failed -> YanamixNavigationBadge(
+        severity = YanamixNavigationBadgeSeverity.Failure,
+        count = snapshot.attentionCount,
+    )
+
+    SyncAttention.Blocked -> YanamixNavigationBadge(
+        severity = YanamixNavigationBadgeSeverity.Critical,
+        count = snapshot.attentionCount,
+    )
+}
+
+/**
+ * 「新出现的失败行」＝ 当前失败 id 集合与已提示集合的差集（ADR-0072 决策 F：去重按 id 集合、**零时间窗**）。
+ *
+ * 纯函数：反复重组时同一集合得空集，故不会重复弹；行被丢弃 / 重试成功后集合变小也不重弹
+ * （差集朝「新增」一个方向）。
+ */
+internal fun newlyFailed(announced: Set<Long>, current: Set<Long>): Set<Long> = current - announced
 
 private fun navigationLayoutFor(
     orientationUi: OrientationUi,
@@ -3126,6 +3570,12 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         sidebarReorderFailedPrefix = "无法保存侧边栏服务器顺序：",
         serverRequiresLoginTemplate = "服务器“%s”已退出登录，请重新登录后继续。",
         relogin = "重新登录",
+        syncFailedSummaryTemplate = "有 %d 条同步失败记录",
+        syncBlockedServerTemplate = "服务器“%s”因登录失效已暂停同步",
+        sync = "同步",
+        view = "查看",
+        syncSheetClose = "关闭同步",
+        syncFailedTemplate = "%d 项更改同步失败",
     )
     else -> AppShellStrings(
         back = "Back",
@@ -3143,6 +3593,12 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         sidebarReorderFailedPrefix = "Could not save the sidebar server order: ",
         serverRequiresLoginTemplate = "Server “%s” is signed out. Sign in again to continue.",
         relogin = "Sign in again",
+        syncFailedSummaryTemplate = "%d sync failures",
+        syncBlockedServerTemplate = "Server “%s” is paused because its login expired",
+        sync = "Sync",
+        view = "View",
+        syncSheetClose = "Close sync",
+        syncFailedTemplate = "%d changes failed to sync",
     )
 }
 
@@ -3168,10 +3624,26 @@ private data class AppShellStrings(
     val sidebarReorderFailedPrefix: String,
     val serverRequiresLoginTemplate: String,
     val relogin: String,
+    val syncFailedSummaryTemplate: String,
+    val syncBlockedServerTemplate: String,
+    /** 同步中心导航项标签（ADR-0072 决策 G）。 */
+    val sync: String,
+    /** Snackbar 动作标签「查看」：把用户带到同步中心（决策 F）。 */
+    val view: String,
+    /** side sheet 遮罩的无障碍描述（决策 E：foundation 的 scrimContentDescription 无默认值）。 */
+    val syncSheetClose: String,
+    val syncFailedTemplate: String,
 ) {
     fun sidebarRemoveFailed(detail: String): String = sidebarRemoveFailedPrefix + detail
 
     fun sidebarReorderFailed(detail: String): String = sidebarReorderFailedPrefix + detail
 
     fun serverRequiresLogin(serverName: String): String = serverRequiresLoginTemplate.replace("%s", serverName)
+
+    fun syncFailedSummary(count: Int): String = syncFailedSummaryTemplate.replace("%d", count.toString())
+
+    fun syncBlockedServer(serverName: String): String = syncBlockedServerTemplate.replace("%s", serverName)
+
+    /** 新出现的失败行一次性提示（ADR-0072 决策 F）。 */
+    fun syncFailed(count: Int): String = syncFailedTemplate.replace("%d", count.toString())
 }

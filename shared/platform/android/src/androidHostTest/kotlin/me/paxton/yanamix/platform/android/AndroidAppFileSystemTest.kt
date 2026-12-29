@@ -1,0 +1,42 @@
+package me.paxton.yanamix.platform.android
+
+import android.content.ContextWrapper
+import java.io.File
+import kotlin.io.path.createTempDirectory
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+class AndroidAppFileSystemTest {
+    @Test
+    fun productionPlatformLifecycleRootIsCreatedAtApplicationStart() {
+        // PlatformServices resolves Android appearance/network callbacks, persistent logging and the
+        // filesystem initializer; the production root itself must therefore be eager.
+        val root = createTempDirectory("yanamix-android-module").toFile()
+        val module = androidPlatformModule(TestContext(root.resolve("files"), root.resolve("cache")))
+        assertTrue(module.eagerInstances.any { it.beanDefinition.primaryType == AndroidPlatformServices::class })
+    }
+
+    @Test
+    fun databaseDirectoryUsesPersistentFilesDirectory() {
+        val root = createTempDirectory("yanamix-android-directories").toFile()
+        val filesDir = root.resolve("files")
+        val cacheDir = root.resolve("cache")
+        val directories = AndroidAppFileSystem(TestContext(filesDir, cacheDir)).directories
+
+        assertEquals(filesDir.resolve("database").absolutePath, directories.database.value)
+        assertNotEquals(directories.cache, directories.database)
+    }
+
+    private class TestContext(
+        private val files: File,
+        private val cache: File,
+    ) : ContextWrapper(null) {
+        override fun getApplicationContext() = this
+
+        override fun getFilesDir(): File = files
+
+        override fun getCacheDir(): File = cache
+    }
+}

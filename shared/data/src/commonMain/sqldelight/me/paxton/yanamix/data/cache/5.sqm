@@ -1,0 +1,3 @@
+-- Preserve existing membership and PendingOperation rows. Existing members remain server-owned;
+-- local ownership is established only by a committed local intent, never inferred during migration.
+ALTER TABLE CachedMediaLibraryMembership ADD COLUMN local_intent INTEGER NOT NULL DEFAULT 0;

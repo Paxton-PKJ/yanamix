@@ -1,0 +1,1217 @@
+package me.paxton.yanamix.data.sync
+
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.selectEffectiveUserStates
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.currentTraceId
+import kotlin.io.path.createTempDirectory
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PendingOperationStoreTest {
+    @Test
+    fun coalescingMovesPendingRowToTailAndPreservesAttemptAndCreationTime() = runTest {
+        var now = 100L
+        val store = PendingOperationStore(YanamixCache(newDriver()), clock = { now })
+        val first = store.enqueue(input(payload = progressPayload(10_000L), kind = PendingOperationKind.SetProgress))
+        store.markInFlight(first.id)
+        store.markRetry(
+            id = first.id,
+            nextAttemptAtEpochMs = 500L,
+            errorKind = "ResponseFailure",
+            errorDetail = "500",
+            responseReceivedAtEpochMs = 200L,
+        )
+
+        now = 300L
+        val replacement = store.enqueue(input(payload = progressPayload(20_000L), kind = PendingOperationKind.SetProgress))
+
+        assertTrue(replacement.id > first.id)
+        assertEquals(1L, replacement.attemptCount)
+        assertEquals(100L, replacement.createdAtEpochMs)
+        assertNull(replacement.nextAttemptAtEpochMs)
+
+        store.markInFlight(replacement.id)
+        store.markRetry(
+            id = replacement.id,
+            nextAttemptAtEpochMs = 900L,
+            errorKind = "ResponseFailure",
+            errorDetail = "500",
+            responseReceivedAtEpochMs = 400L,
+        )
+        now = 500L
+        val secondReplacement = store.enqueue(input(payload = progressPayload(30_000L), kind = PendingOperationKind.SetProgress))
+        assertTrue(secondReplacement.id > replacement.id)
+        assertEquals(2L, secondReplacement.attemptCount)
+        assertEquals(100L, secondReplacement.createdAtEpochMs)
+    }
+
+    @Test
+    fun sevenHundredTwentyProgressUpdatesKeepOneRowAndStrictlyIncreaseIds() = runTest {
+        var now = 0L
+        val store = PendingOperationStore(YanamixCache(newDriver()), clock = { now })
+        val ids = buildList {
+            repeat(720) { index ->
+                now += 10_000L
+                add(store.enqueue(input(payload = progressPayload(index.toLong()), kind = PendingOperationKind.SetProgress)).id)
+            }
+        }
+
+        assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
+        assertTrue(ids.zipWithNext().all { (previous, current) -> current > previous })
+    }
+
+    @Test
+    fun watchedAndProgressOverlayUsesTheLatestIntentInBothDirections() = runTest {
+        val firstCache = YanamixCache(newDriver())
+        val firstStore = PendingOperationStore(firstCache, clock = { 100L })
+        firstStore.enqueue(input(payload = progressPayload(10_000L), kind = PendingOperationKind.SetProgress))
+        firstStore.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+        val watchedWins = firstCache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched.name, watchedWins.watched_status)
+        assertNull(watchedWins.playback_position_ms)
+
+        val secondCache = YanamixCache(newDriver())
+        val secondStore = PendingOperationStore(secondCache, clock = { 100L })
+        secondStore.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+        secondStore.enqueue(input(payload = progressPayload(20_000L), kind = PendingOperationKind.SetProgress))
+        val progressWins = secondCache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched.name, progressWins.watched_status)
+        assertEquals(20_000L, progressWins.playback_position_ms)
+    }
+
+    @Test
+    fun latestProgressNullDurationDoesNotFallBackToConfirmedDuration() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", WatchStatus.InProgress.name,
+            10_000L, 60_000L, 1_700_000_000_000L, 0L, null, 50L,
+        )
+        store.enqueue(
+            input(
+                payload = progressPayload(positionMs = 20_000L, durationMs = null),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(20_000L, effective.playback_position_ms)
+        assertNull(effective.playback_duration_ms)
+    }
+
+    @Test
+    fun allNullProgressPayloadIsRejectedByTheEffectiveProjection() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        store.enqueue(
+            input(
+                payload = Json.encodeToString(PendingProgressPayload(null, null, null)),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+
+        assertFailsWith<IllegalArgumentException> {
+            cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+                .executeAsOne()
+        }
+    }
+
+    @Test
+    fun coalescingKeepsDepthAtOneAfterOneHundredWrites() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+
+        repeat(100) { index ->
+            store.enqueue(input(payload = "progress-$index", kind = PendingOperationKind.SetProgress))
+        }
+
+        assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
+        assertEquals("progress-99", store.pendingByBucket("server-1", "user-1", "media-1").single().payload)
+    }
+
+    @Test
+    fun inFlightOperationIsNotCoalescedAndProducesSuccessor() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+        val first = store.enqueue(input(payload = "old", kind = PendingOperationKind.SetFavorite))
+        val inFlight = store.markInFlight(first.id)
+        val successor = store.enqueue(input(payload = "new", kind = PendingOperationKind.SetFavorite))
+
+        assertEquals(PendingOperationState.InFlight, inFlight?.state)
+        assertNotEquals(first.id, successor.id)
+        assertEquals(2L, store.countByBucket("server-1", "user-1", "media-1"))
+    }
+
+    @Test
+    fun sameEntityIsFifoWhileDifferentEntitiesRunInParallel() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+        store.enqueue(input(payload = "first", kind = PendingOperationKind.SetFavorite, entityId = "media-1"))
+        store.enqueue(input(payload = "second", kind = PendingOperationKind.SetWatched, entityId = "media-1"))
+        val order = mutableListOf<String>()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+
+        val sameEntity = async {
+            store.drainBucket("server-1", "user-1", "media-1") { operation ->
+                order += operation.payload
+                if (operation.payload == "first") {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                PendingOperationDisposition.Succeeded
+            }
+        }
+        entered.await()
+        assertEquals(listOf("first"), order)
+        release.complete(Unit)
+        sameEntity.await()
+        assertEquals(listOf("first", "second"), order)
+
+        store.enqueue(input(payload = "entity-a", kind = PendingOperationKind.SetFavorite, entityId = "media-a"))
+        store.enqueue(input(payload = "entity-b", kind = PendingOperationKind.SetFavorite, entityId = "media-b"))
+        val enteredA = CompletableDeferred<Unit>()
+        val enteredB = CompletableDeferred<Unit>()
+        val releaseBoth = CompletableDeferred<Unit>()
+        val entityA = async {
+            store.drainBucket("server-1", "user-1", "media-a") {
+                enteredA.complete(Unit)
+                releaseBoth.await()
+                PendingOperationDisposition.Succeeded
+            }
+        }
+        val entityB = async {
+            store.drainBucket("server-1", "user-1", "media-b") {
+                enteredB.complete(Unit)
+                releaseBoth.await()
+                PendingOperationDisposition.Succeeded
+            }
+        }
+        enteredA.await()
+        enteredB.await()
+        assertTrue(entityA.isActive && entityB.isActive)
+        releaseBoth.complete(Unit)
+        entityA.await()
+        entityB.await()
+    }
+
+    @Test
+    fun restartRecoveryResetsInFlightToPending() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+        val operation = store.enqueue(input(payload = "value"))
+        store.markInFlight(operation.id)
+
+        store.recoverInFlight()
+
+        val recovered = store.pendingByBucket("server-1", "user-1", "media-1").single()
+        assertEquals(PendingOperationState.Pending, recovered.state)
+        assertEquals(1L, recovered.attemptCount)
+    }
+
+    @Test
+    fun restartRecoveryKeepsNewerPendingSuccessorWhenSameKeyExists() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+        val first = store.enqueue(input(payload = "old"))
+        store.markInFlight(first.id)
+        val successor = store.enqueue(input(payload = "new"))
+
+        store.recoverInFlight()
+
+        val recovered = store.pendingByBucket("server-1", "user-1", "media-1").single()
+        assertEquals(successor.id, recovered.id)
+        assertEquals("new", recovered.payload)
+        assertEquals(PendingOperationState.Pending, recovered.state)
+    }
+
+    @Test
+    fun deleteSupersededOnlyDeletesTheInFlightPredecessor() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+        val predecessor = store.enqueue(input(payload = "old"))
+        store.markInFlight(predecessor.id)
+        val successor = store.enqueue(input(payload = "new"))
+
+        store.deleteSuperseded(predecessor.id)
+
+        val remaining = store.pendingByBucket("server-1", "user-1", "media-1")
+        assertEquals(listOf(successor.id), remaining.map { it.id })
+        assertEquals("new", remaining.single().payload)
+
+        val pending = store.enqueue(input(payload = "pending", entityId = "media-2"))
+        store.deleteSuperseded(pending.id)
+        assertEquals(PendingOperationState.Pending, store.pendingByBucket("server-1", "user-1", "media-2").single().state)
+    }
+
+    @Test
+    fun serverDeletionDiscardsAllUsersButLogoutAndOtherUsersRemainIsolated() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+        store.enqueue(input(payload = "server-1-user-1"))
+        store.enqueue(input(payload = "server-1-user-2", userId = "user-2"))
+        store.enqueue(input(payload = "server-2-user-1", serverId = "server-2"))
+
+        assertEquals(1, store.pendingByBucket("server-1", "user-1", "media-1").size)
+        assertTrue(store.pendingByBucket("server-1", "user-2", "media-1").isNotEmpty())
+        store.deleteByServer("server-1")
+
+        assertTrue(store.pendingByBucket("server-1", "user-1", "media-1").isEmpty())
+        assertTrue(store.pendingByBucket("server-1", "user-2", "media-1").isEmpty())
+        assertTrue(store.pendingByBucket("server-2", "user-1", "media-1").isNotEmpty())
+    }
+
+    @Test
+    fun sqlCacheLifecycleNeverClearsPendingOperations() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache)
+        store.enqueue(input(payload = "keep"))
+
+        me.paxton.yanamix.data.cache.SqlCacheLifecycle(cache).clearAll()
+
+        assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
+    }
+
+    @Test
+    fun gcStatementCountDoesNotGrowWithQueueDepth() {
+        val recorder = SqlStatementRecorder()
+        val driver = recorder.wrap(JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY))
+        val cache = YanamixCache(driver)
+        YanamixCache.Schema.create(driver)
+        cache.cachedMediaItemQueries.insertOrIgnore(
+            "server-1", "user-1", "media-1", "Title", "Movie", null, null,
+            null, null, null, null, null, null, null, null,
+            null, null, null, null, 1L, 1L, 1L,
+        )
+
+        recorder.reset()
+        cache.cachedMediaItemQueries.deleteUnreferencedByScopeWithPendingOperations("server-1", "user-1")
+        val shallowCount = recorder.statements.size
+
+        repeat(100) { index ->
+            cache.pendingOperationQueries.insert(
+                "server-1", "user-1", "media-$index", "SetProgress", "0",
+                "server-1\u001Fuser-1\u001Fmedia-$index\u001FSetProgress", 1L, 1L,
+            )
+        }
+        recorder.reset()
+        cache.cachedMediaItemQueries.deleteUnreferencedByScopeWithPendingOperations("server-1", "user-1")
+        assertEquals(shallowCount, recorder.statements.size)
+    }
+
+    @Test
+    fun pendingOperationProtectsAllMediaRowsFromReferenceSafeGc() = runTest {
+        val driver = newDriver()
+        val cache = YanamixCache(driver)
+        driver.execute(
+            null,
+            """
+                INSERT INTO CachedMediaItem (
+                    server_id, user_id, media_id, title, type, aggregate_version,
+                    projected_commit_id, cached_at_epoch_ms
+                ) VALUES ('server-1', 'user-1', 'media-1', 'Title', 'Movie', 1, 1, 1)
+            """.trimIndent(),
+            0,
+            null,
+        )
+        driver.execute(
+            null,
+            """
+                INSERT INTO CachedMediaItemContribution (
+                    server_id, user_id, media_id, source_key, source_kind, commit_id, cached_at_epoch_ms
+                ) VALUES ('server-1', 'user-1', 'media-1', 'source-1', 'Browse', 1, 1)
+            """.trimIndent(),
+            0,
+            null,
+        )
+        driver.execute(
+            null,
+            """
+                INSERT INTO CachedMediaUserState (server_id, user_id, media_id, is_favorite, cached_at_epoch_ms)
+                VALUES ('server-1', 'user-1', 'media-1', 0, 1)
+            """.trimIndent(),
+            0,
+            null,
+        )
+        cache.pendingOperationQueries.insert(
+            "server-1", "user-1", "media-1", "SetFavorite", "true",
+            "server-1\u001Fuser-1\u001Fmedia-1\u001FSetFavorite", 1L, 1L,
+        )
+
+        cache.cachedMediaItemQueries.deleteUnreferencedByScopeWithPendingOperations("server-1", "user-1")
+        cache.cachedMediaItemContributionQueries.deleteUnreferencedByScopeWithPendingOperations("server-1", "user-1")
+        cache.cachedMediaUserStateQueries.deleteUnreferencedByScopeWithPendingOperations("server-1", "user-1")
+
+        assertEquals(1, cache.cachedMediaItemQueries.selectByIds("server-1", "user-1", listOf("media-1")).executeAsList().size)
+        assertEquals(1, cache.cachedMediaItemContributionQueries.selectByMediaIds("server-1", "user-1", listOf("media-1")).executeAsList().size)
+        assertEquals(1, cache.cachedMediaUserStateQueries.selectByMediaIds("server-1", "user-1", listOf("media-1")).executeAsList().size)
+    }
+
+    @Test
+    fun failedFavoriteDoesNotParticipateInEffectiveOverlay() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", null, null, null, null, 0L, null, 10L,
+        )
+        val operation = store.enqueue(input(payload = "true"))
+        val optimistic = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(1L, optimistic.is_favorite)
+
+        store.markInFlight(operation.id)
+        store.markFailed(operation.id, "ResponseFailure", "404", responseReceivedAtEpochMs = 200L)
+        val confirmed = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(0L, confirmed.is_favorite)
+        assertEquals(1, store.failedByBucket("server-1", "user-1", "media-1").size)
+    }
+
+    @Test
+    fun failedFavoriteRecordSurvivesStoreRecreation() = runTest {
+        val database = createTempDirectory("yanamix-pending-failure").resolve("yanamix_cache.db")
+        val firstDriver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        YanamixCache.Schema.create(firstDriver)
+        val firstStore = PendingOperationStore(YanamixCache(firstDriver), clock = { 100L })
+        val operation = firstStore.enqueue(input(payload = "true"))
+        firstStore.markInFlight(operation.id)
+        firstStore.markFailed(operation.id, "ResponseFailure", "404", responseReceivedAtEpochMs = 200L)
+        firstDriver.close()
+
+        val restartedDriver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        val restartedStore = PendingOperationStore(YanamixCache(restartedDriver), clock = { 300L })
+        assertEquals(
+            listOf("ResponseFailure"),
+            restartedStore.failedByBucket("server-1", "user-1", "media-1").map { it.lastErrorKind },
+        )
+        assertEquals("404", restartedStore.failedByBucket("server-1", "user-1", "media-1").single().lastErrorDetail)
+        assertEquals(1L, restartedStore.countByBucket("server-1", "user-1", "media-1"))
+        restartedDriver.close()
+    }
+
+    @Test
+    fun retryFailedKeepsIdAndAttemptCountButClearsNextAttemptImmediately() = runTest {
+        var now = 100L
+        val store = PendingOperationStore(YanamixCache(newDriver()), clock = { now })
+        val operation = store.enqueue(input(payload = "true"))
+        store.markInFlight(operation.id)
+        now = 200L
+        store.markFailed(operation.id, "ResponseFailure", "404", responseReceivedAtEpochMs = now)
+
+        val retried = store.retryFailed(operation.id)
+        assertTrue(retried is PendingOperationStore.FailedRetryResult.Requeued)
+        val record = (retried as PendingOperationStore.FailedRetryResult.Requeued).record
+        assertEquals(operation.id, record.id)
+        assertEquals(1L, record.attemptCount)
+        assertNull(record.nextAttemptAtEpochMs)
+        assertNull(record.lastErrorKind)
+        assertEquals(PendingOperationState.Pending, record.state)
+    }
+
+    @Test
+    fun retryFailedDeletesObsoleteFailedRowWhenNewerPendingIntentExists() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", null, null, null, null, 0L, null, 1L,
+        )
+
+        val first = store.enqueue(input(payload = "true"))
+        store.markInFlight(first.id)
+        store.markFailed(first.id, "ResponseFailure", "404", responseReceivedAtEpochMs = 2L)
+        val newer = store.enqueue(input(payload = "false"))
+
+        val retryResult = store.retryFailed(first.id)
+        assertEquals(PendingOperationStore.FailedRetryResult.Superseded, retryResult)
+        assertEquals(listOf(newer.id), store.pendingByBucket("server-1", "user-1", "media-1").map { it.id })
+        assertEquals(
+            0L,
+            cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+                .executeAsOne()
+                .is_favorite,
+        )
+    }
+
+    @Test
+    fun discardFailedDeletesOnlySelectedRow() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+        val first = store.enqueue(input(payload = "first", entityId = "media-1"))
+        store.markInFlight(first.id)
+        store.markFailed(first.id, "ResponseFailure", "404")
+        val second = store.enqueue(input(payload = "second", entityId = "media-2"))
+        store.markInFlight(second.id)
+        store.markFailed(second.id, "ResponseFailure", "404")
+
+        assertTrue(store.discardFailed(first.id))
+        assertTrue(store.failedByBucket("server-1", "user-1", "media-1").isEmpty())
+        assertEquals(1, store.failedByBucket("server-1", "user-1", "media-2").size)
+    }
+
+    @Test
+    fun olderFavoriteResponseCannotOverwriteNewerConfirmation() = runTest {
+        val cache = YanamixCache(newDriver())
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", null, null, null, null, 0L, null, 500L,
+        )
+        val store = PendingOperationStore(cache, clock = { 600L })
+        val operation = store.enqueue(input(payload = "true"))
+        store.markInFlight(operation.id)
+        store.completeFavorite(operation.id, favorite = true, responseReceivedAtEpochMs = 400L)
+
+        assertEquals(
+            0L,
+            cache.cachedMediaUserStateQueries.selectByMediaIds("server-1", "user-1", listOf("media-1"))
+                .executeAsOne().is_favorite,
+        )
+        assertEquals(500L, cache.cachedMediaUserStateQueries.selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne().cached_at_epoch_ms)
+    }
+
+    @Test
+    fun replayingSetFavoriteTwiceHasSameFinalConfirmationAsOnce() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        suspend fun replay() {
+            val operation = store.enqueue(input(payload = "true"))
+            store.markInFlight(operation.id)
+            store.completeFavorite(operation.id, favorite = true, responseReceivedAtEpochMs = 200L)
+        }
+
+        replay()
+        val once = cache.cachedMediaUserStateQueries.selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        replay()
+        val twice = cache.cachedMediaUserStateQueries.selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+
+        assertEquals(once.is_favorite, twice.is_favorite)
+        assertEquals(once.cached_at_epoch_ms, twice.cached_at_epoch_ms)
+        assertEquals(0L, store.countByBucket("server-1", "user-1", "media-1"))
+    }
+
+    @Test
+    fun replayingSetWatchedTwiceHasSameFinalConfirmationAsOnce() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+
+        suspend fun replay() {
+            val operation = store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+            store.markInFlight(operation.id)
+            store.completeWatched(operation.id, WatchStatus.Watched, responseReceivedAtEpochMs = 200L)
+        }
+
+        replay()
+        val once = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        replay()
+        val twice = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+
+        assertEquals(once.watched_status, twice.watched_status)
+        assertEquals(once.playback_position_ms, twice.playback_position_ms)
+        assertEquals(once.playback_duration_ms, twice.playback_duration_ms)
+        assertEquals(once.last_played_epoch_ms, twice.last_played_epoch_ms)
+        assertEquals(once.cached_at_epoch_ms, twice.cached_at_epoch_ms)
+        assertEquals(0L, store.countByBucket("server-1", "user-1", "media-1"))
+    }
+
+    @Test
+    fun olderWatchedResponseCannotOverwriteNewerConfirmation() = runTest {
+        val cache = YanamixCache(newDriver())
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", WatchStatus.Unwatched.name,
+            30_000L, 60_000L, 1_700_000_000_000L, 0L, null, 500L,
+        )
+        val store = PendingOperationStore(cache, clock = { 600L })
+        val operation = store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+        store.markInFlight(operation.id)
+        store.completeWatched(operation.id, WatchStatus.Watched, responseReceivedAtEpochMs = 400L)
+
+        val confirmed = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Unwatched.name, confirmed.watched_status)
+        assertEquals(30_000L, confirmed.playback_position_ms)
+        assertEquals(60_000L, confirmed.playback_duration_ms)
+        assertEquals(1_700_000_000_000L, confirmed.last_played_epoch_ms)
+        assertEquals(500L, confirmed.cached_at_epoch_ms)
+    }
+
+    @Test
+    fun favoriteAndWatchedPendingOverlaysCoexistInOneEffectiveProjection() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", WatchStatus.InProgress.name,
+            10_000L, 20_000L, 1_700_000_000_000L, 0L, null, 10L,
+        )
+        store.enqueue(input(payload = "true", kind = PendingOperationKind.SetFavorite))
+        store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(1L, effective.is_favorite)
+        assertEquals(WatchStatus.Watched.name, effective.watched_status)
+        assertNull(effective.playback_position_ms)
+        assertNull(effective.playback_duration_ms)
+        assertNull(effective.last_played_epoch_ms)
+    }
+
+    @Test
+    fun enqueueUsesConstantStatementBoundRegardlessOfExistingDepth() = runTest {
+        val recorder = SqlStatementRecorder()
+        val cache = YanamixCache(recorder.wrap(JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)))
+        YanamixCache.Schema.create(recorder.delegate)
+        val store = PendingOperationStore(cache)
+        val counts = mutableListOf<Int>()
+        val totalCounts = mutableListOf<Int>()
+        repeat(100) { index ->
+            recorder.reset()
+            store.enqueue(input(payload = "$index", kind = PendingOperationKind.SetProgress))
+            // Keep the original P4 queue budget. P5h additionally must check whether a readable
+            // summary exists; this no-summary fixture takes exactly one indexed summary SELECT.
+            val summarySelects = recorder.statements.count {
+                it.trimStart().startsWith("SELECT ") && it.contains("FROM CachedMediaItem WHERE")
+            }
+            assertEquals(1, summarySelects, "Membership admission must not repeat the missing-summary lookup")
+            counts += recorder.statements.size - summarySelects
+            totalCounts += recorder.statements.size
+        }
+        assertTrue(counts.all { it <= 4 })
+        assertTrue(counts.distinct().size <= 2)
+        assertEquals(setOf(4, 5), totalCounts.toSet(), "One admission SELECT plus initial/coalesced queue writes")
+    }
+
+    @Test
+    fun cancelPendingRefusesInFlightRowAndLeavesItUntouched() = runTest {
+        var now = 100L
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { now })
+        val operation = store.enqueue(input(payload = "true"))
+        store.markInFlight(operation.id)
+        val before = cache.pendingOperationQueries.selectById(operation.id).executeAsOne()
+
+        now = 500L
+        assertFalse(store.cancelPending(operation.id))
+
+        val after = cache.pendingOperationQueries.selectById(operation.id).executeAsOne()
+        assertEquals(PendingOperationState.InFlight.name, after.state)
+        assertEquals(before.attempt_count, after.attempt_count)
+        assertEquals(before.updated_at_epoch_ms, after.updated_at_epoch_ms)
+        assertEquals(before.created_at_epoch_ms, after.created_at_epoch_ms)
+    }
+
+    @Test
+    fun clearQueueRemovesPendingAndFailedButKeepsInFlight() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache)
+        val pending = store.enqueue(input(payload = "true", entityId = "media-pending"))
+        val inFlight = store.enqueue(input(payload = "true", entityId = "media-in-flight"))
+        val failed = store.enqueue(input(payload = "true", entityId = "media-failed"))
+        store.markInFlight(inFlight.id)
+        store.markInFlight(failed.id)
+        store.markFailed(failed.id, errorKind = "ResponseFailure", errorDetail = "404")
+
+        val cleared = store.clearQueue()
+
+        // 先断言不变量（InFlight 必须活下来），再看返回的删除行数：前者是语义，后者是报数。
+        assertEquals(1, cache.pendingOperationQueries.selectInFlight().executeAsList().size)
+        val kept = cache.pendingOperationQueries.selectById(inFlight.id).executeAsOneOrNull()
+        assertNotNull(kept)
+        assertEquals(PendingOperationState.InFlight.name, kept.state)
+        assertNull(cache.pendingOperationQueries.selectById(pending.id).executeAsOneOrNull())
+        assertNull(cache.pendingOperationQueries.selectById(failed.id).executeAsOneOrNull())
+        assertEquals(2, cleared)
+    }
+
+    @Test
+    fun clearQueueByServerLeavesOtherServersUntouched() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache)
+        val target = store.enqueue(input(payload = "true", serverId = "server-1", entityId = "media-1"))
+        val other = store.enqueue(input(payload = "true", serverId = "server-2", entityId = "media-1"))
+
+        assertEquals(1, store.clearQueue("server-1"))
+
+        assertNull(cache.pendingOperationQueries.selectById(target.id).executeAsOneOrNull())
+        assertNotNull(cache.pendingOperationQueries.selectById(other.id).executeAsOneOrNull())
+    }
+
+    @Test
+    fun cancelBeforeDrainMeansProcessIsNeverCalled() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()))
+        val operation = store.enqueue(input(payload = "true"))
+
+        assertTrue(store.cancelPending(operation.id))
+
+        var processCalls = 0
+        store.drainBucket("server-1", "user-1", "media-1") {
+            processCalls += 1
+            PendingOperationDisposition.Succeeded
+        }
+        assertEquals(0, processCalls)
+    }
+
+    /**
+     * 顺序不变量：排空已经把行标成 InFlight 之后，取消必须为 false，且该行由 `markSucceeded`
+     * 消失（而不是被取消删掉）。这条断言的是**顺序**，不是 `writeMutex` 的互斥本身——
+     * `cancelPending` 在 `writeMutex` 内是代码事实（见方法头），互斥不做运行时断言。
+     */
+    @Test
+    fun cancelDuringDrainReturnsFalseAndRowCompletesViaMarkSucceeded() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache)
+        val operation = store.enqueue(input(payload = "true"))
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+
+        val drain = async {
+            store.drainBucket("server-1", "user-1", "media-1") {
+                entered.complete(Unit)
+                release.await()
+                PendingOperationDisposition.Succeeded
+            }
+        }
+        entered.await()
+        assertFalse(store.cancelPending(operation.id))
+        assertNotNull(cache.pendingOperationQueries.selectById(operation.id).executeAsOneOrNull())
+
+        release.complete(Unit)
+        drain.await()
+        assertNull(cache.pendingOperationQueries.selectById(operation.id).executeAsOneOrNull())
+    }
+
+    /**
+     * `.8`：入队日志必须携带 `operation`（业务目的），否则该节点标题回退到类名 `PendingOperationStore`
+     * ——写入口包上 trace 后，盒子里只剩这一条日志，标题就是它的全部可读信息。
+     *
+     * 三种 kind 的取值**不是新命名**：全部与执行同一次写操作的数据源层 operation 保持同一字符串
+     * （`EmbyPlaybackReporter` 的「上报观看状态」/「上报播放进度」、`EmbyDatasource` 的「设置收藏状态」），
+     * 使「入队」与「补发」两个盒子在查看器里描述同一件事时不换词。
+     */
+    @Test
+    fun enqueueLogCarriesTheOperationThatNamesTheBusinessIntent() = runTest {
+        val logger = RecordingAppLogger()
+        val store = PendingOperationStore(YanamixCache(newDriver()), clock = { 1_000L }, logger = logger)
+
+        store.enqueue(input(payload = "true", kind = PendingOperationKind.SetFavorite))
+        store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+        store.enqueue(input(payload = progressPayload(10_000L), kind = PendingOperationKind.SetProgress))
+
+        val operations = logger.entries
+            .filter {
+                it.context?.extras?.get(LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS) ==
+                    LogContext.PENDING_OPERATION_STATUS_ENQUEUED
+            }
+            .map { it.context?.operation }
+        assertEquals(
+            listOf("设置收藏状态", "上报观看状态", "上报播放进度"),
+            operations,
+            "三种 kind 的入队日志都必须带业务目的 operation，取值与数据源层写操作同字符串",
+        )
+    }
+
+    /**
+     * ADR-0051 v1.2 主判据之一：队列的全部落库工作必须跑在注入的存储上下文上，而不是调用方线程。
+     *
+     * 调用方是页面 Holder 的协程（`App.kt` 的 `rememberCoroutineScope()`，即 Compose 主线程调度器），
+     * 故这里用两个具名单线程调度器分别充当「存储」与「界面」。覆盖 ticket §3.3 A 列出的公开写/读方法，
+     * 逐条断言语句实际执行的线程名——只断言「没在界面线程上」会漏掉「根本没换线程」的替身。
+     */
+    @Test
+    fun storageWorkRunsOnInjectedContextNotCallerThread() = runTest {
+        val storageExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-store-probe"))
+        val callerExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-ui-probe"))
+        try {
+            val recorder = StatementThreadRecorder()
+            val cache = YanamixCache(recorder.wrap(newDriver()))
+            val store = PendingOperationStore(
+                cache = cache,
+                clock = { 1_000L },
+                storageContext = storageExecutor.asCoroutineDispatcher(),
+            )
+
+            val callerThreads = mutableSetOf<String>()
+            withContext(callerExecutor.asCoroutineDispatcher()) {
+                callerThreads += Thread.currentThread().name
+                // enqueue / cancelPending
+                assertTrue(store.cancelPending(store.enqueue(input(payload = "true")).id))
+                // enqueue / markFailed / retryFailed
+                val retried = store.enqueue(input(payload = "true"))
+                store.markInFlight(retried.id)
+                store.markFailed(retried.id, "ResponseFailure", "404")
+                assertIs<PendingOperationStore.FailedRetryResult.Requeued>(store.retryFailed(retried.id))
+                // markFailed / discardFailed
+                store.markInFlight(retried.id)
+                store.markFailed(retried.id, "ResponseFailure", "404")
+                assertTrue(store.discardFailed(retried.id))
+                // enqueue / clearBlockedByServer / failedOperations
+                val blocked = store.enqueue(input(payload = "true"))
+                store.markInFlight(blocked.id)
+                store.markFailed(blocked.id, "ResponseFailure", "404")
+                store.clearBlockedByServer("server-1")
+                assertEquals(1, store.failedOperations().size)
+                // deleteByServer / clearQueue
+                store.deleteByServer("server-1")
+                assertEquals(0, store.clearQueue())
+            }
+
+            assertEquals(setOf("yanamix-ui-probe"), callerThreads)
+            assertTrue(recorder.statements.isNotEmpty(), "本用例必须真的产生语句，否则线程断言是空转")
+            assertEquals(
+                setOf("yanamix-store-probe"),
+                recorder.statements.map { it.second }.toSet(),
+                "队列的每条语句都必须跑在注入的存储上下文上",
+            )
+        } finally {
+            storageExecutor.shutdown()
+            callerExecutor.shutdown()
+        }
+    }
+
+    /**
+     * 存储被门闩挡住时，界面线程必须仍然可用——这正是本单要解决的问题本身。
+     * 等门闩的上限只用来把「卡死」变成一条带消息的失败，不作为通过条件。
+     */
+    @Test
+    fun callerThreadStaysFreeWhileStorageIsGated() = runTest {
+        val storageExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-store-probe"))
+        val callerExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-ui-probe"))
+        // release 声明在 try 之外：任何断言失败都必须放行，否则被门闩挡住的线程会永远卡住。
+        val release = CountDownLatch(1)
+        try {
+            val entered = CountDownLatch(1)
+            val recorder = StatementThreadRecorder().apply {
+                gateOn("INSERT INTO PendingOperation", entered, release)
+            }
+            val store = PendingOperationStore(
+                cache = YanamixCache(recorder.wrap(newDriver())),
+                clock = { 1_000L },
+                storageContext = storageExecutor.asCoroutineDispatcher(),
+            )
+
+            val enqueue = async(callerExecutor.asCoroutineDispatcher()) {
+                store.enqueue(input(payload = "true"))
+            }
+            assertTrue(
+                entered.await(10, TimeUnit.SECONDS),
+                "存储线程应已卡在被门闩挡住的写语句上",
+            )
+
+            val probeThread = callerExecutor.submit(Callable { Thread.currentThread().name })
+                .get(10, TimeUnit.SECONDS)
+            assertEquals("yanamix-ui-probe", probeThread, "存储被挡住期间界面线程必须还能跑别的活")
+
+            release.countDown()
+            assertEquals("true", enqueue.await().payload)
+        } finally {
+            release.countDown()
+            storageExecutor.shutdown()
+            callerExecutor.shutdown()
+        }
+    }
+
+    /**
+     * 顺序不变量（ticket §3.1 第 4 条）：必须**先取得业务锁、再切存储线程**。
+     * 反过来的话，界面线程上先后发起的两次入队会到后台线程上抢锁，顺序可能颠倒。
+     *
+     * 存储上下文刻意做成「先把派发来的任务攒住、再逆序放行」——真并发下这种颠倒确实会发生，
+     * 这里把它变成确定性可复现的事件。断言打在**最终落库的行值**上：合并语义下后发起者的值必须胜出。
+     */
+    @Test
+    fun successiveEnqueuesKeepCallerOrderWhenStorageDispatchIsReordered() = runTest {
+        val dispatcher = ReorderingStorageDispatcher()
+        val cache = YanamixCache(StatementThreadRecorder().wrap(newDriver()))
+        val store = PendingOperationStore(cache, clock = { 1_000L }, storageContext = dispatcher)
+        val caller = UnconfinedTestDispatcher(testScheduler)
+
+        val first = async(caller) {
+            store.enqueue(input(payload = "true", kind = PendingOperationKind.SetWatched))
+        }
+        val second = async(caller) {
+            store.enqueue(input(payload = "false", kind = PendingOperationKind.SetWatched))
+        }
+
+        while (dispatcher.hasPending()) {
+            dispatcher.releaseReversed()
+            testScheduler.runCurrent()
+        }
+        first.await()
+        second.await()
+
+        val rows = cache.pendingOperationQueries
+            .selectPendingByBucket("server-1", "user-1", "media-1")
+            .executeAsList()
+        assertEquals(1, rows.size, "同一个 coalesce key 只应剩一行")
+        assertEquals("false", rows.single().payload, "后发起的意图必须胜出：先取锁、再切线程")
+    }
+
+    /** 取消时机 (a)：还在等业务锁、尚未开始修改时被取消——什么都不改，也不发任何通知。 */
+    @Test
+    fun enqueueCancelledWhileWaitingForWriteMutexWritesNothing() = runTest {
+        val storageExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-store-probe"))
+        val callerExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-ui-probe"))
+        // release 声明在 try 之外：任何断言失败都必须放行，否则被门闩挡住的线程会永远卡住。
+        val release = CountDownLatch(1)
+        try {
+            val entered = CountDownLatch(1)
+            val recorder = StatementThreadRecorder().apply {
+                gateOn("INSERT INTO PendingOperation", entered, release)
+            }
+            val cache = YanamixCache(recorder.wrap(newDriver()))
+            val store = PendingOperationStore(
+                cache = cache,
+                clock = { 1_000L },
+                storageContext = storageExecutor.asCoroutineDispatcher(),
+            )
+            val signals = collectStoreSignals(store)
+
+            val firstCommitted = AtomicInteger()
+            val first = async(callerExecutor.asCoroutineDispatcher()) {
+                store.enqueue(input(payload = "first")) { firstCommitted.incrementAndGet() }
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "第一个入队应已卡在写语句上并持有业务锁")
+
+            var secondStarted = false
+            var secondResult: PendingOperationRecord? = null
+            val secondCommitted = AtomicInteger()
+            val second = async(callerExecutor.asCoroutineDispatcher()) {
+                secondStarted = true
+                secondResult = store.enqueue(input(payload = "second")) { secondCommitted.incrementAndGet() }
+            }
+            // 界面线程能立刻接活 ⇒ 第二个协程已挂起；它内部唯一的挂起点就是等业务锁。
+            callerExecutor.submit(Callable { }).get(10, TimeUnit.SECONDS)
+            assertTrue(secondStarted, "第二个协程必须已经启动，否则本用例没有真的构造出「等锁」")
+            assertFalse(second.isCompleted, "第二个协程此时必须挂在等锁上")
+
+            second.cancel()
+            assertFailsWith<CancellationException> { second.await() }
+            release.countDown()
+            assertEquals("first", first.await().payload)
+
+            assertNull(secondResult, "被取消的调用方不得拿到返回值")
+            assertEquals(0, secondCommitted.get(), "被取消的入队不得触发 onCommitted")
+            assertEquals(1, signals.enqueueEvents.get(), "只有第一个入队该发唤醒")
+            assertEquals(1, signals.stateChanges.get(), "只有第一个入队该发状态变更")
+            val rows = cache.pendingOperationQueries
+                .selectPendingByBucket("server-1", "user-1", "media-1")
+                .executeAsList()
+            assertEquals(listOf("first"), rows.map { it.payload }, "被取消的入队不得落任何行")
+        } finally {
+            release.countDown()
+            storageExecutor.shutdown()
+            callerExecutor.shutdown()
+        }
+    }
+
+    /** 取消时机 (b)(c)：存储块已开始/已提交时被取消——修改与通知作为一个整体完成，调用方拿不到返回值。 */
+    @Test
+    fun enqueueCancelledDuringStorageStillCommitsAndNotifiesOnce() = runTest {
+        val storageExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-store-probe"))
+        val callerExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-ui-probe"))
+        // release 声明在 try 之外：任何断言失败都必须放行，否则被门闩挡住的线程会永远卡住。
+        val release = CountDownLatch(1)
+        try {
+            val entered = CountDownLatch(1)
+            val committed = CountDownLatch(1)
+            val recorder = StatementThreadRecorder().apply {
+                gateOn("INSERT INTO PendingOperation", entered, release)
+            }
+            val cache = YanamixCache(recorder.wrap(newDriver()))
+            val store = PendingOperationStore(
+                cache = cache,
+                clock = { 1_000L },
+                storageContext = storageExecutor.asCoroutineDispatcher(),
+            )
+            val signals = collectStoreSignals(store)
+
+            val committedCount = AtomicInteger()
+            var result: PendingOperationRecord? = null
+            val caller = async(callerExecutor.asCoroutineDispatcher()) {
+                result = store.enqueue(input(payload = "true")) {
+                    committedCount.incrementAndGet()
+                    committed.countDown()
+                }
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "写语句必须已经开始执行")
+
+            caller.cancel()
+            release.countDown()
+            assertTrue(
+                committed.await(10, TimeUnit.SECONDS),
+                "取消不得打断已经开始的存储块：提交与 onCommitted 必须完成",
+            )
+            assertFailsWith<CancellationException> { caller.await() }
+
+            assertNull(result, "被取消的调用方不得拿到返回值")
+            assertEquals(1, committedCount.get(), "onCommitted 必须在提交时恰好调用一次")
+            assertEquals(1, signals.enqueueEvents.get(), "提交后的唤醒必须发出且只发一次")
+            assertEquals(1, signals.stateChanges.get(), "提交后的状态变更必须发出且只发一次")
+            val rows = cache.pendingOperationQueries
+                .selectPendingByBucket("server-1", "user-1", "media-1")
+                .executeAsList()
+            assertEquals(listOf("true"), rows.map { it.payload }, "行必须已经提交")
+        } finally {
+            release.countDown()
+            storageExecutor.shutdown()
+            callerExecutor.shutdown()
+        }
+    }
+
+    /** 失败路径：写语句抛错时异常原样向上抛，且**不**产生任何通知、不调用回调、不落行。 */
+    @Test
+    fun storageExceptionPropagatesWithoutNotifications() = runTest {
+        val storageExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-store-probe"))
+        try {
+            val recorder = StatementThreadRecorder().apply {
+                failOn("INSERT INTO PendingOperation", IllegalStateException("insert failed"))
+            }
+            val cache = YanamixCache(recorder.wrap(newDriver()))
+            val store = PendingOperationStore(
+                cache = cache,
+                clock = { 1_000L },
+                storageContext = storageExecutor.asCoroutineDispatcher(),
+            )
+            val signals = collectStoreSignals(store)
+            val committed = AtomicInteger()
+
+            val thrown = assertFailsWith<Throwable> {
+                store.enqueue(input(payload = "true")) { committed.incrementAndGet() }
+            }
+
+            val root = generateSequence(thrown) { it.cause }
+                .firstOrNull { it is IllegalStateException }
+            assertNotNull(root, "写语句的异常必须原样向上抛，不得被吞掉或替换：$thrown")
+            assertEquals("insert failed", root.message)
+            assertEquals(0, signals.enqueueEvents.get(), "提交失败不得发唤醒")
+            assertEquals(0, signals.stateChanges.get(), "提交失败不得发状态变更")
+            assertEquals(0, committed.get(), "提交失败不得触发 onCommitted")
+            assertTrue(
+                cache.pendingOperationQueries
+                    .selectPendingByBucket("server-1", "user-1", "media-1")
+                    .executeAsList()
+                    .isEmpty(),
+                "事务必须回滚",
+            )
+        } finally {
+            storageExecutor.shutdown()
+        }
+    }
+
+    /**
+     * 具名**守护**线程工厂。守护是必需的：断言失败时可能有线程仍被门闩挡着（它不可能被中断），
+     * 非守护线程会让测试 worker 的 JVM 永远退不出去——2026-09-25 实测过一次，
+     * 表现为整个构建挂死、必须手工 kill 掉测试 worker 进程。
+     */
+    private fun namedDaemonThread(name: String): ThreadFactory = ThreadFactory { runnable ->
+        Thread(runnable, name).apply { isDaemon = true }
+    }
+
+    private class StoreSignalCounters {
+        val enqueueEvents = AtomicInteger()
+        val stateChanges = AtomicInteger()
+    }
+
+    /**
+     * 订阅两个通知流并**在触发线程上原地计数**（UnconfinedTestDispatcher ⇒ `tryEmit` 的恢复不换线程），
+     * 避免用 `delay` 去赌跨线程投递的时机。
+     */
+    private fun TestScope.collectStoreSignals(store: PendingOperationStore): StoreSignalCounters {
+        val counters = StoreSignalCounters()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            store.enqueueEvents.collect { counters.enqueueEvents.incrementAndGet() }
+        }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            store.stateChanges.collect { counters.stateChanges.incrementAndGet() }
+        }
+        return counters
+    }
+
+    private fun input(
+        payload: String,
+        kind: PendingOperationKind = PendingOperationKind.SetFavorite,
+        serverId: String = "server-1",
+        userId: String = "user-1",
+        entityId: String = "media-1",
+    ) = PendingOperationInput(serverId, userId, entityId, kind, payload)
+
+    private fun progressPayload(positionMs: Long, durationMs: Long? = 60_000L, lastPlayedEpochMs: Long = 1_700_000_000_000L): String =
+        Json.encodeToString(PendingProgressPayload(positionMs, durationMs, lastPlayedEpochMs))
+
+    private fun newDriver(): JdbcSqliteDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also {
+        YanamixCache.Schema.create(it)
+    }
+
+    private class RecordingAppLogger : AppLogger {
+        data class Entry(
+            val message: String,
+            val traceId: String?,
+            val context: LogContext?,
+        )
+
+        val entries = mutableListOf<Entry>()
+
+        override fun log(
+            level: LogLevel,
+            tag: String,
+            message: String,
+            cause: Throwable?,
+            context: LogContext?,
+        ) {
+            entries += Entry(message, currentTraceId(), context)
+        }
+    }
+
+    /**
+     * 逐条记录「SQL 文本 → 实际执行它的线程名」，并可在指定语句上阻塞执行线程（门闩同时给「已进入」信号），
+     * 或在指定语句上抛出指定异常。三条能力都作用于**语句级**，故断言的是真实执行位置而非替身行为。
+     */
+    private class StatementThreadRecorder {
+        val statements = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+        private var gate: Gate? = null
+        private var failure: Failure? = null
+
+        fun gateOn(sqlFragment: String, entered: CountDownLatch, release: CountDownLatch) {
+            gate = Gate(sqlFragment, entered, release)
+        }
+
+        fun failOn(sqlFragment: String, error: Throwable) {
+            failure = Failure(sqlFragment, error)
+        }
+
+        fun wrap(delegate: SqlDriver): SqlDriver = object : SqlDriver by delegate {
+            override fun execute(
+                identifier: Int?,
+                sql: String,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<Long> {
+                onStatement(sql)
+                return delegate.execute(identifier, sql, parameters, binders)
+            }
+
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                onStatement(sql)
+                return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+
+        private fun onStatement(sql: String) {
+            statements += sql to Thread.currentThread().name
+            failure?.takeIf { sql.contains(it.sqlFragment) }?.let { throw it.error }
+            gate?.takeIf { sql.contains(it.sqlFragment) }?.let { matching ->
+                matching.entered.countDown()
+                matching.release.await()
+            }
+        }
+
+        private data class Gate(
+            val sqlFragment: String,
+            val entered: CountDownLatch,
+            val release: CountDownLatch,
+        )
+
+        private data class Failure(val sqlFragment: String, val error: Throwable)
+    }
+
+    /**
+     * 把派发来的任务攒住，等 `releaseReversed()` 时**逆序**放行。用来把「先后发起的两次调用被后台
+     * 线程乱序执行」变成确定性事件：真并发下这种颠倒会发生，而正确实现（先取锁、再切线程）不会。
+     */
+    private class ReorderingStorageDispatcher : CoroutineDispatcher() {
+        private val queue = mutableListOf<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            synchronized(queue) { queue += block }
+        }
+
+        fun hasPending(): Boolean = synchronized(queue) { queue.isNotEmpty() }
+
+        fun releaseReversed() {
+            val batch = synchronized(queue) { queue.toList().also { queue.clear() } }
+            batch.asReversed().forEach { it.run() }
+        }
+    }
+
+    private class SqlStatementRecorder {
+        val statements = mutableListOf<String>()
+        lateinit var delegate: SqlDriver
+
+        fun reset() = statements.clear()
+
+        fun wrap(driver: SqlDriver): SqlDriver {
+            delegate = driver
+            return object : SqlDriver by driver {
+                override fun execute(
+                    identifier: Int?,
+                    sql: String,
+                    parameters: Int,
+                    binders: (SqlPreparedStatement.() -> Unit)?,
+                ): QueryResult<Long> {
+                    statements += sql
+                    return driver.execute(identifier, sql, parameters, binders)
+                }
+
+                override fun <R> executeQuery(
+                    identifier: Int?,
+                    sql: String,
+                    mapper: (SqlCursor) -> QueryResult<R>,
+                    parameters: Int,
+                    binders: (SqlPreparedStatement.() -> Unit)?,
+                ): QueryResult<R> {
+                    statements += sql
+                    return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+                }
+            }
+        }
+    }
+}

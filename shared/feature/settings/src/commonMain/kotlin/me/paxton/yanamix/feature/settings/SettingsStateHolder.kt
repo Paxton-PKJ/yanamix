@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheMaintenance
+import me.paxton.yanamix.data.cache.CacheSizeMeasurement
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -40,24 +41,34 @@ class SettingsStateHolder(
         )
     )
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+    private var measurementGeneration: Long = 0L
 
     init {
+        val generation = ++measurementGeneration
         scope.launch {
-            var cacheSize: Long? = null
+            var cacheSize: CacheSizeMeasurement? = null
             var cacheMeasurementError: String? = null
             try {
-                cacheSize = withContext(ioDispatcher) { cacheMaintenance.measure().totalBytes }
+                cacheSize = withContext(ioDispatcher) { cacheMaintenance.measure() }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 cacheMeasurementError = error.message ?: error.toString()
             }
+            if (generation != measurementGeneration) return@launch
             val current = _state.value as? SettingsUiState.Content ?: return@launch
             _state.value = current.copy(
-                preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey),
-                preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey),
-                cacheSizeBytes = cacheSize ?: current.cacheSizeBytes,
+                cacheSize = cacheSize ?: current.cacheSize,
                 cacheClearError = cacheMeasurementError,
+            )
+        }
+        scope.launch {
+            val preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey)
+            val preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey)
+            val current = _state.value as? SettingsUiState.Content ?: return@launch
+            _state.value = current.copy(
+                preferredAudioLanguage = preferredAudioLanguage,
+                preferredSubtitleLanguage = preferredSubtitleLanguage,
             )
         }
         // 外观入口副标题跟随 SettingsRepository 主题模式 / 色源（调色板）/ AMOLED / 场景动态主题变化实时更新。
@@ -144,14 +155,15 @@ class SettingsStateHolder(
 
     fun clearCache() {
         val current = _state.value as? SettingsUiState.Content ?: return
+        val generation = ++measurementGeneration
         _state.value = current.copy(isClearingCache = true, cacheClearError = null)
         scope.launch {
-            var newSize: Long? = null
+            var newSize: CacheSizeMeasurement? = null
             var clearError: String? = null
             try {
                 newSize = withContext(ioDispatcher) {
                     cacheMaintenance.clearAll()
-                    cacheMaintenance.measure().totalBytes
+                    cacheMaintenance.measure()
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -159,9 +171,9 @@ class SettingsStateHolder(
                 clearError = error.message ?: error.toString()
             } finally {
                 val latest = _state.value as? SettingsUiState.Content
-                if (latest != null) {
+                if (latest != null && generation == measurementGeneration) {
                     _state.value = latest.copy(
-                        cacheSizeBytes = newSize ?: latest.cacheSizeBytes,
+                        cacheSize = newSize ?: latest.cacheSize,
                         isClearingCache = false,
                         cacheClearError = clearError,
                     )

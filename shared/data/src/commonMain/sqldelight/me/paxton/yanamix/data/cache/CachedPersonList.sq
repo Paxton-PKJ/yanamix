@@ -10,8 +10,9 @@
 -- 而人物侧目前只有一个查询会产出人物列表 ⇒ 拿不到收益，只搬来复杂度。
 -- 另有一处语义污染：CachedQueryResult 的成员列名就叫 media_id。
 --
--- 本表走完整的 cachedLoad：CacheMetadata 的 SWR / isStale / launchBackgroundRefresh /
--- CachedContentRefreshed 回传全部复用，只是 readCached 与 refresh 两个回调读写 blob 而非行集。
+-- 本表走完整的 cachedLoad：CacheMetadata 的 SWR / isStale / launchBackgroundRefresh 全部复用，
+-- 只是 readCached 与 refresh 两个回调读写 blob 而非行集。刷新结果回到 UI 由本表的 SQL 订阅
+-- 直接完成（P2d 前依赖 CachedContentRefreshed 事件，已随响应式读边界删除）。
 CREATE TABLE CachedPersonList (
     server_id TEXT NOT NULL,
     user_id TEXT NOT NULL,

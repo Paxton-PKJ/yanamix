@@ -8,8 +8,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
@@ -22,7 +26,9 @@ import me.paxton.yanamix.domain.server.ServerProfile
 
 class AppNavigationStateTest {
 
-    // 每个测试用独立作用域承载条目 Holder；纯内存断言，不 launch 协程，普通 SupervisorScope 即可。
+    // 每个测试用独立作用域承载条目 Holder。注意 goBack() 会 launch 一个延迟释放协程（delay(400) 等 pop
+    // 动画走完再 disposeEntry，见 db313377），故「出栈即释放」的断言必须推进虚拟时间才能观察；
+    // 不观察该延迟的用例仍然用普通 SupervisorScope 即可（作用域在此不被取消也不影响纯内存断言）。
     private fun newNav() = AppNavigationState(holderScope = CoroutineScope(SupervisorJob()))
 
     private fun details(server: String = "server-1", media: String = "media-1") =
@@ -305,19 +311,37 @@ class AppNavigationStateTest {
     }
 
     @Test
-    fun entryHolderScopeCancelledOnPopAndRecreatedFresh() {
-        val nav = newNav()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun entryHolderScopeSurvivesPopTransitionThenIsCancelledAndRecreated() = runTest {
+        // 出栈不是立即释放：goBack() 排出 delay(400) 后才 disposeEntry，等 pop 动画走完再销毁 Holder，
+        // 否则正在滑出的页面状态会退回 Loading（db313377）。本用例用虚拟时间验证这个延迟窗口的
+        // 两端——窗口内作用域仍活动、窗口到点后被取消，不真实 sleep、不改 400ms 契约。
+        // Holder 作用域用 runTest 的 backgroundScope：测试结束自动清理，且不阻塞测试体收尾。
+        val nav = AppNavigationState(holderScope = backgroundScope)
         nav.navigateTo(AppRoute.Library)
         nav.navigateTo(details())
 
-        // Holder 分配独立子作用域；出栈时应取消该作用域 = 释放 Holder。
         val capturedScope = nav.entryHolder(details()) { scope -> scope }
         assertTrue(capturedScope.isActive)
 
+        // 出栈后立刻：路由已回 Library，但 Holder 作用域仍活动（动画期间该条目继续渲染）。
         assertTrue(nav.goBack())
-        assertFalse(capturedScope.isActive)
+        assertEquals(AppRoute.Library, nav.currentRoute.value)
+        assertTrue(capturedScope.isActive)
 
-        // 再次进入同一子页：得到全新实例与全新活动作用域（旧 Holder 已随出栈释放）。
+        // 让延迟释放协程真正开始计时，并停在窗口最后一毫秒：作用域仍活动。
+        runCurrent()
+        advanceTimeBy(399)
+        runCurrent()
+        assertTrue(capturedScope.isActive)
+
+        // 越过 400ms：该条目子作用域被取消，但不波及承载它的 app 级作用域。
+        advanceTimeBy(1)
+        runCurrent()
+        assertFalse(capturedScope.isActive)
+        assertTrue(backgroundScope.isActive)
+
+        // 再次进入同一子页：旧 Holder 已随延迟释放移除，factory 重跑，得到全新实例与全新活动作用域。
         nav.navigateTo(details())
         val recreatedScope = nav.entryHolder(details()) { scope -> scope }
         assertNotSame(capturedScope, recreatedScope)

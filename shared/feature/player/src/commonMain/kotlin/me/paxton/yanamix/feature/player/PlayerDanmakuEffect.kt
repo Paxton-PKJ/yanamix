@@ -1,19 +1,19 @@
 package me.paxton.yanamix.feature.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.danmaku.ui.DanmakuHost
+import me.paxton.yanamix.danmaku.ui.DanmakuHostState
+import me.paxton.yanamix.danmaku.ui.DanmakuPlaybackDiagnosticEvent
 import me.paxton.yanamix.danmaku.ui.rememberDanmakuHostState
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
@@ -27,7 +27,6 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withNewTrace
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
@@ -64,6 +63,8 @@ internal fun rememberPlayerDanmakuController(
     settingsRepository: DanmakuSettingsRepository,
     danmakuFontStore: DanmakuFontStore,
     logger: AppLogger? = null,
+    // 诊断场景对照：仅本次 Host 不画描边（strokeWidth=0），不写用户配置。普通播放为 false。
+    diagnosticStrokeOff: Boolean = false,
 ): PlayerDanmakuController {
     val config by settingsRepository.observeConfig().collectAsState(initial = DanmakuConfig())
     // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
@@ -74,9 +75,11 @@ internal fun rememberPlayerDanmakuController(
     val panelState = remember { DanmakuPanelState() }
     panelState.updateConfig(config)
 
-    val danmakuState = rememberDanmakuHostState(config)
+    val danmakuState = rememberDanmakuHostState(if (diagnosticStrokeOff) config.copy(strokeWidth = 0f) else config)
     // 字体/粗体解析放在 danmakuContent lambda 内（见 lambda 处注释），不在此外层作用域解析。
-    var resolvedDanmaku by remember { mutableStateOf<List<Danmaku>>(emptyList()) }
+    // 不在此保留 `resolvedDanmaku` 副本：弹幕数据的唯一持有者就是 Host 的 `DanmakuHostState`（各加载路径
+    // 经 repopulate 装载），seek 由 `danmakuState.seek(posMs)` 在已装载数据上换位置——不再需要（也不再允许）
+    // 编排层另存一份「上一次匹配结果」当作 seek 的回补数据源。
     // 弹幕全程发生在播放器内，故把播放器页面归属绑进本控制器的作用域，使弹幕链路（用例 → 弹幕源
     // client → HTTP）的日志自动带上「播放器」（ADR-0048 决策 15）。
     //
@@ -87,129 +90,30 @@ internal fun rememberPlayerDanmakuController(
         CoroutineScope(playerPageScope.coroutineContext + pageScopeContextElement(PlayerPageScope))
     }
 
-    // 匹配成功后、在加载第一条弹幕前，在 overlay 顶部渲染一条「已装载 N 条弹幕」特殊样式提示横幅（需求）。
-    // 文案在此按 AppDisplayLanguage 本地化后注入 danmaku-ui（danmaku-ui 不依赖 i18n，同 fontFamily 注入范式）。
-    // 仅在 count>0 时提示：count=0（源命中但无弹幕内容）不构成「已装载」，不误导用户。
-    // 各匹配成功路径（自动/绑定/手动选集）均先 repopulate（其内部清旧提示）后调用本函数，故本次提示不被吞。
-    fun showLoadedNotice(count: Int) {
-        if (count > 0) {
-            danmakuState.showNotice(danmakuLoadedNoticeText(count))
-        }
+    // 弹幕装载归属协调器：把自动匹配 / 手动绑定 / 重新匹配 / 手动选集统一成单一「当前有效请求」，用媒体身份
+    // + 请求令牌保证异步结果只归属其发起时的媒体与请求（见 [PlayerDanmakuLoader]）。身份 = media + mediaRef，
+    // 均为结构化相等，故相同媒体的普通重组不改变 key、不触发重载。
+    val mediaIdentity = media?.let { DanmakuMediaIdentity(it, mediaRef) }
+    val danmakuLoader = remember(coroutineScope, danmakuState, panelState) {
+        PlayerDanmakuLoader(
+            scope = coroutineScope,
+            useCase = danmakuUseCase,
+            settingsRepository = settingsRepository,
+            host = DanmakuHostLoadTarget(danmakuState),
+            panelState = panelState,
+            logger = logger,
+        )
     }
-
-    // 弹幕数据加载：切集 / 重新匹配 / 手动选集后均经此函数重排。
-    fun loadDanmaku(query: DanmakuSearchQuery) {
-        coroutineScope.launch {
-            // 整个「取数 + 注入」包在一个 trace 内：withNewTrace 是「有则复用、无则新建」，故 resolve()
-            // 内层的 withNewTrace 会复用本 trace，用例层业务日志、其 HTTP 请求子节点、以及下面这条 UI 层
-            // 注入日志聚成**同一个**操作节点——它们对用户就是一次「加载弹幕」。
-            //
-            // 此前 UI 层日志在 resolve() 返回后才记、不在任何 trace 内，落成无卡片素行（无操作名、无页面
-            // 标签）；「注入弹幕」那条则单独包一层 withNewTrace 自成一个节点，与它所属的匹配操作割裂。
-            withNewTrace {
-                when (val result = danmakuUseCase.resolve(query)) {
-                    is DomainResult.Success -> {
-                        val outcome = result.value
-                        resolvedDanmaku = outcome.danmaku
-                        // 按最近已知播放位置重排（而非硬编码 0）：续播场景下匹配完成时播放器已在 P，
-                        // 按 P 重排使提示与首条弹幕都相对当前位置从右边缘入场（不被随后的 syncPosition 判过期）。
-                        // enterFromRightEdge：首次加载/续播时不回补 P 之前的历史弹幕，全部从右边缘滑入（用户要求：
-                        // 续播不在时间轴当前位置一次性铺满屏幕）。
-                        danmakuState.repopulate(outcome.danmaku, danmakuState.currentPositionMs, enterFromRightEdge = true)
-                        showLoadedNotice(outcome.danmaku.size)
-                        panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
-                        logger?.log(
-                            LogLevel.Info,
-                            TAG,
-                            "弹幕已注入渲染层: count=${outcome.danmaku.size}, source=${outcome.sourceName}, anime=${outcome.animeTitle}",
-                            context = danmakuUiLogContext(),
-                        )
-                    }
-                    is DomainResult.Failure -> {
-                        resolvedDanmaku = emptyList()
-                        panelState.updateMatchInfo(null, null)
-                        logger?.log(
-                            LogLevel.Warning,
-                            TAG,
-                            "弹幕加载失败: ${result.error.message}",
-                            context = danmakuUiLogContext(),
-                        )
-                    }
-                }
-            }
-        }
+    // 媒体身份进入/变化、或弹幕总开关 enabled 变化时触发装载。key 含 enabled：false→true 会为**当前媒体**
+    // 重新触发（旧实现只以 media 为 key，关闭后再开启不会加载，见 implementation-audit.md 编排层事项 2）。
+    // key **只**含 identity 与 enabled 这两个布尔/结构化相等的量，不含其它 config 字段，故字体/透明度等变更
+    // 不会触发重拉；相同身份已成功装载时由 loader 保留数据、不重拉（手动选择/绑定语义得以保留）。
+    LaunchedEffect(mediaIdentity, config.enabled) {
+        danmakuLoader.onMediaScopeChanged(mediaIdentity, config.enabled)
     }
-
-    // 自动匹配：media 变化时触发。优先使用已绑定的 episodeId（手动选集结果），否则自动 resolve。
-    LaunchedEffect(media) {
-        // 预填手动选集搜索框：用与自动匹配同源的剧名/标题。在任何早退之前更新，保证即使弹幕关闭
-        // 或已有绑定时，用户打开手动选集也能拿到默认番名。
-        panelState.updateSuggestedSearchTitle(media?.let { suggestedSearchTitle(it) })
-        // 媒体切换后旧集匹配已不再代表当前媒体；先清空，避免新匹配完成前控制栏和面板仍显示旧集已匹配。
-        panelState.updateMatchInfo(null, null)
-        if (media == null) {
-            resolvedDanmaku = emptyList()
-            danmakuState.repopulate(emptyList(), 0L)
-            return@LaunchedEffect
-        }
-        if (!config.enabled) {
-            logDanmakuAutoLoadSkipped(logger)
-            return@LaunchedEffect
-        }
-        // 优先使用手动绑定（用户已手动选过的集）。绑定编码为 "providerId|episodeId"，解析后路由 fetch。
-        if (mediaRef != null) {
-            val bound = settingsRepository.getBinding(mediaRef.serverId.value, mediaRef.mediaId.value)
-            if (bound != null) {
-                val sepIdx = bound.indexOf('|')
-                val boundProviderId = if (sepIdx > 0) bound.substring(0, sepIdx) else null
-                val boundEpisodeId = if (sepIdx > 0) bound.substring(sepIdx + 1) else bound
-                val providerIdForFetch = boundProviderId ?: "dandanplay"
-                coroutineScope.launch {
-                    // 同 loadDanmaku：包一层 trace 让 manualFetch 的用例/请求日志与下面的 UI 层结果日志
-                    // 聚成一个「加载弹幕」操作节点。
-                    withNewTrace {
-                        when (val result = danmakuUseCase.manualFetch(providerIdForFetch, boundEpisodeId)) {
-                            is DomainResult.Success -> {
-                                val outcome = result.value
-                                resolvedDanmaku = outcome.danmaku
-                                // 同上：按最近已知播放位置重排，续播场景下提示与首条弹幕从右边缘入场（不回补历史）。
-                                danmakuState.repopulate(outcome.danmaku, danmakuState.currentPositionMs, enterFromRightEdge = true)
-                                showLoadedNotice(outcome.danmaku.size)
-                                panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
-                                logger?.log(
-                                    LogLevel.Info,
-                                    TAG,
-                                    "弹幕已按手动绑定加载: providerId=$providerIdForFetch, count=${outcome.danmaku.size}",
-                                    context = danmakuUiLogContext(),
-                                )
-                            }
-                            is DomainResult.Failure -> {
-                                logger?.log(
-                                    LogLevel.Warning,
-                                    TAG,
-                                    "手动绑定弹幕加载失败，回退自动匹配: ${result.error.message}",
-                                    context = danmakuUiLogContext(),
-                                )
-                                val query = buildSearchQuery(media) ?: return@withNewTrace
-                                loadDanmaku(query)
-                            }
-                        }
-                    }
-                }
-                return@LaunchedEffect
-            }
-        }
-        val query = buildSearchQuery(media)
-        if (query == null) {
-            logger?.log(
-                LogLevel.Warning,
-                TAG,
-                "无法构造弹幕搜索 query（media.title 与 episodeContext.current.title 均为空），跳过弹幕加载。",
-                context = danmakuUiLogContext(),
-            )
-            return@LaunchedEffect
-        }
-        loadDanmaku(query)
+    // 退出组合期：作废并取消仍在途的装载，清理匹配信息。
+    DisposableEffect(danmakuLoader) {
+        onDispose { danmakuLoader.dispose() }
     }
 
     // 播放器事件同步。弹幕时钟只在「播放器想播 && 首帧已渲染 && 未在缓冲」时推进：mpv 在
@@ -226,6 +130,10 @@ internal fun rememberPlayerDanmakuController(
             danmakuState.setPaused(!(wantsPlay && firstFrameRendered && !buffering))
         }
         player.events.collect { event ->
+            // 临时诊断（默认关闭）：在既有事件消费**旁**记录高频「位置变更」之外的**低频播放边界**到达时刻，
+            // 供帧 CSV 与 JFR 用共同 session UUID 对齐。只向时间线 sink 广播，**不**读/写任何状态机字段，
+            // 因此**不改变**下面 `when` 的处理顺序、暂停或重锚语义（探针关闭时 sink 为空，此调用立即返回）。
+            danmakuState.recordPlaybackBoundary(event)
             when (event) {
                 is PlayerEvent.PositionChanged -> {
                     val posMs = event.position.position.inWholeMilliseconds
@@ -258,14 +166,21 @@ internal fun rememberPlayerDanmakuController(
                             firstFrameRendered = false
                             buffering = false
                             danmakuState.setPaused(true)
-                            danmakuState.repopulate(emptyList(), 0L)
+                            // 清场交给协调器的显式生命周期入口：effect 不再直接 repopulate(emptyList())。直接清空会让
+                            // 协调器不知道数据已被清掉（loadedIdentity 仍标成功 → 同媒体再开因「已装载」早退而不重拉，
+                            // 可能永久空屏）；该入口同时决定「保留在途请求」还是「补一次有效重载」。
+                            // 时钟暂停（setPaused）与首帧复位仍留在 effect 本处。
+                            danmakuLoader.onPlaybackLoading()
                         }
                         else -> {}
                     }
                 }
                 is PlayerEvent.SeekCompleted -> {
                     val posMs = event.position.position.inWholeMilliseconds
-                    danmakuState.repopulate(resolvedDanmaku, posMs)
+                    // seek 复用**已装载到 Host 的那份数据的时间索引**（只换位置、不重传数据）：既不再对同一份
+                    // 数据重复排序/错峰，也不会像旧的 `repopulate(resolvedDanmaku, …)` 那样把「上一次匹配的
+                    // resolvedDanmaku」在迟到 seek 里带回渲染层（切集后旧集数据、或新集结果尚未返回时的旧集数据）。
+                    danmakuState.seek(posMs)
                 }
                 is PlayerEvent.SpeedChanged -> {
                     clockSpeed = event.speed.rate
@@ -337,28 +252,8 @@ internal fun rememberPlayerDanmakuController(
         }
     }
 
-    val onRematch: () -> Unit = {
-        val currentMedia = media
-        if (currentMedia != null) {
-            val query = buildSearchQuery(currentMedia)
-            if (query != null) {
-                loadDanmaku(query)
-            } else {
-                // 早退分支不经 loadDanmaku，故没有 trace 可复用；单独开一个使其成为带页面/操作标签的
-                // 独立节点，而非无标签素行。
-                coroutineScope.launch {
-                    withNewTrace {
-                        logger?.log(
-                            LogLevel.Warning,
-                            TAG,
-                            "重新匹配失败：无法构造搜索 query。",
-                            context = danmakuUiLogContext(),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    // 重新匹配：委托给装载协调器（开启新的有效请求，latest-request-wins）。
+    val onRematch: () -> Unit = { danmakuLoader.rematch() }
 
     val onManualSearch: (String) -> Unit = { keyword ->
         if (keyword.isNotBlank()) {
@@ -435,48 +330,9 @@ internal fun rememberPlayerDanmakuController(
         }
     }
 
+    // 手动选集：委托给装载协调器（按 match 来源的 providerId 路由 fetch；用发起请求时捕获的 mediaRef 持久化绑定）。
     val onManualSelect: (ManualSelectItem) -> Unit = { item ->
-        panelState.beginManualFetch()
-        coroutineScope.launch {
-            // 同 loadDanmaku：一个 trace 覆盖「取数 + 绑定 + 注入」，聚成一个「加载弹幕」操作节点。
-            withNewTrace {
-                // 按 match 来源的 providerId 路由 fetch（ADR-0032），不再硬编码 dandanplay。
-                when (val fetchResult = danmakuUseCase.manualFetch(item.providerId, item.episodeId)) {
-                    is DomainResult.Success -> {
-                        val outcome = fetchResult.value
-                        resolvedDanmaku = outcome.danmaku
-                        danmakuState.repopulate(outcome.danmaku, danmakuState.currentPositionMs, enterFromRightEdge = true)
-                        showLoadedNotice(outcome.danmaku.size)
-                        panelState.updateMatchInfo(outcome.sourceName ?: item.providerId, item.title, outcome.danmaku.size)
-                        // 持久化绑定（编码 "providerId|episodeId"），下次播放同一集直接使用
-                        if (mediaRef != null) {
-                            settingsRepository.setBinding(
-                                mediaRef.serverId.value,
-                                mediaRef.mediaId.value,
-                                "${item.providerId}|${item.episodeId}",
-                            )
-                        }
-                        panelState.manualFetchSuccess()
-                        panelState.resetManualSearch()
-                        logger?.log(
-                            LogLevel.Info,
-                            TAG,
-                            "手动选集弹幕已加载并绑定: providerId=${item.providerId}, episodeId=${item.episodeId}",
-                            context = danmakuUiLogContext(),
-                        )
-                    }
-                    is DomainResult.Failure -> {
-                        panelState.manualFetchFailure(fetchResult.error.message)
-                        logger?.log(
-                            LogLevel.Warning,
-                            TAG,
-                            "手动选集弹幕加载失败: providerId=${item.providerId}, episodeId=${item.episodeId}, ${fetchResult.error.message}",
-                            context = danmakuUiLogContext(),
-                        )
-                    }
-                }
-            }
-        }
+        danmakuLoader.manualSelect(item, mediaRef)
     }
 
     val danmakuContent: (@Composable () -> Unit)? = if (config.enabled) {
@@ -531,6 +387,64 @@ internal fun rememberPlayerDanmakuController(
 }
 
 /**
+ * 临时诊断（默认关闭）：把到达的 [PlayerEvent] 映射为**有限**的 [DanmakuPlaybackDiagnosticEvent]，并记录到弹幕
+ * 时间线 sink。这是 feature 层**唯一**的 production 记录入口——既有事件消费者在 `when` 之前调用它。
+ *
+ * 边界：
+ * - 只映射低频播放边界；**高频**的 `PositionChanged` 与其余无边界意义的类型返回 null（不记录），保持帧路径
+ *   不被日志淹没。
+ * - 记录的是**消费端观测时刻**，不是 native 原始发射时刻。
+ * - 位置/倍速只在事件本身携带时以**可空**形式随行（null = 缺失，**不**伪成真实 0）；state 类事件不臆造位置。
+ * - 只向 sink 广播，不改任何状态机语义。
+ */
+internal fun DanmakuHostState.recordPlaybackBoundary(event: PlayerEvent) {
+    val mapped = event.toDanmakuPlaybackDiagnosticEvent() ?: return
+    recordPlaybackDiagnostic(
+        event = mapped,
+        positionMs = event.danmakuPlaybackDiagnosticPositionMs(),
+        speed = event.danmakuPlaybackDiagnosticSpeed(),
+    )
+}
+
+/** [PlayerEvent] → 有限诊断枚举；无边界意义或高频事件返回 null（不记录）。 */
+internal fun PlayerEvent.toDanmakuPlaybackDiagnosticEvent(): DanmakuPlaybackDiagnosticEvent? = when (this) {
+    is PlayerEvent.StateChanged -> when (to) {
+        PlayerState.Idle -> DanmakuPlaybackDiagnosticEvent.StateIdle
+        PlayerState.Loading -> DanmakuPlaybackDiagnosticEvent.StateLoading
+        PlayerState.Ready -> DanmakuPlaybackDiagnosticEvent.StateReady
+        PlayerState.Buffering -> DanmakuPlaybackDiagnosticEvent.StateBuffering
+        PlayerState.Playing -> DanmakuPlaybackDiagnosticEvent.StatePlaying
+        PlayerState.Paused -> DanmakuPlaybackDiagnosticEvent.StatePaused
+        PlayerState.Stopped -> DanmakuPlaybackDiagnosticEvent.StateStopped
+        PlayerState.Completed -> DanmakuPlaybackDiagnosticEvent.StateCompleted
+        PlayerState.Error -> DanmakuPlaybackDiagnosticEvent.StateError
+        PlayerState.Released -> DanmakuPlaybackDiagnosticEvent.StateReleased
+    }
+    PlayerEvent.FirstFrameRendered -> DanmakuPlaybackDiagnosticEvent.FirstFrameRendered
+    is PlayerEvent.BufferingChanged ->
+        if (buffering.isBuffering) {
+            DanmakuPlaybackDiagnosticEvent.BufferingStarted
+        } else {
+            DanmakuPlaybackDiagnosticEvent.BufferingEnded
+        }
+    is PlayerEvent.SeekCompleted -> DanmakuPlaybackDiagnosticEvent.SeekCompleted
+    is PlayerEvent.SpeedChanged -> DanmakuPlaybackDiagnosticEvent.SpeedChanged
+    else -> null
+}
+
+/** 事件自身携带的播放位置（ms）；不携带则 null（缺失**不**伪成 0）。 */
+internal fun PlayerEvent.danmakuPlaybackDiagnosticPositionMs(): Long? = when (this) {
+    is PlayerEvent.SeekCompleted -> position.position.inWholeMilliseconds
+    else -> null
+}
+
+/** 事件自身携带的播放倍速；不携带则 null。 */
+internal fun PlayerEvent.danmakuPlaybackDiagnosticSpeed(): Float? = when (this) {
+    is PlayerEvent.SpeedChanged -> speed.rate
+    else -> null
+}
+
+/**
  * 播放器弹幕 UI 层日志的上下文：只写域、不写 operation。
  *
  * 为什么不写 operation：这些日志都是在 `danmakuUseCase` 调用**返回后**记录的结果/状态，与用例层日志同处
@@ -541,38 +455,4 @@ internal fun rememberPlayerDanmakuController(
  * 页面归属无需填：控制器的 `coroutineScope` 已绑定 `PlayerPageScope`（ADR-0048 决策 18），经协程上下文
  * 自动注入。
  */
-private fun danmakuUiLogContext(): LogContext = LogContext(domain = LogDomain.Danmaku)
-
-private fun buildSearchQuery(media: PlayerMedia): DanmakuSearchQuery? {
-    // 自动匹配按「剧名」检索（弹弹play/兼容源按番剧名检索，单集标题如「第1集」检不到或检偏）。
-    // 剧集优先用 series 标题，回退到单集标题；电影用媒体标题。季号优先取当前集的季号。
-    val episode = media.episodeContext?.current
-    val title = suggestedSearchTitle(media) ?: return null
-    return DanmakuSearchQuery(
-        title = title,
-        season = episode?.seasonNumber,
-        episode = episode?.episodeNumber,
-        // 父剧首播年份（ADR-0033 §13），自动匹配年份维度。
-        year = media.episodeContext?.seriesYear,
-        duration = media.duration,
-    )
-}
-
-/**
- * 手动/自动匹配共用的检索番名：剧集优先 series 标题，回退单集标题，再回退媒体标题。
- * 供 [buildSearchQuery] 与手动选集搜索框预填（[DanmakuPanelState.suggestedSearchTitle]）复用同一口径。
- */
-private fun suggestedSearchTitle(media: PlayerMedia): String? =
-    media.episodeContext?.seriesTitle
-        ?: media.episodeContext?.current?.title
-        ?: media.title
-
-/**
- * 「已装载 N 条弹幕」提示横幅文案，按 AppDisplayLanguage 本地化（AGENTS i18n：新增用户可见文本必须走
- * localizedAppText，为多语言解锁预留唯一入口）。当前锁定简体中文，英文分支预置。
- */
-private fun danmakuLoadedNoticeText(count: Int): String =
-    localizedAppText(
-        simplifiedChinese = "已装载 $count 条弹幕",
-        english = "Loaded $count danmaku",
-    )
+internal fun danmakuUiLogContext(): LogContext = LogContext(domain = LogDomain.Danmaku)

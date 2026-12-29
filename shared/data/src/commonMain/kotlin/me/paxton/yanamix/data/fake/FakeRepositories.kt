@@ -1,10 +1,12 @@
 package me.paxton.yanamix.data.fake
 
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Clock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import me.paxton.yanamix.domain.error.DomainError
@@ -53,6 +55,7 @@ import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
@@ -631,18 +634,12 @@ class FakeMediaRepository(
             )
         }
 
-    override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
-        when (scenario) {
-            FakeDataScenario.Normal -> DomainResult.Success(
-                fakeMediaItems(query.serverId, query.libraryId)
-            )
-            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
-            FakeDataScenario.Error -> DomainResult.Failure(
-                DomainError.ExternalFailure("Fake latest error")
-            )
-        }
+    override fun observeLibraries(query: LibraryQuery): Flow<Resource<List<LibrarySummary>>> =
+        observeFakeServerResult { libraries(query) }
 
-    override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
+    // P7.1b（ADR-0070 §6 判据 1）：接口的 suspend watchHistory 已删除；本实现只服务
+    // observeWatchHistory 的 observeFakeServerResult { watchHistory(query) }，随之下沉为 private。
+    private suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
         when (scenario) {
             FakeDataScenario.Normal -> DomainResult.Success(
                 fakeWatchHistoryItems(query.serverId).filter { item ->
@@ -655,7 +652,12 @@ class FakeMediaRepository(
             )
         }
 
-    override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+    override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+        observeFakeServerResult { watchHistory(query) }
+
+    // P7.1（ADR-0070 §6 判据 1）：接口的 suspend browse 已删除；本实现只服务
+    // observeBrowse（observeFakeServerResult 单发射），随之下沉为 private。
+    private suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
         when (scenario) {
             FakeDataScenario.Normal -> DomainResult.Success(
                 fakeMediaItems(query.serverId, query.libraryId).filter { item ->
@@ -667,6 +669,9 @@ class FakeMediaRepository(
                 DomainError.ExternalFailure("Fake browse error")
             )
         }
+
+    override fun observeBrowse(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+        observeFakeServerResult { browse(query) }
 
     override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
         when (scenario) {
@@ -724,6 +729,20 @@ class FakeMediaRepository(
             )
         }
 
+    // P7.1b：Fake 从未覆写 suspend favorites（原 observeFavorites 调的是接口默认体，
+    // 返回 Unsupported Resource）。删默认体后显式给出同款 Unsupported，行为不变——
+    // 不趁机给 Fake 造收藏数据。
+    override fun observeFavorites(query: MediaQuery): Flow<Resource<List<SearchResult>>> =
+        flowOf(
+            Resource(
+                value = null,
+                origin = Resource.Origin.None,
+                lastLoadedAt = null,
+                isRevalidating = false,
+                lastFailure = DomainError.Unsupported("Favorites listing is not supported by this repository."),
+            ),
+        )
+
     override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
         when (scenario) {
             FakeDataScenario.Normal -> {
@@ -754,6 +773,9 @@ class FakeMediaRepository(
         else DomainResult.Failure(DomainError.NotFound("Media not found: ${ref.mediaId.value}"))
     }
 
+    override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> =
+        observeFakeServerResult { details(ref) }
+
     override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> {
         if (scenario == FakeDataScenario.Error) {
             return DomainResult.Failure(DomainError.ExternalFailure("Fake person detail error"))
@@ -763,8 +785,32 @@ class FakeMediaRepository(
         else DomainResult.Failure(DomainError.NotFound("Person not found: ${ref.personId.value}"))
     }
 
+    override fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> =
+        observeFakeServerResult { personDetails(ref) }
+
     override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
         DomainResult.Success(Unit)
+
+    private fun <T> observeFakeServerResult(load: suspend () -> DomainResult<T>): Flow<Resource<T>> = flow {
+        emit(
+            when (val result = load()) {
+                is DomainResult.Success -> Resource(
+                    value = result.value,
+                    origin = Resource.Origin.Server,
+                    lastLoadedAt = Clock.System.now(),
+                    isRevalidating = false,
+                    lastFailure = null,
+                )
+                is DomainResult.Failure -> Resource(
+                    value = null,
+                    origin = Resource.Origin.None,
+                    lastLoadedAt = null,
+                    isRevalidating = false,
+                    lastFailure = result.error,
+                )
+            },
+        )
+    }
 }
 
 class FakePlaybackHistoryRepository(

@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAwtImage
@@ -15,6 +18,8 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import java.io.File
 import javax.imageio.ImageIO
@@ -75,6 +80,51 @@ class YanamixNavigationScaffoldDesktopTest {
         val output = File("build/reports/navigation-scaffold/fullscreen-content.png").absoluteFile
         output.parentFile.mkdirs()
         assertTrue(ImageIO.write(image, "png", output), "failed to write $output")
+    }
+
+    @Test
+    fun contentKeepsItsOwnerAndPanelBoundsWhenSidebarCollapsesAndNavigationHides() {
+        val showNavigation = mutableStateOf(true)
+        var ownersCreated = 0
+        var ownersDisposed = 0
+        composeRule.setContent {
+            MaterialTheme {
+                Surface(Modifier.size(width = 800.dp, height = 600.dp)) {
+                    YanamixNavigationScaffold(
+                        layout = YanamixNavigationLayout.Side,
+                        items = emptyList(),
+                        compactItems = emptyList(),
+                        onItemSelected = {},
+                        showNavigation = showNavigation.value,
+                        contentTopInset = 40.dp,
+                    ) { padding ->
+                        val owner = remember { ++ownersCreated }
+                        DisposableEffect(owner) { onDispose { ownersDisposed++ } }
+                        Box(Modifier.fillMaxSize().testTag(FullscreenContentTag))
+                        assertEquals(if (showNavigation.value) 40.dp else 0.dp, padding.calculateTopPadding())
+                        assertEquals(if (showNavigation.value) 24.dp else 0.dp, padding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr))
+                    }
+                }
+            }
+        }
+        fun assertPanel(left: Int) {
+            val bounds = composeRule.onNodeWithTag(FullscreenContentTag).getUnclippedBoundsInRoot()
+            assertEquals(left.dp, bounds.left)
+            assertEquals(800.dp, bounds.right)
+            assertEquals(600.dp, bounds.bottom)
+            composeRule.runOnIdle {
+                assertEquals(1, ownersCreated)
+                assertEquals(0, ownersDisposed)
+            }
+        }
+        assertPanel(196)
+        composeRule.onNodeWithContentDescription("收起侧边栏").performClick()
+        composeRule.waitForIdle()
+        assertPanel(56)
+        composeRule.runOnIdle { showNavigation.value = false }
+        assertPanel(0)
+        composeRule.runOnIdle { showNavigation.value = true }
+        assertPanel(56)
     }
 
     private companion object {

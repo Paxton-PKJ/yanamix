@@ -99,9 +99,6 @@ import kotlin.math.sign
 import coil3.Image
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -115,9 +112,6 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
-import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
-import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
@@ -137,9 +131,6 @@ import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
-import me.paxton.yanamix.ui.foundation.image.ImagePreloadRequest
-import me.paxton.yanamix.ui.foundation.image.ImagePreloadResult
-import me.paxton.yanamix.ui.foundation.image.ImagePreloadRole
 import me.paxton.yanamix.ui.foundation.image.ImageRequestMode
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
 import me.paxton.yanamix.ui.foundation.image.rememberImagePreloadExecutor
@@ -156,6 +147,7 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
@@ -435,9 +427,8 @@ private fun LibraryContent(
     val preloadExecutor = rememberImagePreloadExecutor()
     val verticalListState = rememberLazyListState()
     val visibleRequestsByUnit = remember { mutableStateMapOf<String, Set<String>>() }
-    var visibleRailUnitKeys by remember { mutableStateOf(emptySet<String>()) }
-    var recommendationVisibleReady by remember(latestItems) { mutableStateOf(latestItems.isEmpty()) }
-    var warmLedger by remember(identityRevision) { mutableStateOf(LibraryWarmLedger()) }
+    val recommendationVisibleReady = remember(latestItems) { mutableStateOf(latestItems.isEmpty()) }
+    val warmLedger = remember(identityRevision) { mutableStateOf(LibraryWarmLedger()) }
 
     val mediaWidthPx = with(density) { posterWidth.roundToPx() }
     val mediaHeightPx = with(density) { posterHeight.roundToPx() }
@@ -460,45 +451,19 @@ private fun LibraryContent(
             }
         }
     }
-    val warmRequestKeys = remember(warmUnits) { warmUnits.flatMapTo(mutableSetOf()) { it.requests.map { request -> request.key } } }
-    val warmGenerationSignature = remember(warmUnits) {
-        warmUnits.map { unit -> unit.key to unit.requests.map { it.key } }
-    }
-    val visibleRequestKeys = visibleRailUnitKeys.flatMapTo(mutableSetOf()) { visibleRequestsByUnit[it].orEmpty() }
-    val anchorUnitKey = warmUnits.lastOrNull { it.key in visibleRailUnitKeys }?.key ?: warmUnits.firstOrNull()?.key
-    val visibleReportsReady = visibleRailUnitKeys.all { it in visibleRequestsByUnit }
-    val warmPlan = libraryWholePageWarmPlan(warmUnits, anchorUnitKey, visibleRequestKeys, warmLedger)
-    val activeBackgroundUnit = warmPlan.backgroundUnits.firstOrNull().takeIf { recommendationVisibleReady && visibleReportsReady }
-
-    LaunchedEffect(verticalListState, warmUnits) {
-        val unitKeys = warmUnits.mapTo(mutableSetOf()) { it.key }
-        snapshotFlow { verticalListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.filterTo(mutableSetOf()) { it in unitKeys } }
-            .distinctUntilChanged()
-            .collect { visibleRailUnitKeys = it }
-    }
-    LaunchedEffect(warmRequestKeys) {
-        warmLedger = warmLedger.reconcile(warmRequestKeys, reopenFailures = false)
-        visibleRequestsByUnit.keys.retainAll(warmUnits.mapTo(mutableSetOf()) { it.key })
-    }
-    LaunchedEffect(isRefreshing) {
-        if (isRefreshing) warmLedger = warmLedger.reconcile(warmRequestKeys, reopenFailures = true)
-    }
-    LaunchedEffect(activeBackgroundUnit?.key, identityRevision, warmGenerationSignature) {
-        val unit = activeBackgroundUnit ?: return@LaunchedEffect
-        try {
-            coroutineScope {
-                unit.requests.map { request -> async {
-                    when (preloadExecutor.execute(ImagePreloadRequest(request.url, request.fullSize, widthPx = request.widthPx, heightPx = request.heightPx, role = ImagePreloadRole.VerticalSpeculative))) {
-                        is ImagePreloadResult.Success -> warmLedger = warmLedger.markSuccess(request.key)
-                        is ImagePreloadResult.Failure -> warmLedger = warmLedger.markFailure(request.key)
-                    }
-                } }.awaitAll()
-            }
-        } catch (error: CancellationException) { throw error }
-    }
+    LibraryWholePageWarmEffects(
+        verticalListState = verticalListState,
+        warmUnits = warmUnits,
+        visibleRequestsByUnit = visibleRequestsByUnit,
+        recommendationVisibleReady = recommendationVisibleReady,
+        ledger = warmLedger,
+        identityRevision = identityRevision,
+        isRefreshing = isRefreshing,
+        preloadExecutor = preloadExecutor,
+    )
 
     fun reportVisibleResult(requestKey: String, successful: Boolean) {
-        warmLedger = if (successful) warmLedger.markSuccess(requestKey) else warmLedger.markFailure(requestKey)
+        warmLedger.value = if (successful) warmLedger.value.markSuccess(requestKey) else warmLedger.value.markFailure(requestKey)
     }
 
     // 整页毛玻璃图源索引：与主题色切换同一时机——视觉主导页（过渡过半 / 含拖动，ADR-0031 §4.3）。
@@ -628,7 +593,7 @@ private fun LibraryContent(
                         // 毛玻璃与主题色同拍：主导页过半即换图（含拖动跟手）。
                         onDominantIndexChanged = { pageBackdropDominantIndex = it },
                         onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
-                        onCurrentVisibleResourcesReadyChanged = { recommendationVisibleReady = it },
+                        onCurrentVisibleResourcesReadyChanged = { recommendationVisibleReady.value = it },
                     )
                 } else {
                     RecommendationEmptyPlaceholder(
@@ -1738,8 +1703,7 @@ private fun RecommendationHeroEdgeGradient(
  */
 private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
     this
-        // 离屏 layer（整个内容面板）：显式 Offscreen，与上方 blur 层叠加。仅实验期上报尺寸。
-        .reportLayerSize("library-hero-bottom-fade")
+        // 离屏 layer（整个内容面板）：显式 Offscreen，与上方 blur 层叠加。
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
@@ -1795,15 +1759,6 @@ private fun RecommendationPageBackground(
             // 无任何背景图 URL：仍把 primary 标记为终态，避免可见资源就绪门控永远挂起（§二 安全降级 / §八）。
             LaunchedEffect(media.ref) { onPrimaryImageTerminal() }
         }
-        BlurExperiment.reportNote(
-            key = "hero图源",
-            value = when {
-                backdropUrl != null -> "Backdrop"
-                thumbUrl != null -> "Thumbnail"
-                primaryUrl != null -> "Primary兜底"
-                else -> "无图"
-            },
-        )
         when {
             !loadImages -> Unit
             backdropUrl != null -> RecommendationBackdropImage(
@@ -1880,9 +1835,7 @@ private fun RecommendationBackdropImage(
         modifier = Modifier
             .fillMaxSize()
             // 离屏 layer #2（整个内容面板：hero 高度 = maxHeight）：BlurEffect。
-            // 实验期经 BlurExperiment 覆盖半径，未设覆盖时等价于原 `Modifier.blur(32.dp)`。
-            .reportLayerSize("library-hero-blur")
-            .then(if (blurred) Modifier.experimentalBlur(BlurExperiment.BlurSite.LibraryHero, RecommendationBackdropBlurDp) else Modifier),
+            .then(if (blurred) Modifier.blur(RecommendationBackdropBlurDp.dp) else Modifier),
         contentScale = ContentScale.Crop,
         placeholderLabel = null,
         loadingContent = imageSlot,
@@ -2795,6 +2748,8 @@ private fun CategoryRail(
                         Text(
                             text = library.name,
                             style = MaterialTheme.typography.titleSmall,
+                            // 库入口卡的条目名，与同页海报卡 / 继续观看卡主标题同口径（见 cardTitleFontWeight）。
+                            fontWeight = cardTitleFontWeight,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

@@ -23,4 +23,19 @@ sealed interface DomainError {
         override val message: String,
         val cause: String? = null,
     ) : DomainError
+
+    data class NetworkFailure(
+        override val message: String,
+        val cause: String? = null,
+    ) : DomainError
+
+    data class ResponseFailure(
+        override val message: String,
+        val statusCode: Int? = null,
+    ) : DomainError
+
+    data class StorageFailure(
+        override val message: String,
+        val cause: String? = null,
+    ) : DomainError
 }

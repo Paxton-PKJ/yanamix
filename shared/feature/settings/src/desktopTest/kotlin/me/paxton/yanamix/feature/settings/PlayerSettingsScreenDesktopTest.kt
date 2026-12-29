@@ -73,7 +73,9 @@ class PlayerSettingsScreenDesktopTest {
 
         // 各行的专属说明。断言用**各行独有**的短语，不能用"缓冲"这类跨行共有的词——前向两行
         // 本就都在讲同一段缓冲（时长与容量是它的两个并列约束），共有词会匹配到多个节点。
-        listOf("最多预读多久", "占用内存的上限", "已播放内容的内存保留量").forEach { phrase ->
+        // 前向时长行的文案已随 ADR-0048 v2.3 措辞统一为「当前播放位置之后的缓冲时长」
+        //（33324064），不再使用旧词「最多预读多久」。
+        listOf("当前播放位置之后的缓冲时长", "占用内存的上限", "已播放内容的内存保留量").forEach { phrase ->
             composeRule.onNodeWithText(phrase, substring = true).assertIsDisplayed()
         }
     }
@@ -104,12 +106,17 @@ class PlayerSettingsScreenDesktopTest {
         // 文案必须写明「本次播放」：mpv 的缓冲文件只增不减、媒体关闭即删除，不跨集也不跨启动。
         // 少了这个限定，用户会以为那是一块可循环复用的本地缓存池。
         composeRule.onNodeWithText("本次播放", substring = true).assertIsDisplayed()
-        // 存储行与上限行都必须说明达到上限 / 空间不足后会停止写入，否则用户不知道缓冲为何
-        // 不再增长。两行都出现是合理的（各自从自己的角度讲同一件事），故断言"至少一处"。
-        assertTrue(
-            composeRule.onAllNodesWithText("停止继续写入", substring = true).fetchSemanticsNodes().isNotEmpty(),
-            "temp-file mode must state that writing stops at the limit / when space runs low",
-        )
+        // 上限行必须整句说明上限语义：达到上限后停止写入、已缓冲内容仍可用（33324064 之后的现行文案，
+        // 旧的「停止继续写入」片段断言已随之陈旧）。整句断言而非片段，避免只命中半句话就算通过。
+        composeRule.onNodeWithText(
+            "本次播放缓冲文件的最大体量；达到上限后停止写入，已缓冲内容仍可用。",
+            substring = true,
+        ).assertIsDisplayed()
+        // 存储行从自己的角度说明同一件事：达上限 / 磁盘不足时改用内存、退出播放即删除。
+        composeRule.onNodeWithText(
+            "达到上限或磁盘不足时改用内存，退出播放即删除",
+            substring = true,
+        ).assertIsDisplayed()
     }
 
     @Test

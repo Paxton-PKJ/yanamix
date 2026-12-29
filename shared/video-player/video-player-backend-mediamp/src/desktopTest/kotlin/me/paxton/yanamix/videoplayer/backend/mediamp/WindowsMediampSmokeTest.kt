@@ -2,9 +2,13 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -14,8 +18,10 @@ import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import me.paxton.yanamix.videoplayer.api.DesktopComposeCanvasPlayerSurface
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import org.junit.Assume.assumeTrue
 import org.openani.mediamp.mpv.MPVHandle
 
 /**
@@ -29,36 +35,82 @@ class WindowsMediampSmokeTest {
 
     @Test
     fun anime4kPerformanceModeChangesMpvShaderList() {
-        if (!isWindows) return
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
         runBlocking {
-            val player = withTimeout(60_000) { windowsMediampTestFactory().createPlayer() }
+            // 该用例没有真实媒体：控制器只登记手动注入的尺寸。播放器初始化时 mediaProperties 会先送
+            // 一次「视频尺寸未知」，若合成尺寸抢在那之前注入，这次回调会把尺寸覆盖回未知，性能模式
+            // 随后被判为 Off，表现为忙轮询直到超时。故先等这次初始回调处理完再注入。
+            // 三个等待点都由播放器自身的诊断（sink 的 prefix 固定为 yanamix/anime4k）驱动，
+            // 不用忙轮询；60s 是既有 native 冒烟的边界，本轮沿用而非新增。
+            val initialUnknownProcessed = CompletableDeferred<Unit>()
+            val shaderAppended = CompletableDeferred<Unit>()
+            val shaderRemoved = CompletableDeferred<Unit>()
+            val sink = object : MpvLogSink {
+                override fun beginSession(label: String?) = Unit
+
+                // 该回调可能落在 mpv 事件线程或状态机线程上，实现必须非阻塞：只做字符串判断与
+                // Deferred.complete，不做 IO、不加锁、不等待。
+                override fun write(rawLevel: Int, prefix: String, line: String, instanceHandle: Long) {
+                    if (prefix != "yanamix/anime4k") return
+                    when {
+                        line == "trigger=video requested=Off effective=Off video=nullxnull viewport=0x0" ->
+                            initialUnknownProcessed.complete(Unit)
+
+                        line.startsWith("shader-append accepted=true path=") &&
+                            line.endsWith("Anime4K_Restore_CNN_S.glsl") -> shaderAppended.complete(Unit)
+
+                        line.startsWith("shader-remove accepted=true path=") &&
+                            line.endsWith("Anime4K_Restore_CNN_S.glsl") -> shaderRemoved.complete(Unit)
+                    }
+                }
+            }
+            val player = withTimeout(60_000) {
+                WindowsMediampMediaPlayerFactory(
+                    mainDispatcher = mediampTestMachineDispatcher(),
+                    logSink = sink,
+                ).createPlayer()
+            }
             try {
                 val adapter = assertIs<DesktopMediampMediaPlayer>(player)
                 val support = assertIs<VideoEnhancementSupport>(adapter)
                 val handle = assertIs<MPVHandle>(adapter.mediamp.impl)
-                support.setVideoEnhancementVideoSize(640, 360)
-                support.setVideoEnhancementViewport(1920, 1080)
-                support.setVideoEnhancementMode(VideoEnhancementMode.Performance)
-                withTimeout(60_000) {
-                    while (!handle.getPropertyString("glsl-shaders").orEmpty().contains("Anime4K_Restore_CNN_S.glsl")) {
-                        kotlinx.coroutines.yield()
+                try {
+                    withTimeout(60_000) {
+                        initialUnknownProcessed.await()
+                        support.setVideoEnhancementVideoSize(640, 360)
+                        support.setVideoEnhancementViewport(1920, 1080)
+                        support.setVideoEnhancementMode(VideoEnhancementMode.Performance)
+                        shaderAppended.await()
                     }
-                }
-                support.setVideoEnhancementMode(VideoEnhancementMode.Off)
-                withTimeout(60_000) {
-                    while (handle.getPropertyString("glsl-shaders").orEmpty().contains("Anime4K_Restore_CNN_S.glsl")) {
-                        kotlinx.coroutines.yield()
+                    // 回执只说明控制器把命令交给了 mpv。是否真的挂上 shader 以 mpv 自身属性为准，
+                    // 并在状态机线程上读取，保证排在 append 命令之后。
+                    val appliedShaders = assertNotNull(
+                        withContext(adapter.mediamp.mainDispatcher) { handle.getPropertyString("glsl-shaders") },
+                    )
+                    assertTrue(appliedShaders.contains("Anime4K_Restore_CNN_S.glsl"))
+                    support.setVideoEnhancementMode(VideoEnhancementMode.Off)
+                    withTimeout(60_000) { shaderRemoved.await() }
+                    val removedShaders = assertNotNull(
+                        withContext(adapter.mediamp.mainDispatcher) { handle.getPropertyString("glsl-shaders") },
+                    )
+                    assertFalse(removedShaders.contains("Anime4K_Restore_CNN_S.glsl"))
+                } finally {
+                    // 断言失败时也要把增强状态收回去：同一状态机队列上，在刚入队的 Off 之后排一个
+                    // 完成屏障再返回。它只保证本次实例的收尾顺序，不代替上面对初始回调的等待。
+                    withContext(NonCancellable) {
+                        support.setVideoEnhancementMode(VideoEnhancementMode.Off)
+                        withContext(adapter.mediamp.mainDispatcher) { Unit }
                     }
                 }
             } finally {
-                withContext(Dispatchers.IO) { player.release() }
+                withContext(NonCancellable + Dispatchers.IO) { player.release() }
             }
         }
     }
 
     @Test
     fun imageSubtitlesUseTheValidatedWindowsPgsProfile() {
-        if (!isWindows) return
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
         runBlocking {
             val player = withTimeout(60_000) { windowsMediampTestFactory().createPlayer() }
             try {
@@ -86,7 +138,7 @@ class WindowsMediampSmokeTest {
 
     @Test
     fun createBindReleaseLifecycle() {
-        if (!isWindows) return
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
         runBlocking {
             val factory = windowsMediampTestFactory()
             assertTrue(factory.capabilities.supportsSurfaceBinding)
@@ -113,7 +165,7 @@ class WindowsMediampSmokeTest {
 
     @Test
     fun surfaceBindingRejectsWrongSurfaceType() {
-        if (!isWindows) return
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
         runBlocking {
             val factory = windowsMediampTestFactory()
             val player = withTimeout(60_000) { factory.createPlayer() }
@@ -130,7 +182,7 @@ class WindowsMediampSmokeTest {
 
     @Test
     fun bindEmitsSurfaceChangedEventForAutoplayChain() {
-        if (!isWindows) return
+        assumeTrue("MediaMP Windows runtime is required", isWindows)
         runBlocking {
             val factory = windowsMediampTestFactory()
             val player = withTimeout(60_000) { factory.createPlayer() }

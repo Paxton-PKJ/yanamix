@@ -194,8 +194,6 @@ class RealFindSameMediaAcrossServersUseCaseTest {
         }
 
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = error("not used")
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = error("not used")
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = error("not used")
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = error("not used")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = error("current detail must be reused")
         override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = error("not used")

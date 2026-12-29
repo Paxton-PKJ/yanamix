@@ -8,6 +8,8 @@ CREATE TABLE CachedMediaUserState (
     last_played_epoch_ms INTEGER,
     -- NULL means this source has not established an authoritative favorite value yet.
     is_favorite INTEGER,
+    -- Season-level unplayed episode count (ADR-0065). NULL means this source has not established it.
+    unplayed_item_count INTEGER,
     cached_at_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, user_id, media_id)
 );
@@ -15,12 +17,157 @@ CREATE TABLE CachedMediaUserState (
 selectByMediaIds:
 SELECT * FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
+selectEffectiveByMediaIds:
+WITH pending_overlay AS (
+    SELECT
+        base.server_id,
+        base.user_id,
+        base.entity_id AS media_id,
+        (
+            SELECT candidate.payload
+            FROM PendingOperation AS candidate
+            WHERE candidate.server_id = base.server_id
+              AND candidate.user_id = base.user_id
+              AND candidate.entity_id = base.entity_id
+              AND candidate.op_kind = 'SetFavorite'
+              AND candidate.state IN ('Pending', 'InFlight')
+            ORDER BY candidate.id DESC
+            LIMIT 1
+        ) AS favorite_payload,
+        (
+            SELECT candidate.payload
+            FROM PendingOperation AS candidate
+            WHERE candidate.server_id = base.server_id
+              AND candidate.user_id = base.user_id
+              AND candidate.entity_id = base.entity_id
+              AND candidate.op_kind = 'SetWatched'
+              AND candidate.state IN ('Pending', 'InFlight')
+            ORDER BY candidate.id DESC
+            LIMIT 1
+        ) AS watched_payload,
+        (
+            SELECT candidate.id
+            FROM PendingOperation AS candidate
+            WHERE candidate.server_id = base.server_id
+              AND candidate.user_id = base.user_id
+              AND candidate.entity_id = base.entity_id
+              AND candidate.op_kind = 'SetWatched'
+              AND candidate.state IN ('Pending', 'InFlight')
+            ORDER BY candidate.id DESC
+            LIMIT 1
+        ) AS watched_id,
+        (
+            SELECT candidate.id
+            FROM PendingOperation AS candidate
+            WHERE candidate.server_id = base.server_id
+              AND candidate.user_id = base.user_id
+              AND candidate.entity_id = base.entity_id
+              AND candidate.op_kind = 'SetProgress'
+              AND candidate.state IN ('Pending', 'InFlight')
+            ORDER BY candidate.id DESC
+            LIMIT 1
+        ) AS progress_id,
+        (
+            SELECT candidate.payload
+            FROM PendingOperation AS candidate
+            WHERE candidate.server_id = base.server_id
+              AND candidate.user_id = base.user_id
+              AND candidate.entity_id = base.entity_id
+              AND candidate.op_kind = 'SetProgress'
+              AND candidate.state IN ('Pending', 'InFlight')
+            ORDER BY candidate.id DESC
+            LIMIT 1
+        ) AS progress_payload,
+        (
+            SELECT candidate.created_at_epoch_ms
+            FROM PendingOperation AS candidate
+            WHERE candidate.server_id = base.server_id
+              AND candidate.user_id = base.user_id
+              AND candidate.entity_id = base.entity_id
+              AND candidate.op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress')
+              AND candidate.state IN ('Pending', 'InFlight')
+            ORDER BY candidate.id DESC
+            LIMIT 1
+        ) AS created_at_epoch_ms
+    FROM (
+        SELECT server_id, user_id, entity_id
+        FROM PendingOperation
+        WHERE op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress')
+          AND state IN ('Pending', 'InFlight')
+        GROUP BY server_id, user_id, entity_id
+    ) AS base
+)
+SELECT
+    candidate_outer.server_id,
+    candidate_outer.user_id,
+    candidate_outer.media_id,
+    CASE
+        -- Keep the nullable confirmation branch first for every watched column. Literal-first CASE
+        -- branches make SQLDelight infer a non-null generated type and insert !! before the mapper.
+        WHEN pending.watched_payload IS NULL THEN user_state.watched_status
+        WHEN pending.watched_payload = 'Watched' THEN 'Watched'
+        WHEN pending.watched_payload = 'Unwatched' THEN 'Unwatched'
+        ELSE user_state.watched_status
+    END AS watched_status,
+    CASE
+        WHEN pending.watched_payload IS NULL THEN user_state.playback_position_ms
+        WHEN pending.watched_payload = 'Watched' THEN NULL
+        WHEN pending.watched_payload = 'Unwatched' THEN NULL
+        ELSE user_state.playback_position_ms
+    END AS playback_position_ms,
+    CASE
+        WHEN pending.watched_payload IS NULL THEN user_state.playback_duration_ms
+        WHEN pending.watched_payload = 'Watched' THEN NULL
+        WHEN pending.watched_payload = 'Unwatched' THEN NULL
+        ELSE user_state.playback_duration_ms
+    END AS playback_duration_ms,
+    CASE
+        WHEN pending.watched_payload IS NULL THEN user_state.last_played_epoch_ms
+        WHEN pending.watched_payload = 'Watched' THEN NULL
+        WHEN pending.watched_payload = 'Unwatched' THEN NULL
+        ELSE user_state.last_played_epoch_ms
+    END AS last_played_epoch_ms,
+    CASE
+        -- Keep the nullable confirmation branch first so SQLDelight preserves Long? in generated
+        -- code; putting the literal branches first makes it emit cursor.getLong(...)!! and turns
+        -- an intentionally unknown confirmed value into an exception before legacy fallback.
+        WHEN pending.favorite_payload IS NULL THEN user_state.is_favorite
+        WHEN pending.favorite_payload = 'true' THEN 1
+        WHEN pending.favorite_payload = 'false' THEN 0
+        ELSE user_state.is_favorite
+    END AS is_favorite,
+    user_state.unplayed_item_count,
+    -- A pending-only row is a valid derived user-state candidate. Its enqueue time is retained
+    -- for the row contract, but Resource freshness never reads this field: list/detail snapshots
+    -- supply CacheRead.Hit.lastLoadedAtEpochMs from their own successful-load timestamps.
+    COALESCE(user_state.cached_at_epoch_ms, pending.created_at_epoch_ms) AS cached_at_epoch_ms,
+    pending.watched_id,
+    pending.progress_id,
+    pending.progress_payload
+FROM (
+    SELECT server_id, user_id, media_id
+    FROM CachedMediaUserState
+    UNION
+    SELECT server_id, user_id, entity_id AS media_id
+    FROM PendingOperation
+    WHERE op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress') AND state IN ('Pending', 'InFlight')
+) AS candidate_outer
+LEFT JOIN CachedMediaUserState AS user_state
+    ON candidate_outer.server_id = user_state.server_id
+    AND candidate_outer.user_id = user_state.user_id
+    AND candidate_outer.media_id = user_state.media_id
+LEFT JOIN pending_overlay AS pending
+    ON pending.server_id = candidate_outer.server_id
+    AND pending.user_id = candidate_outer.user_id
+    AND pending.media_id = candidate_outer.media_id
+WHERE candidate_outer.server_id = ? AND candidate_outer.user_id = ? AND candidate_outer.media_id IN ?;
+
 insertOrReplace:
 INSERT OR REPLACE INTO CachedMediaUserState (
     server_id, user_id, media_id,
     watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms,
-    is_favorite, cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+    is_favorite, unplayed_item_count, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 deleteUnreferencedByScope:
 DELETE FROM CachedMediaUserState
@@ -28,6 +175,57 @@ WHERE server_id = :serverId AND user_id = :userId
 AND media_id NOT IN (
     SELECT media_id FROM CachedQueryResult
     WHERE server_id = :serverId AND user_id = :userId
+);
+
+deleteUnreferencedByScopeWithProtectedMediaIds:
+DELETE FROM CachedMediaUserState
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+)
+AND media_id NOT IN :protectedMediaIds;
+
+deleteUnreferencedByScopeWithPendingOperations:
+-- Query unbounded membership roots in SQL instead of expanding them into SQLite host parameters.
+-- P5o.1 (ADR-0069 §4.8.1): membership itself is the GC root — any member row protects, regardless of local_intent.
+DELETE FROM CachedMediaUserState
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+)
+AND NOT EXISTS (
+    SELECT 1 FROM CachedMediaLibraryMembership AS member
+    WHERE member.server_id = CachedMediaUserState.server_id
+      AND member.user_id = CachedMediaUserState.user_id
+      AND member.media_id = CachedMediaUserState.media_id
+)
+AND NOT EXISTS (
+    SELECT 1 FROM PendingOperation
+    WHERE PendingOperation.server_id = :serverId
+      AND PendingOperation.user_id = :userId
+      AND PendingOperation.entity_id = CachedMediaUserState.media_id
+      AND PendingOperation.state IN ('Pending', 'InFlight')
+);
+
+deleteUnreferencedByScopeWithProtectedMediaIdsAndPendingOperations:
+DELETE FROM CachedMediaUserState
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (SELECT media_id FROM CachedQueryResult WHERE server_id = :serverId AND user_id = :userId)
+AND media_id NOT IN :protectedMediaIds
+AND NOT EXISTS (
+    SELECT 1 FROM CachedMediaLibraryMembership AS member
+    WHERE member.server_id = CachedMediaUserState.server_id
+      AND member.user_id = CachedMediaUserState.user_id
+      AND member.media_id = CachedMediaUserState.media_id
+)
+AND NOT EXISTS (
+    SELECT 1 FROM PendingOperation
+    WHERE PendingOperation.server_id = :serverId
+      AND PendingOperation.user_id = :userId
+      AND PendingOperation.entity_id = CachedMediaUserState.media_id
+      AND PendingOperation.state IN ('Pending', 'InFlight')
 );
 
 deleteByServer:
@@ -38,6 +236,38 @@ DELETE FROM CachedMediaUserState WHERE server_id = ? AND user_id = ?;
 
 deleteAll:
 DELETE FROM CachedMediaUserState;
+
+-- P5p.2（ADR-0069 §4.10）：全列表对账的第一步——选出候选 id（committed 收藏/续播位仍置位、
+-- 早于本次列表响应写入、且在成员表范围内的行）。NOT IN 不能按 SQLite 宿主参数上限分批
+-- （拆批后语义会错），故先 SELECT id、Kotlin 侧减去清单 id，再对差集分批 UPDATE；
+-- 差集 UPDATE 本身不带成员子查询/时间守卫（id 集已含两者，且同一事务内无并发写入）。
+selectFavoriteIdsForReconciliation:
+SELECT media_id FROM CachedMediaUserState
+WHERE server_id = :serverId AND user_id = :userId
+  AND is_favorite = 1
+  AND cached_at_epoch_ms < :responseReceivedAtEpochMs
+  AND media_id IN (
+      SELECT media_id FROM CachedMediaLibraryMembership
+      WHERE server_id = :serverId AND user_id = :userId
+  );
+
+clearFavoriteByMediaIds:
+UPDATE CachedMediaUserState SET is_favorite = 0
+WHERE server_id = ? AND user_id = ? AND media_id IN ?;
+
+selectResumableIdsForReconciliation:
+SELECT media_id FROM CachedMediaUserState
+WHERE server_id = :serverId AND user_id = :userId
+  AND playback_position_ms > 0
+  AND cached_at_epoch_ms < :responseReceivedAtEpochMs
+  AND media_id IN (
+      SELECT media_id FROM CachedMediaLibraryMembership
+      WHERE server_id = :serverId AND user_id = :userId
+  );
+
+clearResumePositionByMediaIds:
+UPDATE CachedMediaUserState SET playback_position_ms = 0
+WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
 countAll:
 SELECT COUNT(*) FROM CachedMediaUserState;

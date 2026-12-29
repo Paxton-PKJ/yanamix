@@ -520,4 +520,316 @@ class DanmakuHostStateTest {
         state.repopulate(emptyList(), currentPositionMs = 0L)
         assertEquals(null, state.notice)
     }
+
+    // ---- Task 2：贯通内部高精度时钟 ----
+    // 下列样例断言「内部精确位置 precisePositionMs」自身具备亚毫秒精度，以及发射/过期口径消费同一精确位置
+    // （含生产共用滚动几何）。它们只证明离线数值与状态行为，不证明真实 Canvas/GPU 呈现或用户观感已丝滑。
+
+    @Test
+    fun tick_preservesSubMillisecondPosition() {
+        val state = createState()
+        state.setPaused(false)
+        state.setAnchor(0L, 1_000_000_000L, 1f)
+        state.tick(1_016_666_667L) // 16.666667ms
+        assertEquals(16.666667, state.precisePositionMs, 0.000001)
+    }
+
+    @Test
+    fun tick_preservesSubMillisecond_at8333333ns() {
+        val state = createState()
+        state.setPaused(false)
+        state.setAnchor(0L, 1_000_000_000L, 1f)
+        state.tick(1_008_333_333L) // 8.333333ms
+        assertEquals(8.333333, state.precisePositionMs, 0.000001)
+    }
+
+    @Test
+    fun tick_appliesSpeedToSubMillisecondElapsed_withNonZeroAnchor() {
+        val state = createState()
+        state.setPaused(false)
+        state.setAnchor(5000L, 1_000_000_000L, 1.5f)
+        state.tick(1_016_666_667L) // 16.666667ms × 1.5 = 25.0000005ms
+        assertEquals(5025.0000005, state.precisePositionMs, 0.000001)
+    }
+
+    @Test
+    fun tick_computesFromAnchor_withoutAccumulatedDrift() {
+        val state = createState()
+        state.setPaused(false)
+        state.setAnchor(1000L, 1_000_000_000L, 1f)
+        val base = 1_000_000_000L
+        state.tick(base + 16_666_667L)
+        assertEquals(1016.666667, state.precisePositionMs, 0.000001)
+        state.tick(base + 33_333_334L)
+        assertEquals(1033.333334, state.precisePositionMs, 0.000001)
+        // 长时（约 10 分钟 = 600_016.666667ms）仍从同一 anchor 一次计算，误差不随帧数累计。
+        state.tick(base + 600_016_666_667L)
+        assertEquals(1000.0 + 600_016.666667, state.precisePositionMs, 0.001)
+    }
+
+    @Test
+    fun setPaused_resume_preservesSubMillisecondPosition() {
+        val state = createState()
+        state.setPaused(false)
+        state.setAnchor(0L, 1_000_000_000L, 1f)
+        state.tick(1_016_666_667L) // 16.666667
+        state.setPaused(true)
+        state.setPaused(false) // 恢复：从冻结位置重锚，须保留小数
+        state.tick(5_000_000_000L)
+        assertEquals(16.666667, state.precisePositionMs, 0.000001)
+        state.tick(5_008_333_333L)
+        assertEquals(25.0, state.precisePositionMs, 0.000001)
+    }
+
+    @Test
+    fun updateSpeed_reanchorsWithSubMillisecondPosition() {
+        val state = createState()
+        state.setPaused(false)
+        state.setAnchor(0L, 1_000_000_000L, 1f)
+        state.tick(1_016_666_667L) // 16.666667
+        state.updateSpeed(2f) // 在当前精确位置重锚，保留小数
+        // 单调推进（wall 时间不回退）：重锚后首个 tick 建立新 wall anchor，保留重锚位置的小数。
+        state.tick(1_500_000_000L)
+        assertEquals(16.666667, state.precisePositionMs, 0.000001)
+        state.tick(2_000_000_000L) // +500ms × 2 = +1000ms
+        assertEquals(1016.666667, state.precisePositionMs, 0.000001)
+    }
+
+    @Test
+    fun playingPositionSample_doesNotMovePreciseClock() {
+        // 迟到/超前普通位置样本在播放中都不覆盖精确时钟（既有「播放中不硬重锚」在精确定时下保持）。
+        val state = createState()
+        state.setPaused(false)
+        state.setAnchor(0L, 1_000_000_000L, 1f)
+        state.tick(1_016_666_667L) // 16.666667
+        state.syncPosition(positionMs = 5L, speed = 1.0f)
+        state.syncPosition(positionMs = 999L, speed = 1.0f)
+        assertEquals(16.666667, state.precisePositionMs, 0.000001)
+        state.tick(1_024_999_999L) // 从 anchor 继续：24.999999ms
+        assertEquals(24.999999, state.precisePositionMs, 0.000001)
+    }
+
+    @Test
+    fun frozenClock_adoptsLongSample_andResumesPrecisely() {
+        // 冻结期 syncPosition 从公共 Long 转入同一精确时钟：整数样本进入后即为该值，恢复后按小数推进。
+        val state = createState()
+        state.syncPosition(positionMs = 5000L, speed = 1.0f)
+        assertEquals(5000.0, state.precisePositionMs, 0.0)
+        state.setPaused(false)
+        state.tick(1_000_000_000L)
+        state.tick(1_008_333_333L)
+        assertEquals(5008.333333, state.precisePositionMs, 0.000001)
+    }
+
+    @Test
+    fun emit_atFractionalPosition_keepsExpectedSetAndLongEntryTimes() {
+        // 发射仍按有效入场 Long 口径：小数位置与整数位置得到相同可见集合与 Long 入场时间（兼容边界）。
+        val state = createState()
+        state.setPaused(false)
+        val list = listOf(
+            danmaku(id = "a", playTimeMs = 1000L, location = DanmakuLocation.TOP),
+            danmaku(id = "b", playTimeMs = 1040L, location = DanmakuLocation.TOP),
+        )
+        state.repopulate(list, currentPositionMs = 990L)
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        state.tick(t0 + 10_500_500L) // pos = 1000.5005（小数）
+        val ids = state.visibleDanmaku.map { it.danmaku.id }.toSet()
+        assertEquals(setOf("a", "b"), ids)
+        assertTrue(state.visibleDanmaku.all { it.entryTimeMs == 1000L || it.entryTimeMs == 1040L })
+    }
+
+    @Test
+    fun fixedExpiry_usesSubMillisecondPosition() {
+        val state = createState()
+        state.setPaused(false)
+        val list = listOf(danmaku(id = "a", playTimeMs = 1000L, location = DanmakuLocation.TOP))
+        state.repopulate(list, currentPositionMs = 990L)
+        val t0 = 1_000_000_000L
+        state.tick(t0) // pos 990 → 发射 a（entryTime=1000，dwell 5000）
+        assertEquals(1, state.visibleDanmaku.size)
+        state.tick(t0 + 5_009_999_500L) // pos 5999.9995 → elapsed 4999.9995 < 5000 → 半开可见区间内，保留
+        assertEquals(1, state.visibleDanmaku.size)
+        state.tick(t0 + 5_010_000_000L) // pos 6000.0 → elapsed 恰 5000 → 半开端点回收（R6 取代历史严格 >dwell）
+        assertEquals(0, state.visibleDanmaku.size)
+    }
+
+    @Test
+    fun rollingRecycle_usesSubMillisecondPosition() {
+        val state = createState()
+        state.setPaused(false)
+        val list = listOf(danmaku(id = "r", playTimeMs = 5000L, text = "abcdefghij")) // 宽 120px
+        state.repopulate(list, currentPositionMs = 4900L)
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        state.tick(t0 + 2_000_000_000L) // pos 6900 → 已发射
+        assertEquals(1, state.visibleDanmaku.size)
+        val entry = state.visibleDanmaku[0].entryTimeMs
+        // pxPerSec=240、width=120 → 整条离屏需 elapsed>8500；elapsed=8500 恰 x+120=0，不回收。
+        val toBoundaryNanos = (entry + 8500L - 4900L) * 1_000_000L
+        state.tick(t0 + toBoundaryNanos)
+        assertEquals(1, state.visibleDanmaku.size)
+        state.tick(t0 + toBoundaryNanos + 500L) // +0.0005ms → 回收
+        assertEquals(0, state.visibleDanmaku.size)
+    }
+
+    @Test
+    fun noticeRecycle_usesSubMillisecondPosition() {
+        val state = createState()
+        state.setPaused(false)
+        state.repopulate(emptyList(), currentPositionMs = 0L)
+        state.showNotice("hello") // 无后续弹幕 → 入场时间 0
+        val t0 = 1_000_000_000L
+        state.tick(t0) // 锚定 pos 0
+        // pxPerSec=240，notice 宽=60×1.15=69；整条离屏需 1920-0.24t+69<0 → t>8287.5。
+        state.tick(t0 + 8_287_500_000L) // pos 8287.5 → 恰边界，不回收
+        assertEquals("hello", state.notice)
+        state.tick(t0 + 8_287_500_500L) // pos 8287.5005 → 回收
+        assertEquals(null, state.notice)
+    }
+
+    @Test
+    fun rollingTravel_isSharedProductionGeometry() {
+        // 生产共用的滚动位移几何（DanmakuHost 绘制与 tick 过期同源，非公式复写）：240px/s 下 1.5ms 行进 0.36px。
+        val state = createState()
+        assertEquals(0.36f, state.rollingTravelPx(entryTimeMs = 1000L, positionMs = 1001.5, pxPerSec = 240f), 1e-5f)
+        assertEquals(0f, state.rollingTravelPx(entryTimeMs = 1000L, positionMs = 1000.0, pxPerSec = 240f), 1e-5f)
+    }
+
+    // ---- R3 修订：earliest/notice/currentPositionMs 的精确内部与 Long 兼容边界 ----
+    // 内部唯一时钟是精确 Double；noticeEntryTimeMs 与公开 currentPositionMs 只是入口 Long 兼容取整。
+
+    @Test
+    fun notice_earliestUpcoming_skipsEntryJustPassedByPreciseClock() {
+        // 精确时钟已越过整数入场时间不足 1ms（pos=1000.4 > entry=1000）时，该条目不再算 future，
+        // earliest 取下一条真正未来（2000）。旧整毫秒时钟 pos=1000 会误把已过去的 1000 当 future。
+        val state = createState()
+        state.setPaused(false)
+        val list = listOf(
+            danmaku(id = "past", playTimeMs = 1000L, location = DanmakuLocation.TOP),
+            danmaku(id = "next", playTimeMs = 2000L, location = DanmakuLocation.TOP),
+        )
+        state.repopulate(list, currentPositionMs = 0L)
+        state.setAnchor(0L, 1_000_000_000L, 1f)
+        state.tick(2_000_400_000L) // pos = 1000.4
+        assertEquals(1000.4, state.precisePositionMs, 0.000001)
+        state.showNotice("notice")
+        assertEquals(2000L - DanmakuHostState.NOTICE_LEAD_MS, state.noticeEntryTimeMs)
+    }
+
+    @Test
+    fun notice_noUpcoming_fallsBackToCurrentPositionFlooredToLong() {
+        // 无后续弹幕 fallback：入场时间取当前精确位置的 Long 边界（向下取整），内部仍保持精确。
+        val state = createState()
+        state.setPaused(false)
+        state.repopulate(emptyList(), currentPositionMs = 0L)
+        state.setAnchor(0L, 1_000_000_000L, 1f)
+        state.tick(2_000_500_000L) // pos = 1000.5
+        assertEquals(1000.5, state.precisePositionMs, 0.000001)
+        state.showNotice("notice")
+        assertEquals(1000L, state.noticeEntryTimeMs)
+    }
+
+    @Test
+    fun currentPositionMs_isLongFloorOfPreciseClock() {
+        // 公开 currentPositionMs / 内部 estimatedPositionMs 是同源 Long 边界（向下取整），不反向限制内部精度。
+        val state = createState()
+        state.setPaused(false)
+        state.setAnchor(5000L, 1_000_000_000L, 1f)
+        state.tick(1_008_333_333L) // 5008.333333
+        assertEquals(5008.333333, state.precisePositionMs, 0.000001)
+        assertEquals(5008L, state.currentPositionMs)
+        assertEquals(5008L, state.estimatedPositionMs)
+    }
+
+    // ---- Task 3：空轨预检避免无效测量 ----
+    // 预检只影响「被拒条目是否被测量」，不改变显示集合/轨道/入场时间；语义断言在旧/新发射管线都应原本为绿。
+
+    @Test
+    fun fullTracks_doNotMeasureRejectedText() {
+        val state = createState()
+        state.setHostSize(1920f, 28f, 1f) // 1 条轨道
+        var measurements = 0
+        state.setWidthMeasurer { measurements++; 100f }
+        state.repopulate(
+            listOf(
+                danmaku("a", 0L, "first", DanmakuLocation.TOP),
+                danmaku("b", 0L, "second", DanmakuLocation.TOP),
+            ),
+            0L,
+        )
+        state.setPaused(false)
+        state.tick(1_000_000_000L)
+        assertEquals(listOf("a"), state.visibleDanmaku.map { it.danmaku.id })
+        assertEquals(1, measurements)
+    }
+
+    private data class SaturationOutcome(
+        val visibleIdsAfterA: List<String>,
+        val trackAfterA: Int,
+        val entryAfterA: Long,
+        val visibleIdsAfterC: List<String>,
+        val trackAfterC: Int,
+        val measurements: Int,
+    )
+
+    // 单轨饱和夹具：a、b 间隔 3000ms（>ROLLING 错峰跨度 2×1000，保证 a 一定先入场），大宽度使 a 的同轨净空
+    // 远大于 b 的入场窗 → b 必被拒；c 远晚于 a 的 tail → 复用轨道 0。返回可观测语义与测量次数。
+    private fun runSaturation(location: DanmakuLocation): SaturationOutcome {
+        val state = DanmakuHostState()
+        state.setHostSize(1920f, 28f, 1f) // 1 条轨道
+        var measurements = 0
+        state.setWidthMeasurer { measurements++; 5000f }
+        val list = listOf(
+            danmaku(id = "a", playTimeMs = 2000L, text = "sat-a-${location.name}", location = location),
+            danmaku(id = "b", playTimeMs = 5000L, text = "sat-b-${location.name}", location = location),
+            danmaku(id = "c", playTimeMs = 30000L, text = "sat-c-${location.name}", location = location),
+        )
+        state.repopulate(list, currentPositionMs = 0L)
+        state.setPaused(false)
+        state.setAnchor(0L, 1_000_000_000L, 1f)
+        state.tick(7_900_000_000L) // pos = 6900ms：覆盖 a、b 入场，且 a 未到 dwell 端点（R6 半开区间）；与 c（≥29000）无关
+        val afterA = state.visibleDanmaku.map { it.danmaku.id }
+        val trackAfterA = state.visibleDanmaku.firstOrNull()?.track ?: -1
+        val entryAfterA = state.visibleDanmaku.firstOrNull()?.entryTimeMs ?: -1L
+        state.tick(32_000_000_000L) // pos = 31000ms：覆盖 c 入场；a 已过期 → c 复用轨道 0
+        val afterC = state.visibleDanmaku.map { it.danmaku.id }
+        val trackAfterC = state.visibleDanmaku.firstOrNull()?.track ?: -1
+        return SaturationOutcome(afterA, trackAfterA, entryAfterA, afterC, trackAfterC, measurements)
+    }
+
+    @Test
+    fun saturatedTracks_keepOldDisplaySemanticsAcrossThreeLocations() {
+        // 保持性断言（旧/新管线皆绿）：轨满后候选不改变可见 ID/轨道/入场时间；游标已消费被拒条目；
+        // tail 到期后轨道复用。ROLLING 按确定性有效入场排序，入场为正且落在 [playTime-1000, playTime+1000)。
+        val fixedEntry = mapOf(
+            DanmakuLocation.TOP to 2000L,
+            DanmakuLocation.BOTTOM to 2000L,
+        )
+        for (location in listOf(DanmakuLocation.ROLLING, DanmakuLocation.TOP, DanmakuLocation.BOTTOM)) {
+            val outcome = runSaturation(location)
+            assertEquals(listOf("a"), outcome.visibleIdsAfterA, "location=$location 仅 a 可见（b 被拒）")
+            assertEquals(0, outcome.trackAfterA, "location=$location a 占轨道 0")
+            assertEquals(listOf("c"), outcome.visibleIdsAfterC, "location=$location a 过期后 c 可见")
+            assertEquals(0, outcome.trackAfterC, "location=$location c 复用轨道 0")
+            val fixed = fixedEntry[location]
+            if (fixed != null) {
+                assertEquals(fixed, outcome.entryAfterA, "location=$location 固定弹幕入场=playTime")
+            } else {
+                assertTrue(
+                    outcome.entryAfterA in 1000L until 3000L,
+                    "ROLLING 入场应在 [playTime-1000, playTime+1000)=[1000,3000) 且为正，实际 ${outcome.entryAfterA}",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun saturatedTracks_skipRejectedMeasurementAcrossThreeLocations() {
+        // 只断言测量次数（新管线只改善被拒条目）：每 location 红=3（a、被拒的 b、c 都测），绿=2（b 不测）。
+        // 已显示 width 走 baseWidthCache，多帧回收再次访问不重复计数。
+        for (location in listOf(DanmakuLocation.ROLLING, DanmakuLocation.TOP, DanmakuLocation.BOTTOM)) {
+            assertEquals(2, runSaturation(location).measurements, "location=$location 被拒条目不应被测量")
+        }
+    }
 }

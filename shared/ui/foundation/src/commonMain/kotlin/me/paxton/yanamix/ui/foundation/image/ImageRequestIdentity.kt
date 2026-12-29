@@ -1,5 +1,14 @@
 package me.paxton.yanamix.ui.foundation.image
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
 enum class ImageDecodeClass {
     Constrained,
     Full,
@@ -97,17 +106,26 @@ fun interface ImageSourceIdentityResolver {
 }
 
 /**
- * Remount bridge for already-resolved image sources.
+ * Remount bridge and shared in-flight resolution for image sources.
  *
  * The cache is scoped by the caller-provided identity revision. Looking up a new revision synchronously
  * clears prior server/user/token snapshots; a suspended result from an older revision is ignored when it
  * completes later. Only successful immutable [ImageSourceResolution.Ready] values are retained.
  *
- * Access is confined to the Compose UI coroutine used by [AsyncMediaImage].
+ * All access (including preload consumers) must stay on the same Compose UI dispatcher. Source work
+ * inherits that dispatcher, so map access never moves to a resolver's internal background dispatcher.
+ * Each operation has an explicit job owned by its current waiters, independent of any single waiter.
  */
 class ImageSourceResolutionCache {
     private var activeRevision: Int? = null
     private val readyByUrl = mutableMapOf<String, ImageSourceResolution.Ready>()
+    private val inFlightByUrl = mutableMapOf<String, InFlightResolution>()
+
+    private class InFlightResolution {
+        val job = Job()
+        lateinit var result: Deferred<ImageSourceResolution>
+        val waiters = mutableListOf<Job?>()
+    }
 
     fun ready(identityRevision: Int, url: String): ImageSourceResolution.Ready? {
         activateRevision(identityRevision)
@@ -120,10 +138,58 @@ class ImageSourceResolutionCache {
         readyByUrl[url] = resolution
     }
 
+    internal suspend fun resolve(
+        identityRevision: Int,
+        url: String,
+        resolver: suspend () -> ImageSourceResolution,
+    ): ImageSourceResolution {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        ready(identityRevision, url)?.let { return it }
+        val entry = inFlightByUrl[url] ?: InFlightResolution().also { created ->
+            // The operation belongs to the waiter set, not the first caller's Job. It is completed
+            // even if its lazy child is cancelled before dispatch and never enters the source body.
+            created.result = CoroutineScope(context.minusKey(Job) + created.job).async(start = CoroutineStart.LAZY) {
+                try {
+                    // Cancelled waiters may still have their finally blocks queued behind this
+                    // source. Do not enter the resolver when every consumer already cancelled.
+                    if (created.waiters.none { it?.isActive != false }) {
+                        throw CancellationException("Image source has no active consumers")
+                    }
+                    val resolution = resolver()
+                    currentCoroutineContext().ensureActive()
+                    if (inFlightByUrl[url] === created) {
+                        record(identityRevision, url, resolution)
+                    }
+                    resolution
+                } finally {
+                    // An uncooperative old resolver may finish after a replacement was registered.
+                    if (inFlightByUrl[url] === created) inFlightByUrl.remove(url)
+                }
+            }
+            created.result.invokeOnCompletion { created.job.complete() }
+            inFlightByUrl[url] = created
+        }
+        val waiter = context[Job]
+        entry.waiters.add(waiter)
+        try {
+            return entry.result.await()
+        } finally {
+            entry.waiters.remove(waiter)
+            if (entry.waiters.isEmpty()) {
+                if (inFlightByUrl[url] === entry) inFlightByUrl.remove(url)
+                entry.job.cancel()
+            }
+        }
+    }
+
     fun activateRevision(identityRevision: Int) {
         if (activeRevision == identityRevision) return
         activeRevision = identityRevision
         readyByUrl.clear()
+        val obsolete = inFlightByUrl.values.toList()
+        inFlightByUrl.clear()
+        obsolete.forEach { it.job.cancel() }
     }
 }
 

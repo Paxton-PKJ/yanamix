@@ -1,0 +1,16 @@
+-- CT.3b（G1）：为全局 commit 引用回收补 commit_id 单列索引（schema 10 → 11）。
+--
+-- 背景：CachedMediaContributionCommit 的存活条件是「至少有一条 contribution 引用它」，
+-- deleteUnreferencedCommits 的 `NOT IN (SELECT DISTINCT commit_id FROM CachedMediaItemContribution)`
+-- 在没有索引时只能全表扫引用表并为 DISTINCT 建临时 B-tree。CT.3a 的离线实验（同输入、同写入轨迹、
+-- 各 5 次，新连接首轮）实测该语句中位 67.675ms → 3.081ms，计划由「SCAN + USE TEMP B-TREE FOR DISTINCT」
+-- 变为覆盖索引扫描。该数值只描述那一次实验的条件，不换算成生产收益，也不构成本迁移的验收判据。
+--
+-- 列选择：GC 一次覆盖全部 scope（不按 server/user 过滤），故单列、不加 scope 前缀；非唯一、非 partial
+-- ——它只是查找结构，不是身份或唯一性约束。
+--
+-- 本迁移**只建索引**：不 DROP 重建、不搬业务数据、不清缓存行、不改 sqlite_sequence。
+-- 缓存表虽零不可重建数据，但此处没有任何重建的必要，也就不承担数据搬运风险；
+-- 索引本身对既有行内容与世界可见语义无影响（同一条 GC 语句的删除结果不因索引存在与否而改变）。
+CREATE INDEX CachedMediaItemContribution_commit_id_idx
+ON CachedMediaItemContribution(commit_id);

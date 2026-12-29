@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -114,6 +115,7 @@ internal fun DesktopPlayerOverlayWindow(
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
     episodeContext: me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext? = null,
+    mediaTitle: String? = null,
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuContent: (@Composable () -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
@@ -122,8 +124,16 @@ internal fun DesktopPlayerOverlayWindow(
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     currentSpeed: PlaybackSpeed = PlaybackSpeed.Normal,
     onSpeedSelected: ((Float) -> Unit)? = null,
+    onScreenshot: (() -> Unit)? = null,
+    screenshotEnabled: Boolean = true,
+    // 页面会话锁态与锁入口（见 PlayerOverlayContent）；必填锁态。
+    pageLock: PlayerPageLockState,
+    onRequestLock: (() -> Unit)? = null,
     overlayHandlesRef: OverlayWindowHandlesRef? = null,
 ) {
+    // child window 路径保持本层收值；转成稳定 provider 交给控制层，读取仍落在控制层的可见控件条作用域内。
+    val positionState = rememberUpdatedState(position)
+    val positionProvider: () -> PlayerPosition = remember { { positionState.value } }
     val overlayWindowState = remember {
         WindowState(
             position = WindowPosition.PlatformDefault,
@@ -203,10 +213,13 @@ internal fun DesktopPlayerOverlayWindow(
 
         val overlayContent: @Composable () -> Unit = {
             DesktopPlayerOverlayViewport(contentBounds, isFullscreen, hasRenderedFirstFrame) {
-                danmakuContent?.invoke()
+                // 弹幕层在锁定时继续绘制，控制器与时钟保持挂载。
+                danmakuContent?.let { content ->
+                    Box(Modifier.fillMaxSize()) { content() }
+                }
                 PlayerOverlayContent(
                     state = state,
-                    position = position,
+                    positionProvider = positionProvider,
                     buffering = buffering,
                     tracks = tracks,
                     selected = selected,
@@ -229,6 +242,7 @@ internal fun DesktopPlayerOverlayWindow(
                     onPlayPrevious = onPlayPrevious,
                     onPlayNext = onPlayNext,
                     episodeContext = episodeContext,
+                    mediaTitle = mediaTitle,
                     onPlayEpisode = onPlayEpisode,
                     danmakuPanelContent = danmakuPanelContent,
                     danmakuIconState = danmakuIconState,
@@ -236,6 +250,10 @@ internal fun DesktopPlayerOverlayWindow(
                     seekPreviewImageUrl = seekPreviewImageUrl,
                     currentSpeed = currentSpeed,
                     onSpeedSelected = onSpeedSelected,
+                    onScreenshot = onScreenshot,
+                    screenshotEnabled = screenshotEnabled,
+                    pageLock = pageLock,
+                    onRequestLock = onRequestLock,
                 )
             }
         }

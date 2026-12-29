@@ -27,7 +27,7 @@ import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
-import me.paxton.yanamix.platform.api.logging.InMemoryLogStorage
+import me.paxton.yanamix.platform.api.logging.PersistentLogStorage
 import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
@@ -53,16 +53,25 @@ fun androidPlatformModule(context: Context): Module {
         single { AndroidSecureStorage(appContext) } bind SecureStorage::class
         single { AndroidNetworkMonitor(appContext) } bind NetworkMonitor::class
         single { AndroidAppFileSystem(appContext) } bind AppFileSystem::class
-        single { InMemoryLogStorage(maxCapacity = 2000) } bind LogStorage::class
+        // 日志跨进程存活（ADR-0068「一条阶段间依赖」）：内存段容量沿用原先的 2000，另落盘到 logs 目录。
+        // 该目录在 filesDir 下而非 cacheDir，故不会被系统回收。
+        single {
+            PersistentLogStorage(
+                logsDirectory = File(get<AppFileSystem>().directories.logs.value),
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            )
+        } bind LogStorage::class
         single<AppLogger> {
             StorageBackedLogger(
                 delegate = AndroidAppLogger,
-                storage = get(),
+                sink = get<PersistentLogStorage>(),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             )
         }
         single { NoopCrashReporter } bind CrashReporter::class
-        single {
+        // Eager PlatformServices is the concrete production lifecycle root: resolving it constructs
+        // the appearance/network callbacks, persistent log drain, and filesystem initializer.
+        single(createdAtStart = true) {
             AndroidPlatformServices(
                 tokenStore = get(),
                 secureStorage = get(),
@@ -194,15 +203,20 @@ object AndroidSystemLanguageProvider : SystemLanguageProvider {
 class AndroidAppFileSystem(context: Context) : AppFileSystem {
     override val directories: AppDirectories = AppDirectories(
         cache = FileRef(context.cacheDir.absolutePath),
+        database = FileRef(File(context.filesDir, "database").absolutePath),
         settings = FileRef(File(context.filesDir, "settings").absolutePath),
         downloads = FileRef(File(context.filesDir, "downloads").absolutePath),
         fonts = FileRef(File(context.filesDir, "fonts").absolutePath),
+        // filesDir 而非 cacheDir：cacheDir 系统可随时回收，日志要跨进程存活（同 database，P3 先例）。
+        logs = FileRef(File(context.filesDir, "logs").absolutePath),
     )
 
     init {
+        directories.database.toFile().ensureDirectory()
         directories.settings.toFile().ensureDirectory()
         directories.downloads.toFile().ensureDirectory()
         directories.fonts.toFile().ensureDirectory()
+        directories.logs.toFile().ensureDirectory()
     }
 
     override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {

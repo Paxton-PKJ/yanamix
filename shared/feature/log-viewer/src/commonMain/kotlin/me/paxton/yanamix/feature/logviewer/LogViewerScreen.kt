@@ -43,6 +43,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -233,10 +234,10 @@ internal const val LogViewerListTestTag = "log-viewer-list"
  * 提取为顶层函数（原先内联在 `items(key = ...)` 里）是因为「贴顶跟随」也要用它判断顶端节点是否换了人，
  * 两处必须同一口径——若判定用的 key 与列表用的 key 不一致，会出现「列表换了顶但不滚」或反之。
  */
-private fun logNodeKey(node: LogNode): String = when (node) {
+internal fun logNodeKey(node: LogNode): String = when (node) {
     is LogNode.Operation -> "op-${node.traceId}"
-    is LogNode.Standalone ->
-        "sa-${node.entry.traceId}-${node.entry.requestId}-${node.entry.timestamp}-${node.entry.message.hashCode()}"
+    // 日志条目在语义上是事件序列，sequence 是写入时分配的身份；内容和时间戳都允许重复，不能充当 key。
+    is LogNode.Standalone -> "sa-${node.entry.sequence}"
 }
 
 /** 操作父节点卡片：可展开查看自身业务日志与其触发的 HTTP 请求（含重定向链）。 */
@@ -329,8 +330,24 @@ private fun OperationCard(
                     // 图片另有 image.page extras 这条独立通道，故优先级为 pageScope → imagePage → 域。
                     val primaryChipText = (node.pageScope ?: node.imagePage)?.let { logPageLabel(it) }
                         ?: node.domain?.label
+                    // 后台来源（同步 / 会话恢复）与页面归属同色时，扫一眼分不出「我点的页面」与
+                    // 「后台在跑」——故这两类用固定紫（见 BackgroundOriginColorLight/Dark），并补一个
+                    // 功能 chip（见 isBackgroundOrigin）。
+                    val backgroundOrigin = node.pageScope.isBackgroundOrigin()
                     primaryChipText?.let { chipText ->
-                        TintedChip(text = chipText, color = MaterialTheme.colorScheme.primary)
+                        TintedChip(
+                            text = chipText,
+                            color = if (backgroundOrigin) {
+                                backgroundOriginColor()
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
+                    if (backgroundOrigin) {
+                        node.domain?.label?.let { domainLabel ->
+                            TintedChip(text = domainLabel, color = MaterialTheme.colorScheme.primary)
+                        }
                     }
 
                     // 服务器名 chip：紧随页面 chip，构成「哪个页面 · 哪台服务器」这对归属信息。
@@ -526,9 +543,24 @@ private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
             )
             // 首位 chip 与操作节点同口径：页面归属优先，域兜底（见 OperationCard 处说明）。
             // 散日志无父节点可冒泡，故只能取本条自身携带的值；两者皆无（如启动期日志）时不显示。
+            // 后台来源（同步 / 会话恢复）同样是「固定语义色 + 功能 chip」，与操作节点一字不差——同一条日志
+            // 在树里一个样、平铺时另一个样会显得像丢数据（ADR-0048 决策 19d：口径与操作节点一致）。
             val scopeChipText = log.pageScope?.let { logPageLabel(it) } ?: log.context?.domain?.label
+            val backgroundOrigin = log.pageScope.isBackgroundOrigin()
             scopeChipText?.let { chipText ->
-                TintedChip(text = chipText, color = MaterialTheme.colorScheme.primary)
+                TintedChip(
+                    text = chipText,
+                    color = if (backgroundOrigin) {
+                        backgroundOriginColor()
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                )
+            }
+            if (backgroundOrigin) {
+                log.context?.domain?.label?.let { domainLabel ->
+                    TintedChip(text = domainLabel, color = MaterialTheme.colorScheme.primary)
+                }
             }
             // 服务器名 chip：与操作节点同口径同色位（secondary）。散日志同样无父节点可冒泡，只取自身 extras；
             // 绝大多数带服务器名的业务日志都在 trace 内（datasource 经 TracingMediaDatasource 包裹），故此处
@@ -709,6 +741,35 @@ private fun requestKindLabel(kind: String): String = when (kind) {
 }
 
 /**
+ * 后台来源（同步 / 会话恢复）chip 的**固定语义色**，明 / 暗各一。
+ *
+ * 语义色不跟主题种子走——同 [httpStatusColor] 的绿 / 橙、`LogLevel.color` 的等级色：它们是「这一类信息」
+ * 的固定标识，随种子色漂移就失去识别价值。
+ *
+ * 为什么从 `colorScheme.outline` 换过来：`.6` 选的 `outline` 与 `primary`（页面 / 域 chip）**同色相、
+ * 只差饱和度**（实测 `outline #74777F` S≈5% vs `primary #2E58BF` S≈61%），真机实测两者**不可分辨**，
+ * 「我点的页面」与「后台在跑」扫一眼分不出来。改用色相轴上干净的一个色位——蓝（primary）/ 绿
+ * `2E7D32`（2xx）/ 橙 `FFA726`（3xx、警告）/ 红（error）均已占用，紫（约 270°）未被占用。
+ *
+ * 两档取自 Material Purple 700 / 200：浅底用深紫以保证对比度（浅色 surface 上 ≈8.2:1），
+ * 深底用浅紫（AMOLED 纯黑底上 ≈8.8:1）。明暗判定沿用本仓既有口径
+ * `background.luminance() < 0.5f`（见 `ColorScheme.cardHighlightShadow`、`DetailsScreen` 的
+ * `isDarkTheme`）——不用 `isSystemInDarkTheme()`：那是**系统**设置，应用内强制浅/深色时会给错答案。
+ *
+ * `TintedChip` 的实际观感是「文字 = 本色、底色 = 本色 alpha 0.15」，两档按此比对可读性。
+ */
+private val BackgroundOriginColorLight = Color(0xFF7B1FA2) // Purple 700
+private val BackgroundOriginColorDark = Color(0xFFCE93D8) // Purple 200
+
+@Composable
+private fun backgroundOriginColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
+        BackgroundOriginColorDark
+    } else {
+        BackgroundOriginColorLight
+    }
+
+/**
  * HTTP 状态码着色：2xx 绿、3xx 橙、4xx/5xx 错误色。
  * 常态码也带底（用户选择），异常靠颜色本身跳出，并与左侧等级点（maxLevel 因 Warning/Error 变色）双重提示。
  */
@@ -741,6 +802,17 @@ internal fun TintedChip(
     )
 }
 
+/**
+ * 该归属是否为「非页面发起方」（后台同步 / 启动期会话恢复）的保留取值。
+ *
+ * 这两类节点的首位 chip 用中性色（outline），并在其后追加一个**功能 chip**（业务域）——为什么只在这
+ * 两类放开功能 chip：它们的域来自数据源层、是准确的；而页面归属为空的普通节点其域标注并不可靠
+ * （缓存层多处硬写 `LogDomain.Library`），给所有节点都加功能 chip 会把「收藏页同时显示 [收藏][媒体库]」
+ * 这类既有缺陷暴露成用户可见的矛盾。故适用面严格限于这两个保留取值。
+ */
+private fun String?.isBackgroundOrigin(): Boolean =
+    this == LogEntry.PAGE_SCOPE_SYNC || this == LogEntry.PAGE_SCOPE_SESSION_RESTORE
+
 /** 弱化次位文字：服务器名、图片页面/类型、发出方类名等身份信息，不带底、不抢视觉重心。 */
 @Composable
 internal fun SubtleLabel(text: String, modifier: Modifier = Modifier) {
@@ -761,6 +833,12 @@ private fun cacheChipLabelAndColor(cacheResult: String): Pair<String, Color> = w
         localizedAppText("陈旧缓存·刷新中", "Stale · refreshing") to MaterialTheme.colorScheme.tertiary
     LogContext.CACHE_RESULT_REFRESHED ->
         localizedAppText("缓存已刷新", "Refreshed") to MaterialTheme.colorScheme.tertiary
+    // 陈旧命中但刷新以失败/取消收尾：都不是「还在刷」，故不能沿用「刷新中」。
+    // 两者仍是「命中」系，色位与其它缓存态一致（tertiary）——失败也是刷新这件事的结局，不是请求错误。
+    LogContext.CACHE_RESULT_STALE_REFRESH_FAILED ->
+        localizedAppText("陈旧缓存·刷新失败", "Stale · refresh failed") to MaterialTheme.colorScheme.tertiary
+    LogContext.CACHE_RESULT_STALE_REFRESH_CANCELLED ->
+        localizedAppText("陈旧缓存·刷新已取消", "Stale · refresh cancelled") to MaterialTheme.colorScheme.tertiary
     else ->
         localizedAppText("回源", "Network") to MaterialTheme.colorScheme.primary
 }

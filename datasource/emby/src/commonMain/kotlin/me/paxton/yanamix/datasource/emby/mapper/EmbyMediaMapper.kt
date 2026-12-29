@@ -457,12 +457,13 @@ private fun EmbyUserItemDataDto.toWatchedState(
     userId: UserId,
     mediaId: MediaId,
     duration: Duration?,
-): WatchedState {
+): WatchedState? {
     val resumePosition = playbackPositionTicks.toDuration()
     val status = when {
         played == true || (playCount ?: 0) > 0 -> WatchStatus.Watched
         resumePosition != null && resumePosition > Duration.ZERO -> WatchStatus.InProgress
-        else -> WatchStatus.Unwatched
+        played != null || playCount != null || playbackPositionTicks != null -> WatchStatus.Unwatched
+        else -> return null
     }
     return WatchedState(
         serverId = serverId,

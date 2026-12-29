@@ -8,6 +8,7 @@ dependencies {
     implementation(libs.android.gradlePlugin)
     implementation(libs.kotlin.gradlePlugin)
     implementation(libs.compose.gradlePlugin)
+    implementation("app.cash.sqldelight:gradle-plugin:${libs.versions.sqldelight.get()}")
 }
 
 gradlePlugin {
@@ -39,6 +40,10 @@ gradlePlugin {
         register("quality") {
             id = "yanamix.quality"
             implementationClass = "YanamixQualityConventionPlugin"
+        }
+        register("sqlDelightSqliteWorker") {
+            id = "yanamix.sqldelight.sqlite-worker"
+            implementationClass = "YanamixSqlDelightSqliteWorkerConventionPlugin"
         }
     }
 }

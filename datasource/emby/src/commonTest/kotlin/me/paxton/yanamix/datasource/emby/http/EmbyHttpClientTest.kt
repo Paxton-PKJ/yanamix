@@ -11,8 +11,10 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -61,6 +63,88 @@ class EmbyHttpClientTest {
     }
 
     @Test
+    fun sendWithServerDateCarriesDateFromSuccessfulResponse() = runTest {
+        val serverDate = "Sun, 30 Aug 2026 07:30:51 GMT"
+        val client = EmbyHttpClient(
+            rawBaseUrl = "https://example.test",
+            clientProfile = clientProfile,
+            ktorClient = HttpClient(MockEngine) {
+                install(ContentNegotiation) { json(embyJson) }
+                engine {
+                    addHandler {
+                        respond(
+                            content = "{\"Name\":\"Demo\"}",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(
+                                HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                                HttpHeaders.Date to listOf(serverDate),
+                            ),
+                        )
+                    }
+                }
+            },
+        )
+
+        val result = client.sendWithServerDate<TestDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))
+
+        val success = assertIs<DatasourceResult.Success<ServerDatedResponse<TestDto>>>(result)
+        assertEquals(Instant.parse("2026-08-30T07:30:51Z"), success.value.serverDate)
+    }
+
+    @Test
+    fun sendDoesNotCarryServerDateWithoutExplicitOptIn() = runTest {
+        val client = EmbyHttpClient(
+            rawBaseUrl = "https://example.test",
+            clientProfile = clientProfile,
+            ktorClient = HttpClient(MockEngine) {
+                install(ContentNegotiation) { json(embyJson) }
+                engine {
+                    addHandler {
+                        respond(
+                            content = "{\"Name\":\"Demo\"}",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(
+                                HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                                HttpHeaders.Date to listOf("Sun, 30 Aug 2026 07:30:51 GMT"),
+                            ),
+                        )
+                    }
+                }
+            },
+        )
+
+        val result = client.send<TestDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))
+
+        val success = assertIs<DatasourceResult.Success<TestDto>>(result)
+        assertEquals("Demo", success.value.name)
+    }
+
+    @Test
+    fun sendWithServerDateKeepsDateSeparateFromFailedStatus() = runTest {
+        val client = EmbyHttpClient(
+            rawBaseUrl = "https://example.test",
+            clientProfile = clientProfile,
+            ktorClient = HttpClient(MockEngine) {
+                install(ContentNegotiation) { json(embyJson) }
+                engine {
+                    addHandler {
+                        respond(
+                            content = "{}",
+                            status = HttpStatusCode.InternalServerError,
+                            headers = headersOf(HttpHeaders.Date to listOf("Sun, 30 Aug 2026 07:30:51 GMT")),
+                        )
+                    }
+                }
+            },
+        )
+
+        val result = client.sendWithServerDate<TestDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))
+
+        val failure = assertIs<DatasourceResult.Failure>(result)
+        assertEquals(Instant.parse("2026-08-30T07:30:51Z"), failure.serverDate)
+    }
+
+    @Test
     fun sendMapsUnauthorizedForAuthenticationRequests() = runTest {
         val client = EmbyHttpClient(
             rawBaseUrl = "https://example.test",
@@ -77,6 +161,74 @@ class EmbyHttpClientTest {
 
         val failure = assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.AuthenticationFailed>(failure.error)
+    }
+
+    @Test
+    fun badRequestRetainsServerExplanationAndRedactsCredentials() = runTest {
+        val token = "session-token-do-not-log"
+        val transport = mockClient(
+            HttpStatusCode.BadRequest,
+            """{"ResponseStatus":{"ErrorCode":"ArgumentException","Message":"Missing PlaySessionId; echoed $token"},"AccessToken":"other-token","Nested":{"Pw":"private-password"},"Url":"/Progress?api_key=query-token&ItemId=267876"}""",
+        )
+        try {
+            val client = EmbyHttpClient("https://example.test", clientProfile, transport)
+            val result = client.sendUnit(
+                EmbyRequest.post(EmbyEndpoint.sessionsPlayingProgress),
+                authContext = EmbyAuthContext(accessToken = token),
+            )
+            val error = assertIs<DatasourceError.ResponseFailure>(assertIs<DatasourceResult.Failure>(result).error)
+            assertEquals(400, error.statusCode)
+            assertTrue(error.message.startsWith("Emby returned HTTP 400 Bad Request."))
+            assertTrue(error.message.contains("Missing PlaySessionId"))
+            assertTrue(error.message.contains("ArgumentException"))
+            assertTrue(error.message.contains("ItemId=267876"))
+            listOf(token, "other-token", "private-password", "query-token").forEach {
+                assertFalse(error.toString().contains(it), "Credentials must not reach error/log storage: $it")
+            }
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun datedFailureRetainsResponseBodyAndServerDate() = runTest {
+        val transport = HttpClient(MockEngine) {
+            engine {
+                addHandler {
+                    respond(
+                        "Missing MediaSourceId",
+                        HttpStatusCode.BadRequest,
+                        headersOf(HttpHeaders.Date, "Sun, 30 Aug 2026 07:30:51 GMT"),
+                    )
+                }
+            }
+        }
+        try {
+            val client = EmbyHttpClient("https://example.test", clientProfile, transport)
+            val failure = assertIs<DatasourceResult.Failure>(
+                client.sendWithServerDate<TestDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo)),
+            )
+            assertEquals(Instant.parse("2026-08-30T07:30:51Z"), failure.serverDate)
+            assertEquals(400, assertIs<DatasourceError.ResponseFailure>(failure.error).statusCode)
+            assertTrue(failure.error.message.contains("Missing MediaSourceId"))
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun plainTextErrorRetainsWholeExplanationIncludingTail() = runTest {
+        val explanation = "proxy explanation\n".repeat(1024) + "final-field=PlaySessionId"
+        val transport = mockClient(HttpStatusCode.BadRequest, explanation)
+        try {
+            val client = EmbyHttpClient("https://example.test", clientProfile, transport)
+            val failure = assertIs<DatasourceResult.Failure>(
+                client.sendUnit(EmbyRequest.post(EmbyEndpoint.sessionsPlayingProgress)),
+            )
+            assertTrue(failure.error.message.contains(explanation))
+        } finally {
+            transport.close()
+        }
     }
 
     @Test

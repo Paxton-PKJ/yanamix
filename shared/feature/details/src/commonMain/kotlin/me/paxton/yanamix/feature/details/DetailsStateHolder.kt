@@ -8,16 +8,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
+import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.MediaMatch
@@ -36,6 +41,7 @@ import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
@@ -55,7 +61,8 @@ class DetailsStateHolder(
     private val requestedPlaybackTargetRef: MediaRef? = null,
     private val scope: CoroutineScope,
     /**
-     * 条目级本地缓存读（ADR-0053）。非空时首屏先画本地摘要，随后被服务器详情原子替换。
+     * 条目级摘要的响应式本地读（ADR-0053）。完整详情已由 [MediaRepository.observeDetails] 同时承载
+     * 缓存与回源；本接口只提供详情缓存未命中时的摘要降级层。
      * null = 本环境没有本地条目缓存（fake 仓库 / 未注入的测试），首屏照旧从 Loading 开始——
      * 这是真实情况，不是降级兜底。
      */
@@ -75,6 +82,7 @@ class DetailsStateHolder(
     private val serverRepository: ServerRepository? = null,
     private val recommendationPreferences: StateFlow<CrossServerRecommendationPreferences>? = null,
     private val aggregationEnabledState: StateFlow<Boolean>? = null,
+    private val pendingOperationStore: PendingOperationStore? = null,
 ) {
     private val _state = MutableStateFlow<DetailsUiState>(DetailsUiState.Loading)
     val state: StateFlow<DetailsUiState> = _state.asStateFlow()
@@ -115,12 +123,10 @@ class DetailsStateHolder(
     // the item itself otherwise). The reverse-sync subscription follows it as the season changes.
     private val activeTargetRef = MutableStateFlow<MediaRef?>(null)
 
-    // request-ownership.md：主加载的请求归属。四个加载意图（init / retry / forceRefresh / onVisible 携脏重读）
-    // 统一经 [startLoad] 自增 [loadGeneration] 并取消上一个 [loadJob]；[load] 把代号透传到每个提交点，
-    // 旧代的迟到结果一律丢弃，杜绝旧请求覆盖新意图（§2/§3/§4）。本轮新增的「摘要态首屏」又多一个提交点，
-    // 没有归属的话，一次慢的旧加载能在新意图已经画好之后把页面推回旧内容。
+    // request-ownership.md：四个主加载意图统一取消上一个 [loadJob]。P2b 后 repository/cache 都以 Flow
+    // 持续发射；取消收集即撤销旧意图的全部提交机会，不再给每次发射并列维护第二套 generation 检查。
+    // season watched 写后真值重读仍是独立 mutation 事务，继续由 [seasonWatchedJob] 自己持有。
     private var loadJob: Job? = null
-    private var loadGeneration: Long = 0L
     private var seasonWatchedJob: Job? = null
     private var favoriteMutationSequence: Long = 0L
     private val favoriteMutationVersions = mutableMapOf<MediaId?, Long>()
@@ -133,6 +139,33 @@ class DetailsStateHolder(
         scope.launch { observeRecommendationPreferences() }
         scope.launch { observeAggregationEnabled() }
         observeDataChanges()
+        pendingOperationStore?.let { store ->
+            scope.launch {
+                refreshFailedOperations(store)
+                store.stateChanges.collect { refreshFailedOperations(store) }
+            }
+        }
+    }
+
+    private suspend fun refreshFailedOperations(store: PendingOperationStore) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val mediaIds = buildSet {
+            add(ref.mediaId.value)
+            current.detail.seasons.forEach { add(it.id.value) }
+            current.detail.episodes.forEach { add(it.id.value) }
+        }
+        val failed = store.failedOperations().filter { it.serverId == ref.serverId.value && it.entityId in mediaIds }
+        if (current.failedOperations != failed) _state.value = current.copy(failedOperations = failed)
+    }
+
+    fun retryFailed(operationId: Long) {
+        val store = pendingOperationStore ?: return
+        scope.launch { store.retryFailed(operationId) }
+    }
+
+    fun discardFailed(operationId: Long) {
+        val store = pendingOperationStore ?: return
+        scope.launch { store.discardFailed(operationId) }
     }
 
     /**
@@ -145,9 +178,8 @@ class DetailsStateHolder(
         preserveOnError: DetailsUiState.Content? = null,
         renegotiateTracks: Boolean = false,
     ) {
-        val generation = ++loadGeneration
         loadJob?.cancel()
-        loadJob = scope.launch { load(generation, preserveOnError, renegotiateTracks) }
+        loadJob = scope.launch { load(preserveOnError, renegotiateTracks) }
     }
 
     /**
@@ -165,14 +197,18 @@ class DetailsStateHolder(
                 if (event.serverId != ref.serverId) return@collect
                 val targetRef = (_state.value as? DetailsUiState.Content)?.playbackTargetRef
                 val relevant = when (event) {
-                    is DataChangeEvent.FavoriteChanged -> event.ref == ref
-                    is DataChangeEvent.WatchedChanged -> event.ref == ref || event.ref == targetRef
+                    // 收藏挂在条目自身：命中本详情自身 [ref]，或命中本 Holder 已知的任一集 / 季 ref。
+                    // 修复 P5j §.2 缺陷——原先只比 [ref]（剧集页自身），外部对某一集的收藏变更（event.ref 为集 ref）
+                    // 匹配不上、不置脏，返回该详情页时 onVisible() 不重读，导致列表页改了集收藏而详情页不同步。
+                    is DataChangeEvent.FavoriteChanged -> event.ref == ref ||
+                        (_state.value as? DetailsUiState.Content)?.detail?.let { detail ->
+                            detail.episodes.any { it.id == event.ref.mediaId } ||
+                                detail.seasons.any { it.id == event.ref.mediaId }
+                        } == true
+                    is DataChangeEvent.WatchedChanged -> event.ref == ref || event.ref == targetRef ||
+                        (_state.value as? DetailsUiState.Content)?.detail?.seasons?.any { it.id == event.ref.mediaId } == true
                     is DataChangeEvent.PlaybackProgressChanged -> event.ref == ref || event.ref == targetRef
                     is DataChangeEvent.LibraryCategoryPreferenceChanged -> false
-                    // 详情主体（details）仍是实时端点、不进 SQL 缓存（ADR-0041）。本页首屏虽会先用
-                    // 条目级缓存摘要垫一帧（ADR-0053），但紧随其后的 details() 一定会把它整份换掉，
-                    // 所以列表快照的刷新完成与本页无关，不必据此重读。
-                    is DataChangeEvent.CachedContentRefreshed -> false
                 }
                 if (relevant) dirty = true
             }
@@ -386,7 +422,6 @@ class DetailsStateHolder(
             persistedTrackSelection = null,
             trackPreviewState = if (targetRef == null) TrackPreviewState.Idle else TrackPreviewState.Loading,
             tracksError = null,
-            localTargetWatchedOverride = null,
         )
         resolveTracksFor(targetRef)
         resolveCrossServerEpisodeForCurrentTarget()
@@ -409,7 +444,6 @@ class DetailsStateHolder(
             persistedTrackSelection = null,
             trackPreviewState = TrackPreviewState.Loading,
             tracksError = null,
-            localTargetWatchedOverride = null,
         )
         resolveTracksFor(episodeRef)
         resolveCrossServerEpisodeForCurrentTarget()
@@ -441,24 +475,28 @@ class DetailsStateHolder(
     }
 
     /**
-     * 标记/取消标记当前播放目标为已看。作用对象为 [playbackTargetRef]（详情页播放按钮对应的对象：
-     * 影片自身或当前选中集），与播放按钮语义一致——见用户要求「标记播放按钮对应显示的集」。
+     * 标记/取消标记**详情主体**为已看（ADR-0047 §6）。作用对象是主体自身 [MediaDetail.ref]：
+     * 剧集页是整部剧、电影页是电影本身，与当前播放目标（选中集）无关——
+     * 选择集 / 季不得改变主按钮状态，主按钮也不得改选集。
+     *
+     * 只发送一个根主体 SetWatched / SetUnwatched，**不枚举后代、不做本地级联**：
+     * 根主体写成功不等于后代已在服务器更新，服务器如何处理后代需另行观察。
      */
     fun toggleWatched() {
         val current = _state.value as? DetailsUiState.Content ?: return
-        val targetRef = current.playbackTargetRef ?: ref
-        val currentlyWatched = current.currentTargetWatched
+        val detailRef = current.detail.ref
+        val currentlyWatched = current.detailWatched
         scope.launch {
             val result = if (currentlyWatched) {
-                mediaUserDataUseCase.markUnwatched(targetRef)
+                mediaUserDataUseCase.markUnwatched(detailRef)
             } else {
-                mediaUserDataUseCase.markWatched(targetRef)
+                mediaUserDataUseCase.markWatched(detailRef)
             }
             when (result) {
                 is DomainResult.Success -> {
                     val latest = _state.value as? DetailsUiState.Content ?: return@launch
-                    watchedMutationVersions[targetRef.mediaId] = ++watchedMutationSequence
-                    _state.value = latest.withTargetWatched(!currentlyWatched)
+                    watchedMutationVersions[detailRef.mediaId] = ++watchedMutationSequence
+                    _state.value = latest.withDetailWatched(!currentlyWatched)
                 }
                 is DomainResult.Failure -> {
                     val latest = _state.value as? DetailsUiState.Content ?: return@launch
@@ -501,13 +539,8 @@ class DetailsStateHolder(
         val current = _state.value as? DetailsUiState.Content ?: return
         if (current.isRefreshing || seasonWatchedJob?.isActive == true || current.seasonWatchedInFlightId != null) return
         val season = current.detail.seasons.firstOrNull { it.id == seasonId } ?: return
-        val currentlyWatched = season.watchedState?.status == WatchStatus.Watched
+        val currentlyWatched = current.seasonWatched(season)
         val seasonRef = MediaRef(ref.serverId, seasonId)
-        val favoriteSnapshot = FavoriteSnapshot(favoriteMutationVersions.toMap())
-        val watchedVersionsSnapshot = watchedMutationVersions.toMap()
-
-        ++loadGeneration
-        loadJob?.cancel()
         _state.value = current.copy(
             watchedError = null,
             seasonWatchedRefreshError = null,
@@ -528,47 +561,14 @@ class DetailsStateHolder(
                 return@launch
             }
 
-            val refreshed = when (val result = mediaRepo.details(ref)) {
-                is DomainResult.Success -> result.value.withResolvedLibraryId()
-                is DomainResult.Failure -> {
-                    dirty = true
-                    val latest = _state.value as? DetailsUiState.Content ?: return@launch
-                    _state.value = latest.copy(
-                        seasonWatchedRefreshError = result.error.message,
-                        seasonWatchedInFlightId = null,
-                    )
-                    return@launch
-                }
-            }
-
             val latest = _state.value as? DetailsUiState.Content ?: return@launch
-            val mergedDetail = refreshed.mergeFavoriteChangesSince(favoriteSnapshot, latest)
-            val next = projectContent(
-                detail = mergedDetail,
-                provenance = DetailProvenance.Server,
-                inheritTracksFrom = latest,
-                preserveSelectionFrom = latest,
-                preserveCrossServerFrom = latest,
-            )
-            val concurrentEpisodeOverrides = latest.episodeWatchedOverrides.filter { (id, _) ->
-                watchedMutationVersions[id] != watchedVersionsSnapshot[id]
-            }
-            val latestTargetId = (latest.playbackTargetRef ?: latest.detail.ref).mediaId
-            val concurrentTargetOverride = latest.localTargetWatchedOverride.takeIf {
-                watchedMutationVersions[latestTargetId] != watchedVersionsSnapshot[latestTargetId]
-            }
-            val targetChanged = next.playbackTargetRef != latest.playbackTargetRef
-            val committed = next.copy(
-                favoriteError = latest.favoriteError,
+            watchedMutationVersions[seasonId] = ++watchedMutationSequence
+            _state.value = latest.copy(
                 watchedError = null,
                 seasonWatchedRefreshError = null,
                 seasonWatchedInFlightId = null,
-                episodeWatchedOverrides = concurrentEpisodeOverrides,
-                localTargetWatchedOverride = concurrentTargetOverride,
+                seasonWatchedOverrides = latest.seasonWatchedOverrides + (seasonId to !currentlyWatched),
             )
-            _state.value = committed
-            if (targetChanged && shouldResolveTracks(committed)) resolveTracksFor(committed.playbackTargetRef)
-            if (targetChanged && crossServerLookupRequested && aggregationActive) resolveCrossServerMatches()
         }
     }
 
@@ -603,9 +603,10 @@ class DetailsStateHolder(
     }
 
     /**
-     * 切换某一集的已看态（集卡片右上角按钮）。作用对象是该集自身 [episodeRef]，与详情播放目标已看
-     * （[toggleWatched] 作用于 [playbackTargetRef]）相互独立。乐观本地更新该集 [EpisodeSummary.watchedState]
-     * 的 [WatchStatus]，写回失败暴露到 [DetailsUiState.Content.watchedError]，不伪造成功。
+     * 切换某一集的已看态（集卡片右上角按钮）。作用对象是该集自身 [episodeRef]，与详情主体已看
+     * （[toggleWatched] 作用于 [MediaDetail.ref]）相互独立：本方法不改主体状态，主按钮也不改集。
+     * 乐观本地更新该集 [EpisodeSummary.watchedState] 的 [WatchStatus]，
+     * 写回失败暴露到 [DetailsUiState.Content.watchedError]，不伪造成功。
      */
     fun toggleEpisodeWatched(episodeRef: MediaRef) {
         val current = _state.value as? DetailsUiState.Content ?: return
@@ -619,7 +620,7 @@ class DetailsStateHolder(
             }
             when (result) {
                 is DomainResult.Success ->
-                    // 乐观覆盖该集已看态；不伪造 WatchedState（缺 userId），与 localTargetWatchedOverride 同思路，
+                    // 乐观覆盖该集已看态；不伪造 WatchedState（缺 userId），与 localDetailWatchedOverride 同思路，
                     // 下次重新加载由服务器真实数据驱动。
                     (_state.value as? DetailsUiState.Content)?.let { latest ->
                         watchedMutationVersions[episodeRef.mediaId] = ++watchedMutationSequence
@@ -655,70 +656,132 @@ class DetailsStateHolder(
         scope.launch { trackSelectionRepository.set(persistRef, updated) }
     }
 
-    /**
-     * @param generation 本次加载意图的代号（见 [startLoad]）。每个提交点前先核对，旧代不提交。
-     * @param preserveOnError 手动刷新（forceRefresh）/ 携脏重读传入当前 Content：重读失败时保留旧内容
-     *   仅清 isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。为 null（首次加载 / retry）时失败即 Error。
-     */
+    /** 主详情 Resource 与摘要 Resource 持续合流；完整详情始终压过摘要，与两者到达顺序无关。 */
     private suspend fun load(
-        generation: Long,
         preserveOnError: DetailsUiState.Content? = null,
         renegotiateTracks: Boolean = false,
     ) {
-        fun isCurrent(): Boolean = generation == loadGeneration
-
+        var activePreserveOnError = preserveOnError
+        var renegotiateOnNextTerminalDetail = renegotiateTracks
         if (preserveOnError == null) {
             _state.value = DetailsUiState.Loading
-            // cache-first 首屏，两级：
-            // 1. 整份详情缓存（ADR-0056）——命中则**整页**（含季 / 集 rail / 演职人员 / 章节 /
-            //    外部链接）首帧即可见，这是「第二次及以后进入」的正常路径。
-            // 2. 条目摘要缓存（ADR-0053）——只有上半页。详情缓存未命中时的退路：条目摘要来自列表快照，
-            //    所以「刚在列表里点进来但从没打开过这一条」也能垫出 hero + 元信息。
-            // 两级都未命中就照旧停在 Loading，不伪造内容。
-            // 顺序不能反：详情是摘要的严格超集，先画摘要再画详情等于白渲染一帧、且让下半页多闪一次。
-            if (!commitCachedDetail(generation)) {
-                commitCachedSummary(generation)
+        }
+        val missingSummary = Resource<me.paxton.yanamix.domain.media.MediaItem>(
+            value = null,
+            origin = Resource.Origin.None,
+            lastLoadedAt = null,
+            isRevalidating = true,
+            lastFailure = null,
+        )
+        val summaries = cachedMediaSummarySource
+            ?.observeCachedSummary(ref)
+            ?.onStart { emit(missingSummary) }
+            ?: flowOf(missingSummary)
+
+        mediaRepo.observeDetails(ref)
+            .combine(summaries) { detailResource, summaryResource -> detailResource to summaryResource }
+            .collect { (detailResource, summaryResource) ->
+                applyDetailResources(
+                    detailResource = detailResource,
+                    summaryResource = summaryResource,
+                    preserveOnError = activePreserveOnError,
+                    renegotiateTracks = renegotiateOnNextTerminalDetail,
+                )
+                if (!detailResource.isRevalidating &&
+                    (detailResource.origin == Resource.Origin.Server || detailResource.lastFailure != null)
+                ) {
+                    activePreserveOnError = null
+                    renegotiateOnNextTerminalDetail = false
+                }
+            }
+    }
+
+    private suspend fun applyDetailResources(
+        detailResource: Resource<MediaDetail>,
+        summaryResource: Resource<me.paxton.yanamix.domain.media.MediaItem>,
+        preserveOnError: DetailsUiState.Content?,
+        renegotiateTracks: Boolean,
+    ) {
+        val previous = _state.value as? DetailsUiState.Content
+        if (preserveOnError != null && detailResource.origin != Resource.Origin.Server) {
+            when {
+                detailResource.isRevalidating -> {
+                    _state.value = preserveOnError.copy(isRefreshing = true)
+                    return
+                }
+                detailResource.lastFailure != null -> {
+                    _state.value = preserveOnError.copy(isRefreshing = false)
+                    return
+                }
             }
         }
-        val rawDetail = when (val result = mediaRepo.details(ref)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> {
-                if (!isCurrent()) return
-                // 缓存态（摘要或整份详情）都算「已有内容」：回源失败时保留它，比把已经画出来的
-                // 页面换成整页错误更接近事实（错误经 retry 重来）。
-                // **必须同时放行 CachedDetail**（ADR-0056）：它比摘要完整，若只认 CachedSummary，
-                // 断网时反而是「整页缓存」被丢掉、「半页缓存」被留下，越好的缓存越吃亏。
-                val fallback = preserveOnError ?: (_state.value as? DetailsUiState.Content)
-                    ?.takeIf { it.provenance.isFromCache }
-                _state.value = fallback?.copy(isRefreshing = false)
-                    ?: DetailsUiState.Error(result.error.message)
+
+        val fullDetail = detailResource.value
+        if (fullDetail != null) {
+            val detail = fullDetail.withResolvedLibraryId()
+            val content = projectContent(
+                detail = detail,
+                hasFullDetailFields = true,
+                inheritTracksFrom = previous ?: preserveOnError,
+                preserveSelectionFrom = previous.takeUnless { detailResource.origin == Resource.Origin.Server },
+                preserveCrossServerFrom = if (preserveOnError == null) previous else null,
+                preserveDetailWatchedFrom = previous ?: preserveOnError,
+            ).copy(
+                isRefreshing = preserveOnError != null && detailResource.isRevalidating,
+            )
+            _state.value = content
+            pendingOperationStore?.let { refreshFailedOperations(it) }
+            if (renegotiateTracks || shouldResolveTracks(content)) resolveTracksFor(content.playbackTargetRef)
+            if (crossServerLookupRequested &&
+                aggregationActive &&
+                content.crossServer == CrossServerMatchState.Loading &&
+                crossServerMatchesJob?.isActive != true
+            ) {
+                resolveCrossServerMatches()
+            }
+            return
+        }
+
+        val summary = summaryResource.value
+        if (summary != null) {
+            if (previous?.hasFullDetailFields == true) return
+            if (preserveOnError != null) {
+                _state.value = preserveOnError.copy(isRefreshing = detailResource.isRevalidating)
                 return
             }
+            val detail = summary.toSummaryDetail()
+            _state.value = DetailsUiState.Content(
+                detail = detail,
+                overview = detail.overview,
+                playbackTargetRef = detail.ref.takeIf {
+                    detail.type == MediaType.Movie || detail.type == MediaType.Episode
+                },
+                playbackButton = detail.summaryPlaybackButtonState(),
+                trackPreviewState = TrackPreviewState.Loading,
+                crossServer = initialCrossServerState(),
+                // 摘要分支是 `projectContent` 之外的另一条提交入口，主体已看覆盖同样按 ADR-0047 §7
+                // 交接：同一 detail.ref 下携带，直到这份摘要资源自己确认该值才释放。
+                localDetailWatchedOverride = previous
+                    ?.takeIf { it.detail.ref == detail.ref }
+                    ?.localDetailWatchedOverride
+                    ?.takeIf { !detail.confirmsDetailWatched(it) },
+                hasFullDetailFields = false,
+            )
+            pendingOperationStore?.let { refreshFailedOperations(it) }
+            return
         }
-        if (!isCurrent()) return
-        // 流派点击导航需要 libraryId。Emby ParentId 可能缺失或只是子文件夹（ADR-0035）；
-        // 缺失时走 resolveItemLibraryId（缓存 + 祖先链）补顶层库，供 hero 流派链构造 MediaList。
-        val detail = rawDetail.withResolvedLibraryId()
-        if (!isCurrent()) return
 
-        // 选轨轴的七个字段由 [projectContent] 从当前 Content 继承（ADR-0058）：详情刷新不得把
-        // 胶囊已经算出来的真值抹回占位。目标真的变了才由它清空。
-        val previous = _state.value as? DetailsUiState.Content
-        val content = projectContent(detail, DetailProvenance.Server, inheritTracksFrom = previous)
-        _state.value = content
-
-        // 选轨：目标未变且已在解析 / 已解析完时不重来。详情缓存命中的路径（ADR-0056）已经用同一个
-        // 目标发起过一次，若此处无条件重启，那次会被 cancel 掉、白等一轮——而它本是该路径的收益之一。
-        // 判据必须读**继承后**的 content 而非抹平后的 state（ADR-0058）：读抹平后的值会让
-        // `tracks == null` 恒成立，这道门只剩「job 还活着」一条实际有效，于是 resolvePlayback 先返回时
-        // 白发第二次请求。
-        if (renegotiateTracks || shouldResolveTracks(content)) resolveTracksFor(content.playbackTargetRef)
-        if (crossServerLookupRequested && aggregationActive) resolveCrossServerMatches()
+        val failure = detailResource.lastFailure
+        if (failure != null) {
+            val fallback = preserveOnError ?: previous
+            _state.value = fallback?.copy(isRefreshing = false) ?: DetailsUiState.Error(failure.message)
+        } else if (preserveOnError == null && previous == null) {
+            _state.value = DetailsUiState.Loading
+        }
     }
 
     /**
-     * 把一份完整 [MediaDetail] 投影成 `Content`。[load] 与 [commitCachedDetail] 共用，
-     * 保证「缓存画出来的页」与「服务器画出来的页」逐字段同构——两处各写一遍必然渐渐走偏。
+     * 把任意完整 [MediaDetail] Resource 投影成 `Content`，保证缓存与服务器来源逐字段同构。
      *
      * @param inheritTracksFrom 非 null 时，从这份 `Content` 继承**选轨轴**的七个字段（ADR-0058）。
      *   选轨轴（[resolveTracksFor] / [commitCachedTracks] / [applyResolvedTracks]）是与加载轴并行的
@@ -728,13 +791,21 @@ class DetailsStateHolder(
      *   继承的前提是**播放目标没变**：`playbackTargetRef` 一致才谈得上「同一次协商的结果仍然有效」。
      *   目标变了（切季切集、缓存陈旧导致续播集不同、变成 null）则照旧清空并由调用方重新解析——
      *   继承一份属于别的集的轨道，比多转一圈严重得多。
+     *
+     * @param preserveDetailWatchedFrom 非 null 时，把这份 `Content` 的主体已看乐观覆盖
+     *   （[DetailsUiState.Content.localDetailWatchedOverride]）在 **`detail.ref` 相同**的前提下交接给新投影：
+     *   它表示「已写成功、尚未被详情资源确认」，旧资源回放不得把它打回（ADR-0047 §7）。
+     *   仅当新 [MediaDetail.watchedState] 非 null 且其布尔语义与该覆盖一致（资源自己确认了这个值）才释放。
+     *   这里**不看播放目标**：主体已看挂在详情主体上，切集 / 切季改变播放目标不影响它的归属。
+     *   除这一字段外，其余字段一律按新资源投影，不整体冻结旧 `Content`。
      */
     private fun projectContent(
         detail: MediaDetail,
-        provenance: DetailProvenance,
+        hasFullDetailFields: Boolean,
         inheritTracksFrom: DetailsUiState.Content? = null,
         preserveSelectionFrom: DetailsUiState.Content? = null,
         preserveCrossServerFrom: DetailsUiState.Content? = null,
+        preserveDetailWatchedFrom: DetailsUiState.Content? = null,
     ): DetailsUiState.Content {
         val initialTarget = resolveInitialTarget(detail)
         val preservedSeasonId = preserveSelectionFrom?.let { previous ->
@@ -765,6 +836,20 @@ class DetailsStateHolder(
             ?: detail.overviewForSeason(selectedSeason)
         // 只有目标一致才继承。null 目标不参与：那种情况下选轨轴本就无事可做（Idle）。
         val inherited = inheritTracksFrom?.takeIf { targetRef != null && it.playbackTargetRef == targetRef }
+        val seasonWatchedOverrides = (inheritTracksFrom?.seasonWatchedOverrides
+            ?: preserveSelectionFrom?.seasonWatchedOverrides.orEmpty())
+            .filterKeys { seasonId -> detail.seasons.any { it.id == seasonId } }
+            .filter { (seasonId, localValue) ->
+                val confirmedValue = detail.seasons.first { it.id == seasonId }
+                    .watchedState?.status == WatchStatus.Watched
+                confirmedValue != localValue
+            }
+        // 主体已看覆盖的交接：只在同一详情主体下携带，且仅当新资源尚未确认该值时保留；
+        // 新资源确认后交由 `detail.watchedState` 接管，之后相反状态必须正常显示。
+        val detailWatchedOverride = preserveDetailWatchedFrom
+            ?.takeIf { it.detail.ref == detail.ref }
+            ?.localDetailWatchedOverride
+            ?.takeIf { !detail.confirmsDetailWatched(it) }
         return DetailsUiState.Content(
             detail = detail,
             selectedSeasonNumber = selectedSeason,
@@ -780,6 +865,8 @@ class DetailsStateHolder(
             selectedTracks = inherited?.selectedTracks ?: UserTrackSelection(),
             persistedTrackSelection = inherited?.persistedTrackSelection,
             tracksError = inherited?.tracksError,
+            seasonWatchedOverrides = seasonWatchedOverrides,
+            localDetailWatchedOverride = detailWatchedOverride,
             // 继承相位而不是一律置 Loading：已经 Ready 就保持 Ready（胶囊不倒退），
             // 已经 Unavailable 也保持 Unavailable（一次详情刷新不该把真实失败洗成「还在努力」）。
             trackPreviewState = inherited?.trackPreviewState
@@ -790,7 +877,7 @@ class DetailsStateHolder(
                 ?.takeIf { it.playbackTargetRef == targetRef }
                 ?.crossServer
                 ?: initialCrossServerState(),
-            provenance = provenance,
+            hasFullDetailFields = hasFullDetailFields,
         )
     }
 
@@ -811,68 +898,6 @@ class DetailsStateHolder(
         if (activeTargetRef.value != targetRef) return true
         if (resolveTracksJob?.isActive == true) return false
         return content.tracks == null
-    }
-
-    /**
-     * 用整份详情缓存提交首屏（ADR-0056）。返回 true = 已提交，调用方据此跳过摘要那一级。
-     *
-     * 与 [commitCachedSummary] 的差别不只是字段多：这里拿到的是**完整**详情，所以
-     * 季 / 集 rail / 演职人员 / 章节 / 外部链接首帧即可见，且播放目标此刻就能定下来
-     * （摘要没有集列表，剧集的续播目标只能等真详情）。因此这里**会**发起选轨——它比
-     * `details()` 早整整一个往返（剧集是三个串行请求），选轨胶囊与媒体信息栏随之提前就位。
-     *
-     * 跨服判同仍不在此发起：自 ADR-0055 起它只由用户点击触发。
-     */
-    private suspend fun commitCachedDetail(generation: Long): Boolean {
-        val source = cachedMediaSummarySource ?: return false
-        val detail = when (val result = source.cachedDetail(ref)) {
-            is DomainResult.Success -> result.value
-            // 未命中 / payload 版本不认 / 解不出来 = 本地没有可信内容，不是要暴露的错误：真详情马上就来。
-            is DomainResult.Failure -> return false
-        }
-        if (generation != loadGeneration) return false
-        // 只在页面还是 Loading 时提交。真详情已经抢先到达（缓存读慢于网络）时不得倒退。
-        if (_state.value !is DetailsUiState.Loading) return false
-        val content = projectContent(detail, DetailProvenance.CachedDetail)
-        _state.value = content
-        resolveTracksFor(content.playbackTargetRef)
-        return true
-    }
-
-    /**
-     * 用本地缓存的条目摘要提交摘要态首屏（ADR-0053）。零网络：无缓存源、未命中、行损坏都直接返回，
-     * 页面停在 [DetailsUiState.Loading]，与本轮改动前完全一致。
-     *
-     * 这里**不启动**任何下游异步任务（选轨、跨服判同）：
-     * - 选轨要的 `playbackUseCase.resolvePlayback` 是网络请求，等真详情到达后由既有逻辑统一发起；
-     *   摘要态只把选轨器置 Loading，使胶囊从首帧就在原位显示加载相位、不做「凭空出现」的弹入。
-     * - 跨服判同自 ADR-0055 起只由用户点击触发，摘要态照 [initialCrossServerState] 落 `Idle`。
-     *   摘要没有 `externalIds`，所以即便用户在摘要态就点了按钮，也得等真详情——那一步由
-     *   [findSameMediaAcrossServers] 记下 [crossServerLookupRequested]、由 [load] 在真详情到达后接上。
-     */
-    private suspend fun commitCachedSummary(generation: Long) {
-        val source = cachedMediaSummarySource ?: return
-        val summary = when (val result = source.cachedSummary(ref)) {
-            is DomainResult.Success -> result.value
-            // 未命中 / 行损坏 = 本地确实没有可信内容，不是需要暴露的错误：真详情马上就来。
-            is DomainResult.Failure -> return
-        }
-        if (generation != loadGeneration) return
-        // 只在页面还是 Loading 时提交。真详情已经抢先到达（缓存读慢于网络）时不得倒退。
-        if (_state.value !is DetailsUiState.Loading) return
-        val detail = summary.toSummaryDetail()
-        _state.value = DetailsUiState.Content(
-            detail = detail,
-            overview = detail.overview,
-            // 摘要没有集列表：影片/单集的播放目标就是自身，剧集则未知（见 summaryPlaybackButtonState）。
-            playbackTargetRef = detail.ref.takeIf {
-                detail.type == MediaType.Movie || detail.type == MediaType.Episode
-            },
-            playbackButton = detail.summaryPlaybackButtonState(),
-            trackPreviewState = TrackPreviewState.Loading,
-            crossServer = initialCrossServerState(),
-            provenance = DetailProvenance.CachedSummary,
-        )
     }
 
     /**
@@ -1257,11 +1282,28 @@ class DetailsStateHolder(
         }
 
     /**
-     * 写回后本地乐观更新：用 [localTargetWatchedOverride] 标记当前播放目标的已看态。
+     * 写回后本地乐观更新：用 [DetailsUiState.Content.localDetailWatchedOverride] 标记详情主体的已看态。
      * 不伪造 domain watchedState——页面显示态与下次重新加载由服务器真实数据驱动。
+     *
+     * 写完成时先做一次确认判断（ADR-0047 §7）：若当前手上的详情资源已经有非 null `watchedState`
+     * 且其布尔语义就等于本次写入值（资源先到、写函数后返回的顺序），就不必再挂覆盖，直接释放；
+     * 否则挂上覆盖，等待后续资源确认。两种顺序下都不会把已确认的值再变回永久覆盖。
      */
-    private fun DetailsUiState.Content.withTargetWatched(watched: Boolean): DetailsUiState.Content {
-        return copy(localTargetWatchedOverride = watched)
+    private fun DetailsUiState.Content.withDetailWatched(watched: Boolean): DetailsUiState.Content {
+        return copy(
+            localDetailWatchedOverride = if (detail.confirmsDetailWatched(watched)) null else watched,
+        )
+    }
+
+    /**
+     * 这份详情资源是否已经确认了主体已看覆盖 [override]：`watchedState` 非 null 且其布尔语义
+     * （`status == Watched`）与该覆盖一致。`watchedState == null` 一律答「未确认」——页面显示 false
+     * 不等于资源确认了 Unwatched（ADR-0047 §7）；[WatchStatus.InProgress] 按未看语义参与比较，
+     * 不伪造 [me.paxton.yanamix.domain.playback.WatchedState]。
+     */
+    private fun MediaDetail.confirmsDetailWatched(override: Boolean): Boolean {
+        val status = watchedState?.status ?: return false
+        return (status == WatchStatus.Watched) == override
     }
 
     /**

@@ -6,6 +6,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.platform.api.logging.LogContext
 
 /**
  * 协调同一缓存身份的回源生产者。
@@ -48,12 +49,26 @@ class CacheInFlightCoordinator internal constructor(
                         state.current = replacement
                         replacement to true
                     } else if (current != null) {
-                        observer(CacheCoordinationEvent(identity, requestedIntent, current.generation, "joined"))
+                        observer(
+                            CacheCoordinationEvent(
+                                identity,
+                                requestedIntent,
+                                current.generation,
+                                LogContext.CACHE_COORDINATION_JOINED,
+                            ),
+                        )
                         current to false
                     } else {
                         val created = Entry(++state.generation, requestedIntent)
                         state.current = created
-                        observer(CacheCoordinationEvent(identity, requestedIntent, created.generation, "producer"))
+                        observer(
+                            CacheCoordinationEvent(
+                                identity,
+                                requestedIntent,
+                                created.generation,
+                                LogContext.CACHE_COORDINATION_PRODUCER,
+                            ),
+                        )
                         created to true
                     }
                 }

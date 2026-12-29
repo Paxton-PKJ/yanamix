@@ -13,18 +13,24 @@ import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.request.url
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import io.ktor.http.URLBuilder
 import io.ktor.http.appendPathSegments
 import io.ktor.http.contentType
+import io.ktor.http.fromHttpToGmtDate
 import io.ktor.http.isSuccess
 import io.ktor.http.takeFrom
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.errors.IOException
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.datasource.api.DatasourceResult
@@ -34,14 +40,31 @@ import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewRequest
 import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 
+internal data class ServerDatedResponse<out T>(
+    val value: T,
+    val serverDate: kotlin.time.Instant?,
+)
+
 internal class EmbyHttpClient(
     rawBaseUrl: String,
     private val clientProfile: EmbyClientProfile,
-    private val ktorClient: HttpClient = createDefaultKtorClient(),
+    ktorClient: HttpClient? = null,
     // 当前媒体图片质量档位提供者：约束图 URL 生成时按档位派生服务端缩略图尺寸（见 EmbyMediaMapper.imageUrl）。
     // 默认档位，供未注入的测试/preview 使用。
     val sizeTierProvider: ImageSizeTierProvider = ImageSizeTierProvider.Default,
+    private val initializationDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    defaultKtorClient: () -> HttpClient = { createDefaultKtorClient() },
 ) {
+    private val suppliedKtorClient = ktorClient
+    private val defaultClient = lazy(defaultKtorClient)
+
+    private suspend fun requestClient(): HttpClient = suppliedKtorClient ?: if (defaultClient.isInitialized()) {
+        defaultClient.value
+    } else {
+        // URL helpers and reporter creation are synchronous. Initialize only for a real send,
+        // off the caller's UI thread; Lazy also serializes concurrent first sends on this wrapper.
+        withContext(initializationDispatcher) { defaultClient.value }
+    }
     private val baseUrl: Url = normalizeBaseUrl(rawBaseUrl)
     private val baseUrlString: String = baseUrl.toString().trimEnd('/')
     private val originUrlString: String = buildString {
@@ -69,6 +92,16 @@ internal class EmbyHttpClient(
         request: EmbyRequest,
         authContext: EmbyAuthContext = EmbyAuthContext(),
     ): DatasourceResult<Response> = execute(request, authContext) { response -> response.body<Response>() }
+
+    /**
+     * Explicit opt-in for the response Date used by the membership watermark protocol.
+     * Ordinary requests deliberately use [send] so an unrelated 2xx response cannot become
+     * a global server-clock update.
+     */
+    internal suspend inline fun <reified Response : Any> sendWithServerDate(
+        request: EmbyRequest,
+        authContext: EmbyAuthContext = EmbyAuthContext(),
+    ): DatasourceResult<ServerDatedResponse<Response>> = executeWithServerDate(request, authContext) { response -> response.body<Response>() }
 
     internal suspend inline fun <reified Body : Any, reified Response : Any> send(
         request: EmbyRequest,
@@ -108,6 +141,9 @@ internal class EmbyHttpClient(
         configure: HttpRequestBuilder.() -> Unit = {},
         parse: suspend (HttpResponse) -> Response,
     ): DatasourceResult<Response> = withNewRequest {
+        // Factory failures previously escaped before execute's HTTP error mapping. Keep that
+        // boundary while moving initialization to the first send; cancellation also propagates.
+        val ktorClient = requestClient()
         // 整个逻辑请求（含 Ktor 自动跟随的 307/308 重定向）包在一个 requestId 内：重定向是在同一次
         // execute 调用内跟随的，故这条链上所有 Ktor 日志回调天然共享同一 requestId，展示层据此把
         // 重定向跳转与最终响应聚成同一个「请求」子节点。
@@ -123,7 +159,9 @@ internal class EmbyHttpClient(
             }
             responseStatus = response.status
             if (!response.status.isSuccess()) {
-                DatasourceResult.Failure(EmbyErrorMapper.fromStatus(response.status, request))
+                DatasourceResult.Failure(
+                    readEmbyResponseError(response.status, request, authContext.accessToken) { response.bodyAsText() },
+                )
             } else {
                 DatasourceResult.Success(parse(response))
             }
@@ -137,6 +175,47 @@ internal class EmbyHttpClient(
             DatasourceResult.Failure(EmbyErrorMapper.fromUnexpectedFailure(responseStatus, error))
         }
     }
+
+    private suspend fun <Response> executeWithServerDate(
+        request: EmbyRequest,
+        authContext: EmbyAuthContext,
+        parse: suspend (HttpResponse) -> Response,
+    ): DatasourceResult<ServerDatedResponse<Response>> = withNewRequest {
+        val ktorClient = requestClient()
+        var responseStatus: HttpStatusCode? = null
+        try {
+            val response = ktorClient.request {
+                method = request.method
+                url(buildUrl(request))
+                headers {
+                    EmbyHeaders.build(clientProfile, authContext).forEach { (name, value) -> append(name, value) }
+                }
+            }
+            responseStatus = response.status
+            if (!response.status.isSuccess()) {
+                DatasourceResult.Failure(
+                    readEmbyResponseError(response.status, request, authContext.accessToken) { response.bodyAsText() },
+                    serverDate = response.serverDateOrNull(),
+                )
+            } else {
+                val value = parse(response)
+                DatasourceResult.Success(ServerDatedResponse(value, response.serverDateOrNull()))
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DatasourceResult.Failure(EmbyErrorMapper.fromNetworkFailure(error))
+        } catch (error: SerializationException) {
+            DatasourceResult.Failure(EmbyErrorMapper.fromSerializationFailure(responseStatus, error))
+        } catch (error: Throwable) {
+            DatasourceResult.Failure(EmbyErrorMapper.fromUnexpectedFailure(responseStatus, error))
+        }
+    }
+
+    private fun HttpResponse.serverDateOrNull(): kotlin.time.Instant? =
+        headers[HttpHeaders.Date]
+            ?.let { header -> runCatching { header.fromHttpToGmtDate() }.getOrNull() }
+            ?.let { date -> kotlin.time.Instant.fromEpochMilliseconds(date.timestamp) }
 
     companion object {
         /**
@@ -155,7 +234,8 @@ internal class EmbyHttpClient(
          */
         private const val SocketTimeoutMillis: Long = 60_000L
 
-        fun createDefaultKtorClient(logger: AppLogger? = null): HttpClient = HttpClient {
+        // 引擎与并发上限由 createEmbyKtorClient 决定：EmbyDatasource 的全部请求共用这一个客户端。
+        fun createDefaultKtorClient(logger: AppLogger? = null): HttpClient = createEmbyKtorClient {
             expectSuccess = false
             install(ContentNegotiation) {
                 json(embyJson)

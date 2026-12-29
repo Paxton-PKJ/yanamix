@@ -159,6 +159,29 @@ class EmbyMediaMapperTest {
         assertEquals(2, missingPlayed.unplayedItemCount)
     }
 
+    @Test
+    fun missingWatchFieldsDoNotCreateAnUnwatchedRecord() {
+        val unknown = requireNotNull(
+            EmbyBaseItemDto(
+                id = "movie-unknown-watch",
+                name = "Unknown Watch State",
+                type = "Movie",
+                userData = EmbyUserItemDataDto(isFavorite = false),
+            ).toMediaItem(ServerId("s"), UserId("u"), imageUrlFactory),
+        )
+        val explicitlyUnwatched = requireNotNull(
+            EmbyBaseItemDto(
+                id = "movie-unwatched",
+                name = "Explicitly Unwatched",
+                type = "Movie",
+                userData = EmbyUserItemDataDto(played = false, playCount = 0, playbackPositionTicks = 0L),
+            ).toMediaItem(ServerId("s"), UserId("u"), imageUrlFactory),
+        )
+
+        assertNull(unknown.watchedState)
+        assertEquals(WatchStatus.Unwatched, explicitlyUnwatched.watchedState?.status)
+    }
+
     private companion object {
         val imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage = { itemId, kind, tag ->
             val url = "https://emby.example.test/Items/$itemId/Images/${kind.name}?Tag=$tag"

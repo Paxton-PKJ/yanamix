@@ -12,8 +12,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -44,11 +47,11 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
-import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
 
@@ -107,6 +110,118 @@ class FavoritesStateTest {
         assertTrue(FavoritesTab.Actors.supportsDisplayStyle)
         assertTrue(FavoritesTab.Seasons.supportsDisplayStyle)
         assertTrue(!FavoritesTab.Episodes.supportsDisplayStyle)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun neverLoadedAndLoadedEmptyFavoritesProduceDifferentUi() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = ReactiveFavoritesRepository(
+            favoritesResource(value = null, isRevalidating = true),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+
+        assertIs<FavoritesTabState.Loading>(holder.state.value.currentTabState)
+
+        repo.resources.value = favoritesResource(value = emptyList(), loadedAt = 1_000L)
+        scope.advanceUntilIdle()
+
+        val content = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(emptyList(), content.rawResults)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun databaseEmissionUpdatesFavoritesWithoutSettingUserRefreshing() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = ReactiveFavoritesRepository(
+            favoritesResource(value = listOf(named("cached")), loadedAt = 1_000L, isRevalidating = true),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+
+        assertEquals(listOf("cached"), assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState).rawResults.mapTitle())
+        assertFalse(holder.state.value.isRefreshing)
+
+        repo.resources.value = favoritesResource(value = listOf(named("updated")), loadedAt = 2_000L)
+        scope.advanceUntilIdle()
+
+        assertEquals(listOf("updated"), assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState).rawResults.mapTitle())
+        assertFalse(holder.state.value.isRefreshing)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun revalidationFailureKeepsFavoriteContentVisible() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val cached = listOf(named("cached"))
+        val repo = ReactiveFavoritesRepository(
+            favoritesResource(value = cached, loadedAt = 1_000L, isRevalidating = true),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+
+        repo.resources.value = favoritesResource(
+            value = cached,
+            loadedAt = 1_000L,
+            failure = DomainError.ExternalFailure("offline"),
+        )
+        scope.advanceUntilIdle()
+
+        assertEquals(cached, assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState).rawResults)
+        assertFalse(holder.state.value.isRefreshing)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun switchingToLoadedTabDuringRefreshClearsPageRefreshing() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val loaded = favoritesResource(value = listOf(named("cached")), loadedAt = 1_000L)
+        val repo = ReactiveFavoritesRepository(
+            initial = loaded,
+            forceInitial = loaded.copy(isRevalidating = true),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+        holder.selectTab(FavoritesTab.Actors)
+        scope.advanceUntilIdle()
+        holder.selectTab(FavoritesTab.Movies)
+        scope.advanceUntilIdle()
+
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertTrue(holder.state.value.isRefreshing)
+
+        holder.selectTab(FavoritesTab.Actors)
+        scope.advanceUntilIdle()
+
+        assertEquals(FavoritesTab.Actors, holder.state.value.selectedTab)
+        assertFalse(holder.state.value.isRefreshing)
     }
 
     @Test
@@ -349,6 +464,99 @@ class FavoritesStateTest {
     }
 
     @Test
+    fun offlineLocalFavoriteAppearsEvenWhenLibraryRefreshWouldFail() {
+        val visibleLibrary = LibraryId("visible-library")
+        val hiddenLibrary = LibraryId("hidden-library")
+        val newFavorite = SearchResult.Media(
+            MediaItem(MediaRef(serverId, MediaId("new-favorite")), "New Favorite", MediaType.Movie, libraryId = visibleLibrary),
+        )
+        val repo = PolicyAwareLibraryRepository(
+            cacheOnlyLibraries = DomainResult.Success(
+                listOf(
+                    LibrarySummary(visibleLibrary, serverId, "Visible", setOf(MediaType.Movie)),
+                    LibrarySummary(hiddenLibrary, serverId, "Hidden", setOf(MediaType.Movie)),
+                ),
+            ),
+            initial = favoritesResource(value = listOf(newFavorite), loadedAt = 1_000L),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(
+                LibraryCategoryPreference(
+                    listOf(
+                        LibraryCategoryVisibility(visibleLibrary, visible = true),
+                        LibraryCategoryVisibility(hiddenLibrary, visible = false),
+                    ),
+                ),
+            ),
+        )
+
+        val content = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(listOf("New Favorite"), content.rawResults.mapTitle())
+        assertEquals<CachePolicy>(CachePolicy.CacheOnly, repo.libraryQueries.single().cachePolicy)
+    }
+
+    @Test
+    fun hiddenCategoryStillFilteredOffline() {
+        val visibleLibrary = LibraryId("visible-library")
+        val hiddenLibrary = LibraryId("hidden-library")
+        val visible = SearchResult.Media(
+            MediaItem(MediaRef(serverId, MediaId("visible")), "Visible", MediaType.Movie, libraryId = visibleLibrary),
+        )
+        val hidden = SearchResult.Media(
+            MediaItem(MediaRef(serverId, MediaId("hidden")), "Hidden", MediaType.Movie, libraryId = hiddenLibrary),
+        )
+        val repo = PolicyAwareLibraryRepository(
+            cacheOnlyLibraries = DomainResult.Success(
+                listOf(
+                    LibrarySummary(visibleLibrary, serverId, "Visible", setOf(MediaType.Movie)),
+                    LibrarySummary(hiddenLibrary, serverId, "Hidden", setOf(MediaType.Movie)),
+                ),
+            ),
+            initial = favoritesResource(value = listOf(visible, hidden), loadedAt = 1_000L),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(
+                LibraryCategoryPreference(
+                    listOf(
+                        LibraryCategoryVisibility(visibleLibrary, visible = true),
+                        LibraryCategoryVisibility(hiddenLibrary, visible = false),
+                    ),
+                ),
+            ),
+        )
+
+        val content = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(listOf("Visible"), content.rawResults.mapTitle())
+        assertEquals<CachePolicy>(CachePolicy.CacheOnly, repo.libraryQueries.single().cachePolicy)
+    }
+
+    @Test
+    fun libraryCacheMissStillFailsExplicitly() {
+        val repo = PolicyAwareLibraryRepository(
+            cacheOnlyLibraries = DomainResult.Failure(DomainError.NotFound("no cached libraries")),
+            initial = favoritesResource(value = listOf(named("cached-favorite")), loadedAt = 1_000L),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+
+        assertIs<FavoritesTabState.Error>(holder.state.value.currentTabState)
+        assertEquals<CachePolicy>(CachePolicy.CacheOnly, repo.libraryQueries.single().cachePolicy)
+    }
+
+    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun categoryPreferenceChangeReloadsOnlyAtVisibleBoundary() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
@@ -401,157 +609,10 @@ class FavoritesStateTest {
 
     // region ADR-0054 收藏入缓存后的首屏 / 静默重读 / 刷新语义
 
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun cachedContentRefreshedSilentlyReplacesResultsWithoutLoadingOrNetwork() = runTest {
-        // ADR-0054 Decision 3：媒体收藏成为「缓存 + 永远重新校验」端点后，后台刷新落库会广播
-        // CachedContentRefreshed(Favorites)。本页收到即以 CacheOnly 静默重读——这正是主诉后半句
-        // 「刷新完成后更新页面」。断言四点：① 结果换成新快照；② 状态**始终停在 Content**
-        // （不回 Loading、isRefreshing 仍为 false）；③ 重读走的是 CacheOnly（零网络）；
-        // ④ 用户当前的筛选选择被保留。
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val repo = SwappableFavoritesRepository(sampleMediaResults())
-        val bus = TestDataChangeBus()
-        val holder = FavoritesStateHolder(
-            mediaRepo = repo,
-            serverId = serverId,
-            scope = scope,
-            dataChangeBus = bus,
-            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
-        )
-        scope.advanceUntilIdle()
-        val filter = FavoritesFilterState(playback = FavoritesPlaybackFilter.Watched)
-        holder.updateFilter(filter)
-        scope.advanceUntilIdle()
-
-        repo.results = listOf(
-            SearchResult.Media(
-                MediaItem(
-                    ref = MediaRef(serverId, MediaId("refreshed")),
-                    title = "Refreshed Favorite",
-                    type = MediaType.Movie,
-                ),
-            ),
-        )
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
-        scope.advanceUntilIdle()
-
-        val content = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
-        assertEquals(listOf("Refreshed Favorite"), content.rawResults.mapTitle())
-        assertFalse(holder.state.value.isRefreshing, "静默重读不得点亮刷新指示")
-        assertEquals(filter, content.filter, "静默重读必须保留用户当前的筛选选择")
-        assertEquals<CachePolicy>(CachePolicy.CacheOnly, repo.favoriteQueries.last().cachePolicy, "静默重读必须零网络")
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun cachedRefreshIgnoresAnotherUserButAcceptsLegacyNullUserId() = runTest {
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val repo = SwappableFavoritesRepository(sampleMediaResults())
-        val bus = TestDataChangeBus()
-        val holder = FavoritesStateHolder(
-            mediaRepo = repo,
-            serverId = serverId,
-            scope = scope,
-            dataChangeBus = bus,
-            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
-            currentUserId = UserId("user-1"),
-        )
-        scope.advanceUntilIdle()
-        val before = repo.favoriteQueries.size
-
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites, UserId("user-2")))
-        scope.advanceUntilIdle()
-        assertEquals(before, repo.favoriteQueries.size)
-
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
-        scope.advanceUntilIdle()
-        assertTrue(repo.favoriteQueries.size > before)
-        assertEquals(CachePolicy.CacheOnly, repo.favoriteQueries.last().cachePolicy)
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun actorsTabIgnoresMediaFavoritesEventsBecauseTheyAreADifferentCacheIdentity() = runTest {
-        // ADR-0059：演员收藏现在也有缓存，但它与媒体收藏是**两个不同的缓存身份**——不同的键
-        // （favoritesCacheKey 编了 favoritePeople）、不同的表（CachedPersonList vs
-        // CachedMediaItem + CachedQueryResult）。所以 Favorites 事件到达时演员标签仍不该重读：
-        // 那会去读另一张表，白读一次。
-        // 本例取代旧的 actorsTabIgnoresCacheRefreshEventsBecauseItIsNotCached——行为相同、理由已变。
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val repo = SwappableFavoritesRepository(sampleMediaResults())
-        val bus = TestDataChangeBus()
-        val holder = FavoritesStateHolder(
-            mediaRepo = repo,
-            serverId = serverId,
-            scope = scope,
-            dataChangeBus = bus,
-            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
-        )
-        scope.advanceUntilIdle()
-        holder.selectTab(FavoritesTab.Actors)
-        scope.advanceUntilIdle()
-        val callsBefore = repo.favoriteQueries.size
-
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
-        scope.advanceUntilIdle()
-
-        assertEquals(callsBefore, repo.favoriteQueries.size, "演员标签不该响应媒体收藏的刷新事件")
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun actorsTabSilentlyRereadsOnFavoritePeopleRefreshBecauseItIsNowCached() = runTest {
-        // ADR-0059 §5：演员收藏入缓存后，它的后台刷新广播 CachedContentRefreshed(FavoritePeople)。
-        // 演员标签收到即以 CacheOnly 静默重读——「加载后更新」这后半句对该页签也成立。
-        // 断言三点：① 真的重读了；② 走的是 CacheOnly（零网络）；③ 查询仍带 favoritePeople。
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val repo = SwappableFavoritesRepository(sampleMediaResults())
-        val bus = TestDataChangeBus()
-        val holder = FavoritesStateHolder(
-            mediaRepo = repo,
-            serverId = serverId,
-            scope = scope,
-            dataChangeBus = bus,
-            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
-        )
-        scope.advanceUntilIdle()
-        holder.selectTab(FavoritesTab.Actors)
-        scope.advanceUntilIdle()
-        val callsBefore = repo.favoriteQueries.size
-
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.FavoritePeople))
-        scope.advanceUntilIdle()
-
-        assertTrue(repo.favoriteQueries.size > callsBefore, "演员标签必须响应 FavoritePeople 刷新事件")
-        val lastQuery = repo.favoriteQueries.last()
-        assertEquals<CachePolicy>(CachePolicy.CacheOnly, lastQuery.cachePolicy, "静默重读必须零网络")
-        assertTrue(lastQuery.favoritePeople, "重读的必须还是演员路径")
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun otherCachedKindsDoNotTriggerAFavoritesReread() = runTest {
-        // kind 判定必须精确：媒体库页那几类（browse/latest/watchHistory）的刷新与收藏页无关。
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val repo = SwappableFavoritesRepository(sampleMediaResults())
-        val bus = TestDataChangeBus()
-        FavoritesStateHolder(
-            mediaRepo = repo,
-            serverId = serverId,
-            scope = scope,
-            dataChangeBus = bus,
-            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
-        )
-        scope.advanceUntilIdle()
-        val callsBefore = repo.favoriteQueries.size
-
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
-        bus.emit(DataChangeEvent.CachedContentRefreshed(ServerId("other-server"), CachedContentKind.Favorites))
-        scope.advanceUntilIdle()
-
-        assertEquals(callsBefore, repo.favoriteQueries.size)
-    }
+    // 原 actorsTabIgnoresMediaFavoritesEventsBecauseTheyAreADifferentCacheIdentity 与
+    // otherCachedKindsDoNotTriggerAFavoritesReread 随 CachedContentRefreshed 一并删除（ADR-0066 §7）。
+    // 它们断言的是「事件 kind 判定必须精确，否则会去读另一张表」；P2c 起本 holder 已改为按标签
+    // 订阅自己的查询，缓存身份的区分落在订阅参数上，不再有可判错的 kind。
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -585,50 +646,6 @@ class FavoritesStateTest {
         assertEquals<CachePolicy>(CachePolicy.ForceRefresh, repo.favoriteQueries.last().cachePolicy)
     }
 
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun supersededSilentRereadDoesNotOverwriteANewerIntent() = runTest {
-        // request-ownership.md §3（本轮为 FavoritesStateHolder 补齐）：静默重读不是新意图，
-        // 若期间手动刷新接管，它拿的是网络新值，本次静默结果就是旧的、不得覆盖。
-        // 装置：让静默重读的那次读挂在闸门上，期间 forceRefresh 提交新内容，再放闸。
-        val scope = TestScope(StandardTestDispatcher(testScheduler))
-        val repo = SwappableFavoritesRepository(sampleMediaResults())
-        val bus = TestDataChangeBus()
-        val holder = FavoritesStateHolder(
-            mediaRepo = repo,
-            serverId = serverId,
-            scope = scope,
-            dataChangeBus = bus,
-            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
-        )
-        scope.advanceUntilIdle()
-
-        val gate = CompletableDeferred<Unit>()
-        repo.gateFor = CachePolicy.CacheOnly
-        repo.gate = gate
-        repo.results = listOf(named("stale-from-cache"))
-        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
-        scope.advanceUntilIdle()
-
-        repo.gateFor = null
-        repo.results = listOf(named("fresh-from-network"))
-        holder.forceRefresh()
-        scope.advanceUntilIdle()
-        assertEquals(
-            listOf("fresh-from-network"),
-            assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState).rawResults.mapTitle(),
-        )
-
-        gate.complete(Unit)
-        scope.advanceUntilIdle()
-
-        assertEquals(
-            listOf("fresh-from-network"),
-            assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState).rawResults.mapTitle(),
-            "被取代的静默重读不得把页面推回旧内容",
-        )
-    }
-
     // endregion
 
     private fun named(title: String): SearchResult = SearchResult.Media(
@@ -637,6 +654,19 @@ class FavoritesStateTest {
             title = title,
             type = MediaType.Movie,
         ),
+    )
+
+    private fun favoritesResource(
+        value: List<SearchResult>?,
+        loadedAt: Long? = null,
+        isRevalidating: Boolean = false,
+        failure: DomainError? = null,
+    ) = Resource(
+        value = value,
+        origin = if (value == null) Resource.Origin.None else Resource.Origin.Cache,
+        lastLoadedAt = loadedAt?.let(kotlin.time.Instant::fromEpochMilliseconds),
+        isRevalidating = isRevalidating,
+        lastFailure = failure,
     )
 
     private fun sampleMediaResults(): List<SearchResult> = listOf(
@@ -687,12 +717,6 @@ class FavoritesStateTest {
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
             DomainResult.Success(emptyList())
 
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(emptyList())
-
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(emptyList())
-
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
             DomainResult.Success(emptyList())
 
@@ -707,6 +731,43 @@ class FavoritesStateTest {
 
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
             DomainResult.Success(Unit)
+
+        // P7.1b：接口的 suspend favorites 已删除。替身的录制/门闩语义改经本开放钩子承载
+        // ——各子类覆写 loadFavorites，observeFavorites 统一按旧 suspend 语义单发射。
+        override fun observeFavorites(query: MediaQuery): Flow<Resource<List<SearchResult>>> = flow {
+            emit(
+                when (val result = loadFavorites(query)) {
+                    is DomainResult.Success -> Resource(
+                        value = result.value,
+                        origin = Resource.Origin.Server,
+                        lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(1_000L),
+                        isRevalidating = false,
+                        lastFailure = null,
+                    )
+                    is DomainResult.Failure -> Resource(
+                        value = null,
+                        origin = Resource.Origin.None,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = result.error,
+                    )
+                },
+            )
+        }
+
+        protected open suspend fun loadFavorites(query: MediaQuery): DomainResult<List<SearchResult>> =
+            DomainResult.Success(emptyList())
+    }
+
+    private class ReactiveFavoritesRepository(
+        initial: Resource<List<SearchResult>>,
+        forceInitial: Resource<List<SearchResult>> = initial,
+    ) : StubMediaRepository() {
+        val resources = MutableStateFlow(initial)
+        val forceResources = MutableStateFlow(forceInitial)
+
+        override fun observeFavorites(query: MediaQuery): Flow<Resource<List<SearchResult>>> =
+            if (query.cachePolicy == CachePolicy.ForceRefresh) forceResources else resources
     }
 
     private class RecordingFavoritesRepository(
@@ -714,7 +775,7 @@ class FavoritesStateTest {
     ) : StubMediaRepository() {
         val favoriteQueries = mutableListOf<MediaQuery>()
 
-        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> {
+        override suspend fun loadFavorites(query: MediaQuery): DomainResult<List<SearchResult>> {
             favoriteQueries.add(query)
             val results = if (query.favoritePeople) {
                 listOf(
@@ -733,7 +794,7 @@ class FavoritesStateTest {
     }
 
     private class FailingFavoritesRepository : StubMediaRepository() {
-        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
+        override suspend fun loadFavorites(query: MediaQuery): DomainResult<List<SearchResult>> =
             DomainResult.Failure(DomainError.ExternalFailure("boom"))
     }
 
@@ -752,7 +813,7 @@ class FavoritesStateTest {
         var gate: CompletableDeferred<Unit>? = null
         var gateFor: CachePolicy? = null
 
-        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> {
+        override suspend fun loadFavorites(query: MediaQuery): DomainResult<List<SearchResult>> {
             favoriteQueries += query
             val snapshot = results
             if (gateFor == query.cachePolicy) {
@@ -790,7 +851,7 @@ class FavoritesStateTest {
         var favoriteCallCount: Int = 0
             private set
 
-        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> {
+        override suspend fun loadFavorites(query: MediaQuery): DomainResult<List<SearchResult>> {
             favoriteCallCount++
             gate?.await()
             return if (failNext) {
@@ -808,7 +869,7 @@ class FavoritesStateTest {
     ) : StubMediaRepository() {
         val attributionRequests = mutableListOf<MediaRef>()
 
-        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
+        override suspend fun loadFavorites(query: MediaQuery): DomainResult<List<SearchResult>> =
             DomainResult.Success(results)
 
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
@@ -817,6 +878,28 @@ class FavoritesStateTest {
         override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> {
             attributionRequests += ref
             return DomainResult.Success(attribution[ref.mediaId])
+        }
+    }
+
+    /**
+     * P5p.7（缺陷 3）：按 CachePolicy 分流的库列表仓库。联网策略（Default/ForceRefresh）返回
+     * NetworkFailure（模拟离线——库列表刷新必然失败），CacheOnly 返回传入结果（模拟登录时已
+     * 缓存的库清单）。收藏结果经 [resources] 发射，模拟离线下本地 SQL 订阅照常送出本地收藏。
+     */
+    private class PolicyAwareLibraryRepository(
+        private val cacheOnlyLibraries: DomainResult<List<LibrarySummary>>,
+        private val networkedLibraries: DomainResult<List<LibrarySummary>> =
+            DomainResult.Failure(DomainError.NetworkFailure("offline")),
+        initial: Resource<List<SearchResult>>,
+    ) : StubMediaRepository() {
+        val resources = MutableStateFlow(initial)
+        val libraryQueries = mutableListOf<LibraryQuery>()
+
+        override fun observeFavorites(query: MediaQuery): Flow<Resource<List<SearchResult>>> = resources
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> {
+            libraryQueries += query
+            return if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyLibraries else networkedLibraries
         }
     }
 

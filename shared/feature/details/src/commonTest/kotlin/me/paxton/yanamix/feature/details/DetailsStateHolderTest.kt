@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.details
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -13,6 +14,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -49,6 +51,7 @@ import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -354,14 +357,16 @@ class DetailsStateHolderTest {
     }
 
     @Test
-    fun toggleWatchedMarksPlaybackTargetEpisodeWatchedAndRoundTrips() = runTest {
+    fun toggleWatchedMarksDetailSeriesInsteadOfWatchedPlaybackEpisode() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val targetRef = MediaRef(serverId, MediaId("s2e1"))
         val userData = RecordingMediaUserDataUseCase()
+        // 主体（根）未看、当前播放目标集已看：两个状态相反，用来钉住主按钮读的是主体而非播放目标。
         val detail = seriesDetail(
             seasons = listOf(season(2)),
-            episodes = listOf(episode("s2e1", 2, 1, WatchStatus.Unwatched)),
+            episodes = listOf(episode("s2e1", 2, 1, WatchStatus.Watched)),
+            rootWatched = WatchStatus.Unwatched,
         )
         val holder = holder(
             scope = scope,
@@ -373,15 +378,21 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val before = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(false, before.currentTargetWatched)
+        assertEquals(targetRef, before.playbackTargetRef)
+        assertEquals(false, before.detailWatched)
 
         holder.toggleWatched()
         scope.advanceUntilIdle()
 
         val after = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(true, after.currentTargetWatched)
-        assertEquals(targetRef, userData.lastMarkedWatched)
-        assertNull(userData.lastMarkedUnwatched)
+        assertEquals(true, after.detailWatched)
+        // 主按钮写的是详情主体（剧集根 ref），不写当前播放目标集；集自身状态本次不变。
+        assertEquals(listOf(seriesRef), userData.markedWatchedRefs)
+        assertTrue(userData.markedUnwatchedRefs.isEmpty())
+        assertEquals(
+            WatchStatus.Watched,
+            after.detail.episodes.first { it.id.value == "s2e1" }.watchedState?.status,
+        )
     }
 
     @Test
@@ -413,9 +424,728 @@ class DetailsStateHolderTest {
 
         val after = assertIs<DetailsUiState.Content>(holder.state.value)
         assertEquals(true, after.episodeWatched(after.seasonEpisodes.first { it.id.value == "e2" }))
-        // 集级切换作用于该集自身 ref，不动播放目标（e1）已看态。
+        // 集级切换作用于该集自身 ref，不动详情主体（根）已看态——即使该集正是播放目标。
         assertEquals(e2Ref, userData.lastMarkedWatched)
-        assertEquals(false, after.currentTargetWatched)
+        assertEquals(false, after.detailWatched)
+    }
+
+    @Test
+    fun selectingEpisodesAndSeasonsDoesNotChangeDetailWatched() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val userData = RecordingMediaUserDataUseCase()
+        val detail = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Watched),
+                episode("e2", 2, 1, WatchStatus.Unwatched),
+            ),
+            rootWatched = WatchStatus.Unwatched,
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "e1",
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        val loaded = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(MediaRef(serverId, MediaId("e1")), loaded.playbackTargetRef)
+        assertEquals(false, loaded.detailWatched)
+
+        holder.selectEpisode(MediaRef(serverId, MediaId("e2")))
+        scope.advanceUntilIdle()
+        val switchedEpisode = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(MediaRef(serverId, MediaId("e2")), switchedEpisode.playbackTargetRef)
+        assertEquals(false, switchedEpisode.detailWatched)
+
+        holder.selectSeason(1)
+        scope.advanceUntilIdle()
+        val switchedSeason = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(1, switchedSeason.selectedSeasonNumber)
+        assertEquals(false, switchedSeason.detailWatched, "切集 / 切季改的是播放目标，主按钮状态不动")
+
+        assertTrue(userData.markedWatchedRefs.isEmpty(), "选择集 / 季不得触发任何已看写入")
+        assertTrue(userData.markedUnwatchedRefs.isEmpty(), "选择集 / 季不得触发任何取消已看写入")
+    }
+
+    @Test
+    fun successfulDetailWatchedOverrideSurvivesSelectionChanges() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val userData = RecordingMediaUserDataUseCase()
+        val detail = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched),
+                episode("e2", 2, 1, WatchStatus.Unwatched),
+            ),
+            rootWatched = WatchStatus.Unwatched,
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "e1",
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.selectEpisode(MediaRef(serverId, MediaId("e2")))
+        scope.advanceUntilIdle()
+        holder.selectSeason(1)
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, after.detailWatched, "主体写回后的乐观覆盖不得被切集 / 切季清掉")
+        assertTrue(after.detail.episodes.none { after.episodeWatched(it) }, "主体标记不得级联到任何集")
+        assertEquals(listOf(seriesRef), userData.markedWatchedRefs, "恰好一次主体写入")
+        assertTrue(userData.markedUnwatchedRefs.isEmpty())
+    }
+
+    @Test
+    fun togglingSelectedEpisodeDoesNotChangeDetailWatched() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val userData = RecordingMediaUserDataUseCase()
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched),
+                episode("e2", 1, 2, WatchStatus.Unwatched),
+            ),
+            rootWatched = WatchStatus.Unwatched,
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "e1",
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        val e1Ref = MediaRef(serverId, MediaId("e1"))
+        assertEquals(e1Ref, assertIs<DetailsUiState.Content>(holder.state.value).playbackTargetRef)
+
+        holder.toggleEpisodeWatched(e1Ref)
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertTrue(after.episodeWatched(after.seasonEpisodes.first { it.id.value == "e1" }))
+        assertEquals(false, after.detailWatched, "集按钮（即使该集正是播放目标）不得改变主体状态")
+        assertEquals(listOf(e1Ref), userData.markedWatchedRefs)
+        assertTrue(userData.markedUnwatchedRefs.isEmpty())
+    }
+
+    @Test
+    fun movieDetailWatchedStillRoundTripsOnItsOwnRef() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val userData = RecordingMediaUserDataUseCase()
+        val detail = movieDetail(rootWatched = WatchStatus.Unwatched)
+        val movieRef = detail.ref
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = null,
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        assertEquals(movieRef, assertIs<DetailsUiState.Content>(holder.state.value).playbackTargetRef)
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        assertEquals(listOf(movieRef), userData.markedWatchedRefs)
+        assertEquals(listOf(movieRef), userData.markedUnwatchedRefs)
+    }
+
+    @Test
+    fun movieWatchedDoesNotBounceOnPreWriteResourceReplay() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val initial = movieDetail(rootWatched = WatchStatus.Unwatched)
+        val repo = MutableMediaRepository(initial)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        val observed = mutableListOf(assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        observed += assertIs<DetailsUiState.Content>(holder.state.value).detailWatched
+
+        // Replay the pre-write detail while another resource invalidation is being delivered.
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(1_000L), false, null))
+        scope.advanceUntilIdle()
+        observed += assertIs<DetailsUiState.Content>(holder.state.value).detailWatched
+
+        val confirmed = movieDetail(rootWatched = WatchStatus.Watched)
+        repo.resourceUpdates.emit(Resource(confirmed, Resource.Origin.Cache, Instant.fromEpochMilliseconds(2_000L), false, null))
+        scope.advanceUntilIdle()
+        observed += assertIs<DetailsUiState.Content>(holder.state.value).detailWatched
+        assertEquals(listOf(false, true, true, true), observed, "A successful movie mark must not bounce while local resources catch up")
+    }
+
+    @Test
+    fun movieUnwatchedDoesNotBounceOnPreWriteResourceReplay() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val initial = movieDetail(rootWatched = WatchStatus.Watched)
+        val repo = MutableMediaRepository(initial)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        val observed = mutableListOf(assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        observed += assertIs<DetailsUiState.Content>(holder.state.value).detailWatched
+
+        // 写前那份「已看」资源回放：不得把刚写成功的取消标记打回 true。
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(1_000L), false, null))
+        scope.advanceUntilIdle()
+        observed += assertIs<DetailsUiState.Content>(holder.state.value).detailWatched
+
+        val confirmed = movieDetail(rootWatched = WatchStatus.Unwatched)
+        repo.resourceUpdates.emit(Resource(confirmed, Resource.Origin.Cache, Instant.fromEpochMilliseconds(2_000L), false, null))
+        scope.advanceUntilIdle()
+        observed += assertIs<DetailsUiState.Content>(holder.state.value).detailWatched
+        assertEquals(listOf(true, false, false, false), observed, "取消标记成功后旧资源回放不得反转主体状态")
+    }
+
+    @Test
+    fun detailWatchedOverrideReleasesAfterResourceConfirmation() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val initial = movieDetail(rootWatched = WatchStatus.Unwatched)
+        val repo = MutableMediaRepository(initial)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).localDetailWatchedOverride)
+
+        // 旧资源回放不反转；覆盖仍在，因为该资源没有确认这个值。
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(1_000L), false, null))
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        // 资源确认 Watched：覆盖释放；同一份新资源的其它字段照常投影（不是整体冻结旧 Content）。
+        val confirmed = movieDetail(rootWatched = WatchStatus.Watched).copy(title = "Movie confirmed")
+        repo.resourceUpdates.emit(Resource(confirmed, Resource.Origin.Cache, Instant.fromEpochMilliseconds(2_000L), false, null))
+        scope.advanceUntilIdle()
+        val afterConfirmed = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals("Movie confirmed", afterConfirmed.detail.title, "确认轮仍投影新资源全部字段，不得冻结旧 Content")
+        assertEquals(true, afterConfirmed.detailWatched)
+        assertNull(afterConfirmed.localDetailWatchedOverride, "详情资源确认后覆盖释放，不再永久压住真值")
+
+        // 释放后收到相反主体状态必须正常显示：不得把乐观值永久锁在按钮上。
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(3_000L), false, null))
+        scope.advanceUntilIdle()
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+    }
+
+    @Test
+    fun detailUnwatchedOverrideIsNotConfirmedByMissingState() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val initial = movieDetail(rootWatched = WatchStatus.Watched)
+        val repo = MutableMediaRepository(initial)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        val afterWrite = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, afterWrite.detailWatched)
+        assertEquals(false, afterWrite.localDetailWatchedOverride)
+
+        // watchedState 为 null 不是确认：UI 本来就可能显示 false，不能据此把覆盖清成 null。
+        repo.resourceUpdates.emit(
+            Resource(movieDetail(rootWatched = null), Resource.Origin.Cache, Instant.fromEpochMilliseconds(1_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        val afterMissing = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertNull(afterMissing.detail.watchedState)
+        assertEquals(false, afterMissing.detailWatched, "null watchedState 不得被当成「资源确认未看」")
+        assertEquals(false, afterMissing.localDetailWatchedOverride)
+
+        // 旧 Watched 资源回放同样不得反转：覆盖仍在。
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(2_000L), false, null))
+        scope.advanceUntilIdle()
+        val afterReplay = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, afterReplay.detailWatched, "旧 Watched 资源回放不得反转刚写成功的取消标记")
+        assertEquals(false, afterReplay.localDetailWatchedOverride)
+
+        // 显式 Unwatched 资源才构成确认并释放覆盖。
+        val confirmed = movieDetail(rootWatched = WatchStatus.Unwatched)
+        repo.resourceUpdates.emit(Resource(confirmed, Resource.Origin.Cache, Instant.fromEpochMilliseconds(3_000L), false, null))
+        scope.advanceUntilIdle()
+        val afterConfirmed = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, afterConfirmed.detailWatched)
+        assertNull(afterConfirmed.localDetailWatchedOverride, "显式 Unwatched 资源确认后覆盖释放")
+    }
+
+    @Test
+    fun failedDetailWatchedWriteKeepsStateAndShowsError() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val userData = RecordingMediaUserDataUseCase(failWrites = true)
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Watched)),
+            rootWatched = WatchStatus.Unwatched,
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "e1",
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, after.detailWatched, "写失败不得伪造成功态")
+        assertEquals("write failed", after.watchedError)
+        assertNull(after.localDetailWatchedOverride, "失败时不得留下任何乐观覆盖")
+        assertEquals(WatchStatus.Unwatched, after.detail.watchedState?.status)
+        assertEquals(
+            WatchStatus.Watched,
+            after.detail.episodes.first { it.id.value == "e1" }.watchedState?.status,
+            "主体写失败不得改动子集状态",
+        )
+        assertEquals(listOf(seriesRef), userData.markedWatchedRefs, "写目标仍是主体 ref")
+    }
+
+    @Test
+    fun delayedDetailWatchedCompletionDoesNotSwitchToNewEpisode() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        // 局部替身：记录写目标 ref，并挡住完成，直到测试显式放行。不用 sleep、不改生产调度。
+        val gate = CompletableDeferred<Unit>()
+        val writtenRefs = mutableListOf<MediaRef>()
+        val userData = object : MediaUserDataUseCase {
+            override suspend fun markWatched(ref: MediaRef): DomainResult<Unit> {
+                writtenRefs += ref
+                gate.await()
+                return DomainResult.Success(Unit)
+            }
+
+            override suspend fun markUnwatched(ref: MediaRef): DomainResult<Unit> {
+                writtenRefs += ref
+                gate.await()
+                return DomainResult.Success(Unit)
+            }
+        }
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched),
+                episode("e2", 1, 2, WatchStatus.Unwatched),
+            ),
+            rootWatched = WatchStatus.Unwatched,
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "e1",
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        holder.toggleWatched()
+        scope.runCurrent()
+        assertEquals(listOf(seriesRef), writtenRefs, "写入必须先落到主体 ref")
+
+        holder.selectEpisode(MediaRef(serverId, MediaId("e2")))
+        scope.advanceUntilIdle()
+        assertEquals(
+            MediaRef(serverId, MediaId("e2")),
+            assertIs<DetailsUiState.Content>(holder.state.value).playbackTargetRef,
+        )
+
+        gate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, after.detailWatched, "在途完成后落的是主体状态")
+        assertEquals(
+            MediaRef(serverId, MediaId("e2")),
+            after.playbackTargetRef,
+            "在途完成不得把播放目标拉回旧集",
+        )
+        assertTrue(after.detail.episodes.none { after.episodeWatched(it) }, "主体写入不得级联到集")
+        assertEquals(listOf(seriesRef), writtenRefs, "整个过程中只写主体 ref")
+    }
+
+    @Test
+    fun detailWatchedResourceMayArriveBeforeWriteCompletes() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val initial = movieDetail(rootWatched = WatchStatus.Unwatched)
+        val repo = MutableMediaRepository(initial)
+        // 局部替身挡住写入完成：详情资源可以先于写函数返回到达（资源先确认、写后返回的顺序）。
+        val writeGate = CompletableDeferred<Unit>()
+        val writtenRefs = mutableListOf<MediaRef>()
+        val userData = object : MediaUserDataUseCase {
+            override suspend fun markWatched(ref: MediaRef): DomainResult<Unit> {
+                writtenRefs += ref
+                writeGate.await()
+                return DomainResult.Success(Unit)
+            }
+
+            override suspend fun markUnwatched(ref: MediaRef): DomainResult<Unit> {
+                writtenRefs += ref
+                writeGate.await()
+                return DomainResult.Success(Unit)
+            }
+        }
+        val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.toggleWatched()
+        scope.runCurrent()
+        assertEquals(listOf(initial.ref), writtenRefs, "写请求已发出，但尚未完成")
+
+        // 资源先到：此刻还没有覆盖，页面由详情资源显示 true。
+        repo.resourceUpdates.emit(
+            Resource(movieDetail(rootWatched = WatchStatus.Watched), Resource.Origin.Cache, Instant.fromEpochMilliseconds(1_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        val afterResource = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, afterResource.detailWatched)
+        assertNull(afterResource.localDetailWatchedOverride)
+
+        writeGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val afterWrite = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, afterWrite.detailWatched)
+        assertNull(afterWrite.localDetailWatchedOverride, "资源已确认该值，写完成后不得再挂上永久覆盖")
+
+        // 释放是真的：之后再收到相反主体状态必须正常显示，而不是被乐观覆盖压住。
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(2_000L), false, null))
+        scope.advanceUntilIdle()
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+    }
+
+    @Test
+    fun detailUnwatchedResourceMayArriveBeforeWriteCompletes() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val initial = movieDetail(rootWatched = WatchStatus.Watched)
+        val repo = MutableMediaRepository(initial)
+        val writeGate = CompletableDeferred<Unit>()
+        val writtenRefs = mutableListOf<MediaRef>()
+        val userData = object : MediaUserDataUseCase {
+            override suspend fun markWatched(ref: MediaRef): DomainResult<Unit> {
+                writtenRefs += ref
+                writeGate.await()
+                return DomainResult.Success(Unit)
+            }
+
+            override suspend fun markUnwatched(ref: MediaRef): DomainResult<Unit> {
+                writtenRefs += ref
+                writeGate.await()
+                return DomainResult.Success(Unit)
+            }
+        }
+        val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.toggleWatched()
+        scope.runCurrent()
+        assertEquals(listOf(initial.ref), writtenRefs, "取消标记请求已发出，但尚未完成")
+
+        // 对称顺序：Unwatched 资源先到，写完成后不得再挂上 false 覆盖。
+        repo.resourceUpdates.emit(
+            Resource(movieDetail(rootWatched = WatchStatus.Unwatched), Resource.Origin.Cache, Instant.fromEpochMilliseconds(1_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        writeGate.complete(Unit)
+        scope.advanceUntilIdle()
+        val afterWrite = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, afterWrite.detailWatched)
+        assertNull(afterWrite.localDetailWatchedOverride, "资源已确认该值，写完成后不得再挂上永久覆盖")
+
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(2_000L), false, null))
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+    }
+
+    @Test
+    fun seriesDetailWatchedHandoffIsIndependentOfSelectedEpisode() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        // 主体未看、e1 已看：两个层级状态相反，用来钉住主体覆盖的交接只看主体 ref，与播放目标无关。
+        fun detail(rootStatus: WatchStatus) = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Watched),
+                episode("e2", 2, 1, WatchStatus.Unwatched),
+            ),
+            rootWatched = rootStatus,
+        )
+        val initial = detail(WatchStatus.Unwatched)
+        val repo = MutableMediaRepository(initial)
+        val userData = RecordingMediaUserDataUseCase()
+        val holder = holderWith(
+            scope = scope,
+            repo = repo,
+            resolveTargetUseCase = FakeResolvePlaybackTargetUseCase("e1", seriesRef),
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+        assertEquals(MediaRef(serverId, MediaId("e1")), assertIs<DetailsUiState.Content>(holder.state.value).playbackTargetRef)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        assertEquals(listOf(seriesRef), userData.markedWatchedRefs)
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        // 旧资源回放：主体仍是刚写成功的 true，不因资源里主体 Unwatched 而反转。
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(1_000L), false, null))
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        // 切集 / 切季改的是播放目标，主体覆盖不动。
+        holder.selectEpisode(MediaRef(serverId, MediaId("e2")))
+        scope.advanceUntilIdle()
+        holder.selectSeason(1)
+        scope.advanceUntilIdle()
+        val switched = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(1, switched.selectedSeasonNumber, "选择确实发生了")
+        assertEquals(true, switched.detailWatched, "主体覆盖与播放目标无关，切集 / 切季不得清除")
+
+        // 详情资源确认主体 Watched 后交接完成：覆盖释放；集仍只有自己的状态，无级联。
+        repo.resourceUpdates.emit(
+            Resource(detail(WatchStatus.Watched), Resource.Origin.Cache, Instant.fromEpochMilliseconds(2_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, after.detailWatched)
+        assertNull(after.localDetailWatchedOverride, "详情资源确认后主体覆盖释放")
+        assertEquals(WatchStatus.Watched, after.detail.watchedState?.status)
+        assertEquals(emptyMap(), after.episodeWatchedOverrides, "主体交接不得派生任何集级覆盖")
+        assertEquals(listOf(seriesRef), userData.markedWatchedRefs, "写入只有根主体 ref，子集不派生")
+        assertTrue(userData.markedUnwatchedRefs.isEmpty())
+    }
+
+    @Test
+    fun summaryEmissionDoesNotRevertSuccessfulMovieWatched() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val initial = movieDetail(rootWatched = WatchStatus.Unwatched)
+        val repo = MutableMediaRepository(initial)
+        val summarySource = PushingCachedMediaSummarySource()
+        val holder = holderWith(scope, repo, cachedSummarySource = summarySource)
+        scope.advanceUntilIdle()
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+
+        // 只推进摘要流（新 title）：combine 会用写前那份详情资源重投影一次，主体不得回退。
+        summarySource.summaryUpdates.emit(
+            Resource(
+                value = summaryItem(initial.ref, MediaType.Movie).copy(title = "Summary after write"),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = Instant.fromEpochMilliseconds(2_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        scope.advanceUntilIdle()
+        val afterSummary = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, afterSummary.detailWatched, "摘要流触发重投影时旧详情不得把主体打回")
+        assertEquals(true, afterSummary.localDetailWatchedOverride)
+
+        // 详情资源确认 Watched 后释放，随后相反状态必须正常显示。
+        repo.resourceUpdates.emit(
+            Resource(movieDetail(rootWatched = WatchStatus.Watched), Resource.Origin.Cache, Instant.fromEpochMilliseconds(3_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        val afterConfirmed = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, afterConfirmed.detailWatched)
+        assertNull(afterConfirmed.localDetailWatchedOverride)
+
+        repo.resourceUpdates.emit(Resource(initial, Resource.Origin.Cache, Instant.fromEpochMilliseconds(4_000L), false, null))
+        scope.advanceUntilIdle()
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched, "确认释放后相反状态必须正常显示")
+    }
+
+    /**
+     * 摘要阶段（完整详情尚未到达、[DetailsUiState.Content.hasFullDetailFields] == false）的 mark：
+     * 写成功后摘要分支重投影与旧完整详情回放都不得把覆盖清掉，只有完整详情自己确认 Watched 才释放。
+     * 摘要分支是 `applyDetailResources` 里不经 `projectContent` 的另一条提交入口——
+     * 本用例专门钉住它也参与「写成功 → 资源确认」交接。
+     */
+    @Test
+    fun summaryStageWatchedOverrideSurvivesSummaryEmissionUntilFullDetailConfirms() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val movieRef = MediaRef(serverId, MediaId("movie-1"))
+        val repo = MutableMediaRepository(movieDetail(rootWatched = WatchStatus.Unwatched))
+        // 完整详情被挡住：页面只能停在摘要态，摘要分支成为唯一的提交入口。
+        val detailGate = CompletableDeferred<Unit>()
+        repo.gate = detailGate
+        val summarySource = PushingCachedMediaSummarySource()
+        val userData = RecordingMediaUserDataUseCase()
+        val holder = holderWith(scope, repo, cachedSummarySource = summarySource, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+
+        // 初始摘要（未看）到达：页面进入摘要态。
+        summarySource.summaryUpdates.emit(
+            Resource(
+                value = summaryItemWithWatched(movieRef, WatchStatus.Unwatched),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = Instant.fromEpochMilliseconds(1_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        scope.advanceUntilIdle()
+        val summaryStage = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertFalse(summaryStage.hasFullDetailFields, "完整详情仍被挡住，页面应停在摘要态")
+        assertEquals("Cached Movie", summaryStage.detail.title)
+        assertFalse(summaryStage.detailWatched)
+
+        // mark 成功：乐观覆盖挂上，摘要态立即显示已看。
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        val afterWrite = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, afterWrite.detailWatched)
+        assertEquals(true, afterWrite.localDetailWatchedOverride)
+        assertEquals(listOf(movieRef), userData.markedWatchedRefs)
+
+        // 写前那份摘要（仍未看）重新推进 combine：摘要分支重投影不得清掉刚写成功的覆盖。
+        summarySource.summaryUpdates.emit(
+            Resource(
+                value = summaryItemWithWatched(movieRef, WatchStatus.Unwatched).copy(title = "Summary after write"),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = Instant.fromEpochMilliseconds(2_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        scope.advanceUntilIdle()
+        val afterSummaryReplay = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals("Summary after write", afterSummaryReplay.detail.title, "摘要分支确实用新摘要重投影了页面")
+        assertEquals(true, afterSummaryReplay.detailWatched, "摘要阶段重投影不得把刚写成功的已看打回")
+        assertEquals(true, afterSummaryReplay.localDetailWatchedOverride)
+
+        // 放行写前那份完整详情（仍未看）：fullDetail 交接同样不得反转。
+        detailGate.complete(Unit)
+        scope.advanceUntilIdle()
+        val afterFullDetail = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertTrue(afterFullDetail.hasFullDetailFields, "完整详情已到达")
+        assertEquals(true, afterFullDetail.detailWatched, "旧完整详情回放不得反转摘要阶段挂上的覆盖")
+        assertEquals(true, afterFullDetail.localDetailWatchedOverride)
+
+        // 新完整详情确认 Watched：覆盖释放。
+        repo.resourceUpdates.emit(
+            Resource(movieDetail(rootWatched = WatchStatus.Watched), Resource.Origin.Cache, Instant.fromEpochMilliseconds(3_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        val afterConfirmed = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, afterConfirmed.detailWatched)
+        assertNull(afterConfirmed.localDetailWatchedOverride, "完整详情确认 Watched 后覆盖释放")
+
+        // 释放是真的：后续 Unwatched 资源正常显示未看，而不是被永久覆盖压住。
+        repo.resourceUpdates.emit(
+            Resource(movieDetail(rootWatched = WatchStatus.Unwatched), Resource.Origin.Cache, Instant.fromEpochMilliseconds(4_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        assertEquals(false, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
+    }
+
+    /** [summaryStageWatchedOverrideSurvivesSummaryEmissionUntilFullDetailConfirms] 的 unmark 对称：
+     *  摘要初始已看 → 取消标记成功 → 旧 Watched 摘要与旧完整详情都不得反转，显式 Unwatched 确认后释放。 */
+    @Test
+    fun summaryStageUnwatchedOverrideSurvivesSummaryEmissionUntilFullDetailConfirms() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val movieRef = MediaRef(serverId, MediaId("movie-1"))
+        val repo = MutableMediaRepository(movieDetail(rootWatched = WatchStatus.Watched))
+        val detailGate = CompletableDeferred<Unit>()
+        repo.gate = detailGate
+        val summarySource = PushingCachedMediaSummarySource()
+        val userData = RecordingMediaUserDataUseCase()
+        val holder = holderWith(scope, repo, cachedSummarySource = summarySource, mediaUserDataUseCase = userData)
+        scope.advanceUntilIdle()
+
+        // 初始摘要已看：页面进入摘要态即显示已看。
+        summarySource.summaryUpdates.emit(
+            Resource(
+                value = summaryItemWithWatched(movieRef, WatchStatus.Watched),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = Instant.fromEpochMilliseconds(1_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        scope.advanceUntilIdle()
+        val summaryStage = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertFalse(summaryStage.hasFullDetailFields, "完整详情仍被挡住，页面应停在摘要态")
+        assertTrue(summaryStage.detailWatched)
+
+        // unmark 成功：覆盖 false，摘要态立即显示未看。
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+        val afterWrite = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, afterWrite.detailWatched)
+        assertEquals(false, afterWrite.localDetailWatchedOverride)
+        assertEquals(listOf(movieRef), userData.markedUnwatchedRefs)
+
+        // 写前那份摘要（仍已看）重新推进 combine：不得把刚写成功的取消标记打回已看。
+        summarySource.summaryUpdates.emit(
+            Resource(
+                value = summaryItemWithWatched(movieRef, WatchStatus.Watched).copy(title = "Summary after write"),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = Instant.fromEpochMilliseconds(2_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        scope.advanceUntilIdle()
+        val afterSummaryReplay = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals("Summary after write", afterSummaryReplay.detail.title, "摘要分支确实用新摘要重投影了页面")
+        assertEquals(false, afterSummaryReplay.detailWatched, "摘要阶段重投影不得把刚写成功的取消标记打回已看")
+        assertEquals(false, afterSummaryReplay.localDetailWatchedOverride)
+
+        // 放行写前那份完整详情（仍已看）：fullDetail 交接同样不得反转。
+        detailGate.complete(Unit)
+        scope.advanceUntilIdle()
+        val afterFullDetail = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertTrue(afterFullDetail.hasFullDetailFields, "完整详情已到达")
+        assertEquals(false, afterFullDetail.detailWatched, "旧完整详情回放不得反转摘要阶段挂上的覆盖")
+        assertEquals(false, afterFullDetail.localDetailWatchedOverride)
+
+        // 显式 Unwatched 完整详情确认：覆盖释放。
+        repo.resourceUpdates.emit(
+            Resource(movieDetail(rootWatched = WatchStatus.Unwatched), Resource.Origin.Cache, Instant.fromEpochMilliseconds(3_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        val afterConfirmed = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, afterConfirmed.detailWatched)
+        assertNull(afterConfirmed.localDetailWatchedOverride, "完整详情确认 Unwatched 后覆盖释放")
+
+        // 释放是真的：后续 Watched 资源正常显示已看，而不是被永久覆盖压住。
+        repo.resourceUpdates.emit(
+            Resource(movieDetail(rootWatched = WatchStatus.Watched), Resource.Origin.Cache, Instant.fromEpochMilliseconds(4_000L), false, null),
+        )
+        scope.advanceUntilIdle()
+        assertEquals(true, assertIs<DetailsUiState.Content>(holder.state.value).detailWatched)
     }
 
     @Test
@@ -442,14 +1172,16 @@ class DetailsStateHolderTest {
     }
 
     @Test
-    fun toggleWatchedUnmarksWhenAlreadyWatched() = runTest {
+    fun toggleWatchedUnmarksDetailSeriesInsteadOfUnwatchedPlaybackEpisode() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val targetRef = MediaRef(serverId, MediaId("s2e1"))
         val userData = RecordingMediaUserDataUseCase()
+        // 主体（根）已看、当前播放目标集未看：两个状态相反，用来钉住取消标记打的也是主体 ref。
         val detail = seriesDetail(
             seasons = listOf(season(2)),
-            episodes = listOf(episode("s2e1", 2, 1, WatchStatus.Watched)),
+            episodes = listOf(episode("s2e1", 2, 1, WatchStatus.Unwatched)),
+            rootWatched = WatchStatus.Watched,
         )
         val holder = holder(
             scope = scope,
@@ -461,19 +1193,24 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val before = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(true, before.currentTargetWatched)
+        assertEquals(targetRef, before.playbackTargetRef)
+        assertEquals(true, before.detailWatched)
 
         holder.toggleWatched()
         scope.advanceUntilIdle()
 
         val after = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(false, after.currentTargetWatched)
-        assertEquals(targetRef, userData.lastMarkedUnwatched)
-        assertNull(userData.lastMarkedWatched)
+        assertEquals(false, after.detailWatched)
+        assertEquals(listOf(seriesRef), userData.markedUnwatchedRefs)
+        assertTrue(userData.markedWatchedRefs.isEmpty())
+        assertEquals(
+            WatchStatus.Unwatched,
+            after.detail.episodes.first { it.id.value == "s2e1" }.watchedState?.status,
+        )
     }
 
     @Test
-    fun toggleSeasonWatchedWritesSeasonRefThenCommitsServerSeasonAndEpisodeTruth() = runTest {
+    fun toggleSeasonWatchedWritesSeasonRefAndUpdatesOnlyLocalSeasonOverlay() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val initial = seriesDetail(
@@ -488,13 +1225,6 @@ class DetailsStateHolderTest {
         val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
         scope.advanceUntilIdle()
         val callsBefore = repo.detailsCount
-        repo.detail = initial.copy(
-            seasons = listOf(season(1, status = WatchStatus.Watched, unplayedItemCount = 0)),
-            episodes = listOf(
-                episode("e1", 1, 1, WatchStatus.Watched),
-                episode("e2", 1, 2, WatchStatus.Watched),
-            ),
-        )
 
         holder.toggleSeasonWatched(MediaId("season-1"))
         scope.advanceUntilIdle()
@@ -502,16 +1232,32 @@ class DetailsStateHolderTest {
         val content = assertIs<DetailsUiState.Content>(holder.state.value)
         assertEquals(listOf(MediaRef(serverId, MediaId("season-1"))), userData.markedWatchedRefs)
         assertTrue(userData.markedUnwatchedRefs.isEmpty(), "Season mark must not write Episode refs")
-        assertEquals(callsBefore + 1, repo.detailsCount)
-        assertEquals(WatchStatus.Watched, content.detail.seasons.single().watchedState?.status)
-        assertEquals(0, content.detail.seasons.single().unplayedItemCount)
-        assertTrue(content.detail.episodes.all { it.watchedState?.status == WatchStatus.Watched })
-        assertTrue(content.episodeWatchedOverrides.isEmpty(), "Server refresh is the watched source of truth")
+        assertEquals(callsBefore, repo.detailsCount, "local-first season mark must not issue an immediate detail request")
+        assertTrue(content.seasonWatched(content.detail.seasons.single()))
+        assertEquals(2, content.detail.seasons.single().unplayedItemCount, "unplayed count remains server-derived")
+        assertTrue(content.detail.episodes.all { it.watchedState?.status == WatchStatus.Unwatched })
+        assertEquals(emptyMap(), content.episodeWatchedOverrides)
         assertNull(content.seasonWatchedInFlightId)
+
+        repo.resourceUpdates.emit(
+            Resource(
+                value = repo.detail.copy(title = "Reactive after season mutation"),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = Instant.fromEpochMilliseconds(2_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        scope.advanceUntilIdle()
+        assertEquals(
+            "Reactive after season mutation",
+            assertIs<DetailsUiState.Content>(holder.state.value).detail.title,
+            "Season mutation must not permanently cancel the detail Flow subscription",
+        )
     }
 
     @Test
-    fun toggleSeasonWatchedUnmarksPlayedSeasonWithOneDelete() = runTest {
+    fun toggleSeasonWatchedUnmarksPlayedSeasonLocallyWithoutRefreshingEpisodes() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val initial = seriesDetail(
@@ -522,23 +1268,19 @@ class DetailsStateHolderTest {
         val userData = RecordingMediaUserDataUseCase()
         val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
         scope.advanceUntilIdle()
-        repo.detail = initial.copy(
-            seasons = listOf(season(1, status = WatchStatus.Unwatched, unplayedItemCount = 1)),
-            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
-        )
-
         holder.toggleSeasonWatched(MediaId("season-1"))
         scope.advanceUntilIdle()
 
         assertEquals(listOf(MediaRef(serverId, MediaId("season-1"))), userData.markedUnwatchedRefs)
         assertTrue(userData.markedWatchedRefs.isEmpty())
-        val season = assertIs<DetailsUiState.Content>(holder.state.value).detail.seasons.single()
-        assertEquals(WatchStatus.Unwatched, season.watchedState?.status)
-        assertEquals(1, season.unplayedItemCount)
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        val season = content.detail.seasons.single()
+        assertFalse(content.seasonWatched(season))
+        assertEquals(0, season.unplayedItemCount, "local mark does not derive the server unplayed count")
     }
 
     @Test
-    fun seasonWatchedRefreshDisablesAllSeasonWritesAndShowsOnlyTargetInFlight() = runTest {
+    fun seasonWatchedLocalWriteDisablesConcurrentSeasonWritesUntilCommitted() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val initial = seriesDetail(
@@ -552,25 +1294,23 @@ class DetailsStateHolderTest {
         val userData = RecordingMediaUserDataUseCase()
         val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
         scope.advanceUntilIdle()
-        repo.gate = CompletableDeferred()
-
         holder.toggleSeasonWatched(MediaId("season-1"))
         scope.runCurrent()
-        assertEquals(MediaId("season-1"), assertIs<DetailsUiState.Content>(holder.state.value).seasonWatchedInFlightId)
-
-        holder.toggleSeasonWatched(MediaId("season-2"))
-        holder.forceRefresh()
-        scope.runCurrent()
-        assertEquals(1, userData.markedWatchedRefs.size)
-        assertEquals(2, repo.detailsCount, "Manual refresh must not compete with the Season truth refresh")
-
-        repo.gate?.complete(Unit)
         scope.advanceUntilIdle()
+        assertEquals(1, userData.markedWatchedRefs.size)
+        assertTrue(
+            assertIs<DetailsUiState.Content>(holder.state.value).seasonWatched(
+                assertIs<DetailsUiState.Content>(holder.state.value).detail.seasons.first(),
+            ),
+        )
+        holder.toggleSeasonWatched(MediaId("season-2"))
+        scope.advanceUntilIdle()
+        assertEquals(2, userData.markedWatchedRefs.size)
         assertNull(assertIs<DetailsUiState.Content>(holder.state.value).seasonWatchedInFlightId)
     }
 
     @Test
-    fun seasonWatchedWriteSuccessRefreshFailureKeepsOldTruthAndRetriesOnlyRead() = runTest {
+    fun seasonWatchedWriteSuccessKeepsLocalOverlayWithoutRefreshFailure() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val initial = seriesDetail(
@@ -581,28 +1321,16 @@ class DetailsStateHolderTest {
         val userData = RecordingMediaUserDataUseCase()
         val holder = holderWith(scope, repo, mediaUserDataUseCase = userData)
         scope.advanceUntilIdle()
-        repo.failNext = true
-
         holder.toggleSeasonWatched(MediaId("season-1"))
         scope.advanceUntilIdle()
 
-        val failed = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(WatchStatus.Unwatched, failed.detail.seasons.single().watchedState?.status)
-        assertEquals("refresh failed", failed.seasonWatchedRefreshError)
-        assertNull(failed.seasonWatchedInFlightId)
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertTrue(content.seasonWatched(content.detail.seasons.single()))
+        assertNull(content.seasonWatchedRefreshError)
+        assertNull(content.seasonWatchedInFlightId)
         assertEquals(1, userData.markedWatchedRefs.size)
-
-        repo.failNext = false
-        repo.detail = initial.copy(
-            seasons = listOf(season(1, status = WatchStatus.Watched, unplayedItemCount = 0)),
-            episodes = listOf(episode("e1", 1, 1, WatchStatus.Watched)),
-        )
-        holder.onVisible()
-        scope.advanceUntilIdle()
-
-        val recovered = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(WatchStatus.Watched, recovered.detail.seasons.single().watchedState?.status)
-        assertEquals(1, userData.markedWatchedRefs.size, "Dirty recovery must retry only the read")
+        assertEquals(2, content.detail.seasons.single().unplayedItemCount)
+        assertEquals(1, repo.detailsCount, "local-first season mark must not refresh details")
     }
 
     @Test
@@ -826,6 +1554,61 @@ class DetailsStateHolderTest {
         assertEquals(false, updated.isRefreshing)
     }
 
+    @Test
+    fun externalEpisodeFavoriteChangeMarksSeriesDetailDirtyAndRereadsOnReturn() = runTest {
+        // P5j §.2 缺陷修复：外部页面（如收藏列表）对某一集的收藏变更发出 FavoriteChanged(episodeRef)，
+        // 其 ref 是集 ref、不等于剧集详情页自身的 Series ref。修复前 observeDataChanges 只比 event.ref == ref，
+        // 集事件匹配不上、不置脏，返回该详情页时 onVisible() 不重读，页面与列表脱节。修复后应命中「本 Holder
+        // 已知的任一集/季 ref」并置脏，onVisible() 触发一次重读。
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val repo = MutableMediaRepository(detail)
+        val changeBus = TestDataChangeBus()
+        val holder = holderWith(scope, repo, changeBus)
+        scope.advanceUntilIdle()
+        assertIs<DetailsUiState.Content>(holder.state.value)
+        val loadsBefore = repo.detailsCount
+
+        // 外部对本剧某一集的收藏变更：event.ref 是集 ref（不是 Series 页自身 ref）。
+        changeBus.emit(DataChangeEvent.FavoriteChanged(MediaRef(serverId, MediaId("e1")), favorite = true))
+        scope.runCurrent()
+        repo.detail = repo.detail.copy(title = "Updated after external favorite")
+        holder.onVisible()
+        scope.advanceUntilIdle()
+
+        // 命中 ⇒ 置脏 ⇒ onVisible 重读一次；页面吸收服务器真实态。
+        assertEquals(loadsBefore + 1, repo.detailsCount, "external episode FavoriteChanged must mark the series detail dirty")
+        assertEquals("Updated after external favorite", assertIs<DetailsUiState.Content>(holder.state.value).detail.title)
+    }
+
+    @Test
+    fun externalUnrelatedFavoriteChangeDoesNotMarkSeriesDetailDirty() = runTest {
+        // 反向护栏：与本剧无关的条目收藏变更（既非自身 ref、也不在本 Holder 的集/季里）不得置脏，
+        // 否则 onVisible() 会产生无谓重读。确保匹配条件没有放宽成「任何 FavoriteChanged 都命中」。
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val repo = MutableMediaRepository(detail)
+        val changeBus = TestDataChangeBus()
+        val holder = holderWith(scope, repo, changeBus)
+        scope.advanceUntilIdle()
+        val loadsBefore = repo.detailsCount
+
+        changeBus.emit(DataChangeEvent.FavoriteChanged(MediaRef(serverId, MediaId("unrelated-item")), favorite = true))
+        scope.runCurrent()
+        holder.onVisible()
+        scope.advanceUntilIdle()
+
+        assertEquals(loadsBefore, repo.detailsCount, "unrelated FavoriteChanged must not trigger a re-read")
+    }
+
     // region ADR-0053 首屏先画本地缓存摘要
 
     @Test
@@ -846,7 +1629,7 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val summaryState = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(DetailProvenance.CachedSummary, summaryState.provenance)
+        assertFalse(summaryState.hasFullDetailFields)
         assertEquals("Cached Series", summaryState.detail.title)
         assertEquals("Cached overview", summaryState.overview)
         assertTrue(summaryState.detail.isFavorite, "收藏态已入缓存（ADR-0053），摘要态必须是真值")
@@ -858,7 +1641,7 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val serverState = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(DetailProvenance.Server, serverState.provenance)
+        assertTrue(serverState.hasFullDetailFields)
         assertEquals("Series", serverState.detail.title)
         assertEquals(1, serverState.detail.episodes.size)
     }
@@ -943,17 +1726,16 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val state = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(DetailProvenance.CachedSummary, state.provenance)
+        assertFalse(state.hasFullDetailFields)
         assertEquals(false, state.isRefreshing)
     }
 
     @Test
     fun supersededSummaryDoesNotOverwriteANewerLoadIntent() = runTest {
-        // request-ownership.md §3：旧代加载的摘要提交必须被代号校验挡住。
+        // request-ownership.md §3：旧订阅的摘要提交必须被 Flow 取消挡住。
         //
         // 装置要点：让**第二**次读未命中，页面因此仍停在 Loading；随后放旧代那次读回来。
-        // 这样「代号校验」是唯一挡得住它的东西——若只靠 commitCachedSummary 里
-        // 「state 不是 Loading 就不提交」那道判断，本例会漏过去（state 确实还是 Loading）。
+        // 旧 upstream 刻意忽略取消，只有取消后的 collector 不再执行才能挡住它。
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = MutableMediaRepository(movieDetail())
         repo.gate = CompletableDeferred()
@@ -1006,7 +1788,7 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val cachedState = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(DetailProvenance.CachedDetail, cachedState.provenance)
+        assertTrue(cachedState.hasFullDetailFields)
         assertEquals("Cached Series From Detail Cache", cachedState.detail.title)
         // 这四块是摘要拿不到的，也正是「下半页还要等」的原因（ADR-0056 §1）。
         assertEquals(listOf(1, 2), cachedState.detail.seasons.map { it.seasonNumber })
@@ -1018,15 +1800,15 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val serverState = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(DetailProvenance.Server, serverState.provenance)
+        assertTrue(serverState.hasFullDetailFields)
         assertEquals("Series", serverState.detail.title, "服务器详情到达后必须整份替换缓存内容")
         assertEquals(listOf(1), serverState.detail.seasons.map { it.seasonNumber })
     }
 
     @Test
     fun cachedDetailWinsOverTheSummaryBecauseItIsAStrictSuperset() = runTest {
-        // 两级缓存都命中时必须走详情那一级：先画摘要再画详情等于白渲染一帧，且下半页多闪一次。
-        // 断言方式是「摘要那一级根本没被读」——顺序错了这个计数就不是 0。
+        // 两级缓存都命中时必须展示详情那一级。P2b 后两条 Flow 并行订阅，故摘要可以被读，
+        // 但显式完整度优先级保证它永远不能覆盖详情。
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = MutableMediaRepository(seriesDetail(seasons = emptyList(), episodes = emptyList()))
         repo.gate = CompletableDeferred()
@@ -1038,9 +1820,84 @@ class DetailsStateHolderTest {
 
         scope.advanceUntilIdle()
 
-        assertEquals(DetailProvenance.CachedDetail, assertIs<DetailsUiState.Content>(holder.state.value).provenance)
+        assertTrue(assertIs<DetailsUiState.Content>(holder.state.value).hasFullDetailFields)
         assertEquals(1, source.detailCalls)
-        assertEquals(0, source.calls, "详情缓存命中时不该再读摘要——它是严格子集")
+        assertEquals(1, source.calls, "两条响应式缓存读各自订阅一次")
+    }
+
+    @Test
+    fun summaryArrivingAfterFullDetailNeverDowngradesThePage() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val full = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        ).copy(title = "Full Detail")
+        val lateSummary = summaryItem(seriesRef, MediaType.Series).copy(title = "Late Summary")
+        val releaseSummary = CompletableDeferred<Unit>()
+        val legacy = MutableMediaRepository(full)
+        val repo = object : MediaRepository by legacy {
+            override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+                error("The holder must use observeDetails")
+
+            override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = flow {
+                emit(
+                    Resource(
+                        value = full,
+                        origin = Resource.Origin.Server,
+                        lastLoadedAt = Instant.fromEpochMilliseconds(1_000L),
+                        isRevalidating = false,
+                        lastFailure = null,
+                    ),
+                )
+            }
+        }
+        val source = object : CachedMediaSummarySource {
+            override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> =
+                error("The holder must use observeCachedSummary")
+
+            override fun observeCachedSummary(ref: MediaRef): Flow<Resource<MediaItem>> = flow {
+                emit(Resource(null, Resource.Origin.None, null, true, null))
+                releaseSummary.await()
+                emit(
+                    Resource(
+                        value = lateSummary,
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = Instant.fromEpochMilliseconds(500L),
+                        isRevalidating = false,
+                        lastFailure = null,
+                    ),
+                )
+            }
+
+            override suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail> =
+                error("The holder must use observeDetails")
+
+            override suspend fun cachedPersonDetail(
+                ref: me.paxton.yanamix.domain.id.PersonRef,
+            ): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> = error("not needed")
+        }
+        val reactiveHolder = DetailsStateHolder(
+            mediaRepo = repo,
+            playbackUseCase = FakePlaybackUseCase(),
+            resolvePlaybackTargetUseCase = FakeResolvePlaybackTargetUseCase(null, full.ref),
+            trackSelectionRepository = RecordingTrackSelectionRepository(),
+            mediaUserDataUseCase = RecordingMediaUserDataUseCase(),
+            dataChangeBus = TestDataChangeBus(),
+            ref = full.ref,
+            scope = scope,
+            cachedMediaSummarySource = source,
+        )
+
+        scope.advanceUntilIdle()
+        assertEquals("Full Detail", assertIs<DetailsUiState.Content>(reactiveHolder.state.value).detail.title)
+
+        releaseSummary.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val final = assertIs<DetailsUiState.Content>(reactiveHolder.state.value)
+        assertEquals("Full Detail", final.detail.title)
+        assertTrue(final.hasFullDetailFields)
+        assertEquals(1, final.detail.episodes.size)
     }
 
     @Test
@@ -1056,7 +1913,7 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val state = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(DetailProvenance.CachedSummary, state.provenance)
+        assertFalse(state.hasFullDetailFields)
         assertEquals(1, source.detailCalls, "先试详情那一级")
         assertEquals(1, source.calls, "未命中才退到摘要那一级")
     }
@@ -1078,7 +1935,7 @@ class DetailsStateHolderTest {
     @Test
     fun cachedDetailSurvivesADetailsFailureInsteadOfBeingReplacedByAFullPageError() = runTest {
         // 与摘要态同一契约（ADR-0041 §4.5）：已经画出来的内容不该因为回源失败被换成整页错误。
-        // 这条靠 DetailProvenance.isFromCache 覆盖两种缓存态——只判 CachedSummary 会漏掉详情缓存态。
+        // 详情缓存与摘要都属于“已有内容”，失败保留由 Content 状态本身决定。
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = MutableMediaRepository(seriesDetail(seasons = emptyList(), episodes = emptyList()))
         repo.failNext = true
@@ -1094,15 +1951,14 @@ class DetailsStateHolderTest {
 
         val state = assertIs<DetailsUiState.Content>(holder.state.value)
         assertEquals("Cached Still Here", state.detail.title)
-        assertEquals(DetailProvenance.CachedDetail, state.provenance)
+        assertTrue(state.hasFullDetailFields)
         assertEquals(false, state.isRefreshing)
     }
 
     @Test
     fun supersededCachedDetailDoesNotOverwriteANewerLoadIntent() = runTest {
-        // request-ownership.md：详情缓存又多一个提交点，同样必须校验代号。
-        // 装置刻意让第二次详情读未命中（页面留在 Loading），使「代号校验」是唯一挡得住旧代提交的东西——
-        // 否则 commitCachedDetail 里那道「state 不是 Loading 就不提交」会替它挡住、测试变成假绿。
+        // request-ownership.md：详情缓存 Flow 同样必须让已取消旧订阅失去提交机会。
+        // 装置刻意让第二次详情读未命中（页面留在 Loading），避免由已有 Content 偶然挡住旧值。
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = MutableMediaRepository(seriesDetail(seasons = emptyList(), episodes = emptyList()))
         repo.gate = CompletableDeferred()
@@ -1156,7 +2012,7 @@ class DetailsStateHolderTest {
         // details() 仍被闸住，但缓存路径已经把选轨跑完。
         scope.advanceUntilIdle()
         val cached = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(DetailProvenance.CachedDetail, cached.provenance)
+        assertTrue(cached.hasFullDetailFields)
         assertEquals(TrackPreviewState.Ready, cached.trackPreviewState)
         assertTrue(cached.sources.isNotEmpty())
         assertEquals(1, playback.resolveCount)
@@ -1165,13 +2021,43 @@ class DetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         val server = assertIs<DetailsUiState.Content>(holder.state.value)
-        assertEquals(DetailProvenance.Server, server.provenance, "详情已换成服务器真值")
+        assertTrue(server.hasFullDetailFields, "详情已换成完整字段载荷")
         // ↓ 本用例的全部要点：内容轴换了，选轨轴一动不动。
         assertEquals(TrackPreviewState.Ready, server.trackPreviewState, "胶囊不得从真值退回占位")
         assertEquals(cached.tracks, server.tracks)
         assertEquals(cached.sources, server.sources)
         assertTrue(server.trackSelectionEnabled, "已协商完就该可点，不得退回只读")
         assertEquals(1, playback.resolveCount, "同一个播放目标不得重新协商")
+    }
+
+    @Test
+    fun forceRefreshOptionsDoNotLeakIntoLaterCacheEmissions() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(movieDetail())
+        val playback = FakePlaybackUseCase()
+        val holder = holderWith(scope = scope, repo = repo, playbackUseCase = playback)
+        scope.advanceUntilIdle()
+        assertEquals(1, playback.resolveCount)
+
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(2, playback.resolveCount, "Manual refresh renegotiates tracks exactly once")
+
+        repo.resourceUpdates.emit(
+            Resource(
+                value = repo.detail.copy(isFavorite = true),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = Instant.fromEpochMilliseconds(2_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        scope.advanceUntilIdle()
+
+        val updated = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertTrue(updated.detail.isFavorite)
+        assertEquals(false, updated.isRefreshing)
+        assertEquals(2, playback.resolveCount, "Later cache writes are not part of the old manual-refresh intent")
     }
 
     @Test
@@ -1302,8 +2188,9 @@ class DetailsStateHolderTest {
         resolveTargetUseCase: FakeResolvePlaybackTargetUseCase =
             FakeResolvePlaybackTargetUseCase(null, repo.detail.ref),
         mediaUserDataUseCase: MediaUserDataUseCase = RecordingMediaUserDataUseCase(),
-    ): DetailsStateHolder =
-        DetailsStateHolder(
+    ): DetailsStateHolder {
+        repo.cachedDetailSource = cachedSummarySource
+        return DetailsStateHolder(
             mediaRepo = repo,
             playbackUseCase = playbackUseCase,
             resolvePlaybackTargetUseCase = resolveTargetUseCase,
@@ -1315,6 +2202,7 @@ class DetailsStateHolderTest {
             scope = scope,
             cachedMediaSummarySource = cachedSummarySource,
         )
+    }
 
     private fun summaryItem(ref: MediaRef, type: MediaType): MediaItem = MediaItem(
         ref = ref,
@@ -1323,6 +2211,21 @@ class DetailsStateHolderTest {
         overview = "Cached overview",
         isFavorite = true,
     )
+
+    /**
+     * 带观看态的摘要条目：`toSummaryDetail` 会把摘要的 watchedState 逐字映射成
+     * `MediaDetail.watchedState`，用来构造「摘要资源自己确认 / 不确认乐观覆盖」两种到达。
+     * 身份口径与 [movieDetail] 一致（根自身 mediaId、userId = user-1），不复制其它条目身份。
+     */
+    private fun summaryItemWithWatched(ref: MediaRef, status: WatchStatus): MediaItem =
+        summaryItem(ref, MediaType.Movie).copy(
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = UserId("user-1"),
+                mediaId = ref.mediaId,
+                status = status,
+            ),
+        )
 
     /**
      * 条目级缓存读的替身。构造参数为**第一次**读的结果（null = 未命中，即显式 NotFound、零网络），
@@ -1355,7 +2258,7 @@ class DetailsStateHolderTest {
             val index = detailCalls++
             if (index == 0) {
                 // 与 cachedSummary 同理，fake 必须「抗取消」：旧请求要能在新请求之后完成，
-                // 否则被 cancel 的旧加载会在 await 处直接抛停，代号校验的红检就成了假绿。
+                // 否则被 cancel 的旧加载会在 await 处直接抛停，取消 collector 的红检就成了假绿。
                 firstDetailCallGate?.let { gate -> withContext(NonCancellable) { gate.await() } }
                 return detail?.let { DomainResult.Success(it) }
                     ?: DomainResult.Failure(DomainError.NotFound("no cached detail"))
@@ -1370,12 +2273,35 @@ class DetailsStateHolderTest {
             ref: me.paxton.yanamix.domain.id.PersonRef,
         ): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> = error("not needed")
 
+        override fun observeCachedSummary(ref: MediaRef): Flow<Resource<MediaItem>> = flow {
+            when (val result = cachedSummary(ref)) {
+                is DomainResult.Success -> emit(
+                    Resource(
+                        value = result.value,
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = null,
+                    ),
+                )
+                is DomainResult.Failure -> emit(
+                    Resource(
+                        value = null,
+                        origin = Resource.Origin.None,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = result.error,
+                    ),
+                )
+            }
+        }
+
         override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> {
             val index = calls++
             if (index == 0) {
                 // request-ownership.md §6 要求 fake「抗取消」：旧请求必须能在新请求之后完成。
                 // 否则被 cancel 掉的旧加载会在 await 处直接抛 CancellationException 停下——
-                // 那样即使删掉 loadGeneration 校验，superseded 测试也会假绿。
+                // 那样即使旧 collector 仍可能提交，superseded 测试也会假绿。
                 firstCallGate?.let { gate -> withContext(NonCancellable) { gate.await() } }
                 return item?.let { DomainResult.Success(it) }
                     ?: DomainResult.Failure(DomainError.NotFound("no cached row"))
@@ -1384,17 +2310,38 @@ class DetailsStateHolderTest {
         }
     }
 
+    /**
+     * 供 combine 回放用例使用的摘要源：摘要流由测试显式推进（[summaryUpdates]），详情缓存恒为未命中，
+     * 于是 `DetailsStateHolder.load` 的 combine 另一路始终是仓库自己的详情流——用生产同一条合流入口
+     * 构造「摘要更新、详情还旧」的那一刻，而不是绕过 combine 直接 emit 详情资源。
+     */
+    private class PushingCachedMediaSummarySource : CachedMediaSummarySource {
+        val summaryUpdates = MutableSharedFlow<Resource<MediaItem>>()
+
+        override fun observeCachedSummary(ref: MediaRef): Flow<Resource<MediaItem>> = summaryUpdates
+
+        override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> =
+            DomainResult.Failure(DomainError.NotFound("no cached row"))
+
+        override suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail> =
+            DomainResult.Failure(DomainError.NotFound("no cached detail"))
+
+        override suspend fun cachedPersonDetail(
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> = error("not needed")
+    }
+
     private class MutableMediaRepository(
         var detail: MediaDetail,
         failFirstLoad: Boolean = false,
     ) : MediaRepository {
+        var cachedDetailSource: CachedMediaSummarySource? = null
         var failNext: Boolean = failFirstLoad
         var detailsCount: Int = 0
         var gate: CompletableDeferred<Unit>? = null
+        val resourceUpdates = MutableSharedFlow<Resource<MediaDetail>>()
         val favoriteWrites = mutableListOf<Pair<MediaRef, Boolean>>()
         override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
-        override suspend fun latest(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
-        override suspend fun browse(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
         override suspend fun search(query: me.paxton.yanamix.domain.media.SearchQuery) = error("not needed")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> {
@@ -1405,6 +2352,39 @@ class DetailsStateHolderTest {
             } else {
                 DomainResult.Success(detail)
             }
+        }
+        override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = flow {
+            val cached = cachedDetailSource?.cachedDetail(ref) as? DomainResult.Success
+            emit(
+                Resource(
+                    value = cached?.value,
+                    origin = if (cached == null) Resource.Origin.None else Resource.Origin.Cache,
+                    lastLoadedAt = null,
+                    isRevalidating = true,
+                    lastFailure = null,
+                ),
+            )
+            when (val result = details(ref)) {
+                is DomainResult.Success -> emit(
+                    Resource(
+                        value = result.value,
+                        origin = Resource.Origin.Server,
+                        lastLoadedAt = Instant.fromEpochMilliseconds(1_000L),
+                        isRevalidating = false,
+                        lastFailure = null,
+                    ),
+                )
+                is DomainResult.Failure -> emit(
+                    Resource(
+                        value = cached?.value,
+                        origin = if (cached == null) Resource.Origin.None else Resource.Origin.Cache,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = result.error,
+                    ),
+                )
+            }
+            emitAll(resourceUpdates)
         }
         override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef) = error("not needed")
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> {
@@ -1436,19 +2416,34 @@ class DetailsStateHolderTest {
         scope = scope,
     )
 
-    private fun seriesDetail(seasons: List<SeasonSummary>, episodes: List<EpisodeSummary>): MediaDetail = MediaDetail(
+    private fun seriesDetail(
+        seasons: List<SeasonSummary>,
+        episodes: List<EpisodeSummary>,
+        /**
+         * 详情主体（剧集根）自身的 watchedState。null = 服务器未给（既有用例的默认口径）；
+         * 主按钮语义用例必须显式给出，且 mediaId 必须是根自身、userId 为 user-1，
+         * 不得复制某一集的身份——那正是主按钮语义要区分开的东西。
+         */
+        rootWatched: WatchStatus? = null,
+    ): MediaDetail = MediaDetail(
         ref = seriesRef,
         title = "Series",
         type = MediaType.Series,
         overview = "Series overview",
         seasons = seasons,
         episodes = episodes,
+        watchedState = rootWatched?.let {
+            WatchedState(serverId = serverId, userId = UserId("user-1"), mediaId = seriesRef.mediaId, status = it)
+        },
     )
 
-    private fun movieDetail(): MediaDetail = MediaDetail(
+    private fun movieDetail(rootWatched: WatchStatus? = null): MediaDetail = MediaDetail(
         ref = MediaRef(serverId, MediaId("movie-1")),
         title = "Movie",
         type = MediaType.Movie,
+        watchedState = rootWatched?.let {
+            WatchedState(serverId = serverId, userId = UserId("user-1"), mediaId = MediaId("movie-1"), status = it)
+        },
     )
 
     private fun season(
@@ -1497,11 +2492,12 @@ class DetailsStateHolderTest {
 
     private class FakeMediaRepository(private val detail: MediaDetail) : MediaRepository {
         override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
-        override suspend fun latest(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
-        override suspend fun browse(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
         override suspend fun search(query: me.paxton.yanamix.domain.media.SearchQuery) = error("not needed")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = DomainResult.Success(detail)
+        override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = flow {
+            emit(Resource(detail, Resource.Origin.Server, Instant.fromEpochMilliseconds(1_000L), false, null))
+        }
         override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef) = error("not needed")
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = DomainResult.Success(Unit)
     }

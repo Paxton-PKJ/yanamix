@@ -1,0 +1,1 @@
+ALTER TABLE CachedMediaSyncWatermark ADD COLUMN last_refresh_epoch_ms INTEGER;

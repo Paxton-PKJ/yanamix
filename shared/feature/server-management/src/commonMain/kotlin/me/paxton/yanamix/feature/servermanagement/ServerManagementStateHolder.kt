@@ -347,6 +347,13 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.deleteServer(server.id)) {
                 is DomainResult.Success -> {
+                    val cacheDeleteError = try {
+                        cacheStore.delete(server.id)
+                        null
+                    } catch (error: Throwable) {
+                        if (error is CancellationException) throw error
+                        serverCardCacheDeleteFailedMessage(error)
+                    }
                     // 直接更新状态而不是走 load()→Loading→Content，
                     // 避免 Loading 闪烁中断 item 消失动画和网格重排动画。
                     val remainingServers = previousServers.filter { it.id != server.id }
@@ -355,8 +362,10 @@ class ServerManagementStateHolder(
                         servers = latest.servers.filter { it.id != server.id },
                         operation = ServerManagementOperation.Idle,
                         sidebarPinUpdatesInProgress = latest.sidebarPinUpdatesInProgress - server.id,
+                        message = cacheDeleteError,
                     ) ?: ServerManagementUiState.Content(
                         servers = remainingServers,
+                        message = cacheDeleteError,
                     )
                     onDeleted(server)
                 }
@@ -1021,5 +1030,13 @@ private fun sidebarPinSaveFailedMessage(error: DomainError): String {
     return when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "侧边栏钉选设置保存失败：$detail"
         else -> "Failed to save sidebar pin setting: $detail"
+    }
+}
+
+private fun serverCardCacheDeleteFailedMessage(error: Throwable): String {
+    val detail = error.message ?: error::class.simpleName.orEmpty()
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "服务器已删除，但本地服务器卡片缓存删除失败：$detail"
+        else -> "The server was deleted, but its local card cache could not be removed: $detail"
     }
 }

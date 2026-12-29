@@ -41,7 +41,7 @@ data class ServerPartition<T>(
 
 /**
  * 分区加载状态。[Degraded] 直接承载既有 [DomainError]，从而复用其错误分类
- * （NotFound / Unauthorized / Unsupported / Validation / ExternalFailure），
+ * （NotFound / Unauthorized / Unsupported / Validation / NetworkFailure / ResponseFailure / StorageFailure / ExternalFailure），
  * 满足 AGENTS.md「区分网络失败 / 状态码错误 / 服务端异常」，不新造平行错误类型。
  */
 sealed interface PartitionStatus {
