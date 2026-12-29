@@ -113,9 +113,6 @@ import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
-import me.paxton.yanamix.feature.synccenter.PendingOperationStoreSyncQueueActions
-import me.paxton.yanamix.feature.synccenter.SyncCenterContent
-import me.paxton.yanamix.feature.synccenter.SyncCenterStateHolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -137,12 +134,10 @@ import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
-import me.paxton.yanamix.ui.foundation.component.YanamixSideSheet
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
-import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.PageBackButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
@@ -474,28 +469,12 @@ private fun AppShell(
     val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
     val networkState by platformServices.networkMonitor.state.collectAsState()
-    val blockedSyncServers = pendingOperationSynchronizer?.blockedServers?.collectAsState()?.value ?: emptySet()
-    // 同步中心的队列快照。直接收 observer.state（`replay = 1` 的 SharedFlow）：**首次发射之前没有值**，
-    // 故初值给 null —— 它对应 .3 的 Loading（「未读到」），不是「队列为空」（ADR-0072 决策 C 同一考虑）。
-    //
-    // 但壳层**不再读整份快照**：它只需要「同步项角标 + 失败行 id 集合」两样（[SyncQueueShellUiState]），
-    // 于是没有壳层 UI 意义的原字段变化（标题 / attemptCount / 摘要…）不再让 AppShell 重新执行。
-    // 业务上报、SyncQueueObserver 与 SyncCenterStateHolder 的订阅、快照形状**均不变**；源仍是同一个 observer。
-    val syncShellUiState: SyncQueueShellUiState? = rememberSyncQueueShellUiState(syncQueueObserver?.state).value
-    // 同步中心内容 holder：在壳层记住**一次**（切标签不重建，同聚合历史 holder 的策略）——holder 内部对
-    // 队列的订阅只建一次，若随标签重建，「订阅建立次数」就会随切换标签增长（.3 的 SubscriptionCount 判据）。
-    val syncCenterHolder = remember(syncQueueObserver, pendingOperationStore, serverRepo) {
-        if (syncQueueObserver != null && pendingOperationStore != null) {
-            SyncCenterStateHolder(
-                queue = syncQueueObserver.state,
-                actions = PendingOperationStoreSyncQueueActions(pendingOperationStore),
-                serverRepository = serverRepo,
-                scope = appScope,
-            )
-        } else {
-            null
-        }
-    }
+    val syncQueue = rememberAppSyncQueue(
+        pendingOperationSynchronizer, syncQueueObserver, pendingOperationStore, serverRepo, appScope,
+    )
+    val blockedSyncServers = syncQueue.blockedSyncServers
+    val syncShellUiState = syncQueue.shellUiState
+    val syncCenterHolder = syncQueue.centerHolder
 
     val libraryDynamicThemeEnabled by settingsRepository.libraryDynamicThemeEnabled.collectAsState()
     val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
@@ -765,7 +744,8 @@ private fun AppShell(
     val compactItems = compactNavigationItems(navigationItems)
     // side sheet 的**单一**开合状态（ADR-0072 决策 E：横竖屏共用一份，不做两份）。rememberSaveable：
     // Android 旋转屏幕后 sheet 不应自己关掉。
-    var syncSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val syncSheetOpenState = rememberSaveable { mutableStateOf(false) }
+    var syncSheetOpen by syncSheetOpenState
     // 导航切换自动关闭（ADR-0072 决策 E）：切标签、进任何页面都关掉 sheet——它不是目的地，
     // 用户离开原页面后它不该还悬在那里。首次组合时本 effect 也会跑一次（false → false，无副作用）。
     LaunchedEffect(activeTab, currentRoute) {
@@ -799,10 +779,13 @@ private fun AppShell(
 
     // 侧边栏服务器由仓库中的显式有序钉选列表驱动。首次失败保留 Error；已有成功快照后的失败
     // 保留最后快照并叠加错误，绝不回退旧频率算法或服务器管理卡片顺序（ADR-0044 v2.0）。
-    var sidebarServers by remember { mutableStateOf<List<YanamixNavigationServerItem>>(emptyList()) }
-    var sidebarServersLoaded by remember { mutableStateOf(false) }
-    var sidebarServersLoading by remember { mutableStateOf(true) }
-    var sidebarServersError by remember { mutableStateOf<String?>(null) }
+    val sidebarServersState = remember { mutableStateOf<List<YanamixNavigationServerItem>>(emptyList()) }
+    var sidebarServers by sidebarServersState
+    val sidebarServersLoadedState = remember { mutableStateOf(false) }
+    val sidebarServersLoadingState = remember { mutableStateOf(true) }
+    var sidebarServersLoading by sidebarServersLoadingState
+    val sidebarServersErrorState = remember { mutableStateOf<String?>(null) }
+    var sidebarServersError by sidebarServersErrorState
     var sidebarServersRevision by remember { mutableStateOf(0) }
     imageSourceResolutionCache.activateRevision(sidebarServersRevision)
     val pendingServerLoginIdState = remember { mutableStateOf<ServerId?>(null) }
@@ -811,7 +794,8 @@ private fun AppShell(
     val loggedOutServersState = remember { mutableStateOf<Map<ServerId, String>>(emptyMap()) }
     var loggedOutServers by loggedOutServersState
     var sidebarSorting by remember { mutableStateOf(false) }
-    var sidebarSortingExitSignal by remember { mutableStateOf(0) }
+    val sidebarSortingExitSignalState = remember { mutableStateOf(0) }
+    var sidebarSortingExitSignal by sidebarSortingExitSignalState
     val sidebarServerMutations = remember(serverRepo, appScope) {
         SidebarServerMutationQueue(appScope)
     }
@@ -864,80 +848,19 @@ private fun AppShell(
         action()
     }
 
-    var announcedBlockedServers by remember { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(blockedSyncServers, sidebarServers, loggedOutServers) {
-        val newlyBlocked = blockedSyncServers - announcedBlockedServers
-        announcedBlockedServers = blockedSyncServers
-        newlyBlocked.forEach { serverId ->
-            val serverName = sidebarServers.firstOrNull { it.id == serverId }?.name
-                ?: loggedOutServers.entries.firstOrNull { it.key.value == serverId }?.value
-                ?: serverId
-            snackbarManager.show(
-                AppSnackbarMessage(
-                    text = strings.syncBlockedServer(serverName),
-                    severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
-                    // ADR-0072 决策 F：动作「查看」→ 开同步中心；重新登录入口在 sheet 的分组头。
-                    actionLabel = strings.view,
-                    duration = androidx.compose.material3.SnackbarDuration.Long,
-                    dedupeKey = "sync-blocked:$serverId",
-                    onAction = { syncSheetOpen = true },
-                ),
-            )
-        }
-    }
-
-    // 新出现的 Failed 行一次性提示（ADR-0072 决策 F）：去重按 **id 集合差集**，与上面的 Blocked 提示
-    // 同形——反复重组不会重复弹，且不依赖任何时间窗。集合来自壳层投影（与角标同源同帧）；
-    // 未读到（首次发射前）或无源时为空集，与原先 `syncSnapshot ?: emptySet()` 的落点一致。
-    val failedSyncIds = syncShellUiState?.failedIds ?: emptySet<Long>()
-    var announcedFailedIds by remember { mutableStateOf(emptySet<Long>()) }
-    LaunchedEffect(failedSyncIds) {
-        val newlyFailed = newlyFailed(announced = announcedFailedIds, current = failedSyncIds)
-        announcedFailedIds = failedSyncIds
-        if (newlyFailed.isNotEmpty()) {
-            snackbarManager.show(
-                AppSnackbarMessage(
-                    text = strings.syncFailed(newlyFailed.size),
-                    severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
-                    actionLabel = strings.view,
-                    duration = androidx.compose.material3.SnackbarDuration.Long,
-                    dedupeKey = "sync-failed",
-                    onAction = { syncSheetOpen = true },
-                ),
-            )
-        }
-    }
+    ObserveAppSyncFeedback(
+        blockedSyncServers, syncShellUiState, sidebarServersState, loggedOutServersState,
+        syncSheetOpenState, snackbarManager, strings,
+    )
 
     fun isServerLoggedIn(serverId: ServerId): Boolean =
         activeServer?.takeIf { it.id == serverId }?.loggedIn ?: (serverId !in loggedOutServers)
 
-    LaunchedEffect(sidebarServersRevision, activeServer?.id, activeServer?.loggedIn) {
-        if (!sidebarServersLoaded) sidebarServersLoading = true
-        when (val result = serverRepo.sidebarServers()) {
-            is DomainResult.Success -> {
-                val activeId = activeServer?.id
-                val pinnedIds = result.value.mapTo(mutableSetOf()) { it.id }
-                loggedOutServers = (loggedOutServers - pinnedIds) +
-                    result.value.filterNot { it.loggedIn }.associate { it.id to it.name }
-                sidebarServers = result.value.map { server ->
-                    YanamixNavigationServerItem(
-                        id = server.id.value,
-                        name = server.name,
-                        icon = serverCardIconSource(server),
-                        selected = server.id == activeId,
-                        loggedIn = server.loggedIn,
-                    )
-                }
-                sidebarServersLoaded = true
-                sidebarServersLoading = false
-                sidebarServersError = null
-            }
-            is DomainResult.Failure -> {
-                sidebarServersLoading = false
-                sidebarServersError = result.error.toDisplayMessage()
-            }
-        }
-    }
+    ObserveAppSidebarServers(
+        serverRepo, activeServerState, sidebarServersRevision,
+        sidebarServersState, sidebarServersLoadedState, sidebarServersLoadingState,
+        sidebarServersErrorState, loggedOutServersState,
+    )
 
     // 排序态优先消费系统返回；播放器返回处理在下方据此禁用，保证一次返回只退出排序态。
     systemBackHandler(sidebarSorting) {
@@ -993,6 +916,12 @@ private fun AppShell(
         AnimatedSceneTheme(targetScheme = sceneTarget) {
             // Splash 前置门覆盖侧边栏偏好加载：showNavigation 在 activeTab!=null 时才为 true，
             // 而 navigate 离开 Splash 发生在偏好 ready 之后，故侧边栏首帧即用最终展开态。
+            val sidebarServerActions = AppSidebarServerActions(
+                serverRepo, appScope, nav, sidebarServerMutations, strings,
+                ::requestServerLogin, serverManagementHolder::refreshAfterExternalChange,
+                sidebarServersState, sidebarServersErrorState, loggedOutServersState,
+                sidebarSortingExitSignalState,
+            )
             YanamixNavigationScaffold(
                 layout = navigationLayout,
                 items = navigationItems,
@@ -1054,79 +983,9 @@ private fun AppShell(
                     sidebarServersError = null
                     requestSidebarServersRefresh()
                 },
-                onSidebarServerSelected = { serverId ->
-                    val target = sidebarServers.firstOrNull { it.id == serverId }
-                        ?: return@YanamixNavigationScaffold
-                    if (!target.loggedIn) {
-                        requestServerLogin(ServerId(serverId))
-                    } else {
-                        appScope.launch {
-                            when (val serverResult = serverRepo.server(ServerId(serverId))) {
-                                is DomainResult.Success -> {
-                                    val server = serverResult.value
-                                    if (!server.loggedIn) {
-                                        loggedOutServers = loggedOutServers + (server.id to server.name)
-                                        requestServerLogin(server.id)
-                                    } else {
-                                        when (val activateResult = serverRepo.activateServer(server.id)) {
-                                            is DomainResult.Success -> {
-                                                loggedOutServers = loggedOutServers - server.id
-                                                nav.setActiveServer(server)
-                                                nav.navigateTo(AppRoute.Library)
-                                            }
-                                            is DomainResult.Failure -> {
-                                                sidebarServersError = activateResult.error.toDisplayMessage()
-                                            }
-                                        }
-                                    }
-                                }
-                                is DomainResult.Failure -> sidebarServersError = serverResult.error.toDisplayMessage()
-                            }
-                        }
-                    }
-                },
-                onSidebarServerRemoved = { serverId ->
-                    val previous = sidebarServers
-                    val updated = previous.filterNot { it.id == serverId }
-                    sidebarServers = updated
-                    sidebarServersError = null
-                    sidebarServerMutations.submit(
-                        SidebarServerMutationCommand(
-                            execute = {
-                                serverRepo.updateServerPinnedToSidebar(
-                                    serverId = ServerId(serverId),
-                                    pinned = false,
-                                )
-                            },
-                            onSuccess = {
-                                if (updated.isEmpty() && sidebarServers.isEmpty()) {
-                                    sidebarSortingExitSignal += 1
-                                }
-                                serverManagementHolder.refreshAfterExternalChange()
-                            },
-                            onFailure = { error ->
-                                sidebarServers = previous
-                                sidebarServersError = strings.sidebarRemoveFailed(error.toDisplayMessage())
-                            },
-                        ),
-                    )
-                },
-                onSidebarServersReordered = { orderedIds ->
-                    val previous = sidebarServers
-                    val previousById = previous.associateBy { it.id }
-                    sidebarServers = orderedIds.mapNotNull(previousById::get)
-                    sidebarServersError = null
-                    sidebarServerMutations.submit(
-                        SidebarServerMutationCommand(
-                            execute = { serverRepo.reorderSidebarServers(orderedIds.map(::ServerId)) },
-                            onSuccess = {},
-                            onFailure = { error ->
-                                sidebarServers = previous
-                                sidebarServersError = strings.sidebarReorderFailed(error.toDisplayMessage())
-                            },
-                        ),
-                    )
-                },
+                onSidebarServerSelected = sidebarServerActions::select,
+                onSidebarServerRemoved = sidebarServerActions::remove,
+                onSidebarServersReordered = sidebarServerActions::reorder,
                 sidebarSortingExitSignal = sidebarSortingExitSignal,
                 onSidebarSortingChanged = { sidebarSorting = it },
                 // 同步中心 side sheet（ADR-0072 决策 E）：壳层覆盖层，**不是目的地**——经导航壳的
@@ -1138,30 +997,9 @@ private fun AppShell(
                 // `LocalNavigationFrosted`。放在壳外读到的是默认上下文（alpha 恒 0）⇒ 面板永远是纯色平面，
                 // 真机截图里就是那块「纯灰面板」（ADR-0072 决策 E v1.6）。
                 overlay = {
-                    if (syncCenterHolder != null) {
-                        YanamixSideSheet(
-                            open = syncSheetOpen && showNavigation,
-                            onDismissRequest = { syncSheetOpen = false },
-                            scrimContentDescription = strings.syncSheetClose,
-                        ) {
-                            SyncCenterContent(
-                                state = syncCenterHolder.state.collectAsState().value,
-                                onCancel = syncCenterHolder::cancel,
-                                onRetry = syncCenterHolder::retry,
-                                onDiscard = syncCenterHolder::discard,
-                                onClearAll = syncCenterHolder::clearAll,
-                                onConfirmClear = syncCenterHolder::confirmClear,
-                                onDismissClear = syncCenterHolder::dismissClear,
-                                // 重新登录：走既有的内联登录流（与服务器卡片 / Blocked 提示同一入口），
-                                // 并显式关掉 sheet——那是导航切换，下面那条 LaunchedEffect 也会关，
-                                // 这里关一次不依赖时序。
-                                onReLogin = { serverId ->
-                                    syncSheetOpen = false
-                                    requestServerLogin(ServerId(serverId))
-                                },
-                            )
-                        }
-                    }
+                    AppSyncSideSheet(
+                        syncCenterHolder, syncSheetOpenState, showNavigation, strings, ::requestServerLogin,
+                    )
                 },
             ) { padding ->
                 // Nav3 条目工厂（ADR-0033）：所有可入标签栈的路由在此登记；四个标签共用同一 entryProvider，
