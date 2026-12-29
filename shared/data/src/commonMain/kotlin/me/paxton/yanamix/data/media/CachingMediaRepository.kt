@@ -134,11 +134,11 @@ class CachingMediaRepository internal constructor(
 ) : MediaRepository, CachedMediaSummarySource {
     private val cache = sqlCacheLifecycle.sqlCache
     private val commits = MediaCacheCommitPipeline(inFlightCoordinator, monotonicClock, logger, ::readSession)
-    private val snapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
+    private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
     private val writes = MediaCacheWrites(sqlCacheLifecycle, sharedScopeMediaGc, clock, logger, commits, ::readSession)
     private val membership = MediaCacheMembership(
         datasource, sqlCacheLifecycle, refreshScope, clock, logger, storageContext,
-        snapshots, writes, commits, ::readSession,
+        cacheSnapshots, writes, commits, ::readSession,
     )
 
     internal suspend fun synchronizeLibraryMembership(serverId: ServerId): DomainResult<Unit> =
@@ -170,7 +170,7 @@ class CachingMediaRepository internal constructor(
             serverId = query.serverId,
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.librariesCacheKey(scope) },
-            readCached = { scope, key -> snapshots.readCachedLibraries(scope, key) },
+            readCached = { scope, key -> cacheSnapshots.readCachedLibraries(scope, key) },
             refresh = { context -> refreshLibraries(query, context) },
         )
     }
@@ -219,8 +219,8 @@ class CachingMediaRepository internal constructor(
         serverId = query.serverId,
         cachePolicy = query.cachePolicy,
         cacheKey = { scope -> query.librariesCacheKey(scope) },
-        observeCached = { scope, key -> snapshots.observeCachedLibraries(scope, key) },
-        readCached = { scope, key -> snapshots.readCachedLibraries(scope, key) },
+        observeCached = { scope, key -> cacheSnapshots.observeCachedLibraries(scope, key) },
+        readCached = { scope, key -> cacheSnapshots.readCachedLibraries(scope, key) },
         refresh = { context -> refreshLibraries(query, context) },
     )
 
@@ -231,8 +231,8 @@ class CachingMediaRepository internal constructor(
         serverId = query.serverId,
         cachePolicy = query.cachePolicy,
         cacheKey = { scope -> query.watchHistoryCacheKey(scope) },
-        observeCached = { scope, key -> if (membership.isMembershipProjectionInitialized(scope)) snapshots.observeDerivedItems(scope, query, key, DerivedListKind.WatchHistory) else snapshots.observeCachedItems(scope, key) },
-        readCached = { scope, key -> if (membership.isMembershipProjectionInitialized(scope)) snapshots.readDerivedItems(scope, query, key, DerivedListKind.WatchHistory) else snapshots.readCachedItems(scope, key) },
+        observeCached = { scope, key -> if (membership.isMembershipProjectionInitialized(scope)) cacheSnapshots.observeDerivedItems(scope, query, key, DerivedListKind.WatchHistory) else cacheSnapshots.observeCachedItems(scope, key) },
+        readCached = { scope, key -> if (membership.isMembershipProjectionInitialized(scope)) cacheSnapshots.readDerivedItems(scope, query, key, DerivedListKind.WatchHistory) else cacheSnapshots.readCachedItems(scope, key) },
         refresh = { context -> refreshWatchHistory(query, context) },
         maxAgeMs = 0L,
         resubscribeOnMembershipReady = true,
@@ -245,7 +245,7 @@ class CachingMediaRepository internal constructor(
             serverId = query.serverId,
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.genresCacheKey(scope) },
-            readCached = { scope, key -> snapshots.readCachedGenres(scope, query, key) },
+            readCached = { scope, key -> cacheSnapshots.readCachedGenres(scope, query, key) },
             refresh = { context -> refreshGenres(query, context) },
         )
     }
@@ -258,8 +258,8 @@ class CachingMediaRepository internal constructor(
         cachePolicy = query.cachePolicy,
         cacheKey = { scope -> query.browseCacheKey(scope) },
         // P5o.2（ADR-0069 §4.8.2）：Browse 退回快照读，不再依赖投影就绪，也就无需就绪重选。
-        observeCached = { scope, key -> snapshots.observeCachedItems(scope, key) },
-        readCached = { scope, key -> snapshots.readCachedItems(scope, key) },
+        observeCached = { scope, key -> cacheSnapshots.observeCachedItems(scope, key) },
+        readCached = { scope, key -> cacheSnapshots.readCachedItems(scope, key) },
         refresh = { context -> refreshBrowse(query, context) },
     )
 
@@ -300,7 +300,7 @@ class CachingMediaRepository internal constructor(
                 mapper = ::CachedGenreSnapshotRow,
             ).asFlow()
                 .mapToList(storageContext)
-                .map { rows -> snapshots.readCachedGenres(rows, query) }
+                .map { rows -> cacheSnapshots.readCachedGenres(rows, query) }
                 .shareIn(this@channelFlow, SharingStarted.Eagerly, replay = 1)
             val initialRead = snapshots.first()
             val intent = when {
@@ -401,7 +401,7 @@ class CachingMediaRepository internal constructor(
                 }
                 when (result) {
                     is DomainResult.Success -> {
-                        val reread = snapshots.readCachedGenres(snapshot.scope, query, cacheKey)
+                        val reread = cacheSnapshots.readCachedGenres(snapshot.scope, query, cacheKey)
                         logPostRefreshReadNotHit("获取题材列表", reread)
                         currentSnapshot.value = reread
                         revalidation.value = when (reread) {
@@ -798,7 +798,7 @@ class CachingMediaRepository internal constructor(
 
     override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = observeRealtimeResource(
         serverId = ref.serverId,
-        observeCached = { scope -> snapshots.observeCachedDetail(scope, ref) },
+        observeCached = { scope -> cacheSnapshots.observeCachedDetail(scope, ref) },
         refresh = { session, scope -> refreshDetail(session, scope, ref) },
     )
 
@@ -839,7 +839,7 @@ class CachingMediaRepository internal constructor(
         withNewTrace {
             val scope = readCacheScope(ref.serverId)
                 ?: return@withNewTrace unauthorized<MediaDetail>(ref.serverId)
-            when (val read = snapshots.readCachedDetail(scope, ref)) {
+            when (val read = cacheSnapshots.readCachedDetail(scope, ref)) {
                 is CacheRead.Hit -> {
                     logCacheResult(
                         operation = cachedDetailOperation,
@@ -884,7 +884,7 @@ class CachingMediaRepository internal constructor(
         withNewTrace {
             val scope = readCacheScope(ref.serverId)
                 ?: return@withNewTrace unauthorized<MediaItem>(ref.serverId)
-            when (val read = snapshots.readCachedMediaSummary(scope, ref)) {
+            when (val read = cacheSnapshots.readCachedMediaSummary(scope, ref)) {
                 is CacheRead.Hit -> {
                     logCacheResult(
                         operation = cachedSummaryOperation,
@@ -930,7 +930,7 @@ class CachingMediaRepository internal constructor(
 
     override fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> = observeRealtimeResource(
         serverId = ref.serverId,
-        observeCached = { scope -> snapshots.observeCachedPersonDetail(scope, ref) },
+        observeCached = { scope -> cacheSnapshots.observeCachedPersonDetail(scope, ref) },
         refresh = { session, scope -> refreshPersonDetail(session, scope, ref) },
     )
 
@@ -969,7 +969,7 @@ class CachingMediaRepository internal constructor(
         withNewTrace {
             val scope = readCacheScope(ref.serverId)
                 ?: return@withNewTrace unauthorized<PersonDetail>(ref.serverId)
-            when (val read = snapshots.readCachedPersonDetail(scope, ref)) {
+            when (val read = cacheSnapshots.readCachedPersonDetail(scope, ref)) {
                 is CacheRead.Hit -> {
                     logCacheResult(
                         operation = cachedPersonDetailOperation,
@@ -1282,8 +1282,8 @@ class CachingMediaRepository internal constructor(
                 serverId = query.serverId,
                 cachePolicy = query.cachePolicy,
                 cacheKey = { scope -> query.favoritesCacheKey(scope) },
-                observeCached = { scope, key -> snapshots.observeCachedPersonList(scope, key) },
-                readCached = { scope, key -> snapshots.readCachedPersonList(scope, key) },
+                observeCached = { scope, key -> cacheSnapshots.observeCachedPersonList(scope, key) },
+                readCached = { scope, key -> cacheSnapshots.readCachedPersonList(scope, key) },
                 refresh = { context -> refreshFavoritePeople(query, context) },
                 maxAgeMs = 0L,
             ).mapResourceValue { people -> people.map(SearchResult::Person) }
@@ -1295,8 +1295,8 @@ class CachingMediaRepository internal constructor(
             serverId = query.serverId,
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.favoritesCacheKey(scope) },
-            observeCached = { scope, key -> if (membership.isMembershipProjectionInitialized(scope)) snapshots.observeDerivedItems(scope, query, key, DerivedListKind.Favorites) else snapshots.observeCachedItems(scope, key) },
-            readCached = { scope, key -> if (membership.isMembershipProjectionInitialized(scope)) snapshots.readDerivedItems(scope, query, key, DerivedListKind.Favorites) else snapshots.readCachedItems(scope, key) },
+            observeCached = { scope, key -> if (membership.isMembershipProjectionInitialized(scope)) cacheSnapshots.observeDerivedItems(scope, query, key, DerivedListKind.Favorites) else cacheSnapshots.observeCachedItems(scope, key) },
+            readCached = { scope, key -> if (membership.isMembershipProjectionInitialized(scope)) cacheSnapshots.readDerivedItems(scope, query, key, DerivedListKind.Favorites) else cacheSnapshots.readCachedItems(scope, key) },
             refresh = { context -> refreshFavorites(query, context) },
             maxAgeMs = 0L,
             resubscribeOnMembershipReady = true,
@@ -1320,7 +1320,7 @@ class CachingMediaRepository internal constructor(
                 )
                 return@withNewTrace
             }
-            snapshots.observeCachedMediaSummary(scope, ref)
+            cacheSnapshots.observeCachedMediaSummary(scope, ref)
                 .map { read -> read.toLocalResource() }
                 .distinctUntilChanged()
                 .collect { send(it) }
