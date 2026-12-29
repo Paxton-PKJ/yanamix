@@ -2,6 +2,12 @@ plugins {
     id("yanamix.android.application")
 }
 
+android {
+    defaultConfig {
+        applicationId = "me.paxton.yanamix.tv"
+    }
+}
+
 dependencies {
     implementation(project(":shared:app-shell"))
     implementation(project(":shared:platform:android"))

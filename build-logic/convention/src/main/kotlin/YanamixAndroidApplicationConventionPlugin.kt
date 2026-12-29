@@ -15,11 +15,10 @@ class YanamixAndroidApplicationConventionPlugin : Plugin<Project> {
             compileSdk = version("android-compileSdk").toInt()
 
             defaultConfig {
-                applicationId = "me.paxton.yanamix"
                 minSdk = version("android-minSdk").toInt()
                 targetSdk = version("android-targetSdk").toInt()
-                versionCode = 1
-                versionName = "1.0"
+                versionCode = version("yanamix-android-versionCode").toInt()
+                versionName = version("yanamix-app")
             }
 
             packaging {

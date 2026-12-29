@@ -354,7 +354,7 @@ compose.desktop {
             modules("java.instrument", "java.management", "java.sql", "jdk.unsupported")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "me.paxton.yanamix"
-            packageVersion = "1.0.0"
+            packageVersion = libs.versions.yanamix.app.get()
         }
     }
 }

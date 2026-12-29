@@ -2,6 +2,8 @@
 # 应用版本号单一事实源：Android versionName、desktop packageVersion 与「关于」页展示版本同出此处，
 # 避免三处各自硬编码后漂移。
 yanamix-app = "1.0.0"
+# Android 安装升级序号：独立于展示版本维护，每次发布显式递增整数。
+yanamix-android-versionCode = "2"
 agp = "9.1.1"
 android-compileSdk = "37"
 android-minSdk = "24"
