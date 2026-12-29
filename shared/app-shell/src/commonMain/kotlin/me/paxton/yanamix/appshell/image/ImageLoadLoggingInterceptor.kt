@@ -188,7 +188,7 @@ internal fun imageLogGroupKey(
  *
  * `internal` 顶层而非私有 companion：分组键是本轮改动的核心契约（不同服务器必须分开、不同批次必须分开、
  * 空段不得撞键），只有直接断言它才测得到；构造一整套 Coil `Interceptor.Chain` 假件才能间接触达同一逻辑，
- * 代价与脆性都远高于开一个测试缝（沿用同目录 `resolveEmbyTokenToAppend` 的既有做法）。
+ * 代价与脆性都远高于开一个测试缝（沿用同目录 `resolveImageTokenToAppend` 的既有做法）。
  */
 internal fun imageLogGroupTraceId(groupKey: String, batchId: Long): String =
     "image-load:$groupKey:b$batchId"
