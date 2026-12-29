@@ -14,6 +14,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.assertFalse
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.MediaDatasource
@@ -29,6 +31,32 @@ import org.koin.dsl.module
  * 修复前模块默认 `yanamix-device`，所有安装共用同一个 DeviceId（Emby 按 DeviceId 管理设备与 token）。
  */
 class EmbyDatasourceModuleDeviceIdTest {
+    @Test
+    fun closingApplicationClosesItsTransportAfterARealModuleRequest() = runTest {
+        var transport: HttpClient? = null
+        val app = koinApplication {
+            modules(
+                module { single<SettingsStore> { MemorySettingsStore() } },
+                embyDatasourceModule("1.0.0", createTransport = {
+                    HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }).also { transport = it }
+                }),
+            )
+        }
+        try {
+            app.koin.get<MediaDatasource>().testConnection(
+                DatasourceConnectionRequest(serverId = ServerId("server-1"), serverUrl = "https://example.test"),
+            )
+            val client = assertNotNull(transport, "The module request must initialize the transport")
+            assertTrue(client.coroutineContext[Job]!!.isActive)
+            app.close()
+            // Before onClose was wired the Ktor client remained active after app.close().
+            assertFalse(client.coroutineContext[Job]!!.isActive)
+        } finally {
+            app.close()
+            transport?.close()
+        }
+    }
+
     @Test
     fun deviceIdIsPerInstallationAndPersistedAcrossRestarts() = runTest {
         val installA = MemorySettingsStore()

@@ -5,6 +5,7 @@ import com.sun.jna.platform.win32.WinReg
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +22,7 @@ import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 //   键不存在 / 读取异常 / 值为 0xFFFFFFFF（DWM "未启用强调色"标志值）返回 null（开关置灰，回退调色板）；
 //   并入 2s 轮询循环跟随用户切换强调色。Linux 返回 null。
 // 见 ADR-0031 §3.1 / P-T3。
-object DesktopSystemAppearanceProvider : SystemAppearanceProvider {
+class DesktopSystemAppearanceProvider : SystemAppearanceProvider {
     private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _isSystemInDarkTheme = MutableStateFlow(readIsSystemInDarkTheme())
@@ -40,6 +41,8 @@ object DesktopSystemAppearanceProvider : SystemAppearanceProvider {
             }
         }
     }
+
+    fun close() = monitorScope.cancel()
 
     private fun readIsSystemInDarkTheme(): Boolean {
         if (!isWindows()) return false
@@ -77,7 +80,9 @@ object DesktopSystemAppearanceProvider : SystemAppearanceProvider {
         return (a.toLong() shl 24) or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()
     }
 
-    private const val DESKTOP_APPEARANCE_POLL_INTERVAL_MS = 2_000L
+    private companion object {
+        const val DESKTOP_APPEARANCE_POLL_INTERVAL_MS = 2_000L
+    }
 }
 
 private fun isWindows(): Boolean = System.getProperty("os.name").lowercase().contains("win")

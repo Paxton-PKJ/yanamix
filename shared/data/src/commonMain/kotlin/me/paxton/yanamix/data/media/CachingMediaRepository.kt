@@ -14,6 +14,8 @@ import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import me.paxton.yanamix.data.ownedChildScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -159,7 +161,7 @@ class CachingMediaRepository internal constructor(
     private val sharedScopeMediaGc: SharedScopeMediaGc,
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
-    private val refreshScope: CoroutineScope,
+    refreshScope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
     private val clock: () -> Long = { currentEpochMs() },
     private val cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
@@ -186,6 +188,10 @@ class CachingMediaRepository internal constructor(
      */
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
 ) : MediaRepository, CachedMediaSummarySource {
+    private val refreshScope = refreshScope.ownedChildScope()
+
+    fun close() = refreshScope.cancel()
+
     private val cache = sqlCacheLifecycle.sqlCache
     // A YanamixCache instance owns one SqlDriver. Different cache identities may fetch in parallel,
     // but SQLite/JDBC rejects overlapping transactions on that shared driver. This mutex protects

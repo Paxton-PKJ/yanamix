@@ -35,8 +35,15 @@ class RealIconPackRepository(
     private val settingsStore: SettingsStore,
     private val fileSystem: AppFileSystem,
     private val serverRepository: ServerRepository,
-    private val httpClient: HttpClient = HttpClient(),
+    httpClient: HttpClient? = null,
 ) : IconPackRepository {
+    private val ownsHttpClient = httpClient == null
+    private val httpClient = httpClient ?: HttpClient()
+
+    fun close() {
+        if (ownsHttpClient) httpClient.close()
+    }
+
     // Visible-window updates may launch disjoint batches concurrently; serialize the full metadata
     // read-modify-write transaction so a stale batch cannot erase paths committed by another batch.
     private val cacheMutationMutex = Mutex()

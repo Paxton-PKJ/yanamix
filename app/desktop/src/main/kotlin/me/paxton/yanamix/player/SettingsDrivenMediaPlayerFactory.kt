@@ -1,6 +1,9 @@
 package me.paxton.yanamix.player
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import me.paxton.yanamix.data.player.PlayerBackendChoice
@@ -19,6 +22,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
 /**
  * 桌面播放器后端的运行期委托工厂：每次 [createPlayer]（即每次进入播放页）从
@@ -51,6 +55,12 @@ class SettingsDrivenMediaPlayerFactory(
     private val onBackendActivated: (PlayerBackendChoice) -> Unit,
     observeScope: CoroutineScope,
 ) : MediaPlayerFactory {
+    private val observeScope = CoroutineScope(
+        observeScope.coroutineContext + SupervisorJob(observeScope.coroutineContext[Job]),
+    )
+
+    fun close() = observeScope.cancel()
+
     @Volatile
     private var choiceForCapabilities: PlayerBackendChoice = overrideChoice ?: PlayerBackendChoice.Mediamp
 
@@ -59,7 +69,7 @@ class SettingsDrivenMediaPlayerFactory(
 
     init {
         if (overrideChoice == null) {
-            observeScope.launch {
+            this.observeScope.launch {
                 repository.observeBackend().collect { choice ->
                     // 见类注释：创建过播放器后 capabilities 固定跟随活跃后端，设置变更只影响下次创建。
                     if (!playerCreated) choiceForCapabilities = choice
@@ -140,5 +150,5 @@ internal fun settingsDrivenMediaPlayerModule(
             onBackendActivated = onBackendActivated,
             observeScope = observeScope,
         )
-    } bind MediaPlayerFactory::class
+    }.onClose { (it as? SettingsDrivenMediaPlayerFactory)?.close() } bind MediaPlayerFactory::class
 }

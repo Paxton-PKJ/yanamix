@@ -16,6 +16,7 @@ import java.util.Properties
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,8 +35,7 @@ import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
-import me.paxton.yanamix.platform.api.logging.PersistentLogStorage
-import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
+import me.paxton.yanamix.platform.api.logging.PlatformLogResources
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -48,6 +48,7 @@ import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
 fun desktopPlatformModule(): Module = module {
 	single { DesktopAppPaths() }
@@ -55,24 +56,19 @@ fun desktopPlatformModule(): Module = module {
 	single { DesktopTokenStore(get()) } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
-	single { DesktopSystemAppearanceProvider } bind SystemAppearanceProvider::class
-	single { DesktopNetworkMonitor } bind NetworkMonitor::class
+	single { DesktopSystemAppearanceProvider() }.onClose { it?.close() } bind SystemAppearanceProvider::class
+	single { DesktopNetworkMonitor() }.onClose { it?.close() } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
 	// 日志跨进程存活（ADR-0068「一条阶段间依赖」）：内存段容量沿用原先的 2000，另落盘到 logs 目录。
 	// 依赖 AppFileSystem 取目录，故其 init 已建好该目录；LaunchLogFileStore 仍会在首次写入前自行确认。
 	single {
-		PersistentLogStorage(
+		PlatformLogResources(
 			logsDirectory = File(get<AppFileSystem>().directories.logs.value),
-			scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-		)
-	} bind LogStorage::class
-	single<AppLogger> {
-		StorageBackedLogger(
 			delegate = DesktopAppLogger,
-			sink = get<PersistentLogStorage>(),
-			scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 		)
-	}
+	} onClose { it?.close() }
+	single { get<PlatformLogResources>().storage } bind LogStorage::class
+	single<AppLogger> { get<PlatformLogResources>().logger }
 	single { NoopCrashReporter } bind CrashReporter::class
 		// Eager PlatformServices is the concrete production lifecycle root: resolving it constructs the
 		// appearance/network listeners, persistent log drain, and filesystem directory initializer.
@@ -129,7 +125,7 @@ class DesktopSystemSecureStorage : SecureStorage {
 	override suspend fun remove(key: SecureStorageKey) = backend.remove(key)
 }
 
-object DesktopNetworkMonitor : NetworkMonitor {
+class DesktopNetworkMonitor : NetworkMonitor {
 	private val mutableState = MutableStateFlow(readCurrentState())
 	private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -145,6 +141,8 @@ object DesktopNetworkMonitor : NetworkMonitor {
 		}
 	}
 
+	fun close() = monitorScope.cancel()
+
 	private fun readCurrentState(): NetworkState {
 		val hasActiveInterface = NetworkInterface.getNetworkInterfaces()
 			.asSequence()
@@ -159,7 +157,9 @@ object DesktopNetworkMonitor : NetworkMonitor {
 		}
 	}
 
-	private const val DESKTOP_NETWORK_POLL_INTERVAL_MS = 2_000L
+	private companion object {
+		const val DESKTOP_NETWORK_POLL_INTERVAL_MS = 2_000L
+	}
 }
 
 object DesktopSystemLanguageProvider : SystemLanguageProvider {

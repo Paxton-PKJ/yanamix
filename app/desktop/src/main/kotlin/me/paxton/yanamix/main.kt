@@ -7,7 +7,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -19,11 +18,16 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import me.paxton.yanamix.appshell.DesktopWindowChromeContentTopPadding
 import me.paxton.yanamix.appshell.DesktopWindowChromeOverlay
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
+import me.paxton.yanamix.appshell.createYanamixApplication
 import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.appshell.diagnostics.DesktopLibraryStartupProbe
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
@@ -198,20 +202,44 @@ private fun finishCaptureProcess() {
 private fun launchDesktopApp(
     startupProbe: LibraryStartupProbe?,
     exitProcessOnExit: Boolean = startupProbe == null,
-) = application(exitProcessOnExit = exitProcessOnExit) {
+) {
+    val backendOverride = resolveDesktopBackendOverride()
+    var activeBackend by mutableStateOf(backendOverride ?: PlayerBackendChoice.Mediamp)
+    val playerDiskCacheDirectory = desktopDiskCacheDir()
+    val datasourceModule = embyDatasourceModule(version = yanamixAppVersion)
+    val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val mpvLogStore = MpvLogStore(scope = processScope)
+    val container = try {
+        createYanamixApplication(
+            platformModule = desktopPlatformModule(),
+            datasourceModule = datasourceModule,
+            playerBackendModule = settingsDrivenMediaPlayerModule(
+                diskCacheDir = playerDiskCacheDirectory,
+                mediampFactoryFor = { settings, engineSettings, settingsFlow ->
+                    mediampMediaPlayerFactory(settings, engineSettings, settingsFlow, logSink = mpvLogStore)
+                },
+                mpvFactory = { settings -> MpvMediaPlayerFactory(settings) },
+                overrideChoice = backendOverride,
+                onBackendActivated = { activeBackend = it },
+                observeScope = processScope,
+            ),
+            uiFormFactor = UiFormFactor.Desktop,
+        )
+    } catch (failure: Throwable) {
+        processScope.cancel()
+        throw failure
+    }
+    var applicationFailure: Throwable? = null
+    try {
+    // Return through finally before terminating the JVM so process resources are always closed.
+    application(exitProcessOnExit = false) {
     // 启动前同步读取上次窗口尺寸；无有效记录时用桌面默认尺寸。
     val initialWindowSize = remember {
         DesktopWindowGeometryStore.loadSize(DesktopMinimumWindowDpSize) ?: DesktopDefaultWindowDpSize
     }
     val windowState = rememberWindowState(size = initialWindowSize)
-    val backendOverride = remember { resolveDesktopBackendOverride() }
     // 统一采集下的诊断自动播放（显式参数才存在）；普通启动为 null。
     val playbackScenario = remember { DesktopPlaybackScenario.fromSystemProperty() }
-    val appScope = rememberCoroutineScope()
-    // 当前活跃后端（供全屏策略与诊断分流用）：初值取覆盖或默认 MediaMP；委托工厂每次创建播放器时
-    // 经 onBackendActivated 回写实际所用后端。用可变状态而非固定值，才能让「设置里切了 mpv、下次进
-    // 播放页」后，全屏改走 mpv 的 Win32 控制器（不再误切 WindowPlacement）。
-    var activeBackend by remember { mutableStateOf(backendOverride ?: PlayerBackendChoice.Mediamp) }
     var interactiveWindowResize by remember { mutableStateOf(false) }
     val danmakuFrameSourceOwner = remember { DesktopDanmakuFrameSourceOwner() }
     DisposableEffect(danmakuFrameSourceOwner) { onDispose { danmakuFrameSourceOwner.close() } }
@@ -289,29 +317,6 @@ private fun launchDesktopApp(
             }
         }
 
-        val platformModule = remember { desktopPlatformModule() }
-        val datasourceModule = remember { embyDatasourceModule(version = yanamixAppVersion) }
-        // 后端选择改由应用内「设置 → 播放器」驱动：装配唯一的委托工厂，两后端实例都持有，
-        // createPlayer 时按持久化设置（或调试覆盖）委托对应后端，并回写 activeBackend 供全屏/诊断分流。
-        // repository 由 YanamixApp 内 playerBackendSettingsModule 提供，与本模块同一 Koin 容器，故可 get()。
-        // mpv 后端日志的进程内缓冲（唯一实例）：既交给 MediaMP 工厂作采集去向，又交给 YanamixApp 供日志
-        // 查看器展示。二者必须是同一个实例，故在此创建而不是各自 new——mpv 的日志 handler 本身是进程级
-        // 单槽，实例唯一性也只有在这里能保证。
-        // 挂在 appScope 上：其消费协程随应用存活，与采集端（全局 handler）同生命周期。
-        val mpvLogStore = remember { MpvLogStore(scope = appScope) }
-        val playerDiskCacheDirectory = remember { desktopDiskCacheDir() }
-        val playerBackendModule = remember {
-            settingsDrivenMediaPlayerModule(
-                diskCacheDir = playerDiskCacheDirectory,
-                mediampFactoryFor = { settings, engineSettings, settingsFlow ->
-                    mediampMediaPlayerFactory(settings, engineSettings, settingsFlow, logSink = mpvLogStore)
-                },
-                mpvFactory = { settings -> MpvMediaPlayerFactory(settings) },
-                overrideChoice = backendOverride,
-                onBackendActivated = { activeBackend = it },
-                observeScope = appScope,
-            )
-        }
         val playerBackendDiagnostics = remember(activeBackend) {
             when (activeBackend) {
                 PlayerBackendChoice.Mediamp -> PlayerBackendDiagnosticsConfig.mediamp()
@@ -357,9 +362,8 @@ private fun launchDesktopApp(
             LocalDiagnosticPlaybackScenario provides playbackScenario,
         ) {
         YanamixApp(
-            platformModule = platformModule,
+            application = container,
             datasourceModule = datasourceModule,
-            playerBackendModule = playerBackendModule,
             playerBackendDiagnosticsConfig = playerBackendDiagnostics,
             startupProbe = startupProbe,
             playerDiskCacheDirectoryPath = playerDiskCacheDirectory,
@@ -425,6 +429,19 @@ private fun launchDesktopApp(
         )
         }
     }
+}
+    } catch (failure: Throwable) {
+        applicationFailure = failure
+        throw failure
+    } finally {
+        processScope.cancel()
+        try {
+            container.close()
+        } catch (closeFailure: Throwable) {
+            if (applicationFailure != null) applicationFailure.addSuppressed(closeFailure) else throw closeFailure
+        }
+    }
+    if (exitProcessOnExit) kotlin.system.exitProcess(0)
 }
 
 /** MediaMP GPU 画布在 Windows 交互移动/缩放期间也必须保持挂载。 */

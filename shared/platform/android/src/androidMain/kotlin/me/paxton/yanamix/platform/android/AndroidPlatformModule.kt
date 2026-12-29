@@ -10,9 +10,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import java.io.File
 import java.util.Locale
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,8 +25,7 @@ import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
-import me.paxton.yanamix.platform.api.logging.PersistentLogStorage
-import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
+import me.paxton.yanamix.platform.api.logging.PlatformLogResources
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -41,6 +38,7 @@ import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
 fun androidPlatformModule(context: Context): Module {
     val appContext = context.applicationContext
@@ -49,25 +47,20 @@ fun androidPlatformModule(context: Context): Module {
         single { AndroidTokenStore(appContext) } bind TokenStore::class
         single { AndroidSettingsStore(appContext) } bind SettingsStore::class
         single { AndroidSystemLanguageProvider } bind SystemLanguageProvider::class
-        single { AndroidSystemAppearanceProvider(appContext) } bind SystemAppearanceProvider::class
+        single { AndroidSystemAppearanceProvider(appContext) }.onClose { it?.close() } bind SystemAppearanceProvider::class
         single { AndroidSecureStorage(appContext) } bind SecureStorage::class
-        single { AndroidNetworkMonitor(appContext) } bind NetworkMonitor::class
+        single { AndroidNetworkMonitor(appContext) }.onClose { it?.close() } bind NetworkMonitor::class
         single { AndroidAppFileSystem(appContext) } bind AppFileSystem::class
         // 日志跨进程存活（ADR-0068「一条阶段间依赖」）：内存段容量沿用原先的 2000，另落盘到 logs 目录。
         // 该目录在 filesDir 下而非 cacheDir，故不会被系统回收。
         single {
-            PersistentLogStorage(
+            PlatformLogResources(
                 logsDirectory = File(get<AppFileSystem>().directories.logs.value),
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-            )
-        } bind LogStorage::class
-        single<AppLogger> {
-            StorageBackedLogger(
                 delegate = AndroidAppLogger,
-                sink = get<PersistentLogStorage>(),
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             )
-        }
+        } onClose { it?.close() }
+        single { get<PlatformLogResources>().storage } bind LogStorage::class
+        single<AppLogger> { get<PlatformLogResources>().logger }
         single { NoopCrashReporter } bind CrashReporter::class
         // Eager PlatformServices is the concrete production lifecycle root: resolving it constructs
         // the appearance/network callbacks, persistent log drain, and filesystem initializer.
@@ -154,7 +147,7 @@ class AndroidSecureStorage(context: Context) : SecureStorage {
 
 class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
     private val connectivityManager =
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val mutableState = MutableStateFlow(readCurrentState())
 
     override val state: StateFlow<NetworkState> = mutableState.asStateFlow()
@@ -175,6 +168,15 @@ class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
 
     init {
         connectivityManager.registerDefaultNetworkCallback(callback)
+    }
+
+    private var closed = false
+
+    @Synchronized
+    fun close() {
+        if (closed) return
+        closed = true
+        connectivityManager.unregisterNetworkCallback(callback)
     }
 
     private fun readCurrentState(): NetworkState {

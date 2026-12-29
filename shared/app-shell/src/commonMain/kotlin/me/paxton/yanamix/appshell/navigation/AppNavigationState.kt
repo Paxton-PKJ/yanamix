@@ -94,11 +94,25 @@ class AppNavigationState(
      * 直接观察其增删以驱动栈内 push/pop 横向滑动。换服务器等清栈须**原地**改这些实例，不替换 Map 项，
      * 以保持壳层 `NavDisplay` 已捕获的引用有效。
      */
-    private val tabStacks: Map<NavTab, SnapshotStateList<AppRoute>> =
-        NavTab.entries.associateWith { mutableStateListOf<AppRoute>(it.rootRoute) }
+    private var nextEntryId = 0L
+    private fun newEntry(route: AppRoute) = AppNavigationEntry(
+        route = route,
+        contentKey = "navigation-entry:${nextEntryId++}",
+    )
+
+    private val tabStacks: Map<NavTab, SnapshotStateList<AppNavigationEntry>> =
+        NavTab.entries.associateWith { tab ->
+            // Keep the existing root saveable-state key. Child visits have independent keys,
+            // including equal routes in one stack or different tabs.
+            mutableStateListOf(AppNavigationEntry(tab.rootRoute, tab.rootRoute.toString()))
+        }
 
     /** 供壳层 `NavDisplay` 观察指定标签的回退栈（ADR-0033 D3）。 */
-    fun backStackFor(tab: NavTab): SnapshotStateList<AppRoute> = tabStacks.getValue(tab)
+    fun backStackFor(tab: NavTab): SnapshotStateList<AppNavigationEntry> = tabStacks.getValue(tab)
+
+    private val _currentEntry = MutableStateFlow<AppNavigationEntry?>(null)
+    /** Visible stack entry, excluding Splash and the independent player overlay. */
+    val currentEntry: StateFlow<AppNavigationEntry?> = _currentEntry.asStateFlow()
 
     /** 当前活动标签；null 表示尚在 `Splash` 前置态。作为 [_activeTab] StateFlow 的可变后备字段。 */
     private var activeTabRef: NavTab? = null
@@ -106,8 +120,8 @@ class AppNavigationState(
     /** 全屏播放覆盖层（ADR-0032 §5）：不入标签栈，退出即释放；null 表示无覆盖层。 */
     private var playerOverlay: AppRoute.Player? = null
 
-    /** 条目键控 feature Holder 表（ADR-0033 D2-A）：key = 栈条目路由值，value = Holder + 其专属子作用域。 */
-    private val entryHolders = mutableMapOf<AppRoute, EntryHolder>()
+    /** 条目键控 feature Holder 表：相等路由的每次入栈各有独立身份与子作用域。 */
+    private val entryHolders = mutableMapOf<AppNavigationEntry, EntryHolder>()
 
     private class EntryHolder(val value: Any, val scope: CoroutineScope)
 
@@ -119,11 +133,11 @@ class AppNavigationState(
      * 作用域、不波及其它条目；app 级 [holderScope] 取消时随之全部取消。返回既有 Holder 时不重跑 [factory]，
      * 因此返回父页不触发 Holder `init` 重新加载。
      *
-     * 该作用域同时并入**页面归属**（[pageScopeContextElement]，取 [key] 的路由类简单名），使这个 Holder
+     * 该作用域同时并入**页面归属**（[pageScopeContextElement]，取 [key] 内的路由类简单名），使这个 Holder
      * 内一切协程发出的日志自动带上「哪个页面发起的」，业务代码无需感知页面概念（ADR-0048 决策 15）。
      * 绑定在条目作用域上而非读全局当前路由，故后台刷新、离屏完成的请求也仍归属发起页面。
      */
-    fun <T : Any> entryHolder(key: AppRoute, factory: (CoroutineScope) -> T): T {
+    fun <T : Any> entryHolder(key: AppNavigationEntry, factory: (CoroutineScope) -> T): T {
         entryHolders[key]?.let {
             @Suppress("UNCHECKED_CAST")
             return it.value as T
@@ -131,7 +145,7 @@ class AppNavigationState(
         val scope = CoroutineScope(
             holderScope.coroutineContext +
                 SupervisorJob(holderScope.coroutineContext[Job]) +
-                pageScopeContextElement(key::class.simpleName),
+                pageScopeContextElement(key.route::class.simpleName),
         )
         val created = factory(scope)
         entryHolders[key] = EntryHolder(created, scope)
@@ -139,8 +153,17 @@ class AppNavigationState(
     }
 
     /** 释放某栈条目的 Holder（出栈 / 清栈时调用）：取消其子作用域并移出表。无 Holder 的条目为安全空操作。 */
-    private fun disposeEntry(route: AppRoute) {
-        entryHolders.remove(route)?.scope?.cancel()
+    private fun disposeEntry(entry: AppNavigationEntry) {
+        entryHolders.remove(entry)?.scope?.cancel()
+    }
+
+    private fun retireEntry(entry: AppNavigationEntry) {
+        // Existing navigation contract: retain departing content through the 400 ms exit window
+        // (docs/architecture/navigation.md). Capture the visit, never its equal route value.
+        holderScope.launch {
+            delay(400)
+            disposeEntry(entry)
+        }
     }
 
     fun navigateTo(route: AppRoute) {
@@ -181,7 +204,7 @@ class AppNavigationState(
                 } else {
                     // push 子页：压入当前活动标签栈。activeTabRef 在 Splash 解析后恒非 null。
                     val tab = activeTabRef ?: return
-                    tabStacks.getValue(tab).add(route)
+                    tabStacks.getValue(tab).add(newEntry(route))
                     _lastTransition.value = NavTransition.Push
                 }
             }
@@ -204,7 +227,7 @@ class AppNavigationState(
     fun navigateToInTab(tab: NavTab, route: AppRoute) {
         playerOverlay = null
         activeTabRef = tab
-        tabStacks.getValue(tab).add(route)
+        tabStacks.getValue(tab).add(newEntry(route))
         _lastTransition.value = NavTransition.TabSwitch
         recompute()
     }
@@ -226,8 +249,8 @@ class AppNavigationState(
         } else {
             val tab = activeTabRef ?: return
             val stack = tabStacks.getValue(tab)
-            disposeEntry(stack.removeAt(stack.lastIndex))
-            stack.add(route)
+            retireEntry(stack.removeAt(stack.lastIndex))
+            stack.add(newEntry(route))
         }
         _lastTransition.value = NavTransition.None
         recompute()
@@ -236,16 +259,9 @@ class AppNavigationState(
     fun goBack(): Boolean {
         // 全屏播放覆盖层优先出栈（退出播放）。
         if (playerOverlay != null) {
-            val poppedPlayer: AppRoute = playerOverlay!!
             playerOverlay = null
             _lastTransition.value = NavTransition.Pop
             recompute()
-            // 延迟释放播放器 Holder，等待 pop 动画完成（典型动画时长 300ms，预留 400ms）。
-            // 避免动画期间 Holder 被销毁导致页面内容被替换成加载态。
-            holderScope.launch {
-                delay(400)
-                disposeEntry(poppedPlayer)
-            }
             return true
         }
         // 只弹当前活动标签栈；到根不跨标签（ADR-0032 §1），交还系统。
@@ -259,10 +275,7 @@ class AppNavigationState(
         recompute()
         // 延迟释放该条目的 feature Holder，等待 pop 动画完成（典型动画时长 300ms，预留 400ms）。
         // 立即释放会导致正在滑出的页面 Holder 被销毁，状态变回 Loading，用户看到"正在加载详情..."。
-        holderScope.launch {
-            delay(400)
-            disposeEntry(popped)
-        }
+        retireEntry(popped)
         return true
     }
 
@@ -309,11 +322,11 @@ class AppNavigationState(
         recompute()
     }
 
-    /** 将指定标签栈原地弹回其 root（保 SnapshotStateList 实例不变），逐条释放被丢弃子页的 Holder。 */
+    /** 原地弹回 root，保栈与 root 身份；被丢弃子页的 Holder 在既有退场窗口后释放。 */
     private fun clearToRoot(tab: NavTab) {
         val stack = tabStacks.getValue(tab)
         while (stack.size > 1) {
-            disposeEntry(stack.removeAt(stack.lastIndex))
+            retireEntry(stack.removeAt(stack.lastIndex))
         }
     }
 
@@ -321,10 +334,11 @@ class AppNavigationState(
         val tab = activeTabRef
         _currentRoute.value = when {
             playerOverlay != null -> playerOverlay!!
-            tab != null -> tabStacks.getValue(tab).last()
+            tab != null -> tabStacks.getValue(tab).last().route
             else -> AppRoute.Splash
         }
         _canGoBack.value = playerOverlay != null || (tab != null && tabStacks.getValue(tab).size > 1)
+        _currentEntry.value = if (playerOverlay == null && tab != null) tabStacks.getValue(tab).last() else null
         _activeTab.value = tab
     }
 }

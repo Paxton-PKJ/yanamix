@@ -17,6 +17,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -29,6 +30,20 @@ import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class RealIconPackRepositoryTest {
+    @Test
+    fun closingRepositoryKeepsAnInjectedSharedClientUsable() = runTest {
+        val client = iconPackHttpClient(packJson = { packJson("first" to firstIconUrl) }, imageBytes = emptyMap())
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client)
+            repository.close()
+            repository.close()
+            assertTrue(client.coroutineContext[Job]!!.isActive)
+            assertSuccess<IconPack>(repository.importOrUpdate(githubPackUrl))
+        } finally {
+            client.close()
+        }
+    }
+
     @Test
     fun importGithubFileLinkPersistsPackMetadataThenCachesIconsInRequestedOrder() = runTest {
         val firstIconBytes = byteArrayOf(1, 2, 3)

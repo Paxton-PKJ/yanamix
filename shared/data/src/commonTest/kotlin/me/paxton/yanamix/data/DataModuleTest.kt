@@ -10,6 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
+import kotlin.test.assertNotSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -98,8 +99,50 @@ import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.dsl.bind
 import org.koin.dsl.module
+import org.koin.dsl.koinApplication
 
 class DataModuleTest {
+    @Test
+    fun independentDataApplicationsDoNotShareOrCloseEachOthersSettings() {
+        // A top-level stored Module shares SingleInstanceFactory caches between applications.
+        // Before the fix the second application resolves the first application's repository.
+        val first = koinApplication { modules(productionSupportModule(), dataFakeModule) }
+        val second = koinApplication { modules(productionSupportModule(), dataFakeModule) }
+        try {
+            val firstSettings = first.koin.get<SettingsRepository>()
+            val secondSettings = second.koin.get<SettingsRepository>()
+            assertNotSame(firstSettings, secondSettings)
+            first.close()
+            assertSame(secondSettings, second.koin.get<SettingsRepository>())
+            assertTrue(second.koin.get<DataResources>().scope.coroutineContext[kotlinx.coroutines.Job]!!.isActive)
+        } finally {
+            first.close()
+            second.close()
+        }
+    }
+
+    @Test
+    fun closingProductionApplicationStopsTheConsumerWithoutClosingAnInjectedDriver() {
+        val (driver, cache) = inMemoryCache()
+        val application = koinApplication {
+            modules(productionSupportModule(), dataRealServerModule, module {
+                single<SqlDriver> { driver }
+                single { cache }
+            })
+        }
+        try {
+            val worker = application.koin.get<PendingOperationSynchronizer>().start()
+            application.koin.get<SyncQueueObserver>()
+            application.close()
+            // Before the fix stopKoin never cancelled either long-lived data scope.
+            assertTrue(worker.isCompleted, "The consumer must finish before container close returns")
+            assertEquals(0L, cache.pendingOperationQueries.countPending().executeAsOne())
+        } finally {
+            application.close()
+            driver.close()
+        }
+    }
+
     @Test
     fun productionModuleCreatesEveryDataLifecycleDefinitionAtApplicationStart() {
         // This is not a coverage checklist. P4c already taught us that behavior tests can manually

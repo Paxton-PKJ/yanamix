@@ -4,6 +4,7 @@ import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.shareIn
 import me.paxton.yanamix.data.cache.SelectQueueRows
 import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.ownedChildScope
 import me.paxton.yanamix.platform.api.network.NetworkState
 
 /**
@@ -41,6 +43,10 @@ class SyncQueueObserver(
      */
     context: CoroutineContext,
 ) {
+    private val scope = scope.ownedChildScope()
+
+    fun close() = scope.cancel()
+
     /**
      * 队列快照流。`replay = 1` 使新订阅者立即拿到最近一次快照；**首次发射之前没有任何值**，
      * 从而让消费方能区分「还没读到」与「读到且队列为空」（ADR-0072 决策 C / stage plan .3 空态）。
@@ -52,7 +58,7 @@ class SyncQueueObserver(
         networkState,
     ) { rows, blocked, network ->
         snapshotOf(rows = rows, blockedServerIds = blocked, isOnline = network.isOnline)
-    }.shareIn(scope, SharingStarted.Eagerly, replay = 1)
+    }.shareIn(this.scope, SharingStarted.Eagerly, replay = 1)
 
     private fun snapshotOf(
         rows: List<SelectQueueRows>,

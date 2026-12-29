@@ -54,8 +54,11 @@ internal class LaunchLogFileStore(
 
     private var directoryReady = false
 
-    init {
-        scope.launch(Dispatchers.IO) { drainForever() }
+    private val worker = scope.launch(Dispatchers.IO) { drainForever() }
+
+    suspend fun close() {
+        queue.close()
+        worker.join()
     }
 
     /** 入队一条日志。不挂起、不做 IO。 */
@@ -117,8 +120,7 @@ internal class LaunchLogFileStore(
     }
 
     private suspend fun drainForever() {
-        while (true) {
-            val first = queue.receive()
+        for (first in queue) {
             val batch = ArrayList<LogEntry>()
             batch += first
             while (true) {

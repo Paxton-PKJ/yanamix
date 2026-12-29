@@ -74,14 +74,15 @@ import me.paxton.yanamix.appshell.image.prepareAppImageStartup
 import me.paxton.yanamix.appshell.image.appImageRuntimeOrSplash
 import me.paxton.yanamix.appshell.image.rememberAppImageRuntimeOwner
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
+import me.paxton.yanamix.appshell.navigation.AppNavigationEntry
+import me.paxton.yanamix.appshell.navigation.LocalAppNavigationEntry
 import me.paxton.yanamix.appshell.navigation.NavTab
+import me.paxton.yanamix.appshell.navigation.appNavigationEntry
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.SceneThemeTarget
 import me.paxton.yanamix.appshell.theme.rememberResolvedColorScheme
 import me.paxton.yanamix.appshell.theme.AnimatedSceneTheme
 import me.paxton.yanamix.appshell.theme.PageTransitionThemeTargetCoordinator
-import me.paxton.yanamix.data.dataFakeModule
-import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerImageRequestResolution
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
@@ -94,18 +95,11 @@ import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.platform.api.storage.TokenStore
-import me.paxton.yanamix.data.danmaku.danmakuModule
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
-import me.paxton.yanamix.data.player.playerBackendSettingsModule
-import me.paxton.yanamix.data.player.playerCacheSettingsModule
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
-import me.paxton.yanamix.data.player.playerEngineSettingsModule
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
-import me.paxton.yanamix.data.player.playerInteractionModule
-import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
-import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
 import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.SeekPreviewProvider
@@ -279,7 +273,6 @@ import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import me.paxton.yanamix.ui.foundation.transition.Register
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
-import org.koin.compose.KoinApplication
 import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
@@ -331,33 +324,22 @@ fun YanamixApp(
     // 启动工作负载探针（Task 1）：默认 null = 生产关闭，不启动帧采样 effect、不加 Coil interceptor、
     // Holder 不接收诊断接缝。非空时由应用入口创建并在退出后一次性导出。
     startupProbe: LibraryStartupProbe? = null,
+    // Platform entry owns the process container; previews/tests may omit it.
+    application: org.koin.core.KoinApplication? = null,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
     } else {
         DataDiagnosticsConfig.fake(playerBackendDiagnosticsConfig)
     }
-    val dataModule = if (datasourceModule != null) dataRealServerModule else dataFakeModule
-    val modules = listOfNotNull(
-        dataModule,
-        platformModule,
-        playerBackendModule,
-        datasourceModule,
-        danmakuModule,
-        playerInteractionModule,
-        playerBackendSettingsModule,
-        playerEngineSettingsModule,
-        // 播放缓存档位按平台不同：Android 应用堆有硬上限，桌面没有——同一个 512 MiB 在桌面无感，
-        // 在移动端可能直接 OOM。这是有客观依据的平台差异，不是无依据的特殊处理。
-        // 该设置目前只由 MediaMP 后端消费（ADR-0048 v2.0），但仓库两端都注册：设置页的可见性由
-        // 装配层按"当前端是否有后端消费它"决定，仓库本身与平台无关。
-        playerCacheSettingsModule(
-            if (uiFormFactor == UiFormFactor.Desktop) PlayerCacheOptions.Desktop else PlayerCacheOptions.Mobile,
-        ),
-        dandanplayProviderModule,
-        dandanplayCompatibleModule,
-    )
-    KoinApplication(application = { modules(modules) }) {
+    YanamixApplicationContext(application, createApplication = {
+        createYanamixApplication(
+            platformModule = platformModule,
+            datasourceModule = datasourceModule,
+            playerBackendModule = playerBackendModule,
+            uiFormFactor = uiFormFactor,
+        )
+    }) {
         ResolvedYanamixTheme {
             AdaptiveScaffold(
                 inputMode = inputMode,
@@ -526,7 +508,31 @@ private fun AppShell(
     hasRealDataSource: Boolean,
     startupProbe: LibraryStartupProbe?,
 ) {
-    val appScope = rememberCoroutineScope()
+    val compositionScope = rememberCoroutineScope()
+    val snackbarManager = remember { AppSnackbarManager() }
+    val appLogger = getKoin().getOrNull<AppLogger>()
+    val reportScopeFailure = remember(appLogger, snackbarManager, compositionScope) {
+        { page: String, failure: Throwable ->
+            appLogger?.log(
+                level = me.paxton.yanamix.platform.api.logging.LogLevel.Error,
+                tag = "AppShell",
+                message = "Uncaught coroutine failure in $page",
+                cause = failure,
+            )
+            compositionScope.launch {
+                snackbarManager.show(
+                    AppSnackbarMessage(
+                        text = appShellStrings().pageFailed(failure.message ?: failure.toString()),
+                        severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
+                    ),
+                )
+            }
+            Unit
+        }
+    }
+    val appScope = remember(compositionScope, reportScopeFailure) {
+        OwnedAppScope(compositionScope, "AppShell", cancelOnFailure = false, onFailure = reportScopeFailure)
+    }
     // 启动探针与 feature 层共用同一原点/时钟；关闭时整个对象为 null，不构成任何记录路径。
     val libraryWorkloadDiagnostics = remember(startupProbe) {
         startupProbe?.let { probe ->
@@ -542,43 +548,6 @@ private fun AppShell(
                 withFrameNanos { frameTimeNanos -> startupProbe.recordFrame(frameTimeNanos) }
             }
         }
-    }
-    val snackbarManager = remember { AppSnackbarManager() }
-    // 根页 Holder 的作用域：在 appScope 之上并入固定页面归属，使该页 Holder 内一切协程发出的日志自动
-    // 带上「哪个页面发起的」（ADR-0048 决策 15）。
-    //
-    // 为什么根页要单独处理：push 子页的 Holder 由 nav.entryHolder 创建、那里已按路由键注入页面归属；
-    // 而根页 Holder 直接用跨导航存活的 appScope（切标签不销毁），拿不到那条路径。它们的页面在代码位置
-    // 上是固定的，故按名给定即可——语义仍是「发起页」而非「当前页」，后台刷新/离屏完成的请求因此
-    // 不会被记成用户当时碰巧所在的页面。
-    //
-    // 直接派生子作用域而不新建 Job：这些 Holder 原本就活在 appScope 上、随之取消，此处只加上下文元素，
-    // 不改变生命周期。
-    val serverManagementPageScope = remember(appScope) {
-        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("ServerManagement"))
-    }
-    val libraryPageScope = remember(appScope) {
-        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Library"))
-    }
-    val searchPageScope = remember(appScope) {
-        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Search"))
-    }
-    val favoritesPageScope = remember(appScope) {
-        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Favorites"))
-    }
-    val aggregateHistoryPageScope = remember(appScope) {
-        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("AggregateHistory"))
-    }
-    // 聚合搜索 / 聚合收藏共用「搜索」「收藏」两个顶层入口（聚合模式开启时替换同名入口，ADR-0042），
-    // 故沿用同名页面标识，使用户在同一入口下看到一致的页面标签。
-    val aggregateSearchPageScope = remember(appScope) {
-        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Search"))
-    }
-    val aggregateFavoritesPageScope = remember(appScope) {
-        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Favorites"))
-    }
-    val settingsPageScope = remember(appScope) {
-        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Settings"))
     }
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
     val currentRoute by nav.currentRoute.collectAsState()
@@ -641,7 +610,6 @@ private fun AppShell(
     val playerCacheOptions = koinInject<PlayerCacheOptions>()
     val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
-    val appLogger = getKoin().getOrNull<AppLogger>()
     val logStorage = getKoin().getOrNull<LogStorage>()
     // 设置写入失败的统一出口（记日志 + Snackbar）。设置类 Holder 与壳层直接写设置的两处都经它上报，
     // 避免异常抛进 appScope、且用户看得到失败。文案沿用设置页既有的「设置保存失败」。
@@ -1087,7 +1055,12 @@ private fun AppShell(
     val isTv = LocalIsTv.current
     val orientationUi = LocalOrientationUi.current
 
-    val serverManagementHolder = remember(serverRepo, mediaRepo, libraryCategoryPreferenceRepo, settingsStore) {
+    // Holder identity and its child Job change together; switching tabs retains this generation.
+    val serverManagementPageScope = rememberHolderScope(
+        appScope, "ServerManagement", serverRepo, mediaRepo, libraryCategoryPreferenceRepo, settingsStore,
+        onFailure = reportScopeFailure,
+    )
+    val serverManagementHolder = remember(serverManagementPageScope) {
         ServerManagementStateHolder(
             serverRepo = serverRepo,
             mediaRepo = mediaRepo,
@@ -1139,14 +1112,12 @@ private fun AppShell(
         )
     }
     val serverManagementState by serverManagementHolder.state.collectAsState()
-    val libraryHolder = remember(
-        mediaRepo,
-        libraryCategoryPreferenceRepo,
-        dataChangeBus,
-        activeServer?.id,
-        activeServer?.loggedIn,
-        libraryWorkloadDiagnostics,
-    ) {
+    val libraryPageScope = rememberHolderScope(
+        appScope, "Library", mediaRepo, libraryCategoryPreferenceRepo, dataChangeBus,
+        activeServer?.id, activeServer?.loggedIn, libraryWorkloadDiagnostics,
+        onFailure = reportScopeFailure,
+    )
+    val libraryHolder = remember(libraryPageScope) {
         activeServer?.takeIf { it.loggedIn }?.let { server ->
             LibraryStateHolder(
                 mediaRepo = mediaRepo,
@@ -1160,13 +1131,11 @@ private fun AppShell(
     }
     // 根标签首次访问才创建，之后仍由壳层保留（docs/architecture/navigation.md）。
     // 未访问页的偏好、建议与缓存统计不参与媒体库启动；冻结本代服务器，避免延后创建时读到另一代。
-    val searchHolder by remember(
-        mediaRepo,
-        libraryCategoryPreferenceRepo,
-        settingsStore,
-        activeServer?.id,
-        activeServer?.loggedIn,
-    ) {
+    val searchPageScope = rememberHolderScope(
+        appScope, "Search", mediaRepo, libraryCategoryPreferenceRepo, settingsStore,
+        activeServer?.id, activeServer?.loggedIn, onFailure = reportScopeFailure,
+    )
+    val searchHolder by remember(searchPageScope) {
         val server = activeServer?.takeIf { it.loggedIn }
         lazy {
             server?.let {
@@ -1184,14 +1153,11 @@ private fun AppShell(
     // 收藏页 Holder：与 searchHolder 同策略（根标签 Holder 上提壳层 appScope，切标签不销毁），
     // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏结果需按媒体库分类偏好过滤，
     // 与 SearchStateHolder 一致注入 categoryPreferenceRepo；展示样式经 settingsStore 读写持久化。
-    val favoritesHolder by remember(
-        mediaRepo,
-        libraryCategoryPreferenceRepo,
-        settingsStore,
-        dataChangeBus,
-        activeServer?.id,
-        activeServer?.loggedIn,
-    ) {
+    val favoritesPageScope = rememberHolderScope(
+        appScope, "Favorites", mediaRepo, libraryCategoryPreferenceRepo, settingsStore, dataChangeBus,
+        activeServer?.id, activeServer?.loggedIn, onFailure = reportScopeFailure,
+    )
+    val favoritesHolder by remember(favoritesPageScope) {
         val server = activeServer?.takeIf { it.loggedIn }
         lazy {
             server?.let {
@@ -1210,7 +1176,11 @@ private fun AppShell(
     // 聚合历史页 Holder（ADR-0042 §6）：内容跨「参与聚合」的多台服务器扇出，不绑定单一活动服务器，
     // 故不以 activeServer?.id 为键；仅在聚合模式开启时创建（关闭时顶层入口隐藏、无需 Holder）。
     // 根标签策略：Holder 上提壳层 appScope，切标签不销毁；订阅 DataChangeBus 做可见性边界重读。
-    val aggregateHistoryHolder = remember(aggregateContentUseCase, dataChangeBus, aggregationEnabled) {
+    val aggregateHistoryPageScope = rememberHolderScope(
+        appScope, "AggregateHistory", aggregateContentUseCase, dataChangeBus, aggregationEnabled,
+        onFailure = reportScopeFailure,
+    )
+    val aggregateHistoryHolder = remember(aggregateHistoryPageScope) {
         if (aggregationEnabled) {
             AggregateHistoryStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
@@ -1224,7 +1194,10 @@ private fun AppShell(
     // 聚合搜索页 Holder（ADR-0042 §4）：聚合模式开启时替代单服务器搜索，内容跨「参与聚合」多台服务器扇出，
     // 不绑定单一活动服务器，故不以 activeServer?.id 为键；仅在聚合模式开启时创建（关闭时走单服务器 searchHolder）。
     // 根标签策略：Holder 上提壳层 appScope，切标签不销毁。搜索为一次性拉取、无可见性边界重读需求，不订阅 DataChangeBus。
-    val aggregateSearchHolder = remember(aggregateContentUseCase, aggregationEnabled) {
+    val aggregateSearchPageScope = rememberHolderScope(
+        appScope, "Search", aggregateContentUseCase, aggregationEnabled, onFailure = reportScopeFailure,
+    )
+    val aggregateSearchHolder = remember(aggregateSearchPageScope) {
         if (aggregationEnabled) {
             AggregateSearchStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
@@ -1238,7 +1211,11 @@ private fun AppShell(
     // 内容跨「参与聚合」多台服务器扇出，不绑定单一活动服务器，故不以 activeServer?.id 为键；
     // 仅在聚合模式开启时创建（关闭时走单服务器 favoritesHolder）。根标签策略：Holder 上提壳层 appScope，
     // 切标签不销毁；订阅 DataChangeBus 做可见性边界重读（收藏 / 已看变更标脏，对齐单服务器收藏页 ADR-0041）。
-    val aggregateFavoritesHolder = remember(aggregateContentUseCase, dataChangeBus, aggregationEnabled) {
+    val aggregateFavoritesPageScope = rememberHolderScope(
+        appScope, "Favorites", aggregateContentUseCase, dataChangeBus, aggregationEnabled,
+        onFailure = reportScopeFailure,
+    )
+    val aggregateFavoritesHolder = remember(aggregateFavoritesPageScope) {
         if (aggregationEnabled) {
             AggregateFavoritesStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
@@ -1251,11 +1228,10 @@ private fun AppShell(
     }
     // Settings 是根标签：Holder 用壳层 appScope 记忆（活在 AnimatedContent 之上，切标签不销毁），
     // 与 Library/Search/ServerManagement 根 Holder 同策略（ADR-0033 D2：根页 Holder 上提壳层）。
-    val settingsHolder by remember(
-        settingsStore,
-        settingsRepository,
-        cacheCleaner,
-    ) {
+    val settingsPageScope = rememberHolderScope(
+        appScope, "Settings", settingsStore, settingsRepository, cacheCleaner, onFailure = reportScopeFailure,
+    )
+    val settingsHolder by remember(settingsPageScope) {
         lazy {
             SettingsStateHolder(
                 settingsStore = settingsStore,
@@ -1749,7 +1725,7 @@ private fun AppShell(
                 // 子页 Holder 经 nav.entryHolder(条目键) 懒建、随出栈释放（ADR-0033 D2-A）；根页 Holder 用壳层
                 // appScope 记忆（活在 AnimatedContent 之上，切标签不销毁）。媒体库 / 详情等自绘避让页透传
                 // contentPadding，其余页在条目外层套 padding。
-                val appEntryProvider = entryProvider {
+                val appEntryProvider = entryProvider<AppRoute> {
                     entry<AppRoute.ServerManagement> {
                         Box(Modifier.fillMaxSize().padding(padding)) {
                             ServerManagementRoute(
@@ -1926,7 +1902,8 @@ private fun AppShell(
                         ) {
                             // Holder 只在所属服务器可用时创建。退出登录后条目和既有 Holder 仍由 Nav3 保留，
                             // 但不会为首次进入的已退出服务器发起媒体请求（ADR-0044 v2.0）。
-                            val holder = nav.entryHolder(route) { scope ->
+                            val entry = LocalAppNavigationEntry.current
+                            val holder = nav.entryHolder(entry) { scope ->
                                 DetailsStateHolder(
                                     mediaRepo = mediaRepo,
                                     playbackUseCase = playbackUseCase,
@@ -1957,11 +1934,12 @@ private fun AppShell(
                                 )
                             }
                             // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
-                            // 演职人员 / 另一详情）覆盖后返回栈顶时，由 currentRoute 变回本 route 触发 onVisible()。
+                            // 演职人员 / 另一详情）覆盖后返回栈顶时，由可见条目身份触发 onVisible()。
                             // onVisible 内部仅当被外部数据变更标脏才重读，否则无副作用；当次自身写操作只置脏不重读，
-                            // 保住乐观状态（详情页在栈顶发起写时 currentRoute 不变，不触发本效果）。
-                            LaunchedEffect(currentRoute) {
-                                if (currentRoute == route) holder.onVisible()
+                            // 保住乐观状态（详情页在栈顶发起写时条目身份不变，不触发本效果）。
+                            val visibleEntry by nav.currentEntry.collectAsState()
+                            LaunchedEffect(visibleEntry) {
+                                if (visibleEntry === entry) holder.onVisible()
                             }
                             // 详情页无 chrome 标题;刷新与返回同行（指针/遥控）。触控端下拉刷新,不叠刷新图标。
                             val detailsInputMode = LocalInputMode.current
@@ -2064,7 +2042,7 @@ private fun AppShell(
                             label = "personDetailsServerSession",
                             onRelogin = ::requestServerLogin,
                         ) {
-                            val holder = nav.entryHolder(route) { scope ->
+                            val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                                 PersonDetailsStateHolder(
                                     mediaRepo = mediaRepo,
                                     // 人物详情首屏的零网络本地读（ADR-0059）。
@@ -2120,7 +2098,7 @@ private fun AppShell(
                             onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
                             onRelogin = ::requestServerLogin,
                         ) { server, _ ->
-                            val holder = nav.entryHolder(route) { scope ->
+                            val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                                 LibraryBrowserStateHolder(
                                     mediaRepo, server.id, route.libraryId, route.libraryName, scope,
                                 )
@@ -2206,7 +2184,7 @@ private fun AppShell(
                             label = "mediaListServerSession",
                             onRelogin = ::requestServerLogin,
                         ) {
-                            val holder = nav.entryHolder(route) { scope ->
+                            val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                                 MediaListStateHolder(
                                     mediaRepo,
                                     route.serverId,
@@ -2279,7 +2257,7 @@ private fun AppShell(
                         }
                     }
                     entry<AppRoute.AppearanceSettings> {
-                        val holder = nav.entryHolder(AppRoute.AppearanceSettings) { scope ->
+                        val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                             AppearanceStateHolder(settingsRepository, scope, settingsWriteErrors)
                         }
                         // 预览态（拖动毛玻璃滑块）时连同顶栏（返回 + 标题）一起淡出，只留被拖拽的拖拽条，
@@ -2315,7 +2293,7 @@ private fun AppShell(
                         }
                     }
                     entry<AppRoute.AggregationSettings> {
-                        val holder = nav.entryHolder(AppRoute.AggregationSettings) { scope ->
+                        val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                             AggregationSettingsStateHolder(settingsRepository, scope)
                         }
                         PageBackAction(
@@ -2332,7 +2310,7 @@ private fun AppShell(
                         }
                     }
                     entry<AppRoute.MediaLibrarySettings> {
-                        val holder = nav.entryHolder(AppRoute.MediaLibrarySettings) { scope ->
+                        val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                             MediaLibrarySettingsStateHolder(settingsRepository, scope)
                         }
                         PageBackAction(
@@ -2415,7 +2393,7 @@ private fun AppShell(
                         }
                     }
                     entry<AppRoute.IconManagement> { route ->
-                        val holder = nav.entryHolder(route) { scope ->
+                        val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                             IconManagementStateHolder(iconPackRepo, route.mode, scope)
                         }
                         // 页级菜单（添加图标包 / 更新所有图标包）与返回、标题同一行，由顶栏尾部动作承载，
@@ -2579,7 +2557,7 @@ private fun AppShell(
                     }
                     // 弹幕设置（ADR-0039）：从主设置页剥离为独立可入栈子页，从设置页进入。
                     entry<AppRoute.DanmakuSettings> {
-                        val holder = nav.entryHolder(AppRoute.DanmakuSettings) { scope ->
+                        val holder = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                             DanmakuSettingsStateHolder(
                                 danmakuSettingsRepository = danmakuSettingsRepository,
                                 danmakuFontStore = danmakuFontStore,
@@ -2604,7 +2582,7 @@ private fun AppShell(
                     entry<AppRoute.LogViewer> {
                         // 两个数据源的 Holder 共用同一条目作用域：entryHolder 按路由键唯一，且两者本就同
                         // 生命周期（随本页出栈一并释放），没有理由拆成两个条目。
-                        val holders = nav.entryHolder(AppRoute.LogViewer) { scope ->
+                        val holders = nav.entryHolder(LocalAppNavigationEntry.current) { scope ->
                             logStorage?.let { storage ->
                                 LogViewerHolders(
                                     app = LogViewerStateHolder(
@@ -2745,8 +2723,8 @@ private fun AppShell(
                                 // 改按组合树位置提供后，页面归属由「这段 UI 属于哪个路由」决定，与时间无关，
                                 // 故任何时刻重新捕获都拿到同一个值，窗口期彻底消失（ADR-0048 决策 17）。
                                 entryProvider = { key ->
-                                    val delegate: NavEntry<AppRoute> = appEntryProvider(key)
-                                    val pageScope = key::class.simpleName ?: ImageLogScope.UnknownPage
+                                    val delegate = appNavigationEntry(key, appEntryProvider)
+                                    val pageScope = key.route::class.simpleName ?: ImageLogScope.UnknownPage
                                     // NavEntry 的「包装」构造器（entry, content）专为此设计：沿用原 entry 的
                                     // key / contentKey / metadata（NavDisplay 依赖它们做动画与状态保存），
                                     // 只替换内容。显式标注类型参数以消除与 4 参构造器的重载歧义。
@@ -2754,7 +2732,7 @@ private fun AppShell(
                                     // 不用 NavDisplay 的 entryDecorators：那需要连默认装饰器列表一并复现
                                     // （含 rememberSaveableStateHolderNavEntryDecorator 等状态保存装饰器），
                                     // 漏一个就静默丢掉既有行为；包装 entry 只加一层 Provider，风险最小。
-                                    NavEntry<AppRoute>(delegate) {
+                                    NavEntry<AppNavigationEntry>(delegate) {
                                         if (navigationWorkObserver != null) {
                                             ObserveNavigationComposition(navigationWorkObserver, NavigationWorkStage.Entry)
                                         }
@@ -3598,6 +3576,7 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         sidebarRemoveFailedPrefix = "无法从侧边栏移除服务器：",
         sidebarReorderFailedPrefix = "无法保存侧边栏服务器顺序：",
         settingsSaveFailed = "设置保存失败",
+        pageFailed = "页面发生错误",
         serverRequiresLoginTemplate = "服务器“%s”已退出登录，请重新登录后继续。",
         relogin = "重新登录",
         syncFailedSummaryTemplate = "有 %d 条同步失败记录",
@@ -3622,6 +3601,7 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         sidebarRemoveFailedPrefix = "Could not remove the server from the sidebar: ",
         sidebarReorderFailedPrefix = "Could not save the sidebar server order: ",
         settingsSaveFailed = "Failed to save settings",
+        pageFailed = "A page failed",
         serverRequiresLoginTemplate = "Server “%s” is signed out. Sign in again to continue.",
         relogin = "Sign in again",
         syncFailedSummaryTemplate = "%d sync failures",
@@ -3655,6 +3635,7 @@ private data class AppShellStrings(
     val sidebarReorderFailedPrefix: String,
     /** 与设置页（聚合 / 媒体库设置）既有的保存失败文案相同。 */
     val settingsSaveFailed: String,
+    val pageFailed: String,
     val serverRequiresLoginTemplate: String,
     val relogin: String,
     val syncFailedSummaryTemplate: String,
@@ -3673,6 +3654,8 @@ private data class AppShellStrings(
 
     /** 与 AggregationSettingsScreen 的「$saveFailed: $error」同一格式。 */
     fun settingsSaveFailed(detail: String): String = "$settingsSaveFailed: $detail"
+
+    fun pageFailed(detail: String): String = "$pageFailed: $detail"
 
     fun serverRequiresLogin(serverName: String): String = serverRequiresLoginTemplate.replace("%s", serverName)
 

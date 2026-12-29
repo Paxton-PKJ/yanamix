@@ -2,6 +2,8 @@ package me.paxton.yanamix.platform.api.logging
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -11,8 +13,17 @@ import kotlinx.coroutines.launch
 class StorageBackedLogger(
     private val delegate: AppLogger,
     private val sink: LogSink,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
 ) : AppLogger {
+    private val job = SupervisorJob(scope.coroutineContext[Job])
+    private val scope = CoroutineScope(scope.coroutineContext + job)
+
+    /** Finish already accepted appends without cancelling the caller's scope. */
+    suspend fun close() {
+        job.complete()
+        job.join()
+    }
+
     override fun log(
         level: LogLevel,
         tag: String,
