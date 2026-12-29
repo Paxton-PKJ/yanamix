@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,11 +34,12 @@ internal actual fun PlayerSurfaceHost(
     modifier: Modifier,
 ) {
     var surfaceRequest by remember { mutableStateOf<PlayerSurfaceRequest?>(null) }
+    val currentError by rememberUpdatedState(onError)
 
     Box(modifier = modifier.background(Color.Black)) {
         AndroidView(
             factory = { context ->
-                PlayerSurfaceView(context) { surfaceRequest = it }
+                PlayerSurfaceView(context, { currentError(it) }) { surfaceRequest = it }
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -52,6 +54,7 @@ internal actual fun PlayerSurfaceHost(
 
 private class PlayerSurfaceView(
     context: Context,
+    private val onError: (PlayerError) -> Unit,
     private val onSurfaceRequestChanged: (PlayerSurfaceRequest?) -> Unit,
 ) : SurfaceView(context),
     SurfaceHolder.Callback {
@@ -59,29 +62,26 @@ private class PlayerSurfaceView(
         holder.addCallback(this)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+    private var currentSurface: AndroidPlayerSurface? = null
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        currentSurface = AndroidPlayerSurface(holder.surface)
+    }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (width <= 0 || height <= 0) {
             onSurfaceRequestChanged(null)
             return
         }
-        publish(holder, PlayerSurfaceSize(width = width, height = height))
+        val surface = currentSurface ?: return
+        onSurfaceRequestChanged(PlayerSurfaceRequest(surface, PlayerSurfaceSize(width, height)))
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        val surface = currentSurface
+        currentSurface = null
+        val failure = surface?.notifyDestroyed()
         onSurfaceRequestChanged(null)
-    }
-
-    private fun publish(
-        holder: SurfaceHolder,
-        size: PlayerSurfaceSize? = null,
-    ) {
-        onSurfaceRequestChanged(
-            PlayerSurfaceRequest(
-                surface = AndroidPlayerSurface(holder.surface),
-                preferredSize = size,
-            ),
-        )
+        if (failure != null) onError(failure)
     }
 }
