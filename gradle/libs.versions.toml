@@ -2,8 +2,8 @@
 # 应用版本号单一事实源：Android versionName、desktop packageVersion 与「关于」页展示版本同出此处，
 # 避免三处各自硬编码后漂移。
 yanamix-app = "1.0.0"
-agp = "9.0.1"
-android-compileSdk = "36"
+agp = "9.1.1"
+android-compileSdk = "37"
 android-minSdk = "24"
 android-ndk = "28.2.13676358"
 android-targetSdk = "36"
@@ -15,7 +15,7 @@ androidx-lifecycle = "2.11.0-beta01"
 androidx-security-crypto = "1.0.0"
 androidx-palette = "1.0.0"
 androidx-testExt = "1.3.0"
-composeMultiplatform = "1.11.1"
+composeMultiplatform = "1.12.0"
 coil = "3.5.0"
 junit = "4.13.2"
 jna = "5.15.0"
@@ -23,10 +23,13 @@ koin = "4.0.3"
 kotlin = "2.3.21"
 kotlinx-coroutines = "1.11.0"
 ktor = "3.4.3"
-material3 = "1.11.0-alpha07"
+# Material3 1.11.0-alpha07 的文本框 style SAM 与 Foundation 1.12.0 不兼容，组合时抛 AbstractMethodError。
+# 1.12.0-alpha03 的 SAM 使用 applyStyle(CustomStyleScope)，与当前 Foundation 1.12.0 匹配。
+# 证据与验证边界：docs/work/da978573-f0a8-4bf3-8ccb-33a1151a45c8-windows-text-field-crash/record.md
+material3 = "1.12.0-alpha03"
 materialKolor = "2.1.1"
 # MediaMP（mpv Render API 后端）版本集中管理：升级仅改此处。制品来自 Maven Central org.openani.mediamp。
-mediamp = "0.3.0"
+mediamp = "0.5.1"
 navigation3 = "1.0.0-alpha05"
 reorderable = "3.1.0"
 serialization = "1.9.0"
@@ -77,8 +80,11 @@ coil-core = { module = "io.coil-kt.coil3:coil", version.ref = "coil" }
 coil-network-core = { module = "io.coil-kt.coil3:coil-network-core", version.ref = "coil" }
 coil-network-ktor = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
 material-kolor = { module = "com.materialkolor:material-kolor", version.ref = "materialKolor" }
-# MediaMP：mediamp-api（MediampPlayer 接口）、mediamp-mpv（mpv Render API 后端 + Compose surface）、
-# mediamp-mpv-runtime-windows-x64（Windows x64 native runtime：libmpv/ffmpeg/mediampv.dll，GPLv3）。
+# MediaMP：mediamp-api（MediampPlayer 接口）、mediamp-mpv（mpv Render API 后端 + Compose surface）为 Apache-2.0。
+# mediamp-mpv-runtime-windows-x64（Windows x64 native runtime：libmpv/ffmpeg/mediampv.dll）自 0.5.0 起
+# 发布声明为 Apache-2.0 + LGPL-2.1-or-later；0.3/0.4 同名制品曾声明 GPLv3，不适用于 0.5.x。
+# 只装配 Windows x64 专用坐标；不使用聚合 mediamp-mpv-runtime（含 Linux runtime，整体 GPL-3.0）。
+# 其他后端的 native 与经典 mpv 自带 DLL 的许可不在本声明范围内，另行核验。
 mediamp-api = { module = "org.openani.mediamp:mediamp-api", version.ref = "mediamp" }
 mediamp-mpv = { module = "org.openani.mediamp:mediamp-mpv", version.ref = "mediamp" }
 mediamp-mpv-runtime-windows-x64 = { module = "org.openani.mediamp:mediamp-mpv-runtime-windows-x64", version.ref = "mediamp" }

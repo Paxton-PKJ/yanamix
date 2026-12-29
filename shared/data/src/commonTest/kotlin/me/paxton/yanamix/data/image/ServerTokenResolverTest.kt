@@ -1,10 +1,17 @@
 package me.paxton.yanamix.data.image
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -227,6 +234,125 @@ class ServerTokenResolverTest {
             .resolveRequest("https://emby.example.test.evil.tld/Items/1/Images/Primary")
 
         assertIs<ServerImageRequestResolution.Public>(result)
+    }
+
+    @Test
+    fun resolveAllRetainsRecordOrderAndSkipsUnavailableAccountsOnEachRead() = runTest {
+        val stores = stores(
+            serversJson(
+                server("missing-user", "https://missing-user.test", ""),
+                server("first", "https://first.test:443/", "first-user", "First"),
+                server("missing-token", "https://missing-token.test", "user"),
+                server("second", "https://second.test", "second-user"),
+            ),
+            mapOf("emby.token.first" to "first-token", "emby.token.second" to "second-token"),
+        )
+        val resolver = ServerTokenResolver(stores.settings, stores.tokens)
+        val all = resolver.resolveAll()
+        assertEquals(listOf("first", "second"), all.map { it.serverId.value })
+        assertEquals(listOf("first-user", "second-user"), all.map { it.userId.value })
+        assertEquals("https://first.test:443", all.first().baseUrl)
+        assertEquals("First", all.first().serverName)
+        stores.tokens.values["emby.token.first"] = "replacement-token"
+        assertEquals("replacement-token", resolver.resolveAll().first().token)
+    }
+
+    @Test
+    fun normalizedEqualLengthOwnersRetainFirstRecordAndOriginalBaseUrl() = runTest {
+        val stores = stores(
+            serversJson(
+                server("first", "https://EXAMPLE.test/emby/", "user-first"),
+                server("second", "https://example.test:443/emby", "user-second"),
+            ),
+            mapOf("emby.token.first" to "first-token", "emby.token.second" to "second-token"),
+        )
+        val result = ServerTokenResolver(stores.settings, stores.tokens)
+            .resolveRequest("https://example.test/emby/Items/1?Tag=value#fragment")
+        val auth = assertIs<ServerImageRequestResolution.Authenticated>(result).auth
+        assertEquals("first", auth.serverId.value)
+        assertEquals("https://EXAMPLE.test/emby", auth.baseUrl)
+    }
+
+    @Test
+    fun similarPathPrefixDoesNotOwnRequestAndMissingUserRemainsUnavailable() = runTest {
+        val stores = stores(
+            serversJson(server("emby", "https://example.test/emby", "")),
+            mapOf("emby.token.emby" to "token"),
+        )
+        val resolver = ServerTokenResolver(stores.settings, stores.tokens)
+        assertIs<ServerImageRequestResolution.Public>(resolver.resolveRequest("https://example.test/emby-other/Items/1"))
+        assertIs<ServerImageRequestResolution.Public>(resolver.resolveRequest("example.test/emby/Items/1"))
+        val unavailable = assertIs<ServerImageRequestResolution.Unavailable>(
+            resolver.resolveRequest("https://example.test/emby?query=value#fragment"),
+        )
+        assertEquals("emby", unavailable.serverId.value)
+        assertNull(unavailable.userId)
+        assertEquals("emby", resolver.serverIdForUrl("https://example.test/emby")?.value)
+    }
+
+    @Test
+    fun uncachedCallsObserveChangedMetadataAndTokens() = runTest {
+        val stores = stores(
+            serversJson(server("emby", "https://example.test", "old-user", "Old")),
+            mapOf("emby.token.emby" to "old-token"),
+        )
+        val resolver = ServerTokenResolver(stores.settings, stores.tokens)
+        val old = assertIs<ServerImageRequestResolution.Authenticated>(resolver.resolveRequest("https://example.test/Items/1"))
+        assertEquals("old-user", old.auth.userId.value)
+        stores.settings.strings["emby.servers"] = serversJson(server("emby", "https://example.test", "new-user", "New"))
+        stores.tokens.values["emby.token.emby"] = "new-token"
+        val updated = assertIs<ServerImageRequestResolution.Authenticated>(resolver.resolveRequest("https://example.test/Items/1"))
+        assertEquals("new-user", updated.auth.userId.value)
+        assertEquals("new-token", updated.auth.token)
+        assertEquals("New", updated.auth.serverName)
+        stores.tokens.values.clear()
+        assertIs<ServerImageRequestResolution.Unavailable>(resolver.resolveRequest("https://example.test/Items/1"))
+        stores.settings.strings["emby.servers"] = serversJson()
+        assertIs<ServerImageRequestResolution.Public>(resolver.resolveRequest("https://example.test/Items/1"))
+    }
+
+    @Test
+    fun metadataAndTokenFailuresPropagateWithoutPublicFallback() = runTest {
+        val stores = stores("not-json", emptyMap())
+        val resolver = ServerTokenResolver(stores.settings, stores.tokens)
+        assertFailsWith<SerializationException> { resolver.resolveRequest("invalid-url") }
+        assertFailsWith<SerializationException> { resolver.resolveAll() }
+
+        stores.settings.strings["emby.servers"] = serversJson(server("emby", "https://example.test", "user"))
+        val failure = IllegalStateException("Synthetic token-store failure")
+        val failingTokens = object : TokenStore {
+            override suspend fun read(key: String): String? = throw failure
+            override suspend fun write(key: String, value: String?) = error("Unused")
+        }
+        val tokenResolver = ServerTokenResolver(stores.settings, failingTokens)
+        assertSame(failure, assertFailsWith<IllegalStateException> { tokenResolver.resolveRequest("https://example.test/Items/1") })
+    }
+
+    @Test
+    fun cancellationBeforeCpuWorkDoesNotReadTokenOrReturnAResolution() = runTest {
+        val stores = stores(serversJson(server("emby", "https://example.test", "user")), emptyMap())
+        val cpuScheduler = testScheduler
+        var tokenReads = 0
+        val tokens = object : TokenStore {
+            override suspend fun read(key: String): String {
+                tokenReads++
+                return "token"
+            }
+            override suspend fun write(key: String, value: String?) = error("Unused")
+        }
+        val resolver = ServerTokenResolver(stores.settings, tokens, StandardTestDispatcher(cpuScheduler), ::urlOwnershipPrefix)
+        val requests = listOf(
+            async(start = CoroutineStart.UNDISPATCHED) { resolver.resolveRequest("https://example.test/Items/1") },
+            async(start = CoroutineStart.UNDISPATCHED) { resolver.resolveAll() },
+        )
+        assertTrue(requests.all { it.isActive }, "Both parsing entry points suspend before CPU work")
+        requests.forEach { it.cancel() }
+        cpuScheduler.runCurrent()
+        requests.forEach {
+            it.join()
+            assertTrue(it.isCancelled)
+        }
+        assertEquals(0, tokenReads)
     }
 
     private fun server(id: String, baseUrl: String, userId: String, name: String? = null): String {

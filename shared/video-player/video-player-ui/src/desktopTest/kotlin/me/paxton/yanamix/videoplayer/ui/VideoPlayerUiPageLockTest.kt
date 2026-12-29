@@ -1,0 +1,293 @@
+package me.paxton.yanamix.videoplayer.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.dp
+import java.awt.image.BufferedImage
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.videoplayer.api.MediaPlayer
+import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerRenderPath
+import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceCapabilities
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
+import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
+
+/**
+ * 完整 [VideoPlayerUi] 装配下的页面锁定验证：
+ *
+ * 1. Anime4K 入口隐藏在锁定时也生效——它挂在 surface 内容**之外**（不在 overlay 子树里），是最容易被
+ *    「只藏了 overlay」漏掉的出口。
+ * 2. 锁定**不重绑、不重建视频 surface**：ComposeCanvas 路径的 surface 协议绑定计数据锁态切换保持不变。
+ * 3. 弹幕只门控**绘制**：锁定时弹幕像素消失，但 composable 仍挂载（同一 [danmakuContent] lambda 不被卸载）。
+ *
+ * 全部从生产入口 [VideoPlayerUi] 进入，不直接调用下层组件——中间任何一层漏传都会让这些出口失效。
+ */
+@OptIn(ExperimentalTestApi::class)
+class VideoPlayerUiPageLockTest {
+    private val anime4kLabel = localizedAppText(simplifiedChinese = "Anime4K画质增强", english = "Anime4K enhancement")
+
+    @Test
+    fun anime4kEntryIsHiddenWhileLocked() {
+        val lock = PlayerPageLockState()
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = ComposeCanvasFakePlayer(),
+                        media = media(),
+                        onExit = {},
+                        pageLock = lock,
+                        // 走 ComposeCanvas 路径：child-window 路径会用 SwingPanel（需要 interop 容器，离屏测试不提供）。
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+
+            onNodeWithContentDescription(anime4kLabel).assertExists()
+
+            lock.lock()
+            waitForIdle()
+
+            onNodeWithContentDescription(anime4kLabel).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun lockingDoesNotRebindOrRecreateTheVideoSurface() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        runComposeUiTest {
+            setContent { Theme { VideoPlayerUi(player = player, media = media(), onExit = {}, pageLock = lock, videoSurface = { _, _ -> }) } }
+            waitForIdle()
+            assertEquals(1, player.bindCount, "precondition: the surface is bound once on entry")
+
+            lock.lock()
+            waitForIdle()
+            assertEquals(1, player.bindCount, "锁定不得重新绑定 surface")
+            assertEquals(0, player.unbindCount, "锁定不得卸载 surface")
+
+            lock.unlock()
+            waitForIdle()
+            assertEquals(1, player.bindCount)
+            assertEquals(0, player.unbindCount)
+        }
+    }
+
+    /**
+     * 锁定与解除都保留弹幕像素及同一弹幕组合实例，不重建弹幕层。
+     */
+    @Test
+    fun lockingKeepsDanmakuVisibleWithoutUnmountingTheLayer() {
+        val lock = PlayerPageLockState()
+        val player = ComposeCanvasFakePlayer()
+        var mounts = 0
+        var unmounts = 0
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = {},
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                        danmakuContent = {
+                            // 锁定不应卸载或重建弹幕层。
+                            DisposableEffect(Unit) {
+                                mounts++
+                                onDispose { unmounts++ }
+                            }
+                            Box(Modifier.fillMaxSize().background(Color.Red))
+                        },
+                    )
+                }
+            }
+            waitForIdle()
+            val unlockedRed = onRoot().redPixelCount()
+            assertTrue(unlockedRed > 1000, "解锁时弹幕层应可见（红），实际 red 像素=$unlockedRed")
+
+            lock.lock()
+            waitForIdle()
+            val lockedRed = onRoot().redPixelCount()
+            assertTrue(lockedRed > 1000, "锁定时弹幕层仍应可见（红），实际 red 像素=$lockedRed")
+            assertEquals(0, unmounts, "锁定不应卸载弹幕 composable")
+            assertEquals(1, mounts)
+            lock.unlock()
+            waitForIdle()
+            assertTrue(onRoot().redPixelCount() > 1000, "解除锁定后弹幕仍应可见")
+            assertEquals(0, unmounts)
+            assertEquals(1, mounts, "解除锁定不应重建弹幕层")
+        }
+    }
+
+    /**
+     * VideoPlayerUi 自带的错误页（`playerState == Error`）在锁定时也不得绘制：这是「非视频 UI 锁定时
+     * 完全不呈现」里最容易被漏掉的一个出口——它不像 overlay 那样整棵卸载，而是 `when` 的一个分支。
+     * 解锁后按最新错误状态重现。
+     */
+    @Test
+    fun internalErrorStateIsHiddenWhileLockedAndRestoredOnUnlock() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = {},
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+
+            player.triggerFatalError(PlayerError.PlaybackFailed("boom"))
+            waitForIdle()
+            onNodeWithText("boom").assertExists()
+
+            lock.lock()
+            waitForIdle()
+            onNodeWithText("boom").assertDoesNotExist()
+
+            lock.unlock()
+            waitForIdle()
+            onNodeWithText("boom").assertExists()
+        }
+    }
+
+    /**
+     * 锁定期间播放器内部转入 `Error`：**必须保留 surface 的同一组合调用点**，只隐藏错误呈现。若 `when` 的
+     * `playerState == Error` 分支无锁定条件，锁态下它照常返回 ErrorState，视频 surface 被卸载（随后解锁时
+     * 重绑）——这违背「锁定不重建、不重绑画面」。注入时机放在锁定**之后**，保证测的是锁态变化而非未锁定
+     * 错误页的正常卸载。
+     */
+    @Test
+    fun lockingKeepsTheSurfaceMountedWhenTheInternalPlayerStateBecomesError() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = {},
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+            assertEquals(1, player.bindCount, "precondition: 视频 surface 已绑定一次")
+
+            lock.lock()
+            waitForIdle()
+            // 锁定后播放器转入内部错误态。
+            player.triggerFatalError(PlayerError.PlaybackFailed("boom"))
+            waitForIdle()
+
+            assertEquals(1, player.bindCount, "锁态内部错误不得重新绑定 surface")
+            assertEquals(0, player.unbindCount, "锁态内部错误不得卸载 surface")
+            onNodeWithText("boom").assertDoesNotExist()
+
+            lock.unlock()
+            waitForIdle()
+            onNodeWithText("boom").assertExists("解锁后按最新错误状态重现")
+        }
+    }
+
+    @Composable
+    private fun Theme(content: @Composable () -> Unit) {
+        MaterialTheme(content = content)
+    }
+
+    private fun media(): PlayerMedia = PlayerMedia(
+        id = "locked-media",
+        title = "locked-media",
+        duration = 30.seconds,
+        sources = listOf(PlayerMediaSource(id = "src", uri = "av://lavfi:testsrc2=duration=30:size=640x360:rate=30")),
+        tracks = PlayerTracks(video = listOf(PlayerVideoTrack(id = "v1", codec = "h264", width = 640, height = 360))),
+    )
+
+    /** ComposeCanvas 能力 + surface 绑定计数 + Anime4K 能力（否则 [anime4kEntryIsHiddenWhileLocked] 无从断言）。 */
+    private class ComposeCanvasFakePlayer(
+        // 委托 `by` 只暴露 MediaPlayer 接口成员，故保留具体类型引用以拿到 fake 的测试辅助（triggerFatalError）。
+        private val delegate: FakeMediaPlayer = FakeMediaPlayer(),
+    ) : MediaPlayer by delegate, VideoEnhancementSupport {
+        fun triggerFatalError(error: PlayerError) = delegate.triggerFatalError(error)
+
+        override val capabilities = PlayerCapabilities(
+            supportsSurfaceBinding = true,
+            surfaceCapabilities = PlayerSurfaceCapabilities(
+                supportedHosts = setOf(PlayerSurfaceHost.DesktopComposeCanvas),
+                renderPaths = setOf(PlayerRenderPath.ComposeCanvas),
+            ),
+        )
+
+        var bindCount = 0
+        var unbindCount = 0
+
+        override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> {
+            bindCount++
+            return PlayerResult.Success(PlayerSurfaceHandle("compose-canvas-fake"))
+        }
+
+        override suspend fun unbindSurface(handle: PlayerSurfaceHandle): PlayerResult<Unit> {
+            unbindCount++
+            return PlayerResult.Success(Unit)
+        }
+
+        override val videoEnhancementMode: VideoEnhancementMode = VideoEnhancementMode.Off
+
+        override fun setVideoEnhancementViewport(width: Int, height: Int) = Unit
+
+        override fun setVideoEnhancementVideoSize(width: Int?, height: Int?) = Unit
+
+        override fun setVideoEnhancementMode(mode: VideoEnhancementMode) = Unit
+    }
+
+    private fun SemanticsNodeInteraction.redPixelCount(): Int {
+        val image: BufferedImage = captureToImage().toAwtImage()
+        var red = 0
+        for (x in 0 until image.width) {
+            for (y in 0 until image.height) {
+                val rgb = image.getRGB(x, y)
+                val r = (rgb shr 16) and 0xFF
+                val g = (rgb shr 8) and 0xFF
+                val b = rgb and 0xFF
+                if (r > 150 && g < 60 && b < 60) red++
+            }
+        }
+        return red
+    }
+}

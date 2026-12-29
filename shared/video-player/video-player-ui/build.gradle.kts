@@ -35,6 +35,9 @@ kotlin {
                 implementation(compose.desktop.currentOs)
                 @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
                 implementation(compose.uiTest)
+                // 全页锁定用例需要一个可控 MediaPlayer（能力位、surface 绑定计数），复用既有 fake 后端，
+                // 避免在 UI 模块里再养一份必然漂移的手写桩。
+                implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
             }
         }
     }

@@ -1,5 +1,7 @@
 package me.paxton.yanamix.domain.repository
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.LibraryId
@@ -30,20 +32,25 @@ import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 interface MediaRepository {
     suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>>
 
+    fun observeLibraries(query: LibraryQuery): Flow<Resource<List<LibrarySummary>>> =
+        unsupportedResourceFlow("Reactive libraries are not supported by this repository.")
+
     suspend fun collectionCounts(serverId: ServerId): DomainResult<MediaCollectionCounts> =
         DomainResult.Failure(DomainError.Unsupported("Media collection counts are not supported by this repository."))
 
     suspend fun lastPlayedDate(serverId: ServerId): DomainResult<kotlin.time.Instant?> =
         DomainResult.Failure(DomainError.Unsupported("Last played date is not supported by this repository."))
 
-    suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>>
+    fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+        unsupportedResourceFlow("Reactive media watch history is not supported by this repository.")
 
-    suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
-        DomainResult.Failure(DomainError.Unsupported("Media watch history is not supported by this repository."))
-
-    suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>>
+    fun observeBrowse(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+        unsupportedResourceFlow("Reactive media browsing is not supported by this repository.")
 
     suspend fun genres(query: GenreQuery): DomainResult<List<Genre>>
+
+    fun observeGenres(query: GenreQuery): Flow<Resource<List<Genre>>> =
+        unsupportedResourceFlow("Reactive genres are not supported by this repository.")
 
     /**
      * 列出某库内标签（Emby `/Tags`）。默认 Unsupported，便于测试桩沿用。
@@ -73,13 +80,13 @@ interface MediaRepository {
         }
 
     /**
-     * 列出当前激活服务器上标记为收藏的条目（ADR-0037，收藏页）。
+     * 当前激活服务器收藏列表的响应式读（原 ADR-0037 收藏页 / ADR-0054 缓存端点）。
      * 返回 [SearchResult] 以便演员标签携带 [SearchResult.Person]（与 [searchResults] 同构）。
      * 媒体标签用 [MediaQuery.mediaTypes] 指定条目类型；演员标签用 [MediaQuery.favoritePeople] = true 走 Person 路径。
      * 默认 Unsupported，便于不支持该能力的仓库沿用。
      */
-    suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
-        DomainResult.Failure(DomainError.Unsupported("Favorites listing is not supported by this repository."))
+    fun observeFavorites(query: MediaQuery): Flow<Resource<List<SearchResult>>> =
+        unsupportedResourceFlow("Reactive favorites are not supported by this repository.")
 
     suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
         DomainResult.Failure(DomainError.Unsupported("Search suggestions are not supported by this repository."))
@@ -89,7 +96,13 @@ interface MediaRepository {
 
     suspend fun details(ref: MediaRef): DomainResult<MediaDetail>
 
+    fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> =
+        unsupportedResourceFlow("Reactive details are not supported by this repository.")
+
     suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail>
+
+    fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> =
+        unsupportedResourceFlow("Reactive person details are not supported by this repository.")
 
     suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit>
 
@@ -115,3 +128,14 @@ interface MediaRepository {
     suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
         DomainResult.Success(null)
 }
+
+private fun <T> unsupportedResourceFlow(message: String): Flow<Resource<T>> =
+    flowOf(
+        Resource(
+            value = null,
+            origin = Resource.Origin.None,
+            lastLoadedAt = null,
+            isRevalidating = false,
+            lastFailure = DomainError.Unsupported(message),
+        ),
+    )

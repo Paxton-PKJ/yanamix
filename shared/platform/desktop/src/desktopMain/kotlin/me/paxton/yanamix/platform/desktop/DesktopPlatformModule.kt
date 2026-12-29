@@ -34,7 +34,7 @@ import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
-import me.paxton.yanamix.platform.api.logging.InMemoryLogStorage
+import me.paxton.yanamix.platform.api.logging.PersistentLogStorage
 import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
@@ -58,17 +58,26 @@ fun desktopPlatformModule(): Module = module {
 	single { DesktopSystemAppearanceProvider } bind SystemAppearanceProvider::class
 	single { DesktopNetworkMonitor } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
-	single { InMemoryLogStorage(maxCapacity = 2000) } bind LogStorage::class
+	// 日志跨进程存活（ADR-0068「一条阶段间依赖」）：内存段容量沿用原先的 2000，另落盘到 logs 目录。
+	// 依赖 AppFileSystem 取目录，故其 init 已建好该目录；LaunchLogFileStore 仍会在首次写入前自行确认。
+	single {
+		PersistentLogStorage(
+			logsDirectory = File(get<AppFileSystem>().directories.logs.value),
+			scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+		)
+	} bind LogStorage::class
 	single<AppLogger> {
 		StorageBackedLogger(
 			delegate = DesktopAppLogger,
-			storage = get(),
+			sink = get<PersistentLogStorage>(),
 			scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 		)
 	}
 	single { NoopCrashReporter } bind CrashReporter::class
-	single {
-		DesktopPlatformServices(
+		// Eager PlatformServices is the concrete production lifecycle root: resolving it constructs the
+		// appearance/network listeners, persistent log drain, and filesystem directory initializer.
+		single(createdAtStart = true) {
+			DesktopPlatformServices(
 			tokenStore = get(),
 			secureStorage = get(),
 			settingsStore = get(),
@@ -160,16 +169,20 @@ object DesktopSystemLanguageProvider : SystemLanguageProvider {
 class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
 	override val directories: AppDirectories = AppDirectories(
 		cache = FileRef(paths.cacheDirectory.absolutePath),
+		database = FileRef(paths.databaseDirectory.absolutePath),
 		settings = FileRef(paths.configDirectory.absolutePath),
 		downloads = FileRef(paths.downloadsDirectory.absolutePath),
 		fonts = FileRef(paths.fontsDirectory.absolutePath),
+		logs = FileRef(paths.logsDirectory.absolutePath),
 	)
 
 	init {
 		paths.configDirectory.ensureDirectory()
 		paths.cacheDirectory.ensureDirectory()
+		paths.databaseDirectory.ensureDirectory()
 		paths.downloadsDirectory.ensureDirectory()
 		paths.fontsDirectory.ensureDirectory()
+		paths.logsDirectory.ensureDirectory()
 	}
 
 	override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {
@@ -217,6 +230,7 @@ object DesktopAppLogger : AppLogger {
 		cause: Throwable?,
 		context: LogContext?,
 	) {
+		DiagnosticAppLogs.record(level.name, tag, message)
 		// 在 tag 中编码域与操作，形如 `EmbyDatasource[Library/获取继续观看]`。
 		// domain 用枚举 name（`Library`）而非本地化文案：控制台输出面向开发者、须跨语言稳定；
 		// 本地化只发生在应用内日志查看器（见 ADR-0048）。
@@ -423,9 +437,12 @@ internal interface Advapi32 : StdCallLibrary {
 class DesktopAppPaths {
 	val configDirectory: File = appDataRoot().resolve("Yanamix")
 	val cacheDirectory: File = desktopCacheDirectory()
+	val databaseDirectory: File = configDirectory.resolve("database")
 	val downloadsDirectory: File = File(System.getProperty("user.home"), "Downloads").resolve("Yanamix")
 	// 弹幕导入字体文件目录（app 私有 config 区，ADR-0035）。
 	val fontsDirectory: File = configDirectory.resolve("fonts")
+	// 应用日志滚动文件目录。放 config 区而非 cache 区：cache 可被系统/清理工具回收，而日志要跨进程存活。
+	val logsDirectory: File = configDirectory.resolve("logs")
 }
 
 private fun isWindows(): Boolean = System.getProperty("os.name").lowercase().contains("win")

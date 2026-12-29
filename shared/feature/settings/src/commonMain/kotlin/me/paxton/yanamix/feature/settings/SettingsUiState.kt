@@ -4,6 +4,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.data.cache.CacheSizeMeasurement
 
 sealed interface SettingsUiState {
     data class Content(
@@ -21,7 +22,7 @@ sealed interface SettingsUiState {
         val appDisplayLanguage: AppDisplayLanguage,
         val preferredAudioLanguage: String?,
         val preferredSubtitleLanguage: String?,
-        val cacheSizeBytes: Long = 0L,
+        val cacheSize: CacheSizeMeasurement = CacheSizeMeasurement.Empty,
         val isClearingCache: Boolean = false,
         val cacheClearError: String? = null,
     ) : SettingsUiState

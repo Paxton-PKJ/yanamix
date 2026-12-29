@@ -56,8 +56,6 @@ internal data class CachedMediaDetailPayload(
     @SerialName("xl") val externalLinks: List<LinkPayload> = emptyList(),
     @SerialName("im") val images: List<ImagePayload> = emptyList(),
     @SerialName("cd") val credits: List<CreditPayload> = emptyList(),
-    @SerialName("ws") val watchedState: WatchedStatePayload? = null,
-    @SerialName("fav") val isFavorite: Boolean = false,
     @SerialName("se") val seasons: List<SeasonPayload> = emptyList(),
     @SerialName("ep") val episodes: List<EpisodePayload> = emptyList(),
     @SerialName("ch") val chapters: List<ChapterPayload> = emptyList(),
@@ -71,7 +69,7 @@ internal data class CachedMediaDetailPayload(
          * 本表只有一个 blob 列，没有可 ALTER 的业务列。
          */
         // Long 而非 Int：SQLDelight 把 INTEGER 列映射成 Long，写入与比较都在该类型上进行。
-        const val VERSION: Long = 2L
+        const val VERSION: Long = 3L
     }
 }
 
@@ -100,16 +98,6 @@ internal data class CreditPayload(
 )
 
 @Serializable
-internal data class WatchedStatePayload(
-    // serverId / userId 同理不入 payload：恒等于本行的 scope，读取时补回。
-    @SerialName("mid") val mediaId: String,
-    @SerialName("st") val status: String,
-    @SerialName("pos") val positionMs: Long? = null,
-    @SerialName("dur") val durationMs: Long? = null,
-    @SerialName("lp") val lastPlayedEpochMs: Long? = null,
-)
-
-@Serializable
 internal data class SeasonPayload(
     @SerialName("id") val id: String,
     @SerialName("t") val title: String,
@@ -119,9 +107,6 @@ internal data class SeasonPayload(
     @SerialName("ov") val overview: String? = null,
     @SerialName("im") val images: List<ImagePayload> = emptyList(),
     @SerialName("xl") val externalLinks: List<LinkPayload> = emptyList(),
-    @SerialName("ws") val watchedState: WatchedStatePayload? = null,
-    @SerialName("fav") val isFavorite: Boolean = false,
-    @SerialName("uic") val unplayedItemCount: Int? = null,
 )
 
 @Serializable
@@ -133,8 +118,6 @@ internal data class EpisodePayload(
     @SerialName("rt") val runtimeMs: Long? = null,
     @SerialName("ov") val overview: String? = null,
     @SerialName("im") val images: List<ImagePayload> = emptyList(),
-    @SerialName("ws") val watchedState: WatchedStatePayload? = null,
-    @SerialName("fav") val isFavorite: Boolean = false,
     @SerialName("dc") val dateCreatedEpochMs: Long? = null,
     @SerialName("xl") val externalLinks: List<LinkPayload> = emptyList(),
     @SerialName("ch") val chapters: List<ChapterPayload> = emptyList(),
@@ -166,8 +149,6 @@ internal fun MediaDetail.toPayload(): CachedMediaDetailPayload = CachedMediaDeta
     externalLinks = externalLinks.map { it.toPayload() },
     images = images.map { it.toPayload() },
     credits = credits.map { it.toPayload() },
-    watchedState = watchedState?.toPayload(),
-    isFavorite = isFavorite,
     seasons = seasons.map { it.toPayload() },
     episodes = episodes.map { it.toPayload() },
     chapters = chapters.map { it.toPayload() },
@@ -188,15 +169,6 @@ private fun MediaCredit.toPayload() = CreditPayload(
     personName = personRef?.name,
 )
 
-// internal：同 MediaImage.toPayload，人物缓存（ADR-0059）的参演作品复用这一份。
-internal fun WatchedState.toPayload() = WatchedStatePayload(
-    mediaId = mediaId.value,
-    status = status.name,
-    positionMs = position?.position?.inWholeMilliseconds,
-    durationMs = position?.duration?.inWholeMilliseconds,
-    lastPlayedEpochMs = lastPlayedDate?.toEpochMilliseconds(),
-)
-
 private fun SeasonSummary.toPayload() = SeasonPayload(
     id = id.value,
     title = title,
@@ -206,9 +178,6 @@ private fun SeasonSummary.toPayload() = SeasonPayload(
     overview = overview,
     images = images.map { it.toPayload() },
     externalLinks = externalLinks.map { it.toPayload() },
-    watchedState = watchedState?.toPayload(),
-    isFavorite = isFavorite,
-    unplayedItemCount = unplayedItemCount,
 )
 
 private fun EpisodeSummary.toPayload() = EpisodePayload(
@@ -219,8 +188,6 @@ private fun EpisodeSummary.toPayload() = EpisodePayload(
     runtimeMs = runtime?.inWholeMilliseconds,
     overview = overview,
     images = images.map { it.toPayload() },
-    watchedState = watchedState?.toPayload(),
-    isFavorite = isFavorite,
     dateCreatedEpochMs = dateCreated?.toEpochMilliseconds(),
     externalLinks = externalLinks.map { it.toPayload() },
     chapters = chapters.map { it.toPayload() },
@@ -242,10 +209,14 @@ private fun MediaChapter.toPayload() = ChapterPayload(
  * `Unknown`、或把不认识的 `WatchStatus` 当成 `Unwatched`，都会在详情页上显示一个错值
  * （前者影响季/集栏是否渲染，后者影响「已看」按钮）。见 `.trellis/spec/backend/network-retry-cache-governance.md` §3。
  */
-internal fun CachedMediaDetailPayload.toDomain(scope: CacheScope, mediaId: MediaId): MediaDetail? {
+internal fun CachedMediaDetailPayload.toDomain(
+    scope: CacheScope,
+    mediaId: MediaId,
+    userStates: Map<String, CachedMediaUserState>,
+): MediaDetail? {
     val mediaType = MediaType.entries.firstOrNull { it.name == type } ?: return null
-    val restoredWatchedState = watchedState?.let { it.toDomain(scope) ?: return null }
-    val restoredEpisodes = episodes.map { it.toDomain(scope) ?: return null }
+    val rootUserState = userStates[mediaId.value]?.toDetailUserState(scope) ?: return null
+    val restoredEpisodes = episodes.map { it.toDomain(scope, userStates) ?: return null }
     return MediaDetail(
         ref = MediaRef(scope.serverId, mediaId),
         title = title,
@@ -268,9 +239,9 @@ internal fun CachedMediaDetailPayload.toDomain(scope: CacheScope, mediaId: Media
         externalLinks = externalLinks.map { it.toDomain() },
         images = images.map { it.toDomain() ?: return null },
         credits = credits.map { it.toDomain(scope) ?: return null },
-        watchedState = restoredWatchedState,
-        isFavorite = isFavorite,
-        seasons = seasons.map { it.toDomain(scope) ?: return null },
+        watchedState = rootUserState.watchedState,
+        isFavorite = rootUserState.isFavorite,
+        seasons = seasons.map { it.toDomain(scope, userStates, restoredEpisodes) ?: return null },
         episodes = restoredEpisodes,
         chapters = chapters.map { it.toDomain() },
     )
@@ -300,22 +271,55 @@ private fun CreditPayload.toDomain(scope: CacheScope): MediaCredit? {
     )
 }
 
-// internal：同 MediaImage.toDomain，人物缓存（ADR-0059）的参演作品复用这一份。
-internal fun WatchedStatePayload.toDomain(scope: CacheScope): WatchedState? {
-    val watchStatus = WatchStatus.entries.firstOrNull { it.name == status } ?: return null
-    return WatchedState(
-        serverId = scope.serverId,
-        userId = scope.userId,
-        mediaId = MediaId(mediaId),
-        status = watchStatus,
-        // position 只在有位置时构造：PlaybackPosition.position 非空，没有位置就是整个对象不存在。
-        position = positionMs?.let { PlaybackPosition(it.milliseconds, durationMs?.milliseconds) },
-        lastPlayedDate = lastPlayedEpochMs?.let { Instant.fromEpochMilliseconds(it) },
+internal data class DetailUserState(
+    val watchedState: WatchedState?,
+    val isFavorite: Boolean,
+    val unplayedItemCount: Int?,
+)
+
+internal fun CachedMediaUserState.toDetailUserState(scope: CacheScope): DetailUserState? {
+    val restoredWatchedState = if (watched_status == null) {
+        null
+    } else {
+        val watchStatus = WatchStatus.entries.firstOrNull { it.name == watched_status } ?: return null
+        WatchedState(
+            serverId = scope.serverId,
+            userId = scope.userId,
+            mediaId = MediaId(media_id),
+            status = watchStatus,
+            position = playback_position_ms?.let {
+                PlaybackPosition(it.milliseconds, playback_duration_ms?.milliseconds)
+            },
+            lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) },
+        )
+    }
+    val favorite = is_favorite ?: return null
+    return DetailUserState(
+        watchedState = restoredWatchedState,
+        isFavorite = favorite != 0L,
+        unplayedItemCount = unplayed_item_count?.toInt(),
     )
 }
 
-private fun SeasonPayload.toDomain(scope: CacheScope): SeasonSummary? {
-    val restoredWatchedState = watchedState?.let { it.toDomain(scope) ?: return null }
+private fun SeasonPayload.toDomain(
+    scope: CacheScope,
+    userStates: Map<String, CachedMediaUserState>,
+    restoredEpisodes: List<EpisodeSummary>,
+): SeasonSummary? {
+    val userState = userStates[id]?.toDetailUserState(scope) ?: return null
+    val seasonEpisodes = seasonNumber?.let { number -> restoredEpisodes.filter { it.seasonNumber == number } }
+    // ADR-0069 §4.3: incomplete/unknown episode context cannot prove a local season count. Keep the
+    // existing server value in that case, rather than treating missing episodes/states as unwatched
+    // or fabricating zero. The complete path reuses the same effective-state read, with no extra SQL.
+    val hasCompleteEpisodeStates = episodeCount != null && seasonEpisodes != null &&
+        seasonEpisodes.size == episodeCount &&
+        seasonEpisodes.map { it.id }.distinct().size == episodeCount &&
+        seasonEpisodes.all { it.watchedState != null }
+    val unplayedItemCount = if (hasCompleteEpisodeStates) {
+        requireNotNull(seasonEpisodes).count { it.watchedState?.status != WatchStatus.Watched }
+    } else {
+        userState.unplayedItemCount
+    }
     return SeasonSummary(
         id = MediaId(id),
         title = title,
@@ -325,14 +329,17 @@ private fun SeasonPayload.toDomain(scope: CacheScope): SeasonSummary? {
         overview = overview,
         images = images.map { it.toDomain() ?: return null },
         externalLinks = externalLinks.map { it.toDomain() },
-        watchedState = restoredWatchedState,
-        isFavorite = isFavorite,
+        watchedState = userState.watchedState,
+        isFavorite = userState.isFavorite,
         unplayedItemCount = unplayedItemCount,
     )
 }
 
-private fun EpisodePayload.toDomain(scope: CacheScope): EpisodeSummary? {
-    val restoredWatchedState = watchedState?.let { it.toDomain(scope) ?: return null }
+private fun EpisodePayload.toDomain(
+    scope: CacheScope,
+    userStates: Map<String, CachedMediaUserState>,
+): EpisodeSummary? {
+    val userState = userStates[id]?.toDetailUserState(scope) ?: return null
     return EpisodeSummary(
         id = MediaId(id),
         title = title,
@@ -341,8 +348,8 @@ private fun EpisodePayload.toDomain(scope: CacheScope): EpisodeSummary? {
         runtime = runtimeMs?.milliseconds,
         overview = overview,
         images = images.map { it.toDomain() ?: return null },
-        watchedState = restoredWatchedState,
-        isFavorite = isFavorite,
+        watchedState = userState.watchedState,
+        isFavorite = userState.isFavorite,
         dateCreated = dateCreatedEpochMs?.let { Instant.fromEpochMilliseconds(it) },
         externalLinks = externalLinks.map { it.toDomain() },
         chapters = chapters.map { it.toDomain() },

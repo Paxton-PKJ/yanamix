@@ -8,6 +8,6 @@ internal fun DatasourceError.toDomainError(): DomainError = when (this) {
     is DatasourceError.InvalidSession -> DomainError.Unauthorized(message)
     is DatasourceError.PermissionDenied -> DomainError.Unauthorized(message)
     is DatasourceError.Unsupported -> DomainError.Unsupported(message)
-    is DatasourceError.NetworkFailure -> DomainError.ExternalFailure(message, cause)
-    is DatasourceError.ResponseFailure -> DomainError.ExternalFailure(message)
+    is DatasourceError.NetworkFailure -> DomainError.NetworkFailure(message, cause)
+    is DatasourceError.ResponseFailure -> DomainError.ResponseFailure(message, statusCode)
 }

@@ -29,13 +29,16 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  * ```
  *
  * Android 的 SurfaceView 自然支持 Compose 上层叠加，无需额外窗口。
+ *
+ * `positionProvider` 是位置读取的**唯一**入口（见 [PlayerPositionReadScope]）：它原样转给控制层，
+ * 让位置读取落在控制层自己的组合作用域里，减少位置值变化对承载调用点父 scope 的失效，不保证叶子执行 / 绘制成本。
  */
 @Composable
 internal actual fun PlatformPlayerSurfaceContent(
     player: MediaPlayer,
     media: PlayerMedia,
     state: PlayerState,
-    position: PlayerPosition,
+    positionProvider: () -> PlayerPosition,
     buffering: PlayerBufferingState,
     tracks: PlayerTracks,
     selected: SelectedTrackState,
@@ -69,6 +72,10 @@ internal actual fun PlatformPlayerSurfaceContent(
     batteryPercent: Int?,
     currentSpeed: PlaybackSpeed,
     onSpeedSelected: ((Float) -> Unit)?,
+    onScreenshot: (() -> Unit)?,
+    screenshotEnabled: Boolean,
+    pageLock: PlayerPageLockState,
+    onRequestLock: (() -> Unit)?,
     // Compose 画布视频注入：Android 端当前后端均走 SurfaceView 原生路径，接收即忽略。
     @Suppress("UNUSED_PARAMETER") videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
 ) {
@@ -89,13 +96,16 @@ internal actual fun PlatformPlayerSurfaceContent(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // 弹幕层：视频之上、控件之下
-        danmakuContent?.invoke()
+        // 弹幕层：视频之上、控件之下。锁定保留绘制及挂载，不改变用户的弹幕开关。
+        danmakuContent?.let { content ->
+            Box(Modifier.fillMaxSize()) { content() }
+        }
 
-        // 控件叠加在视频之上
+        // 控件叠加在视频之上。位置以 provider 原样交给控制层：读取只发生在其控件条可见时的独立作用域内，
+        // 位置事件不重跑本调用点与控制层函数体；不保证上面的 SurfaceView / 弹幕层这些兄弟叶子的执行 / 绘制成本。
         PlayerOverlayContent(
             state = state,
-            position = position,
+            positionProvider = positionProvider,
             buffering = buffering,
             tracks = tracks,
             selected = selected,
@@ -118,6 +128,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             onPlayPrevious = onPlayPrevious,
             onPlayNext = onPlayNext,
             episodeContext = episodeContext,
+            mediaTitle = media.title,
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
@@ -127,6 +138,10 @@ internal actual fun PlatformPlayerSurfaceContent(
             batteryPercent = batteryPercent,
             currentSpeed = currentSpeed,
             onSpeedSelected = onSpeedSelected,
+            onScreenshot = onScreenshot,
+            screenshotEnabled = screenshotEnabled,
+            pageLock = pageLock,
+            onRequestLock = onRequestLock,
             brightnessFraction = brightnessFraction,
             onBrightnessChange = onBrightnessChange,
             volumeFraction = volumeFraction,

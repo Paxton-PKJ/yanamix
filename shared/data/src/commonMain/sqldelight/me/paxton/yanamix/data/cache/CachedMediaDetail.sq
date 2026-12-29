@@ -29,6 +29,9 @@ CREATE TABLE CachedMediaDetail (
 selectById:
 SELECT * FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id = ?;
 
+selectByScope:
+SELECT * FROM CachedMediaDetail WHERE server_id = ? AND user_id = ?;
+
 insertOrReplace:
 INSERT OR REPLACE INTO CachedMediaDetail (
     server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms

@@ -1,7 +1,14 @@
 package me.paxton.yanamix.data.server
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -37,9 +44,32 @@ class RealServerRepository(
     private val datasource: MediaDatasource,
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
-    private val invalidateServerCache: (ServerId) -> Unit,
+    private val invalidateServerCache: suspend (ServerId) -> Unit,
     private val invalidateInFlightCache: suspend (ServerId) -> Unit = {},
+    private val discardPendingOperations: suspend (ServerId) -> Unit = {},
+    private val cpuDispatcher: CoroutineDispatcher,
+    private val onSessionUpdated: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
+    // Keep the original function-last signature for positional and trailing-lambda callers.
+    constructor(
+        datasource: MediaDatasource,
+        settingsStore: SettingsStore,
+        tokenStore: TokenStore,
+        invalidateServerCache: suspend (ServerId) -> Unit,
+        invalidateInFlightCache: suspend (ServerId) -> Unit = {},
+        discardPendingOperations: suspend (ServerId) -> Unit = {},
+        onSessionUpdated: suspend (ServerId) -> Unit = {},
+    ) : this(
+        datasource = datasource,
+        settingsStore = settingsStore,
+        tokenStore = tokenStore,
+        invalidateServerCache = invalidateServerCache,
+        invalidateInFlightCache = invalidateInFlightCache,
+        discardPendingOperations = discardPendingOperations,
+        cpuDispatcher = Dispatchers.Default,
+        onSessionUpdated = onSessionUpdated,
+    )
+
     private val sidebarStorageMutex = Mutex()
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = withStorageErrorMapping {
@@ -151,7 +181,7 @@ class RealServerRepository(
         when (restored) {
             is DatasourceResult.Success -> {
                 val user = restored.value.user
-                sidebarStorageMutex.withLock {
+                val result = sidebarStorageMutex.withLock {
                     val currentRecords = readRecords()
                     val currentRecord = currentRecords.find { it.id == serverId.value }
                         ?: return@withLock DomainResult.Failure(
@@ -178,6 +208,18 @@ class RealServerRepository(
                         nextRecord.toAuthenticatedUser(pinnedToSidebar = serverId.value in pinnedIds),
                     )
                 }
+                if (result is DomainResult.Success && result.value != null) {
+                    // ── 最小不可取消区（ADR-0051 v1.2 §3.2 手段 2）──
+                    // 会话已经持久化，这是不可逆的点；钩子负责「解除队列阻塞（数据库 + 内存 + 唤醒）」
+                    // 与「启动成员同步」，是恢复本地一致性的必要后续。区间内没有网络请求，也不含登录
+                    // 流程；唯一可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句
+                    // （PendingOperationStore.drainBucket 的锁段），故等待不是无限期的。
+                    withContext(NonCancellable) { onSessionUpdated(serverId) }
+                    // 已经被取消的旧恢复流程拿不到 Success，也就不会把旧结果写回 activeServerUserId、
+                    // aggregateUserIds 这类共享状态。
+                    currentCoroutineContext().ensureActive()
+                }
+                result
             }
             is DatasourceResult.Failure -> when (restored.error) {
                 is DatasourceError.InvalidSession,
@@ -229,7 +271,7 @@ class RealServerRepository(
                 )
                 val fallbackName = request.username.trim().ifBlank { normalizedUrl }
                 val serverName = requestedName ?: serverInfo?.serverName ?: fallbackName
-                sidebarStorageMutex.withLock {
+                val persisted = sidebarStorageMutex.withLock {
                     val existingRecords = readRecords()
                     // 在写入本次登录记录之前完成旧数据迁移；这样新安装首次登录的服务器保持“默认不钉选”。
                     val pinnedIds = readSidebarPinnedIds(existingRecords)
@@ -269,6 +311,13 @@ class RealServerRepository(
                         pinnedToSidebar = serverId.value in pinnedIds,
                     )
                 }
+                if (persisted is DomainResult.Success) {
+                    // ── 最小不可取消区（同 currentUser）──：登录结果已持久化，钩子是恢复本地一致性的
+                    // 必要后续；区间内没有网络请求、也没有整个登录流程。
+                    withContext(NonCancellable) { onSessionUpdated(serverId) }
+                    currentCoroutineContext().ensureActive()
+                }
+                persisted
             }
             is DatasourceResult.Failure -> DomainResult.Failure(auth.error.toDomainError())
         }
@@ -391,52 +440,64 @@ class RealServerRepository(
             val storageTokenKey = tokenKey(serverId)
             val previousToken = tokenStore.read(storageTokenKey)
 
-            // Cache invalidation precedes account-storage mutation: if it fails, the server, token,
-            // active selection, and sidebar pins remain untouched. Losing cache before a later storage
-            // rollback is safe because cache data is disposable and can be fetched again.
-            invalidateServerCache(serverId)
+            // ── 最小不可取消区（ADR-0051 v1.2 §3.2 手段 2）──
+            // 依据：清缓存 → 丢弃队列是本地一致性的第一处不可逆修改；此后每一步（active → pins →
+            // records → token）若被打断，都会留下半套本地状态——最典型的是「服务器还在，它的待同步
+            // 意图却没了」，或「记录还在、token 已清」。区间内没有网络请求，也不含登录流程；唯一
+            // 可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句，故等待不是无限期的。
+            withContext(NonCancellable) {
+                // Cache invalidation precedes account-storage mutation: if it fails, the server, token,
+                // active selection, and sidebar pins remain untouched. Losing cache before a later storage
+                // rollback is safe because cache data is disposable and can be fetched again.
+                invalidateServerCache(serverId)
+                // 删除服务器明确丢弃该服务器所有用户的待同步意图；登出路径不调用此回调，因此保留队列。
+                discardPendingOperations(serverId)
 
-            val session = record.session
+                val session = record.session
 
-            val remaining = records.filterNot { it.id == serverId.value }
-            val remainingPinnedIds = previousPinnedIds.filterNot { it == serverId.value }
-            var activeWriteAttempted = false
-            var pinsWriteAttempted = false
-            var recordsWriteAttempted = false
-            var tokenWriteAttempted = false
-            try {
-                // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
-                if (effectiveActiveServerId == serverId.value) {
-                    activeWriteAttempted = true
-                    settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                val remaining = records.filterNot { it.id == serverId.value }
+                val remainingPinnedIds = previousPinnedIds.filterNot { it == serverId.value }
+                var activeWriteAttempted = false
+                var pinsWriteAttempted = false
+                var recordsWriteAttempted = false
+                var tokenWriteAttempted = false
+                try {
+                    // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
+                    if (effectiveActiveServerId == serverId.value) {
+                        activeWriteAttempted = true
+                        settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                    }
+                    pinsWriteAttempted = true
+                    writeSidebarPinnedIds(remainingPinnedIds)
+                    recordsWriteAttempted = true
+                    writeRecords(remaining)
+                    tokenWriteAttempted = true
+                    tokenStore.write(storageTokenKey, null)
+                } catch (error: Throwable) {
+                    val rollbackFailure = rollbackDeletedServerStorage(
+                        storageTokenKey = storageTokenKey,
+                        previousToken = previousToken,
+                        previousRecords = records,
+                        previousPinnedIds = previousPinnedIds,
+                        previousActiveServer = previousActiveServer,
+                        tokenWriteAttempted = tokenWriteAttempted,
+                        recordsWriteAttempted = recordsWriteAttempted,
+                        pinsWriteAttempted = pinsWriteAttempted,
+                        activeWriteAttempted = activeWriteAttempted,
+                    )
+                    return@withContext storageFailure("Failed to delete Emby server.", error, rollbackFailure)
                 }
-                pinsWriteAttempted = true
-                writeSidebarPinnedIds(remainingPinnedIds)
-                recordsWriteAttempted = true
-                writeRecords(remaining)
-                tokenWriteAttempted = true
-                tokenStore.write(storageTokenKey, null)
-            } catch (error: Throwable) {
-                val rollbackFailure = rollbackDeletedServerStorage(
-                    storageTokenKey = storageTokenKey,
-                    previousToken = previousToken,
-                    previousRecords = records,
-                    previousPinnedIds = previousPinnedIds,
-                    previousActiveServer = previousActiveServer,
-                    tokenWriteAttempted = tokenWriteAttempted,
-                    recordsWriteAttempted = recordsWriteAttempted,
-                    pinsWriteAttempted = pinsWriteAttempted,
-                    activeWriteAttempted = activeWriteAttempted,
-                )
-                return@withLock storageFailure("Failed to delete Emby server.", error, rollbackFailure)
+                remoteLogoutSession = if (session != null && previousToken != null) {
+                    session.toDatasourceSession(serverId, record.baseUrl, previousToken)
+                } else {
+                    null
+                }
+                DomainResult.Success(Unit)
             }
-            remoteLogoutSession = if (session != null && previousToken != null) {
-                session.toDatasourceSession(serverId, record.baseUrl, previousToken)
-            } else {
-                null
-            }
-            DomainResult.Success(Unit)
         }
+        // 本地段整段完成（或整段回滚）之后才让已被取消的调用方收到取消：它拿不到代表本地状态的返回值。
+        // 远端登出仍在区间之外，可以被取消。
+        currentCoroutineContext().ensureActive()
         if (localResult is DomainResult.Failure) return@withStorageErrorMapping localResult
 
         // 本地事务成功并释放存储锁后再通知服务端退出，避免网络等待阻塞钉选、排序和本地读取；
@@ -513,7 +574,9 @@ class RealServerRepository(
 
     private suspend fun readRecords(): List<ServerRecordDto> {
         val raw = settingsStore.readString(serversKey) ?: return emptyList()
-        return json.decodeFromString(ServerRecordsDto.serializer(), raw).servers
+        return withContext(cpuDispatcher) {
+            json.decodeFromString(ServerRecordsDto.serializer(), raw).servers
+        }
     }
 
     private suspend fun writeRecord(record: ServerRecordDto) {
@@ -522,7 +585,10 @@ class RealServerRepository(
     }
 
     private suspend fun writeRecords(records: List<ServerRecordDto>) {
-        settingsStore.writeString(serversKey, json.encodeToString(ServerRecordsDto(records)))
+        val raw = withContext(cpuDispatcher) {
+            json.encodeToString(ServerRecordsDto(records))
+        }
+        settingsStore.writeString(serversKey, raw)
     }
 
     private suspend fun persistLogin(
@@ -703,6 +769,11 @@ class RealServerRepository(
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
         block()
+    } catch (error: CancellationException) {
+        // ADR-0068 §12 的 P4d 先例（同仓储层的另三处映射都已有这一条）：取消不得伪装成用户可见的
+        // 存储失败。本类此前漏了它，于是任何取消都会被报成 ExternalFailure("Server repository
+        // storage failure.")，界面上是一条并不存在的错误。
+        throw error
     } catch (error: Throwable) {
         storageFailure<T>("Server repository storage failure.", error)
     }
@@ -884,6 +955,18 @@ private fun DatasourceError.toAlternateLineDomainError(lineName: String): Domain
     val prefix = "备选线路“$lineName”登录校验失败："
     return when (val mapped = toDomainError()) {
         is DomainError.ExternalFailure -> DomainError.ExternalFailure(
+            message = prefix + mapped.message,
+            cause = mapped.cause,
+        )
+        is DomainError.NetworkFailure -> DomainError.NetworkFailure(
+            message = prefix + mapped.message,
+            cause = mapped.cause,
+        )
+        is DomainError.ResponseFailure -> DomainError.ResponseFailure(
+            message = prefix + mapped.message,
+            statusCode = mapped.statusCode,
+        )
+        is DomainError.StorageFailure -> DomainError.StorageFailure(
             message = prefix + mapped.message,
             cause = mapped.cause,
         )

@@ -1,7 +1,7 @@
 package me.paxton.yanamix.ui.foundation.retry
 
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.domain.retry.RetryBackoffSpec
 
 /**
  * 通用 UI 内容加载失败退避重试参数。
@@ -12,15 +12,10 @@ import kotlin.time.Duration.Companion.seconds
  */
 object RetrySpec {
     const val maxRetries: Int = 3
-    val initialDelay: Duration = 2.seconds
-    val maxDelay: Duration = 30.seconds
-    private const val multiplier: Int = 2
+    val initialDelay: Duration = RetryBackoffSpec.initialDelay
+    val maxDelay: Duration = RetryBackoffSpec.maxDelay
 
     fun delayFor(failureCount: Int): Duration {
-        var delay = initialDelay
-        repeat((failureCount - 1).coerceAtLeast(0)) {
-            delay = (delay * multiplier).coerceAtMost(maxDelay)
-        }
-        return delay.coerceAtMost(maxDelay)
+        return RetryBackoffSpec.delayFor(failureCount.toLong())
     }
 }

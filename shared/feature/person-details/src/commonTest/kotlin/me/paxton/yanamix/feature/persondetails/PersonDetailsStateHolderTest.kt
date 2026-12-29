@@ -8,6 +8,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -26,6 +29,7 @@ import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PersonDetailsStateHolderTest {
@@ -174,6 +178,7 @@ class PersonDetailsStateHolderTest {
         val cached = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "cached bio")
         val server = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "server bio")
         val repo = MutablePersonRepository(server)
+        repo.cachedDetail = cached
         // 门闩挡住回源，暴露「缓存已画、服务器还没到」这个中间态——否则两次提交会在同一次
         // advanceUntilIdle 里塌成一个，测不到首帧到底是什么。
         repo.gate = CompletableDeferred()
@@ -185,19 +190,49 @@ class PersonDetailsStateHolderTest {
 
         val first = assertIs<PersonDetailsUiState.Content>(holder.state.value)
         assertEquals("cached bio", first.detail.overview, "首屏必须来自缓存")
-        assertEquals(PersonProvenance.CachedDetail, first.provenance)
 
         repo.gate?.complete(Unit)
         scope.advanceUntilIdle()
 
         val second = assertIs<PersonDetailsUiState.Content>(holder.state.value)
         assertEquals("server bio", second.detail.overview, "回源到达后必须原子替换")
-        assertEquals(PersonProvenance.Server, second.provenance)
         assertTrue(
             states.none { it is PersonDetailsUiState.Loading },
             "缓存命中的整条路径上不得出现 Loading——出现即意味着用户仍会看到转圈",
         )
         collectJob.cancel()
+    }
+
+    @Test
+    fun cacheEmissionAfterServerContentDoesNotDowngradeVisibleUi() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "server bio")
+        val resources = MutableStateFlow(
+            Resource(
+                value = detail,
+                origin = Resource.Origin.Server,
+                lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(2_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        val holder = PersonDetailsStateHolder(ReactivePersonRepository(resources), ref, scope)
+        scope.advanceUntilIdle()
+        assertEquals("server bio", assertIs<PersonDetailsUiState.Content>(holder.state.value).detail.overview)
+
+        resources.value = Resource(
+            value = detail,
+            origin = Resource.Origin.Cache,
+            lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(2_000L),
+            isRevalidating = false,
+            lastFailure = null,
+        )
+        scope.advanceUntilIdle()
+
+        val content = assertIs<PersonDetailsUiState.Content>(holder.state.value)
+        assertEquals("server bio", content.detail.overview)
+        assertFalse(content.isRefreshing)
     }
 
     @Test
@@ -219,12 +254,13 @@ class PersonDetailsStateHolderTest {
 
     @Test
     fun networkFailureKeepsTheCachedContentInsteadOfBlankingThePage() = runTest {
-        // ADR-0059 §6：provenance 的唯一用途。缓存已经画出内容后回源失败，把它换成整页红字是错的
+        // ADR-0059 §6：缓存已经画出内容后回源失败，把它换成整页红字是错的
         // ——用户看着有内容却被清空。首次进入（无缓存）失败仍进 Error，见下一例。
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val cached = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "cached bio")
         val repo = MutablePersonRepository(cached, failFirstLoad = true)
+        repo.cachedDetail = cached
 
         val holder = PersonDetailsStateHolder(repo, ref, scope, FakeCachedPersonSource(cached))
         scope.advanceUntilIdle()
@@ -256,12 +292,13 @@ class PersonDetailsStateHolderTest {
         val cached = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "stale cached bio")
         val server = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "server bio")
         val repo = MutablePersonRepository(server)
+        repo.cachedDetail = cached
         val cacheSource = FakeCachedPersonSource(cached)
         val holder = PersonDetailsStateHolder(repo, ref, scope, cacheSource)
         scope.advanceUntilIdle()
         assertEquals("server bio", assertIs<PersonDetailsUiState.Content>(holder.state.value).detail.overview)
 
-        val readsBefore = cacheSource.reads
+        val observationsBefore = repo.observationCount
         repo.gate = CompletableDeferred()
         holder.forceRefresh()
         scope.advanceUntilIdle()
@@ -269,7 +306,7 @@ class PersonDetailsStateHolderTest {
         val during = assertIs<PersonDetailsUiState.Content>(holder.state.value)
         assertTrue(during.isRefreshing, "手动刷新期间应点亮刷新指示")
         assertEquals("server bio", during.detail.overview, "刷新期间不得被陈旧缓存盖回去")
-        assertEquals(readsBefore, cacheSource.reads, "forceRefresh 不该再读缓存")
+        assertEquals(observationsBefore + 1, repo.observationCount, "forceRefresh 应建立一条新的响应式加载订阅")
 
         repo.gate?.complete(Unit)
         scope.advanceUntilIdle()
@@ -305,12 +342,12 @@ class PersonDetailsStateHolderTest {
         private val detail: PersonDetail,
         failFirstLoad: Boolean = false,
     ) : MediaRepository {
+        var cachedDetail: PersonDetail? = null
         var failNext: Boolean = failFirstLoad
         var gate: CompletableDeferred<Unit>? = null
         var personDetailsCount: Int = 0
+        var observationCount: Int = 0
         override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
-        override suspend fun latest(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
-        override suspend fun browse(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = error("not needed")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = error("not needed")
@@ -323,6 +360,51 @@ class PersonDetailsStateHolderTest {
                 DomainResult.Success(detail)
             }
         }
+        override fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> = flow {
+            observationCount++
+            val cached = cachedDetail
+            emit(
+                Resource(
+                    value = cached,
+                    origin = if (cached == null) Resource.Origin.None else Resource.Origin.Cache,
+                    lastLoadedAt = null,
+                    isRevalidating = true,
+                    lastFailure = null,
+                ),
+            )
+            when (val result = personDetails(ref)) {
+                is DomainResult.Success -> emit(
+                    Resource(
+                        value = result.value,
+                        origin = Resource.Origin.Server,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = null,
+                    ),
+                )
+                is DomainResult.Failure -> emit(
+                    Resource(
+                        value = cached,
+                        origin = if (cached == null) Resource.Origin.None else Resource.Origin.Cache,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = result.error,
+                    ),
+                )
+            }
+        }
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = error("not needed")
+    }
+
+    private class ReactivePersonRepository(
+        private val resources: Flow<Resource<PersonDetail>>,
+    ) : MediaRepository {
+        override fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> = resources
+        override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
+        override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
+        override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = error("not needed")
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = error("not needed")
+        override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = error("not needed")
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = error("not needed")
     }
 
@@ -330,12 +412,18 @@ class PersonDetailsStateHolderTest {
         var next: DomainResult<PersonDetail>,
     ) : MediaRepository {
         override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
-        override suspend fun latest(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
-        override suspend fun browse(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = error("not needed")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = error("not needed")
         override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = next
+        override fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> = flow {
+            emit(
+                when (val result = personDetails(ref)) {
+                    is DomainResult.Success -> Resource(result.value, Resource.Origin.Server, null, false, null)
+                    is DomainResult.Failure -> Resource(null, Resource.Origin.None, null, false, result.error)
+                },
+            )
+        }
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = error("not needed")
     }
 }

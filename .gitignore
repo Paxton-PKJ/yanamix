@@ -21,7 +21,8 @@ captures
 node_modules/
 .claude
 .codex
-.github
+.github/*
+!.github/workflows/
 .agents
 .trellis
 docs/external

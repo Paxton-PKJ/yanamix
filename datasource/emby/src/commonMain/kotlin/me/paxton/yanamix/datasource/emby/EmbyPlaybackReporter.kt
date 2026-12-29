@@ -38,7 +38,12 @@ internal class EmbyPlaybackReporter(
             LogLevel.Info,
             tag = embyLogTag,
             message = "上报播放开始: mediaId=${report.mediaId.value}, sessionId=${report.playSessionId}",
-            context = reporterLogContext("上报播放开始"),
+            context = reporterLogContext("上报播放开始", mapOf(
+                LogContext.EXTRA_PLAYBACK_ITEM_ID to report.mediaId.value,
+                LogContext.EXTRA_PLAYBACK_SESSION_ID to (report.playSessionId ?: "null"),
+                LogContext.EXTRA_PLAYBACK_MEDIA_SOURCE_ID to (report.mediaSourceId ?: "null"),
+                LogContext.EXTRA_PLAYBACK_POSITION_TICKS to report.position.toEmbyTicks().toString(),
+            )),
         )
         client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlaying),
@@ -58,7 +63,14 @@ internal class EmbyPlaybackReporter(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "上报播放进度: mediaId=${report.mediaId.value}, position=${report.position.inWholeSeconds}s, paused=${report.isPaused}",
-            context = reporterLogContext("上报播放进度"),
+            context = reporterLogContext("上报播放进度", mapOf(
+                LogContext.EXTRA_PLAYBACK_ITEM_ID to report.mediaId.value,
+                LogContext.EXTRA_PLAYBACK_SESSION_ID to (report.playSessionId ?: "null"),
+                LogContext.EXTRA_PLAYBACK_MEDIA_SOURCE_ID to (report.mediaSourceId ?: "null"),
+                LogContext.EXTRA_PLAYBACK_POSITION_TICKS to report.position.toEmbyTicks().toString(),
+                LogContext.EXTRA_PLAYBACK_RUNTIME_TICKS to (report.duration?.toEmbyTicks()?.toString() ?: "null"),
+                LogContext.EXTRA_PLAYBACK_IS_PAUSED to report.isPaused.toString(),
+            )),
         )
         client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlayingProgress),
@@ -80,7 +92,13 @@ internal class EmbyPlaybackReporter(
             LogLevel.Info,
             tag = embyLogTag,
             message = "上报播放停止: mediaId=${report.mediaId.value}, position=${report.position.inWholeSeconds}s",
-            context = reporterLogContext("上报播放停止"),
+            context = reporterLogContext("上报播放停止", mapOf(
+                LogContext.EXTRA_PLAYBACK_ITEM_ID to report.mediaId.value,
+                LogContext.EXTRA_PLAYBACK_SESSION_ID to (report.playSessionId ?: "null"),
+                LogContext.EXTRA_PLAYBACK_MEDIA_SOURCE_ID to (report.mediaSourceId ?: "null"),
+                LogContext.EXTRA_PLAYBACK_POSITION_TICKS to report.position.toEmbyTicks().toString(),
+                LogContext.EXTRA_PLAYBACK_RUNTIME_TICKS to (report.duration?.toEmbyTicks()?.toString() ?: "null"),
+            )),
         )
         client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlayingStopped),
@@ -131,12 +149,14 @@ internal class EmbyPlaybackReporter(
     // 发出方类名不再进 context——它已在 LogEntry.tag（embyLogTag）里。session 携带服务器名
     // （serverInfo.serverName，由 data 层 readSession 从本地服务器记录填充）时，写入 EXTRA_SERVER_NAME
     // extras，供日志查看器操作节点折叠态展示服务器名，与 EmbyDatasource 一致。
-    private fun reporterLogContext(operation: String): LogContext = LogContext(
+    private fun reporterLogContext(operation: String, reportFields: Map<String, String> = emptyMap()): LogContext = LogContext(
         domain = LogDomain.Playback,
         operation = operation,
-        extras = session.serverInfo?.serverName
-            ?.takeIf { it.isNotBlank() }
-            ?.let { mapOf(LogContext.EXTRA_SERVER_NAME to it) },
+        extras = buildMap {
+            session.serverInfo?.serverName?.takeIf { it.isNotBlank() }
+                ?.let { put(LogContext.EXTRA_SERVER_NAME, it) }
+            putAll(reportFields)
+        }.takeIf { it.isNotEmpty() },
     )
 
     private fun missingTokenFailure(): DatasourceResult<Unit> = DatasourceResult.Failure(

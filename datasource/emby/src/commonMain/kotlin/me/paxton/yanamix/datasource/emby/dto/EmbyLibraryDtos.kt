@@ -6,5 +6,5 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal data class EmbyQueryResultDto<T>(
     @SerialName("Items") val items: List<T> = emptyList(),
-    @SerialName("TotalRecordCount") val totalRecordCount: Int = 0,
+    @SerialName("TotalRecordCount") val totalRecordCount: Int? = null,
 )

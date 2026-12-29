@@ -1,5 +1,6 @@
 package me.paxton.yanamix.datasource.emby
 
+import io.ktor.client.HttpClient
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -107,15 +108,26 @@ internal class EmbyDatasource(
     // 媒体图片质量档位提供者：透传给 EmbyHttpClient，供 imageUrl 按档位派生服务端缩略图尺寸。
     // 默认档位，供未注入的测试/preview 使用。
     private val sizeTierProvider: ImageSizeTierProvider = ImageSizeTierProvider.Default,
-    private val clientFactory: (String, EmbyClientProfile, AppLogger?) -> EmbyHttpClient = { baseUrl, profile, appLogger ->
-        EmbyHttpClient(
-            rawBaseUrl = baseUrl,
-            clientProfile = profile,
-            ktorClient = EmbyHttpClient.createDefaultKtorClient(appLogger),
-            sizeTierProvider = sizeTierProvider,
-        )
-    },
+    // 默认 clientFactory 共用的 Ktor 客户端如何创建；只有第一次真正发请求时才调用一次。
+    createTransport: () -> HttpClient = { EmbyHttpClient.createDefaultKtorClient(logger) },
+    clientFactory: ((String, EmbyClientProfile, AppLogger?) -> EmbyHttpClient)? = null,
 ) : MediaDatasource {
+    // 所有 EmbyHttpClient 共用一个 Ktor 客户端：鉴权与请求头按请求传入，客户端本身不带 baseUrl 或会话状态。
+    // 此前每次调用都新建 Ktor 客户端、OkHttp 引擎和 Dispatcher 线程池，既不复用也不关闭。lazy 保证跨 wrapper
+    // 的并发首次发送也只创建一次；初始化仍在 EmbyHttpClient 的 initializationDispatcher 上进行。
+    // 28 个调用点都传 this.logger，所以共用客户端直接取该 logger，不再使用 factory 的第三个参数。
+    private val sharedTransport = lazy(createTransport)
+
+    private val clientFactory: (String, EmbyClientProfile, AppLogger?) -> EmbyHttpClient =
+        clientFactory ?: { baseUrl, profile, _ ->
+            EmbyHttpClient(
+                rawBaseUrl = baseUrl,
+                clientProfile = profile,
+                defaultKtorClient = { sharedTransport.value },
+                sizeTierProvider = sizeTierProvider,
+            )
+        }
+
     override val identity: DatasourceIdentity = DatasourceIdentity(
         id = DatasourceId("emby"),
         kind = DatasourceKind.MediaServer,
@@ -558,7 +570,9 @@ internal class EmbyDatasource(
             message = "获取继续观看: libraryId=${query.libraryId}, mediaTypes=${query.mediaTypes}",
             context = embyLogContext(LogDomain.Library, "获取继续观看", session),
         )
-        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+        // Membership bootstrap consumes this activity batch's Date; it must not borrow metadata's
+        // clock or issue a separate probe. Ordinary callers may ignore this response metadata.
+        val result = client.sendWithServerDate<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userResumeItems(session.user.id.value),
                 queryParameters = query.toEmbyResumeQueryParameters(),
@@ -568,14 +582,16 @@ internal class EmbyDatasource(
         return when (result) {
             is DatasourceResult.Success -> DatasourceResult.Success(
                 PagedResult(
-                    items = result.value.items.mapNotNull { item ->
+                    items = result.value.value.items.mapNotNull { item ->
                         item.toMediaItem(
                             serverId = query.serverId,
                             userId = session.user.id,
                             imageUrlFactory = client::imageUrl,
                         )
                     },
+                    totalRecordCount = result.value.value.totalRecordCount,
                 ),
+                serverDate = result.value.serverDate,
             )
             is DatasourceResult.Failure -> result
         }
@@ -593,7 +609,7 @@ internal class EmbyDatasource(
             message = "浏览媒体内容: libraryId=${query.libraryId}, mediaTypes=${query.mediaTypes}",
             context = embyLogContext(LogDomain.Library, "浏览媒体内容", session),
         )
-        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+        val result = client.sendWithServerDate<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),
                 queryParameters = query.toEmbyItemQueryParameters(),
@@ -603,14 +619,16 @@ internal class EmbyDatasource(
         return when (result) {
             is DatasourceResult.Success -> DatasourceResult.Success(
                 PagedResult(
-                    items = result.value.items.mapNotNull { item ->
+                    items = result.value.value.items.mapNotNull { item ->
                         item.toMediaItem(
                             serverId = query.serverId,
                             userId = session.user.id,
                             imageUrlFactory = client::imageUrl,
                         )
                     },
+                    totalRecordCount = result.value.value.totalRecordCount,
                 ),
+                serverDate = result.value.serverDate,
             )
             is DatasourceResult.Failure -> result
         }
@@ -717,7 +735,9 @@ internal class EmbyDatasource(
                             imageUrlFactory = client::imageUrl,
                         )
                     },
+                    totalRecordCount = result.value.totalRecordCount,
                 ),
+                serverDate = result.serverDate,
             )
             is DatasourceResult.Failure -> result
         }
@@ -818,7 +838,8 @@ internal class EmbyDatasource(
             message = "获取收藏列表: favoritePeople=${query.favoritePeople}",
             context = embyLogContext(LogDomain.Favorites, "获取收藏列表", session),
         )
-        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+        // As with resume, expose only the Date carried by this successful user-activity response.
+        val result = client.sendWithServerDate<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),
                 queryParameters = query.toEmbyFavoritesQueryParameters(),
@@ -830,14 +851,14 @@ internal class EmbyDatasource(
                 // 演员 tab（favoritePeople=true）返回 Type=Person 的条目，映射为 SearchResult.Person；
                 // 其余 tab 为媒体条目，映射为 SearchResult.Media。
                 val items = if (query.favoritePeople) {
-                    result.value.items.mapNotNull { item ->
+                    result.value.value.items.mapNotNull { item ->
                         item.toPersonSearchItem(
                             serverId = query.serverId,
                             imageUrlFactory = client::imageUrl,
                         )
                     }.map { SearchResult.Person(it) }
                 } else {
-                    result.value.items.mapNotNull { item ->
+                    result.value.value.items.mapNotNull { item ->
                         item.toMediaItem(
                             serverId = query.serverId,
                             userId = session.user.id,
@@ -845,7 +866,10 @@ internal class EmbyDatasource(
                         )
                     }.map { SearchResult.Media(it) }
                 }
-                DatasourceResult.Success(PagedResult(items))
+                DatasourceResult.Success(
+                    PagedResult(items, totalRecordCount = result.value.value.totalRecordCount),
+                    serverDate = result.value.serverDate,
+                )
             }
             is DatasourceResult.Failure -> result
         }
@@ -1056,6 +1080,38 @@ internal class EmbyDatasource(
             context = embyLogContext(LogDomain.Library, "获取媒体详情", session),
         )
         return loadDetails(session, ref)
+    }
+
+    override suspend fun details(
+        session: DatasourceAuthSession,
+        refs: List<MediaRef>,
+    ): DatasourceResult<List<MediaDetail>> {
+        if (refs.isEmpty()) return DatasourceResult.Success(emptyList())
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val requestedIds = refs.map { it.mediaId.value }
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = batchDetailQueryParameters(requestedIds),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Failure -> result
+            is DatasourceResult.Success -> {
+                val itemsById = result.value.items.associateBy { it.id }
+                val details = refs.mapNotNull { ref ->
+                    itemsById[ref.mediaId.value]?.toMediaDetail(
+                        serverId = ref.serverId,
+                        userId = session.user.id,
+                        imageUrlFactory = client::imageUrl,
+                        chapterImageUrlFactory = client::chapterImageUrl,
+                    )
+                }
+                DatasourceResult.Success(details, serverDate = result.serverDate)
+            }
+        }
     }
 
     override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> {
@@ -1466,7 +1522,8 @@ internal class EmbyDatasource(
         // 流派显示名过滤（详情页芯片仅有名称时用）；与 GenreIds 可并存。
         genreName?.takeIf { it.isNotBlank() }?.let { add(EmbyQueryParameter("Genres", it)) }
         tagId?.let { add(EmbyQueryParameter("TagIds", it.value)) }
-        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        val includeItemTypes = mediaTypes.toIncludeItemTypes()
+        includeItemTypes?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         // recursive == null preserves the existing Emby browse behavior: derive Recursive=true from ParentId.
         recursive?.let { add(EmbyQueryParameter("Recursive", it.toString())) }
             ?: libraryId?.let { add(EmbyQueryParameter("Recursive", "true")) }
@@ -1483,6 +1540,7 @@ internal class EmbyDatasource(
             add(EmbyQueryParameter("SortBy", mediaSort.field.toEmbySortField()))
             add(EmbyQueryParameter("SortOrder", mediaSort.direction.toEmbySortOrder()))
         }
+        addTotalRecordCountParameter(this@toEmbyItemQueryParameters)
     }
 
     // /Users/{UserId}/Items?Filters=IsFavorite 收藏列表查询参数（ADR-0037）：
@@ -1497,7 +1555,8 @@ internal class EmbyDatasource(
         if (favoritePeople) {
             add(EmbyQueryParameter("IncludeItemTypes", "Person"))
         } else {
-            mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+            val includeItemTypes = mediaTypes.toIncludeItemTypes()
+            includeItemTypes?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         }
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
@@ -1508,13 +1567,15 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+        addTotalRecordCountParameter(this@toEmbyFavoritesQueryParameters)
     }
 
     // /Users/{UserId}/Suggestions 查询参数（ADR-0036）：该端点一步返回完整条目，
     // 因此字段集对齐 latestDetailQueryParameters（完整元数据），并额外携带 IncludeItemTypes/Limit
     // 以复用推荐页的媒体类型与分页约束。EnableUserData/EnableImages 打开以驱动首页 Hero 展示。
     private fun MediaQuery.toEmbySuggestionsQueryParameters(): List<EmbyQueryParameter> = buildList {
-        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        val includeItemTypes = mediaTypes.toIncludeItemTypes()
+        includeItemTypes?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         // Recursive=true：与 browse/resume 查询构造器保持一致，使该条目端点跨库层级按 IncludeItemTypes 过滤。
         // ADR-0025 实跑结论：Emby 条目端点从根节点非递归查询时会返回库视图文件夹（CollectionFolder/UserView）
         // 等非媒体节点；递归查询则按 IncludeItemTypes 收敛为 Movie/Series。实机验证（od.emby.fan）带 Recursive=true
@@ -1526,13 +1587,16 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
         add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,Genres"))
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+        addTotalRecordCountParameter(this@toEmbySuggestionsQueryParameters)
     }
 
     private fun MediaQuery.toEmbyLatestIdsQueryParameters(): List<EmbyQueryParameter> = buildList {
         libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
-        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        val includeItemTypes = mediaTypes.toIncludeItemTypes()
+        includeItemTypes?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         add(EmbyQueryParameter("EnableImages", "false"))
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+        addTotalRecordCountParameter(this@toEmbyLatestIdsQueryParameters)
     }
 
     private fun latestDetailQueryParameters(ids: List<String>): List<EmbyQueryParameter> = listOf(
@@ -1543,9 +1607,21 @@ internal class EmbyDatasource(
         EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,Genres"),
     )
 
+    private fun batchDetailQueryParameters(ids: List<String>): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("Ids", ids.joinToString(",")),
+        EmbyQueryParameter("EnableUserData", "true"),
+        EmbyQueryParameter("EnableImages", "true"),
+        EmbyQueryParameter("EnableImageTypes", embyImageTypes),
+        EmbyQueryParameter(
+            "Fields",
+            "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated,ExternalUrls,Chapters,CommunityRating,CriticRating,OfficialRating,Genres,Tags,PremiereDate,EndDate,ChildCount,RecursiveItemCount",
+        ),
+    )
+
     private fun MediaQuery.toEmbyResumeQueryParameters(): List<EmbyQueryParameter> = buildList {
         libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
-        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        val includeItemTypes = mediaTypes.toIncludeItemTypes()
+        includeItemTypes?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         recursive?.let { add(EmbyQueryParameter("Recursive", it.toString())) }
             ?: add(EmbyQueryParameter("Recursive", "true"))
         add(EmbyQueryParameter("EnableUserData", "true"))
@@ -1554,6 +1630,13 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+        addTotalRecordCountParameter(this@toEmbyResumeQueryParameters)
+    }
+
+    private fun MutableList<EmbyQueryParameter>.addTotalRecordCountParameter(query: MediaQuery) {
+        // P7.5：minDateLastSaved* 增量参数与「增量必须带类型」守卫已随 P5p.2 清单化删除
+        //（仓储零写入方）；此处只剩分页终止依赖的 EnableTotalRecordCount（fetchMembershipItems）。
+        if (query.enableTotalRecordCount) add(EmbyQueryParameter("EnableTotalRecordCount", "true"))
     }
 
     private fun SearchQuery.toEmbyPersonSearchQueryParameters(userId: String): List<EmbyQueryParameter> = buildList {
@@ -1596,12 +1679,16 @@ internal class EmbyDatasource(
                     if (totalRecordCount == null) {
                         totalRecordCount = result.value.totalRecordCount
                     }
-                    if (result.value.items.isEmpty() && loaded.size < result.value.totalRecordCount) {
-                        return DatasourceResult.Failure(
-                            DatasourceError.ResponseFailure(
-                                "Emby filter option pagination stopped before TotalRecordCount was reached.",
-                            ),
-                        )
+                    if (result.value.items.isEmpty()) {
+                        val expectedTotal = totalRecordCount
+                        if (expectedTotal != null && loaded.size < expectedTotal) {
+                            return DatasourceResult.Failure(
+                                DatasourceError.ResponseFailure(
+                                    "Emby filter option pagination stopped before TotalRecordCount was reached.",
+                                ),
+                            )
+                        }
+                        break
                     }
                     loaded += result.value.items
                 }

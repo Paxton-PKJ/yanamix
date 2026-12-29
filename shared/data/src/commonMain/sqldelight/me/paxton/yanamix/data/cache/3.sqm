@@ -1,0 +1,21 @@
+CREATE TABLE CachedMediaLibraryMembership (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    library_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    PRIMARY KEY (server_id, user_id, library_id, media_id)
+);
+
+CREATE INDEX CachedMediaLibraryMembership_scope_media_idx
+ON CachedMediaLibraryMembership(server_id, user_id, media_id, library_id);
+
+CREATE INDEX CachedMediaLibraryMembership_scope_library_idx
+ON CachedMediaLibraryMembership(server_id, user_id, library_id, media_id);
+
+CREATE TABLE CachedMediaSyncWatermark (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    metadata_watermark_epoch_ms INTEGER,
+    user_watermark_epoch_ms INTEGER,
+    PRIMARY KEY (server_id, user_id)
+);

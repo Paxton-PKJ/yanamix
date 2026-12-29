@@ -86,6 +86,10 @@ fun ImageRequest.imageLogPageVisit(): String? = extras[ImageLogScope.PageVisitKe
  * （[me.paxton.yanamix.platform.api.logging.LogEntry.pageScope]，见 ADR-0048 决策 15），图片的
  * [ImageLogScope.PageKey] extras 只是另一条并存通道。
  *
+ * 取值不限于页面标识：`pageScope` 的语义是「谁发起」，其中两个保留取值表示非页面发起方
+ * （后台同步 / 启动期会话恢复），同样经此映射——它们此前只能留空、标签退回业务域，与从对应页面
+ * 发起的显示无从区分。
+ *
  * 为什么映射在此而非数据层：存的是内部路由标识（`Library`/`Details`），而展示给用户的页面名须遵守
  * 应用语言设置（AGENTS 全局 i18n 前提），故数据层只存 key、文案在展示侧解析。放 `ui/foundation`
  * 而非 log-viewer：与图片日志词表（[imageLogKindOf]）同处，且 log-viewer 不能依赖 app-shell
@@ -117,6 +121,11 @@ fun logPageLabel(page: String): String = when (page) {
     "OpenSourceLicenses" -> localizedAppText("开源许可", "Licenses")
     "Diagnostics" -> localizedAppText("诊断", "Diagnostics")
     "Splash" -> localizedAppText("启动", "Splash")
+    // 非页面发起方：值定义在 platform/api 的 `LogEntry` 伴生对象（PAGE_SCOPE_SYNC /
+    // PAGE_SCOPE_SESSION_RESTORE）。此处写字面量而非引用常量——ui/foundation 不依赖 platform/api，
+    // 上面 KDoc 提到 LogEntry 只是文档引用；故两处取值的一致靠「改任一处时同步改另一处」维护。
+    "Sync" -> localizedAppText("同步", "Sync")
+    "SessionRestore" -> localizedAppText("会话恢复", "Session restore")
     ImageLogScope.UnknownPage -> localizedAppText("未知页面", "Unknown page")
     else -> page
 }

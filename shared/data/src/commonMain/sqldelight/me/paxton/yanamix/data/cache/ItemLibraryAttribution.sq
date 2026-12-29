@@ -8,6 +8,9 @@ CREATE TABLE ItemLibraryAttribution (
     PRIMARY KEY (server_id, user_id, item_id)
 );
 
+CREATE INDEX ItemLibraryAttribution_scope_library_idx
+ON ItemLibraryAttribution(server_id, user_id, library_id, item_id);
+
 selectByServerAndItem:
 SELECT library_id FROM ItemLibraryAttribution
 WHERE server_id = ? AND user_id = ? AND item_id = ?;
@@ -15,6 +18,10 @@ WHERE server_id = ? AND user_id = ? AND item_id = ?;
 selectLibraryIdByItemIds:
 SELECT item_id, library_id FROM ItemLibraryAttribution
 WHERE server_id = ? AND user_id = ? AND item_id IN ?;
+
+selectItemIdsByLibrary:
+SELECT item_id FROM ItemLibraryAttribution
+WHERE server_id = ? AND user_id = ? AND library_id = ?;
 
 insertOrReplace:
 INSERT OR REPLACE INTO ItemLibraryAttribution (server_id, user_id, item_id, library_id, cached_at_epoch_ms)

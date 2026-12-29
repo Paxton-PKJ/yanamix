@@ -94,8 +94,8 @@ import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
+import me.paxton.yanamix.ui.foundation.component.MediaPosterImage
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -115,6 +115,7 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
+import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -1131,9 +1132,10 @@ private fun SearchResultRow(
         ) {
             // List 样式同样渲染角标：集数仅剧集（电影不传），评分有即显示；Person 无 item 故两值均 null。
             val mediaItem = (result as? SearchResult.Media)?.item
-            MediaPoster(
+            // 只要图不要题注：标题/副标题由右侧列承载，用 MediaPoster 会让同一标题在行内重复出现。
+            MediaPosterImage(
                 images = result.images(),
-                title = result.title(),
+                contentDescription = result.title(),
                 imageScale = imageScale,
                 episodeCount = mediaItem?.episodeCountIfSeries(),
                 communityRating = mediaItem?.communityRating,
@@ -1142,6 +1144,8 @@ private fun SearchResultRow(
                 Text(
                     text = result.title(),
                     style = MaterialTheme.typography.titleMedium,
+                    // 卡片主标题统一加重字重，与下方 bodySmall 低强调副标题拉开层级（见 cardTitleFontWeight）。
+                    fontWeight = cardTitleFontWeight,
                 )
                 Text(
                     text = result.subtitle(strings),
@@ -1252,6 +1256,8 @@ private fun SearchResultCaption(
         Text(
             text = result.title(),
             style = MaterialTheme.typography.titleSmall,
+            // 卡片主标题统一加重字重：横版 / 横幅卡与海报格切换显示样式时字重不应跳变（见 cardTitleFontWeight）。
+            fontWeight = cardTitleFontWeight,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,

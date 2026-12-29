@@ -5,46 +5,6 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 
 /**
- * 详情来源（ADR-0053）。详情页首屏可以先由**本地缓存的条目摘要**画出，随后服务器详情到达后原子替换。
- * UI 用它区分「这个字段是真的空」与「这个字段还没到」——后者不得渲染成「暂无 XX」。
- *
- * 公开是因为它是 [DetailsUiState.Content] 的字段（该状态跨模块被 app-shell 读取）。
- */
-enum class DetailProvenance {
-    /**
-     * 由 [MediaItem] 投影而来（[toSummaryDetail]）。摘要**没有**季 / 集 / 演职人员 / 章节 /
-     * 外部链接 / 外部 id / 入库时间，这些字段为空**只表示尚未可得**。
-     */
-    CachedSummary,
-
-    /**
-     * 由**本地详情缓存**还原的完整详情（ADR-0056）。字段完整度与 [Server] 一致——它就是上一次
-     * `details` 响应的原样存档——故空字段**就是真的空**，UI 可以照 [Server] 一样渲染空态。
-     *
-     * 与 [Server] 的唯一差别是**时效**：观看进度 / 收藏态 / 集列表可能陈旧，随后被本次回源整份替换。
-     * 之所以仍要与 [Server] 区分开，是为了让「这一页是本地画的」这件事在日志与测试里看得见，
-     * 而不是把两种来源混成一个值之后再也分不出来。
-     */
-    CachedDetail,
-
-    /** 服务器 `details` 端点返回的完整详情。空字段就是真的空。 */
-    Server,
-    ;
-
-    /**
-     * 是否来自本地缓存。用于「回源失败时保留已画出的内容」这一判定（ADR-0041 §4.5）：
-     * 两种缓存态都算「已有内容」，都不该被换成整页错误。
-     */
-    val isFromCache: Boolean get() = this == CachedSummary || this == CachedDetail
-
-    /**
-     * 字段完整度是否等同于服务器详情。[CachedSummary] 为 false——它缺季 / 集 / 演职人员 / 章节 /
-     * 外部链接，UI 不得把这些字段的空值渲染成「暂无 XX」（那是一句假话）。
-     */
-    val hasFullDetailFields: Boolean get() = this != CachedSummary
-}
-
-/**
  * 把列表摘要投影成一份「摘要态详情」。缺的字段留空，**不猜、不造**：
  *
  * | 字段 | 来源 |

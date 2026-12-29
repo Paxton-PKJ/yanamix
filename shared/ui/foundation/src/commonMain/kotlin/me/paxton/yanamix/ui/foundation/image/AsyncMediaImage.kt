@@ -24,6 +24,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import coil3.Image
@@ -44,7 +46,6 @@ import coil3.size.Size
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
-import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 
 /**
@@ -97,13 +98,6 @@ fun AsyncMediaImage(
     val logPageScope = LocalImagePageScope.current
     // 本次页面访问令牌：图片日志树的硬边界，同样就地读取（见 LocalImagePageVisit）。
     val logPageVisit = LocalImagePageVisit.current
-    // 临时实验（CardRenderExperiment）：`-Pyanamix.experiment.noImages=<路由>` 时停掉该路由的图片像素，
-    // 布局、卡片与离屏层全部保留，用于把「目标页首绘成本」在纹理上传与每卡离屏层之间分开。
-    // 必须放在内存缓存命中分支**之前**：那条分支不看 loadImage，命中即直接绘制。
-    if (CardRenderExperiment.imagesDisabled(logPageScope)) {
-        loadingContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
-        return
-    }
     val initialResolution = initialImageSourceResolution(
         url = url,
         publicContentKey = publicContentKey,
@@ -165,7 +159,7 @@ fun AsyncMediaImage(
             val painter = remember(cached.image, platformContext) {
                 // 服务端缩略图/原图统一按 Size.ORIGINAL 解码，绘制期由 Skia 以 Medium 滤波高质量缩小到
                 // 显示框（复刻 hero 锐利配方，避免解码期低质量降采样发糊）。见 ADR-0030/0045。
-                cached.image.asPainter(platformContext, filterQuality = CardRenderExperiment.filterQuality(FilterQuality.Medium))
+                cached.image.asPainter(platformContext, filterQuality = FilterQuality.Medium)
             }
             Image(
                 painter = painter,
@@ -253,7 +247,7 @@ fun AsyncMediaImage(
             contentScale = contentScale,
             // 高质量绘制期缩放：约束图源现为服务端 ~2× 缩略图，按 ORIGINAL 解码后由 Skia 在绘制期缩小到
             // 显示框。Medium（三线性/mipmap）在真实 2×→1× 缩小时比默认 Low 更平滑锐利（见 ADR-0030/0045）。
-            filterQuality = CardRenderExperiment.filterQuality(FilterQuality.Medium),
+            filterQuality = FilterQuality.Medium,
         )
         val state by painter.state.collectAsState()
         // 成功 / 失败回调改由状态驱动。用 LaunchedEffect 而非 onState 回调：onState 在绘制/加载线程语义下
@@ -307,15 +301,15 @@ internal suspend fun resolveImageSource(
     resolver: ImageSourceIdentityResolver,
 ): ImageSourceResolution {
     initialImageSourceResolution(url, publicContentKey, identityRevision, cache)?.let { return it }
-    val resolution = try {
-        resolver.resolve(url)
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Throwable) {
-        ImageSourceResolution.Unavailable(error)
+    return cache.resolve(identityRevision, url) {
+        try {
+            resolver.resolve(url)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            ImageSourceResolution.Unavailable(error)
+        }
     }
-    cache.record(identityRevision = identityRevision, url = url, resolution = resolution)
-    return resolution
 }
 
 internal fun buildYanamixImageRequest(
@@ -414,15 +408,38 @@ private fun DataSourceAwareImageContent(
             )
         }
     }
+    // 淡入的 alpha 在绘制阶段读：组合期读 alpha.value 会让本函数在淡入的每一帧都重组。
+    // 不用 graphicsLayer(alpha)：它会给全屏 Hero 多一层离屏缓冲；包装 painter 沿用 Image 原本的画笔 alpha 路径。
+    // 不淡入时直接用原 painter，与此前完全相同。
+    val drawnPainter = if (animatePendingResult) {
+        remember(painter, alpha) { DrawTimeAlphaPainter(painter) { alpha.value } }
+    } else {
+        painter
+    }
     Image(
-        painter = painter,
+        painter = drawnPainter,
         contentDescription = contentDescription,
         modifier = modifier,
         alignment = alignment,
         contentScale = contentScale,
-        alpha = alpha.value,
+        alpha = DefaultAlpha,
         colorFilter = null,
     )
+}
+
+/**
+ * 把 alpha 的读取推迟到绘制阶段：自身不透明地绘制，把 [currentAlpha] 交给被包装的 painter，
+ * 与 [Image] 的 `alpha` 参数是同一条路径。动画只让所在图层重绘，不触发重组。
+ */
+private class DrawTimeAlphaPainter(
+    private val painter: Painter,
+    private val currentAlpha: () -> Float,
+) : Painter() {
+    override val intrinsicSize get() = painter.intrinsicSize
+
+    override fun DrawScope.onDraw() {
+        with(painter) { draw(size = size, alpha = currentAlpha()) }
+    }
 }
 
 /**

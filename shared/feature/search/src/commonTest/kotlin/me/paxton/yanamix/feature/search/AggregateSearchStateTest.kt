@@ -225,24 +225,12 @@ class AggregateSearchStateTest {
             includePeople: Boolean,
         ): ServerPartition<SearchResult> = result.partitions.first { it.server.id == server.id }
 
-        override fun favorites(
-            mediaTypes: Set<MediaType>,
-            favoritePeople: Boolean,
-            cachePolicy: CachePolicy,
-        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
-            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(result)))
-        }
-
         override suspend fun favoritesPartition(
             server: ServerProfile,
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
             cachePolicy: CachePolicy,
         ): ServerPartition<SearchResult> = result.partitions.first { it.server.id == server.id }
-
-        override fun continueWatching(cachePolicy: CachePolicy): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
-            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
-        }
 
         override suspend fun continueWatchingPartition(server: ServerProfile, cachePolicy: CachePolicy): ServerPartition<MediaItem> =
             error("Not used")

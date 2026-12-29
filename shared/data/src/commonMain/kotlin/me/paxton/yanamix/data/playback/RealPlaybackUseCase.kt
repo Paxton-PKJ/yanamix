@@ -31,6 +31,7 @@ import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.PlaybackProgressReportReason
 import me.paxton.yanamix.playback.session.PlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackSessionPrepareRequest
+import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
@@ -128,50 +129,57 @@ class RealPlaybackUseCase(
      * 供下次进详情页时 [cachedPlaybackTracks] 垫首屏。
      */
     override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> = withStorageErrorMapping {
-        val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
-        val sessionFingerprint = session.cacheFingerprint()
-        val identity = CacheIdentity(
-            serverId = ref.serverId.value,
-            userId = session.user.id.value,
-            kind = playbackTracksCacheKind,
-            cacheKey = ref.mediaId.value,
-        )
-        playbackCacheCoordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { commitIfCurrent ->
-            val playbackRequest = DatasourcePlaybackRequest(
-                ref = ref,
-                profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
+        // 本方法此前零 trace 包裹，于是两批日志互不相干：`playbackCacheCoordinator` 的协调日志写在
+        // `datasource.playback` **之前**、落在 datasource 自开的 trace（生产由 `TracingMediaDatasource`
+        // 建）之外，而它自己又没有父 trace 可依附——真机实测 `PlaybackTracks` 每会话 7 条协调日志全部
+        // 成为素行。这里自建 trace 后，协调日志 + datasource「请求播放信息」+ 其 HTTP 聚成一个盒子
+        // （datasource 的 `withNewTrace` 是「有则复用」，不会另开）。
+        withNewTrace {
+            val session = readSession(ref.serverId) ?: return@withNewTrace unauthorized(ref.serverId)
+            val sessionFingerprint = session.cacheFingerprint()
+            val identity = CacheIdentity(
+                serverId = ref.serverId.value,
+                userId = session.user.id.value,
+                kind = playbackTracksCacheKind,
+                cacheKey = ref.mediaId.value,
             )
-            val playback = when (val result = datasource.playback(session, playbackRequest)) {
-                is DatasourceResult.Success -> result.value
-                is DatasourceResult.Failure -> return@execute DomainResult.Failure(result.error.toPlaybackError())
-            }
-            val userSelection = when (val result = trackSelectionRepository.get(ref)) {
-                is DomainResult.Success -> result.value
-                is DomainResult.Failure -> return@execute DomainResult.Failure(result.error.toResolverPlaybackError())
-            }
-            when (
-                val result = resolver.resolve(
-                    playback = playback,
-                    preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
-                    capabilities = playerFactory.capabilities,
-                    userSelection = userSelection,
+            playbackCacheCoordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { commitIfCurrent ->
+                val playbackRequest = DatasourcePlaybackRequest(
+                    ref = ref,
+                    profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
                 )
-            ) {
-                is DomainResult.Success -> {
-                    if (playbackTracksCache != null) {
-                        commitIfCurrent {
-                            val currentSession = readSession(ref.serverId)
-                            if (currentSession?.cacheFingerprint() != sessionFingerprint) {
-                                false
-                            } else {
-                                playbackTracksCache.write(ref, session.user.id, playback, result.value)
-                                true
+                val playback = when (val result = datasource.playback(session, playbackRequest)) {
+                    is DatasourceResult.Success -> result.value
+                    is DatasourceResult.Failure -> return@execute DomainResult.Failure(result.error.toPlaybackError())
+                }
+                val userSelection = when (val result = trackSelectionRepository.get(ref)) {
+                    is DomainResult.Success -> result.value
+                    is DomainResult.Failure -> return@execute DomainResult.Failure(result.error.toResolverPlaybackError())
+                }
+                when (
+                    val result = resolver.resolve(
+                        playback = playback,
+                        preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
+                        capabilities = playerFactory.capabilities,
+                        userSelection = userSelection,
+                    )
+                ) {
+                    is DomainResult.Success -> {
+                        if (playbackTracksCache != null) {
+                            commitIfCurrent {
+                                val currentSession = readSession(ref.serverId)
+                                if (currentSession?.cacheFingerprint() != sessionFingerprint) {
+                                    false
+                                } else {
+                                    playbackTracksCache.write(ref, session.user.id, playback, result.value)
+                                    true
+                                }
                             }
                         }
+                        DomainResult.Success(result.value)
                     }
-                    DomainResult.Success(result.value)
+                    is DomainResult.Failure -> DomainResult.Failure(result.error.toResolverPlaybackError())
                 }
-                is DomainResult.Failure -> DomainResult.Failure(result.error.toResolverPlaybackError())
             }
         }
     }

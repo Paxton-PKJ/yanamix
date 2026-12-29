@@ -5,14 +5,20 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.flow.first
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonId
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaCollectionCounts
@@ -23,6 +29,7 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.server.ServerProfile
 
 class DomainContractTest {
@@ -119,6 +126,99 @@ class DomainContractTest {
     }
 
     @Test
+    fun mediaRepositoryDefaultsReactiveGenresToUnsupportedWithoutFabricatedState() {
+        val resource = runSuspend {
+            FakeMediaRepository().observeGenres(
+                GenreQuery(ServerId("server-1"), LibraryId("library-1")),
+            ).first()
+        }
+
+        assertEquals(null, resource.value)
+        assertEquals(Resource.Origin.None, resource.origin)
+        assertEquals(null, resource.lastLoadedAt)
+        assertFalse(resource.isRevalidating)
+        assertIs<DomainError.Unsupported>(resource.lastFailure)
+    }
+
+    @Test
+    fun mediaRepositoryDefaultsReactiveLibrariesToUnsupportedWithoutFabricatedState() {
+        val resource = runSuspend {
+            FakeMediaRepository().observeLibraries(LibraryQuery(ServerId("server-1"))).first()
+        }
+
+        assertEquals(null, resource.value)
+        assertEquals(Resource.Origin.None, resource.origin)
+        assertEquals(null, resource.lastLoadedAt)
+        assertFalse(resource.isRevalidating)
+        assertIs<DomainError.Unsupported>(resource.lastFailure)
+    }
+
+    @Test
+    fun mediaRepositoryDefaultsReactiveBrowseToUnsupportedWithoutFabricatedState() {
+        val resource = runSuspend {
+            FakeMediaRepository().observeBrowse(MediaQuery(ServerId("server-1"))).first()
+        }
+
+        assertEquals(null, resource.value)
+        assertEquals(Resource.Origin.None, resource.origin)
+        assertEquals(null, resource.lastLoadedAt)
+        assertFalse(resource.isRevalidating)
+        assertIs<DomainError.Unsupported>(resource.lastFailure)
+    }
+
+    @Test
+    fun mediaRepositoryDefaultsReactiveWatchHistoryToUnsupportedWithoutFabricatedState() {
+        val resource = runSuspend {
+            FakeMediaRepository().observeWatchHistory(MediaQuery(ServerId("server-1"))).first()
+        }
+
+        assertEquals(null, resource.value)
+        assertEquals(Resource.Origin.None, resource.origin)
+        assertEquals(null, resource.lastLoadedAt)
+        assertFalse(resource.isRevalidating)
+        assertIs<DomainError.Unsupported>(resource.lastFailure)
+    }
+
+    @Test
+    fun mediaRepositoryDefaultsReactiveFavoritesToUnsupportedWithoutFabricatedState() {
+        val resource = runSuspend {
+            FakeMediaRepository().observeFavorites(MediaQuery(ServerId("server-1"))).first()
+        }
+
+        assertEquals(null, resource.value)
+        assertEquals(Resource.Origin.None, resource.origin)
+        assertEquals(null, resource.lastLoadedAt)
+        assertFalse(resource.isRevalidating)
+        assertIs<DomainError.Unsupported>(resource.lastFailure)
+    }
+
+    @Test
+    fun mediaRepositoryDefaultsReactiveDetailsToUnsupportedWithoutFabricatedState() {
+        val ref = MediaRef(serverId = ServerId("server-1"), mediaId = MediaId("media-1"))
+
+        val resource = runSuspend { FakeMediaRepository().observeDetails(ref).first() }
+
+        assertEquals(null, resource.value)
+        assertEquals(Resource.Origin.None, resource.origin)
+        assertEquals(null, resource.lastLoadedAt)
+        assertFalse(resource.isRevalidating)
+        assertIs<DomainError.Unsupported>(resource.lastFailure)
+    }
+
+    @Test
+    fun mediaRepositoryDefaultsReactivePersonDetailsToUnsupportedWithoutFabricatedState() {
+        val ref = PersonRef(ServerId("server-1"), PersonId("person-1"), "Fake Person")
+
+        val resource = runSuspend { FakeMediaRepository().observePersonDetails(ref).first() }
+
+        assertEquals(null, resource.value)
+        assertEquals(Resource.Origin.None, resource.origin)
+        assertEquals(null, resource.lastLoadedAt)
+        assertFalse(resource.isRevalidating)
+        assertIs<DomainError.Unsupported>(resource.lastFailure)
+    }
+
+    @Test
     fun repositoryContractsCanBeImplementedByFake() {
         val repository = FakeMediaRepository()
         val ref = MediaRef(serverId = ServerId("server-1"), mediaId = MediaId("media-1"))
@@ -147,12 +247,6 @@ class DomainContractTest {
 
     private class FakeMediaRepository : MediaRepository {
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
-            DomainResult.Success(emptyList())
-
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(emptyList())
-
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(emptyList())
 
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery): DomainResult<List<me.paxton.yanamix.domain.media.Genre>> =

@@ -379,8 +379,6 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
         private val details: Map<MediaRef, MediaDetail>,
     ) : MediaRepository {
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = error("not used")
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = error("not used")
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = error("not used")
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = error("not used")
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = error("not used")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =

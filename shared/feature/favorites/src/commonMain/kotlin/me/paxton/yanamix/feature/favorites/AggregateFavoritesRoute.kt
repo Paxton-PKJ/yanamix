@@ -19,6 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
-import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
+import me.paxton.yanamix.data.aggregation.ServerResourceUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
@@ -45,9 +46,9 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
-import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerProfile
@@ -112,15 +113,16 @@ fun AggregateFavoritesRoute(
  *   命中即标记所有已加载标签为脏，
  *   当前可见标签在 [onVisible] 时重读，其余标签在下次 [selectTab] 切换时重读（对齐单服务器收藏页 ADR-0041）。
  *   播放进度变更不影响继续观看以外的内容，不标脏。
- * - 媒体收藏自 ADR-0054 起是「缓存 + 永远重新校验」端点，故本页首屏即可由本地快照画出；
- *   后台刷新落库后经 `CachedContentRefreshed(serverId, Favorites)` 静默重读该服务器分区
- *   （零网络、不进 Loading）。**演员页签自 ADR-0059 起同样如此**，事件 kind 为 `FavoritePeople`。
+ * - 媒体收藏自 ADR-0054 起是「缓存 + 永远重新校验」端点、演员页签自 ADR-0059 起同样如此，
+ *   故本页首屏即可由本地快照画出。**当前标签下每台服务器各自持有一条长期数据库订阅**
+ *   （ADR-0066 §2 / P2d）：后台刷新落库后由该服务器的订阅直接发出新值，不再需要一条粗粒度
+ *   缓存事件把整页叫醒、再回头点查。媒体与演员是两个不同的缓存身份（不同键、不同表），
+ *   订阅本身就按当前标签的查询建立，因此不再需要在 feature 层比对事件 kind。
  */
 class AggregateFavoritesStateHolder(
     private val aggregateContentUseCase: AggregateContentUseCase,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
-    private val currentUserIdForServer: (me.paxton.yanamix.domain.id.ServerId) -> me.paxton.yanamix.domain.id.UserId? = { null },
 ) {
     private val _state = MutableStateFlow(AggregateFavoritesUiState())
     val state: StateFlow<AggregateFavoritesUiState> = _state.asStateFlow()
@@ -134,9 +136,14 @@ class AggregateFavoritesStateHolder(
     private var partitionRetrySequence = 0L
     private val partitionRetryTokens = mutableMapOf<PartitionRetryKey, Long>()
 
-    // 后台缓存刷新落库后的静默重读（ADR-0054）：每（标签, 服务器）一个在途 job。
-    // 「已在重读中就不再启动」是自然收敛，不是节流阈值、也不设次数上限（ADR-0041 Amendment §4）。
-    private val cacheReloadJobs = mutableMapOf<PartitionRetryKey, Job>()
+    // 页级手动刷新 isRefreshing 的归属（ADR-0043）：它表示「用户那次刷新还没拿到答复」，与数据层
+    // Resource.isRevalidating 是两个轴，不得合并（ADR-0066 §2）。
+    //
+    // 按服务器记账而非「首次发射即清」的理由与聚合历史页一致：响应式路径的第一条发射来自本地缓存、
+    // 几乎与订阅同时到达，沿用旧写法会让刷新指示器一闪而过。清除完全由各分区自己的终态驱动，
+    // 不是超时也不是次数限制。
+    private val revalidatingServers = mutableSetOf<String>()
+    private var userRefreshActive = false
 
     init {
         startLoad(_state.value.selectedTab)
@@ -239,54 +246,11 @@ class AggregateFavoritesStateHolder(
                     -> true
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，聚合收藏无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
-                    // 媒体收藏自 ADR-0054 起是缓存端点、演员收藏自 ADR-0059 起也是（两者 TTL=0）。
-                    // 收到即以 CacheOnly 静默重读该服务器分区。按**当前标签**的 kind 匹配：
-                    // 媒体与演员是两个不同的缓存身份（不同键、不同表），不匹配就重读等于读另一张表。
-                    is DataChangeEvent.CachedContentRefreshed -> {
-                        if (
-                            event.kind == _state.value.selectedTab.cachedContentKind() &&
-                                (event.userId == null || event.userId == currentUserIdForServer(event.serverId))
-                        ) {
-                            reloadPartitionFromCacheSilently(event.serverId)
-                        }
-                        false
-                    }
                 }
                 if (relevant) {
                     dirtyTabs += _state.value.tabStates.keys
                 }
             }
-        }
-    }
-
-    /**
-     * 后台 SWR 刷新落库后的静默重读（ADR-0054 / ADR-0041 Amendment）：以 [CachePolicy.CacheOnly]
-     * 重读**当前标签在该服务器上的那一个分区**（零网络），只换内容。
-     *
-     * - **不进 Loading、不置 isRefreshing**：这不是用户发起的操作。
-     * - 演员标签**不再跳过**（ADR-0059）：它现在也有缓存，`CacheOnly` 读能命中。
-     * - 分区带 `Degraded` 回来（含 `CacheOnly` 未命中）⇒ **不提交**、保留旧内容（ADR-0041 §4.5）。
-     * - 只重读当前可见标签：其它标签的内容用户看不到，等它下次被选中时自然会重新加载。
-     */
-    private fun reloadPartitionFromCacheSilently(serverId: ServerId) {
-        val tab = _state.value.selectedTab
-        if (_state.value.currentTabState !is AggregateFavoritesTabState.Content) return
-        val key = PartitionRetryKey(tab, serverId.value)
-        if (cacheReloadJobs[key]?.isActive == true) return
-        // 本路径不是新意图、不自增代号，只记下启动时的代号：若期间 forceRefresh/retry/切标签接管，
-        // 本次静默重读的结果就是旧的，不得覆盖（request-ownership.md §3）。
-        val generation = loadGeneration
-        cacheReloadJobs[key] = scope.launch {
-            val server = (_state.value.tabStates[tab] as? AggregateFavoritesTabState.Content)
-                ?.partitions?.firstOrNull { it.server.id == serverId }?.server ?: return@launch
-            val partition = aggregateContentUseCase.favoritesPartition(
-                server,
-                tab.mediaTypes,
-                tab.favoritePeople,
-                CachePolicy.CacheOnly,
-            )
-            if (partition.status is PartitionStatus.Degraded) return@launch
-            replacePartitionIfCurrent(generation, tab, partition)
         }
     }
 
@@ -296,11 +260,12 @@ class AggregateFavoritesStateHolder(
         preserveContent: AggregateFavoritesTabState.Content? = null,
     ) {
         val generation = invalidateActiveRequests()
+        userRefreshActive = preserveContent != null
         if (preserveContent == null) {
             _state.value = _state.value.withTabState(tab, AggregateFavoritesTabState.Loading)
         }
         loadJob = scope.launch {
-            aggregateContentUseCase.favorites(
+            aggregateContentUseCase.observeFavorites(
                 mediaTypes = tab.mediaTypes,
                 favoritePeople = tab.favoritePeople,
                 cachePolicy = cachePolicy,
@@ -308,6 +273,7 @@ class AggregateFavoritesStateHolder(
                 if (!isCurrentRequest(generation, tab)) return@collect
                 when (result) {
                     is DomainResult.Failure -> {
+                        userRefreshActive = false
                         _state.value = if (preserveContent == null) {
                             _state.value.withTabState(tab, AggregateFavoritesTabState.Error(result.error.message))
                         } else {
@@ -315,20 +281,34 @@ class AggregateFavoritesStateHolder(
                         }
                     }
                     is DomainResult.Success -> when (val update = result.value) {
-                        is ServerPartitionUpdate.Initialized -> {
+                        is ServerResourceUpdate.Initialized -> {
+                            // 骨架先按「本地还没读到」建立；手动刷新时沿用旧内容，
+                            // 避免刷新过程中已在屏幕上的内容消失。
+                            revalidatingServers += update.servers.map { it.id.value }
+                            val skeleton = ServerPartitioned(
+                                update.servers.map { server ->
+                                    ServerPartition(
+                                        server = server,
+                                        items = emptyList<SearchResult>(),
+                                        status = PartitionStatus.Loading,
+                                    )
+                                },
+                            )
                             val snapshot = if (preserveContent == null) {
-                                update.value
+                                skeleton
                             } else {
-                                update.value.preserveItemsFrom(preserveContent.partitions)
+                                skeleton.preserveItemsFrom(preserveContent.partitions)
                             }
                             _state.value = _state.value
                                 .withTabState(tab, snapshot.toTabState())
-                                .copy(isRefreshing = false)
+                                .copy(isRefreshing = isUserRefreshStillPending())
                         }
-                        is ServerPartitionUpdate.Updated -> handlePartitionUpdate(
+                        is ServerResourceUpdate.Updated -> handlePartitionUpdate(
                             generation = generation,
                             tab = tab,
-                            partition = update.partition,
+                            cachePolicy = cachePolicy,
+                            server = update.server,
+                            resource = update.resource,
                         )
                     }
                 }
@@ -339,14 +319,80 @@ class AggregateFavoritesStateHolder(
     private fun handlePartitionUpdate(
         generation: Long,
         tab: FavoritesTab,
-        partition: ServerPartition<SearchResult>,
+        cachePolicy: CachePolicy,
+        server: ServerProfile,
+        resource: Resource<List<SearchResult>>,
     ) {
-        if (partition.hasRetryableContentFailure()) {
+        if (!resource.isRevalidating) revalidatingServers -= server.id.value
+        val partition = resource.toPartition(server)
+        if (shouldAutoRetry(partition, resource, cachePolicy, tab, server)) {
             replacePartitionIfCurrent(generation, tab, partition.copy(status = PartitionStatus.Loading))
-            launchAutomaticPartitionRetry(generation, tab, partition.server)
+            launchAutomaticPartitionRetry(generation, tab, server)
         } else {
             replacePartitionIfCurrent(generation, tab, partition)
         }
+    }
+
+    /**
+     * 自动分区重试的触发判据。**它控制发不发网络请求**，因此这里刻意写全，不让它随
+     * `Resource` 的字段语义漂移（ADR-0066 §2 保留 [PartitionStatus] 的直接原因）。
+     *
+     * [hasRetryableContentFailure] 单独用是**不够**的：响应式路径下「本地有陈旧内容 + 后台重新校验
+     * 失败」也会带着 `lastFailure` 发出来，而迁移前这种情况根本不重试（陈旧命中返回 `Success`，
+     * 后台刷新失败只记日志）。只靠 `Degraded` 判断等于把触发条件放宽。
+     *
+     * 于是显式收敛为「迁移前那次 suspend 读会返回 Failure」的两种情形，一个不多、一个不少：
+     * - [Resource.value] 为 null：本地没有内容，对应旧的未命中回源失败；
+     * - `cachePolicy == ForceRefresh`：holder 明确要服务器真值，旧路径直接跳过缓存回源，
+     *   失败即 Failure（即便本地有陈旧内容）。
+     *
+     * 另外要求 `!isRevalidating`：还在重新校验中的失败不是终态答复，等它自己走完。
+     * 同一（标签, 服务器）已有重试链在跑时不再另起一条——自然收敛，不是次数上限。
+     */
+    private fun shouldAutoRetry(
+        partition: ServerPartition<SearchResult>,
+        resource: Resource<List<SearchResult>>,
+        cachePolicy: CachePolicy,
+        tab: FavoritesTab,
+        server: ServerProfile,
+    ): Boolean {
+        if (!partition.hasRetryableContentFailure()) return false
+        if (resource.isRevalidating) return false
+        if (partitionRetryTokens.containsKey(PartitionRetryKey(tab, server.id.value))) return false
+        return resource.value == null || cachePolicy == CachePolicy.ForceRefresh
+    }
+
+    /**
+     * 把一台服务器的 [Resource] 投影成该分区的 [PartitionStatus]（ADR-0066 §1 的四条判据）。
+     *
+     * - 从未成功加载过且没有失败 ⇒ [PartitionStatus.Loading]：这是「还没读到」，不是「读到空」。
+     * - 有失败 ⇒ [PartitionStatus.Degraded]：有内容时 UI 渲染内容 + 轻提示，无内容时只有提示 +
+     *   重试（决策 11：绝不清空已有内容）。
+     * - 其余 ⇒ [PartitionStatus.Success]：**已加载且为空**落在这里，UI 显示真实空态，
+     *   与上面的 Loading 明确区分。
+     */
+    private fun <T> Resource<List<T>>.toPartition(server: ServerProfile): ServerPartition<T> {
+        val failure = lastFailure
+        return ServerPartition(
+            server = server,
+            items = value ?: emptyList(),
+            status = when {
+                failure != null -> PartitionStatus.Degraded(failure)
+                value == null && lastLoadedAt == null -> PartitionStatus.Loading
+                else -> PartitionStatus.Success
+            },
+        )
+    }
+
+    /**
+     * 页级手动刷新指示器是否仍应亮着：只在用户确实发起过刷新、且本代号下还有服务器在重新校验时。
+     * 一旦全部分区到达终态就清——由数据自己驱动，不设时限。
+     */
+    private fun isUserRefreshStillPending(): Boolean {
+        if (!userRefreshActive) return false
+        if (revalidatingServers.isNotEmpty()) return true
+        userRefreshActive = false
+        return false
     }
 
     private fun launchAutomaticPartitionRetry(
@@ -394,7 +440,9 @@ class AggregateFavoritesStateHolder(
             partition
         }
         val snapshot = ServerPartitioned(current.partitions).replacePartition(retained)
-        _state.value = _state.value.withTabState(tab, snapshot.toTabState()).copy(isRefreshing = false)
+        _state.value = _state.value
+            .withTabState(tab, snapshot.toTabState())
+            .copy(isRefreshing = isUserRefreshStillPending())
     }
 
     private fun isCurrentRequest(generation: Long, tab: FavoritesTab): Boolean =
@@ -407,9 +455,9 @@ class AggregateFavoritesStateHolder(
         partitionRetryJobs.values.forEach(Job::cancel)
         partitionRetryJobs.clear()
         partitionRetryTokens.clear()
-        // 静默重读也一并作废：新意图会带回更新的内容，旧代号的静默结果不得再提交（ADR-0054）。
-        cacheReloadJobs.values.forEach(Job::cancel)
-        cacheReloadJobs.clear()
+        // 新意图会重建全部订阅，旧代号的重新校验记账一并作废，否则上一次的残留会让刷新指示器不落。
+        revalidatingServers.clear()
+        userRefreshActive = false
         return loadGeneration
     }
 
@@ -785,7 +833,8 @@ private fun EpisodeRail(
                     },
                     enabled = episodeRef != null,
                     contentDescription = result.title(),
-                    color = MaterialTheme.colorScheme.surface,
+                    // 常态透明底板，仅悬停/焦点高亮：与媒体库继续观看卡一致（避免毛玻璃页上常亮选中态）。
+                    color = Color.Transparent,
                     contentPadding = PaddingValues(cardHighlightPadding),
                 ) {
                     if (item != null && display != null) {

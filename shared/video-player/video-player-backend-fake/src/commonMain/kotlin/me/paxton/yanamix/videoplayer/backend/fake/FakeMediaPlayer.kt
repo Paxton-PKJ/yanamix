@@ -56,6 +56,9 @@ class FakeMediaPlayer(
 
     private var currentMedia: PlayerMedia? = null
     private var currentPosition: Duration = Duration.ZERO
+    // 播放意图：play() 置 true、pause() 置 false、stop() **不清**（唯一调用方是换集流程 stop→load 下一集）。
+    // 与真实后端 DesktopMediampMediaPlayer.desiredPlaying 同义：load 后按该意图落到 Playing/Ready。
+    private var desiredPlaying = false
     private var playbackSpeed: PlaybackSpeed = PlaybackSpeed.Normal
     private var positionJob: Job? = null
     private var selectedTracks = SelectedTrackState(
@@ -94,6 +97,18 @@ class FakeMediaPlayer(
         positionJob = null
     }
 
+    /**
+     * 测试钩子：确定地模拟一次「自然播完」（`StateChanged → Completed` + `PlaybackCompleted`），
+     * 不必等 [startPositionAdvancement] 的位置推进循环跑到片尾（那会引入计时依赖）。与既有
+     * [triggerFatalError] / [triggerErrorOnNextLoad] 同风格。真实后端在引擎报 `MediaEnded` 时发出这一对事件。
+     */
+    fun completePlayback() {
+        val from = _state.value
+        _state.value = PlayerState.Completed
+        emitEvent(PlayerEvent.StateChanged(from, PlayerState.Completed))
+        emitEvent(PlayerEvent.PlaybackCompleted)
+    }
+
     override suspend fun load(media: PlayerMedia, startPosition: PlayerPosition?): PlayerResult<Unit> {
         if (_state.value == PlayerState.Released) {
             return PlayerResult.Failure(
@@ -114,8 +129,13 @@ class FakeMediaPlayer(
         currentPosition = startPosition?.position ?: Duration.ZERO
 
         val from = _state.value
-        _state.value = PlayerState.Ready
-        emitEvent(PlayerEvent.StateChanged(from, PlayerState.Ready))
+        // 装载后的落点遵循播放意图（与真实后端 DesktopMediampMediaPlayer.load 的
+        // `transitionTo(if (desiredPlaying) Playing else Ready)` 一致）：换集流程 stop→load **不清**播放意图，
+        // 故下一集会直接进入 Playing，而不是停在 Ready 等一个换集时不会再来的外部 play()。
+        val loadedState = if (desiredPlaying) PlayerState.Playing else PlayerState.Ready
+        _state.value = loadedState
+        emitEvent(PlayerEvent.StateChanged(from, loadedState))
+        if (desiredPlaying) startPositionAdvancement()
 
         val tracks = if (media.tracks.audio.isNotEmpty() || media.tracks.subtitles.isNotEmpty()) {
             media.tracks
@@ -137,6 +157,7 @@ class FakeMediaPlayer(
     override suspend fun play(): PlayerResult<Unit> {
         when (_state.value) {
             PlayerState.Ready, PlayerState.Paused, PlayerState.Completed -> {
+                desiredPlaying = true
                 val from = _state.value
                 _state.value = PlayerState.Playing
                 emitEvent(PlayerEvent.StateChanged(from, PlayerState.Playing))
@@ -156,6 +177,7 @@ class FakeMediaPlayer(
             )
         }
         val from = _state.value
+        desiredPlaying = false
         _state.value = PlayerState.Paused
         emitEvent(PlayerEvent.StateChanged(from, PlayerState.Paused))
         stopPositionAdvancement()

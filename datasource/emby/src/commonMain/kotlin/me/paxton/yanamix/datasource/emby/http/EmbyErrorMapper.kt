@@ -6,19 +6,38 @@ import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.datasource.api.DatasourceError
 
 internal object EmbyErrorMapper {
-    fun fromStatus(status: HttpStatusCode, request: EmbyRequest): DatasourceError = when (status.value) {
-        HttpStatusCode.Unauthorized.value -> when (request.unauthorizedStrategy) {
-            EmbyUnauthorizedStrategy.AuthenticationFailed -> DatasourceError.AuthenticationFailed(
-                message = "Emby authentication failed with HTTP ${status.value}.",
-            )
-            EmbyUnauthorizedStrategy.InvalidSession -> DatasourceError.InvalidSession(
-                message = "Emby session is invalid or expired.",
+    internal enum class Classification {
+        Transient,
+        Permanent,
+        Authentication,
+        Unknown,
+    }
+
+    internal fun classify(statusCode: Int): Classification = when {
+        statusCode in 500..599 -> Classification.Transient
+        statusCode == HttpStatusCode.BadRequest.value || statusCode == HttpStatusCode.NotFound.value -> Classification.Permanent
+        statusCode == HttpStatusCode.Unauthorized.value || statusCode == HttpStatusCode.Forbidden.value -> Classification.Authentication
+        else -> Classification.Unknown
+    }
+
+    fun fromStatus(status: HttpStatusCode, request: EmbyRequest): DatasourceError = when (classify(status.value)) {
+        Classification.Authentication -> when (status.value) {
+            HttpStatusCode.Unauthorized.value -> when (request.unauthorizedStrategy) {
+                EmbyUnauthorizedStrategy.AuthenticationFailed -> DatasourceError.AuthenticationFailed(
+                    message = "Emby authentication failed with HTTP ${status.value}.",
+                )
+                EmbyUnauthorizedStrategy.InvalidSession -> DatasourceError.InvalidSession(
+                    message = "Emby session is invalid or expired.",
+                )
+            }
+            else -> DatasourceError.PermissionDenied(
+                message = "Emby denied access with HTTP ${status.value}.",
             )
         }
-        HttpStatusCode.Forbidden.value -> DatasourceError.PermissionDenied(
-            message = "Emby denied access with HTTP ${status.value}.",
-        )
-        else -> DatasourceError.ResponseFailure(
+        Classification.Transient,
+        Classification.Permanent,
+        Classification.Unknown,
+        -> DatasourceError.ResponseFailure(
             message = "Emby returned HTTP ${status.value} ${status.description}.",
             statusCode = status.value,
         )

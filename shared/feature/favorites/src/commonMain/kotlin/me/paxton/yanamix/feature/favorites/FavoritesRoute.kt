@@ -54,6 +54,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
@@ -74,6 +75,7 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.reconcile
@@ -81,8 +83,8 @@ import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
+import me.paxton.yanamix.ui.foundation.component.MediaPosterImage
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
@@ -102,7 +104,9 @@ import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -144,10 +148,7 @@ fun FavoritesRoute(
  *   「集」标签固定为 16:9 集卡片版式，无展示样式切换（ADR-0037）。
  * - 筛选选项从「当前标签已加载的收藏结果」本地聚合（复用 [availableFilters]），不请求整库筛选端点。
  * - 不做排序，不提供「仅收藏」开关（收藏页本身即收藏集合）。
- * - 媒体收藏自 ADR-0054 起是「缓存 + 永远重新校验」端点：首屏由本地快照画出（零网络），
- *   后台刷新落库后经 `CachedContentRefreshed(serverId, Favorites)` 静默重读（不进 Loading）。
- *   **演员标签自 ADR-0059 起同样如此**，只是事件 kind 是 `FavoritePeople`、快照落在
- *   `CachedPersonList`（整份 blob）而非 `CachedMediaItem` + `CachedQueryResult`。
+ * - 媒体收藏与演员收藏均为「缓存 + 永远重新校验」端点；长期 Resource Flow 直接接收落库更新。
  */
 class FavoritesStateHolder(
     private val mediaRepo: MediaRepository,
@@ -155,7 +156,6 @@ class FavoritesStateHolder(
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
     private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
-    private val currentUserId: me.paxton.yanamix.domain.id.UserId? = null,
     private val readSetting: suspend (String) -> String? = { null },
     private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
 ) {
@@ -168,16 +168,9 @@ class FavoritesStateHolder(
     // 当前可见标签在 onVisible 时重读，其余标签在下次 selectTab 切换时重读。
     private val dirtyTabs = mutableSetOf<FavoritesTab>()
 
-    // 请求归属（`.trellis/spec/frontend/request-ownership.md`，ADR-0054 同轮补齐）：
-    // 本类原先四个加载入口各自裸 `scope.launch { load() }`，零代号、零 job 追踪。本轮新增的
-    // 「后台刷新落库后静默重读」又多一个提交点：没有归属的话，一次慢的旧加载能在新意图已经画好之后
-    // 把页面推回旧内容。
-    private var loadJob: Job? = null
-    private var loadGeneration = 0L
-
-    // 后台缓存刷新落库后的静默重读（ADR-0054）：一个在途 job。
-    // 「已在重读中就不再启动」是自然收敛，不是节流阈值、也不设次数上限（ADR-0041 Amendment §4）。
-    private var cacheReloadJob: Job? = null
+    private var nextLoadGeneration = 0L
+    private val tabLoadGenerations = mutableMapOf<FavoritesTab, Long>()
+    private val tabJobs = mutableMapOf<FavoritesTab, Job>()
 
     init {
         scope.launch {
@@ -198,7 +191,7 @@ class FavoritesStateHolder(
 
     fun selectTab(tab: FavoritesTab) {
         if (tab == _state.value.selectedTab) return
-        _state.value = _state.value.copy(selectedTab = tab)
+        _state.value = _state.value.copy(selectedTab = tab, isRefreshing = false)
         // 目标标签被标脏则重读；否则本次访问内已加载过就复用缓存，不重复请求。
         if (tab in dirtyTabs) {
             dirtyTabs.remove(tab)
@@ -231,91 +224,11 @@ class FavoritesStateHolder(
                     -> event.serverId == serverId
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，收藏页无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
-                    // 媒体收藏自 ADR-0054 起是缓存端点、演员收藏自 ADR-0059 起也是（两者 TTL=0，
-                    // 每次读后都会来一次本事件）。收到即以 CacheOnly 静默重读当前标签，让
-                    // 「刷新完成后更新页面」这后半句对本页也成立。
-                    // 按**当前标签**的 kind 匹配：媒体与演员是两个不同的缓存身份（不同键、不同表），
-                    // 不匹配就重读等于读另一张表，白读一次。
-                    is DataChangeEvent.CachedContentRefreshed -> {
-                        val expectedKind = _state.value.selectedTab.cachedContentKind()
-                        if (
-                            event.serverId == serverId &&
-                                event.kind == expectedKind &&
-                                (event.userId == null || event.userId == currentUserId)
-                        ) {
-                            reloadCurrentTabFromCacheSilently()
-                        }
-                        false
-                    }
+                    else -> false
                 }
                 if (relevant) {
                     dirtyTabs += _state.value.tabStates.keys
                 }
-            }
-        }
-    }
-
-    /**
-     * 后台 SWR 刷新落库后的静默重读（ADR-0054 / ADR-0041 Amendment）：以 [CachePolicy.CacheOnly]
-     * 重读当前标签（零网络），只换结果、**保留用户当前的筛选选择**。
-     *
-     * - **不进 Loading、不置 isRefreshing**：这不是用户发起的操作，不该出现进度指示，
-     *   更不能把已显示的收藏换回转圈。
-     * - 演员标签**不再跳过**（ADR-0059）：它现在也有缓存，`CacheOnly` 读能命中。
-     * - 读失败（含 `CacheOnly` 未命中）保留旧内容、不覆盖为 Error，也**不标脏**——
-     *   本次没拿到新值不代表数据变了（沿用 ADR-0041 §4.5）。
-     * - 只在 Content 态生效；Loading/Error 由既有 [load] 负责。
-     */
-    private fun reloadCurrentTabFromCacheSilently() {
-        val tab = _state.value.selectedTab
-        val current = _state.value.tabStates[tab] as? FavoritesTabState.Content ?: return
-        if (cacheReloadJob?.isActive == true) return
-        // 本路径不是新意图、不自增代号，只记下启动时的代号：若期间 forceRefresh/retry/切标签接管，
-        // 它拿的是网络新值，本次静默重读的结果就是旧的，不得覆盖（request-ownership.md §3）。
-        val generation = loadGeneration
-        cacheReloadJob = scope.launch {
-            val results = when (val result = loadVisibleFavorites(query(tab, CachePolicy.CacheOnly))) {
-                is DomainResult.Success -> result.value
-                is DomainResult.Failure -> return@launch
-            }
-            if (generation != loadGeneration) return@launch
-            if (_state.value.selectedTab != tab) return@launch
-            if (_state.value.tabStates[tab] !is FavoritesTabState.Content) return@launch
-            _state.value = _state.value.withTabState(
-                tab,
-                FavoritesTabState.Content(
-                    rawResults = results,
-                    filterOptions = results.availableFilters(),
-                    filter = current.filter,
-                ),
-            )
-        }
-    }
-
-    /**
-     * 重读指定标签的收藏列表，保留用户当前的筛选选择；失败则保留旧数据并重新标脏（不伪造成功）。
-     *
-     * @param generation 本次意图的代号（见 [startReload]）。每个提交点都先校验它仍等于 [loadGeneration]，
-     *   否则说明已被更新的意图取代：直接返回，不提交状态（request-ownership.md §3）。
-     */
-    private suspend fun reloadTab(tab: FavoritesTab, cachePolicy: CachePolicy, generation: Long) {
-        val previousFilter = (_state.value.tabStates[tab] as? FavoritesTabState.Content)?.filter
-            ?: FavoritesFilterState()
-        when (val result = loadVisibleFavorites(query(tab, cachePolicy))) {
-            is DomainResult.Success -> {
-                if (generation != loadGeneration) return
-                _state.value = _state.value.withTabState(
-                    tab,
-                    FavoritesTabState.Content(
-                        rawResults = result.value,
-                        filterOptions = result.value.availableFilters(),
-                        filter = previousFilter,
-                    ),
-                )
-            }
-            is DomainResult.Failure -> {
-                if (generation != loadGeneration) return
-                dirtyTabs += tab
             }
         }
     }
@@ -338,7 +251,7 @@ class FavoritesStateHolder(
     }
 
     fun retry() {
-        startLoad(_state.value.selectedTab)
+        startLoad(_state.value.selectedTab, CachePolicy.ForceRefresh)
     }
 
     /**
@@ -352,55 +265,94 @@ class FavoritesStateHolder(
      */
     fun forceRefresh() {
         val tab = _state.value.selectedTab
-        if (_state.value.currentTabState is FavoritesTabState.Content) {
-            _state.value = _state.value.copy(isRefreshing = true)
-            val generation = ++loadGeneration
-            loadJob?.cancel()
-            cacheReloadJob?.cancel()
-            loadJob = scope.launch {
-                reloadTab(tab, CachePolicy.ForceRefresh, generation)
-                if (generation != loadGeneration) return@launch
-                _state.value = _state.value.copy(isRefreshing = false)
+        if (_state.value.isRefreshing) return
+        val hasContent = _state.value.currentTabState is FavoritesTabState.Content
+        if (hasContent) _state.value = _state.value.copy(isRefreshing = true)
+        startLoad(tab, CachePolicy.ForceRefresh, userRefresh = hasContent, preserveContent = hasContent)
+    }
+
+    /** 整页加载或保留旧内容的重读。每个标签持有自己的长期数据库订阅。 */
+    private fun startLoad(
+        tab: FavoritesTab,
+        cachePolicy: CachePolicy = CachePolicy.Default,
+        userRefresh: Boolean = false,
+        preserveContent: Boolean = false,
+    ) {
+        val generation = ++nextLoadGeneration
+        tabLoadGenerations[tab] = generation
+        tabJobs.remove(tab)?.cancel()
+        if (!preserveContent) {
+            _state.value = _state.value.withTabState(tab, FavoritesTabState.Loading).copy(isRefreshing = false)
+        }
+        tabJobs[tab] = scope.launch {
+            var refreshIntentActive = userRefresh
+            mediaRepo.observeFavorites(query(tab, cachePolicy)).collect { resource ->
+                if (tabLoadGenerations[tab] != generation) return@collect
+                val filtered = filterResource(resource)
+                if (tabLoadGenerations[tab] != generation) return@collect
+                applyResource(tab, filtered, refreshIntentActive, cachePolicy == CachePolicy.ForceRefresh)
+                if (!filtered.isRevalidating || filtered.lastFailure != null) {
+                    refreshIntentActive = false
+                }
             }
-        } else {
-            startLoad(tab, CachePolicy.ForceRefresh)
         }
     }
 
-    /** 整页加载（首次进入 / 错误重试 / 无内容可保留的手动刷新）：先进 Loading，再提交结果。 */
-    private fun startLoad(tab: FavoritesTab, cachePolicy: CachePolicy = CachePolicy.Default) {
-        val generation = ++loadGeneration
-        loadJob?.cancel()
-        cacheReloadJob?.cancel()
-        loadJob = scope.launch { load(tab, cachePolicy, generation) }
-    }
-
-    /** 保留旧内容的重读（脏标记 / 手动刷新）：不进 Loading。 */
     private fun startReload(tab: FavoritesTab, cachePolicy: CachePolicy) {
-        val generation = ++loadGeneration
-        loadJob?.cancel()
-        cacheReloadJob?.cancel()
-        loadJob = scope.launch { reloadTab(tab, cachePolicy, generation) }
+        startLoad(tab, cachePolicy, preserveContent = true)
     }
 
-    private suspend fun load(tab: FavoritesTab, cachePolicy: CachePolicy, generation: Long) {
-        _state.value = _state.value.withTabState(tab, FavoritesTabState.Loading)
-        val nextState = when (val result = loadVisibleFavorites(query(tab, cachePolicy))) {
-            is DomainResult.Success -> FavoritesTabState.Content(
-                rawResults = result.value,
-                filterOptions = result.value.availableFilters(),
+    private suspend fun filterResource(
+        resource: Resource<List<SearchResult>>,
+    ): Resource<List<SearchResult>> {
+        val value = resource.value ?: return resource
+        return when (val filtered = filterByVisibleCategories(value)) {
+            is DomainResult.Success -> resource.copy(value = filtered.value)
+            is DomainResult.Failure -> Resource(
+                value = null,
+                origin = Resource.Origin.None,
+                lastLoadedAt = null,
+                isRevalidating = false,
+                lastFailure = filtered.error,
             )
-            is DomainResult.Failure -> FavoritesTabState.Error(result.error.message)
         }
-        if (generation != loadGeneration) return
-        _state.value = _state.value.withTabState(tab, nextState).copy(isRefreshing = false)
     }
 
-    /**
-     * 该标签的收藏查询。抽出来是因为静默重读（[reloadCurrentTabFromCacheSilently]）必须用与
-     * [load] 完全一致的参数——`favorites` 的缓存键把 `mediaTypes` / 分页 / `favoritePeople` 全编进去，
-     * 参数差一个字就是另一份快照、必然 CacheOnly 未命中。
-     */
+    private fun applyResource(
+        tab: FavoritesTab,
+        resource: Resource<List<SearchResult>>,
+        userRefresh: Boolean,
+        markDirtyOnFailure: Boolean,
+    ) {
+        val current = _state.value.tabStates[tab] as? FavoritesTabState.Content
+        val value = resource.value
+        val failure = resource.lastFailure
+        val nextState = when {
+            value != null -> FavoritesTabState.Content(
+                rawResults = value,
+                filterOptions = value.availableFilters(),
+                filter = current?.filter ?: FavoritesFilterState(),
+            )
+            failure != null && current != null -> current
+            failure != null -> FavoritesTabState.Error(failure.message)
+            resource.lastLoadedAt != null -> FavoritesTabState.Content(
+                rawResults = emptyList(),
+                filterOptions = emptyList<SearchResult>().availableFilters(),
+                filter = current?.filter ?: FavoritesFilterState(),
+            )
+            current != null -> current
+            else -> FavoritesTabState.Loading
+        }
+        if (failure != null && markDirtyOnFailure) dirtyTabs += tab
+        if (markDirtyOnFailure && failure == null && value != null && !resource.isRevalidating) {
+            dirtyTabs -= tab
+        }
+        _state.value = _state.value.withTabState(tab, nextState).copy(
+            isRefreshing = _state.value.selectedTab == tab && userRefresh && resource.isRevalidating,
+        )
+    }
+
+    /** 该标签的收藏查询；全部 identity 字段必须与旧 suspend 路径一致。 */
     private fun query(tab: FavoritesTab, cachePolicy: CachePolicy) = MediaQuery(
         serverId = serverId,
         mediaTypes = tab.mediaTypes,
@@ -408,27 +360,25 @@ class FavoritesStateHolder(
         cachePolicy = cachePolicy,
     )
 
-    private suspend fun loadVisibleFavorites(query: MediaQuery): DomainResult<List<SearchResult>> {
-        val result = mediaRepo.favorites(query)
-        if (result is DomainResult.Failure) return result
-        return filterByVisibleCategories((result as DomainResult.Success).value, query.cachePolicy)
-    }
-
     /**
      * 人物不参与媒体库分类过滤；媒体按可靠顶层库归属过滤。无法解析归属（Success(null)）时保留，
      * 偏好、库清单或归属解析失败则显式透传给首次加载/刷新各自的既有错误语义。
      *
-     * @param cachePolicy 同时透传给 [MediaRepository.libraries]（ADR-0054）：静默重读要求零网络，
-     *   若这里仍按 `Default` 读库列表，一次陈旧命中就会偷偷发起后台刷新。
-     *   `resolveItemLibraryId` 仍可能走祖先链联网——那只发生在「有隐藏分类且条目自身 libraryId 不指向
-     *   已知顶层库」时，与 `LibraryStateHolder.reloadFromCacheSilently` 接受的是同一处权衡。
+     * 库清单读**固定 [CachePolicy.CacheOnly]**（P5p.7 / ADR-0054 v1.1 注）：隐藏分类过滤是本地
+     * 偏好对本地结果的加工，读库清单只为知道「哪些库 id 是已知顶层库」，不需要联网。此前把外层
+     * cachePolicy 透传给 [MediaRepository.libraries] 的目的是「重读零网络、防陈旧命中偷偷发起
+     * 后台刷新」，`CacheOnly` 直接满足；透传的副作用是离线时 Default/ForceRefresh 的联网失败
+     * 把整次发射吞成失败（真机缺陷 3：离线本地收藏在收藏页不显示）。`CacheOnly` 未命中
+     * （登录后库清单从未缓存）属异常，按现状显式失败，**不降级跳过过滤**——那会让隐藏分类
+     * 泄露。`resolveItemLibraryId` 仍可能走祖先链联网——那只发生在「有隐藏分类且条目自身
+     * libraryId 不指向已知顶层库」时，与 `LibraryStateHolder.reloadFromCacheSilently` 接受的
+     * 是同一处权衡。
      */
     private suspend fun filterByVisibleCategories(
         results: List<SearchResult>,
-        cachePolicy: CachePolicy,
     ): DomainResult<List<SearchResult>> {
         if (results.none { it is SearchResult.Media }) return DomainResult.Success(results)
-        val hiddenContext = when (val result = loadHiddenLibraryContext(cachePolicy)) {
+        val hiddenContext = when (val result = loadHiddenLibraryContext()) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
@@ -463,12 +413,13 @@ class FavoritesStateHolder(
         val knownLibraryIds: Set<LibraryId>,
     )
 
-    private suspend fun loadHiddenLibraryContext(cachePolicy: CachePolicy): DomainResult<HiddenLibraryContext> {
+    private suspend fun loadHiddenLibraryContext(): DomainResult<HiddenLibraryContext> {
         val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
-        val libraries = when (val result = mediaRepo.libraries(LibraryQuery(serverId, cachePolicy = cachePolicy))) {
+        // 固定 CacheOnly（P5p.7 / ADR-0054 v1.1 注）：见 filterByVisibleCategories 的 KDoc。
+        val libraries = when (val result = mediaRepo.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
@@ -515,16 +466,6 @@ enum class FavoritesTab(
 
     val displayStyleKey: String get() = "favorites.$storageKey.displayStyle"
 }
-
-/**
- * 该标签对应的缓存身份（ADR-0059）。演员标签落 `CachedPersonList`、发
- * [CachedContentKind.FavoritePeople]；其余标签落 `CachedMediaItem` + `CachedQueryResult`、
- * 发 [CachedContentKind.Favorites]。
- *
- * 与 `LibraryBrowserTab.cachedContentKind()` 同范式。返回非空：收藏页每个标签都有缓存。
- */
-internal fun FavoritesTab.cachedContentKind(): CachedContentKind =
-    if (favoritePeople) CachedContentKind.FavoritePeople else CachedContentKind.Favorites
 
 // 展示样式与搜索页 SearchDisplayStyle 对齐（除「集」标签固定 16:9 集卡片，不参与切换，ADR-0037 Amendment 2026-07-06）。
 // storageValue 与搜索页保持一致，便于共享同一套认知；持久化仍按标签独立键存储。
@@ -868,8 +809,8 @@ private fun FavoritesResultRow(
         onClick = { result.open(onMediaClick, onPersonClick) },
         modifier = Modifier.fillMaxWidth(),
         contentDescription = result.title(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        // 常态透明底板，仅悬停/焦点高亮（避免毛玻璃页上常亮选中态）。
+        color = Color.Transparent,
         contentPadding = PaddingValues(cardHighlightPadding),
     ) {
         val isHighlighted = LocalCardHighlighted.current
@@ -885,9 +826,10 @@ private fun FavoritesResultRow(
         ) {
             // List 样式同样渲染角标：集数仅剧集/季（电影不传），评分有即显示；Person 无 item 故两值均 null。
             val mediaItem = (result as? SearchResult.Media)?.item
-            MediaPoster(
+            // 只取图不取题注：标题由右侧列渲染，用 MediaPoster 会让同一标题在行内出现两次。
+            MediaPosterImage(
                 images = result.images(),
-                title = result.title(),
+                contentDescription = result.title(),
                 imageScale = imageScale,
                 episodeCount = mediaItem?.episodeCountIfSeriesOrSeason(),
                 communityRating = mediaItem?.communityRating,
@@ -896,12 +838,15 @@ private fun FavoritesResultRow(
                 Text(
                     text = result.title(),
                     style = MaterialTheme.typography.titleMedium,
+                    // 卡片主标题统一加重字重，与海报格 / 横版卡同口径（见 cardTitleFontWeight）。
+                    fontWeight = cardTitleFontWeight,
                 )
                 result.subtitle(strings)?.let { subtitle ->
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        // 显式低强调色坐在页面背景上，按真实背景自适应（ADR-0050）。
+                        color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                     )
                 }
             }
@@ -950,8 +895,8 @@ private fun FavoritesLandscapeCard(
         onClick = { result.open(onMediaClick, onPersonClick) },
         modifier = Modifier.fillMaxWidth(),
         contentDescription = result.title(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        // 常态透明底板，仅悬停/焦点高亮（避免毛玻璃页上常亮选中态）。
+        color = Color.Transparent,
         contentPadding = PaddingValues(cardHighlightPadding),
     ) {
         val isHighlighted = LocalCardHighlighted.current
@@ -1045,8 +990,8 @@ private fun FavoritesEpisodeCard(
             },
             enabled = episodeRef != null,
             contentDescription = result.title(),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            // 常态透明底板，仅悬停/焦点高亮（避免毛玻璃页上常亮选中态）。
+            color = Color.Transparent,
             contentPadding = PaddingValues(cardHighlightPadding),
         ) {
             if (item != null && display != null) {
@@ -1068,6 +1013,8 @@ private fun FavoritesCaption(title: String, subtitle: String?) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
+            // 卡片主标题统一加重字重：横版 / 横幅卡与海报格切换显示样式时字重不应跳变（见 cardTitleFontWeight）。
+            fontWeight = cardTitleFontWeight,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -1077,7 +1024,8 @@ private fun FavoritesCaption(title: String, subtitle: String?) {
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 显式低强调色坐在页面背景上，按真实背景自适应（ADR-0050）。
+                color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,

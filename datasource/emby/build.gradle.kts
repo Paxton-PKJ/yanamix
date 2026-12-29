@@ -35,5 +35,15 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.ktor.client.mock)
         }
+        getByName("desktopTest") {
+            dependencies {
+                // Exercise the durable progress queue through the real Emby HTTP adapter.
+                // Test-only: production datasource dependencies remain independent of shared:data.
+                implementation(projects.shared.data)
+                implementation(projects.shared.playback.playbackSession)
+                implementation(projects.shared.videoPlayer.videoPlayerApi)
+                implementation(libs.sqldelight.driver.jvm)
+            }
+        }
     }
 }

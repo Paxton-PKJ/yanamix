@@ -29,7 +29,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.file.canRevealDirectory
+import me.paxton.yanamix.platform.api.file.revealDirectory
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import org.koin.compose.koinInject
 
 /**
  * 独立日志窗口的页面内容（ADR-0049）。
@@ -102,6 +106,15 @@ fun DetachedLogViewerContent(
                     }
                     // 顶栏操作按当前源分发：暂停/清空作用于正在看的那一路日志。
                     val mpvSelected = source == LogViewerSource.Mpv && mpvHolder != null
+                    val onRevealLogDirectory: (() -> Unit)? = if (canRevealDirectory) {
+                        val platformServices = koinInject<PlatformServices>()
+                        val action: () -> Unit = {
+                            revealDirectory(platformServices.fileSystem.directories.logs)
+                        }
+                        action
+                    } else {
+                        null
+                    }
                     LogViewerTrailingActions(
                         autoRefreshEnabled = if (mpvSelected) mpvAutoRefreshEnabled else autoRefreshEnabled,
                         onToggleAutoRefresh = {
@@ -115,6 +128,7 @@ fun DetachedLogViewerContent(
                                 if (mpvSelected) mpvHolder!!.clearLogs() else holder.clearLogs()
                             }
                         },
+                        onRevealLogDirectory = onRevealLogDirectory,
                         showLevelFilter = !mpvSelected,
                     )
                 }

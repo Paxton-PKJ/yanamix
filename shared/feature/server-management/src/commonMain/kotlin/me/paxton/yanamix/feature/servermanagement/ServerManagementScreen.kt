@@ -164,6 +164,7 @@ import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
+import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -227,6 +228,7 @@ private val ServerCardDraggingReturnAnimation = spring<Offset>(
 fun ServerManagementScreen(
     state: ServerManagementUiState,
     activeServerId: ServerId? = null,
+    blockedServerIds: Set<ServerId> = emptySet(),
     requestedEditServerId: ServerId? = null,
     onRequestedEditServerHandled: () -> Unit = {},
     onRetry: () -> Unit,
@@ -270,6 +272,7 @@ fun ServerManagementScreen(
             ServerListContent(
                 servers = state.servers,
                 activeServerId = activeServerId,
+                blockedServerIds = blockedServerIds,
                 requestedEditServerId = requestedEditServerId,
                 onRequestedEditServerHandled = onRequestedEditServerHandled,
                 sidebarPinUpdatesInProgress = state.sidebarPinUpdatesInProgress,
@@ -338,6 +341,7 @@ fun ServerManagementScreen(
 private fun ServerListContent(
     servers: List<ServerProfile>,
     activeServerId: ServerId?,
+    blockedServerIds: Set<ServerId>,
     requestedEditServerId: ServerId?,
     onRequestedEditServerHandled: () -> Unit,
     sidebarPinUpdatesInProgress: Set<ServerId>,
@@ -562,6 +566,7 @@ private fun ServerListContent(
                                                     onServerPinnedToSidebarChanged(server, pinned)
                                                 },
                                                 details = cardDetails[server.id] ?: ServerCardDetails(),
+                                                blocked = server.id in blockedServerIds,
                                                 usernameVisible =
                                                     (usernameVisibility as? ServerUsernameVisibilityState.Ready)
                                                         ?.serverIds?.contains(server.id) == true,
@@ -670,6 +675,7 @@ private fun ServerListContent(
                                                     onServerPinnedToSidebarChanged(server, pinned)
                                                 },
                                                 details = cardDetails[server.id] ?: ServerCardDetails(),
+                                                blocked = server.id in blockedServerIds,
                                                 usernameVisible =
                                                     (usernameVisibility as? ServerUsernameVisibilityState.Ready)
                                                         ?.serverIds?.contains(server.id) == true,
@@ -947,6 +953,7 @@ private fun ServerCardItem(
     iconPresentation: ServerIconPresentation,
     iconStrings: ServerManagementIconStrings,
     sidebarPinStrings: ServerSidebarPinStrings,
+    blocked: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val iconSource = serverCardIconSource(server)
@@ -1029,6 +1036,7 @@ private fun ServerCardItem(
                     ServerGridCardMetadataRow(
                         server = server,
                         details = details,
+                        blocked = blocked,
                         usernameVisible = usernameVisible,
                         lastPlayedVisible = lastPlayedVisible,
                         strings = statusStrings,
@@ -1078,6 +1086,7 @@ private fun ServerCardItem(
                                 ServerGridCardMetadataRow(
                                     server = server,
                                     details = details,
+                                    blocked = blocked,
                                     usernameVisible = usernameVisible,
                                     lastPlayedVisible = lastPlayedVisible,
                                     strings = statusStrings,
@@ -1238,7 +1247,9 @@ private fun ServerCardIdentity(
         Text(
             text = server.name,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            // 原为硬写 Bold，收敛到全局卡片主标题字重：本 identity 同时用于列表态与网格态服务器卡，
+            // 与下方 bodySmall 低强调副标题拉开层级（见 cardTitleFontWeight）。
+            fontWeight = cardTitleFontWeight,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1256,33 +1267,44 @@ private fun ServerCardIdentity(
 private fun ServerCardMetadataRow(
     server: ServerProfile,
     details: ServerCardDetails,
+    blocked: Boolean,
     usernameVisible: Boolean,
     lastPlayedVisible: Boolean,
     strings: ServerCardStatusStrings,
 ) {
     val username = (details.username as? ServerCardFieldState.Ready)?.value
-    val showUsername = server.loggedIn && usernameVisible && !username.isNullOrBlank()
+    val showUsername = server.loggedIn && !blocked && usernameVisible && !username.isNullOrBlank()
+    val authLabel = when {
+        blocked -> strings.loginExpired
+        !server.loggedIn -> strings.signedOut
+        else -> null
+    }
     val lastPlayed = if (server.loggedIn && lastPlayedVisible) {
         serverCardLastPlayedText(details.lastPlayedDate, Clock.System.now(), strings)
     } else {
         null
     }
-    if (!showUsername && lastPlayed == null) return
+    if (authLabel == null && !showUsername && lastPlayed == null) return
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (showUsername) {
+        if (authLabel != null || showUsername) {
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(6.dp).background(ColorSuccess, CircleShape))
+                Box(
+                    Modifier.size(6.dp).background(
+                        if (authLabel == null) ColorSuccess else MaterialTheme.colorScheme.error,
+                        CircleShape,
+                    ),
+                )
                 Spacer(Modifier.width(3.dp))
                 Text(
-                    text = username,
+                    text = authLabel ?: username.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1306,6 +1328,7 @@ private fun ServerCardMetadataRow(
 internal data class ServerGridCardMetadataPresentation(
     val showSessionDot: Boolean,
     val text: String,
+    val sessionBlocked: Boolean = false,
 )
 
 internal fun serverGridCardMetadataPresentation(
@@ -1315,18 +1338,25 @@ internal fun serverGridCardMetadataPresentation(
     lastPlayedVisible: Boolean,
     now: Instant,
     strings: ServerCardStatusStrings,
+    blocked: Boolean = false,
 ): ServerGridCardMetadataPresentation? {
     val username = (details.username as? ServerCardFieldState.Ready)?.value
-        ?.takeIf { server.loggedIn && usernameVisible && it.isNotBlank() }
+        ?.takeIf { server.loggedIn && !blocked && usernameVisible && it.isNotBlank() }
+    val authLabel = when {
+        blocked -> strings.loginExpired
+        !server.loggedIn -> strings.signedOut
+        else -> null
+    }
     val lastPlayed = if (server.loggedIn && lastPlayedVisible) {
         serverCardLastPlayedText(details.lastPlayedDate, now, strings)
     } else {
         null
     }
-    val text = listOfNotNull(username, lastPlayed).joinToString(" | ")
+    val text = listOfNotNull(authLabel ?: username, lastPlayed).joinToString(" | ")
     return text.takeIf { it.isNotEmpty() }?.let {
         ServerGridCardMetadataPresentation(
-            showSessionDot = username != null,
+            showSessionDot = authLabel != null || username != null,
+            sessionBlocked = authLabel != null,
             text = it,
         )
     }
@@ -1336,6 +1366,7 @@ internal fun serverGridCardMetadataPresentation(
 private fun ServerGridCardMetadataRow(
     server: ServerProfile,
     details: ServerCardDetails,
+    blocked: Boolean,
     usernameVisible: Boolean,
     lastPlayedVisible: Boolean,
     strings: ServerCardStatusStrings,
@@ -1348,6 +1379,7 @@ private fun ServerGridCardMetadataRow(
         lastPlayedVisible = lastPlayedVisible,
         now = Clock.System.now(),
         strings = strings,
+        blocked = blocked,
     ) ?: return
 
     Row(
@@ -1355,7 +1387,12 @@ private fun ServerGridCardMetadataRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (presentation.showSessionDot) {
-            Box(Modifier.size(6.dp).background(ColorSuccess, CircleShape))
+            Box(
+                Modifier.size(6.dp).background(
+                    if (presentation.sessionBlocked) MaterialTheme.colorScheme.error else ColorSuccess,
+                    CircleShape,
+                ),
+            )
             Spacer(Modifier.width(3.dp))
         }
         Text(
@@ -1439,6 +1476,8 @@ internal data class ServerCardStatusStrings(
     val pinned: String,
     val showUsername: String,
     val showLastPlayed: String,
+    val signedOut: String = "Signed out",
+    val loginExpired: String = "Login expired",
     val lastPlayedDays: (Long) -> String,
     val movies: String,
     val series: String,
@@ -1453,6 +1492,8 @@ internal fun serverCardStatusStrings(): ServerCardStatusStrings =
             pinned = "钉住",
             showUsername = "显示用户名",
             showLastPlayed = "显示上次观看时间",
+            signedOut = "未登录",
+            loginExpired = "登录失效",
             lastPlayedDays = { days -> "${days}天前" },
             movies = "电影数量",
             series = "剧集数量",
@@ -1472,6 +1513,8 @@ internal fun serverCardStatusStrings(): ServerCardStatusStrings =
             pinned = "Pinned",
             showUsername = "Show username",
             showLastPlayed = "Show last watched",
+            signedOut = "Signed out",
+            loginExpired = "Login expired",
             lastPlayedDays = { days -> "${days}d ago" },
             movies = "Movie count",
             series = "Series count",
@@ -2744,7 +2787,7 @@ private fun serverSidebarPinStrings(): ServerSidebarPinStrings =
     }
 
 @Composable
-private fun ServerLoginDialog(
+fun ServerLoginDialog(
     title: String,
     initialServerUrl: String,
     initialServerName: String,

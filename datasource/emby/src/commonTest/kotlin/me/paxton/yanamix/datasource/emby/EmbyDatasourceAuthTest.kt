@@ -15,6 +15,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -589,6 +590,84 @@ class EmbyDatasourceAuthTest {
         requestedUrls.forEach { url ->
             assertTrue(url.contains("IncludeItemTypes=Movie%2CSeries"))
         }
+    }
+
+    @Test
+    fun listQueriesAlwaysIncludeExplicitTypesAndTotalCountWhenRequested() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, itemsResponse) { requestedUrl = it }
+
+        val result = datasource.browse(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+                enableTotalRecordCount = true,
+            ),
+        )
+
+        assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertTrue(requestedUrl.contains("IncludeItemTypes=Movie%2CSeries"))
+        assertTrue(requestedUrl.contains("EnableTotalRecordCount=true"))
+    }
+
+    @Test
+    fun userActivityQueriesExposeTheirOwnResponseDate() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val datasource = EmbyDatasource(clientProfile = profile, clientFactory = { baseUrl, clientProfile, _ ->
+            EmbyHttpClient(rawBaseUrl = baseUrl, clientProfile = clientProfile, ktorClient = HttpClient(MockEngine) {
+                install(ContentNegotiation) { json(embyJson) }
+                engine {
+                    addHandler { request ->
+                        requestedUrls += request.url.toString()
+                        val date = if (request.url.encodedPath.endsWith("/Resume")) {
+                            "Sun, 30 Aug 2026 07:31:21 GMT"
+                        } else {
+                            "Sun, 30 Aug 2026 07:31:31 GMT"
+                        }
+                        respond("""{"Items":[],"TotalRecordCount":0}""", HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                                HttpHeaders.Date to listOf(date)))
+                    }
+                }
+            })
+        })
+        val query = MediaQuery(ServerId("server-1"), mediaTypes = setOf(MediaType.Movie, MediaType.Series, MediaType.Episode),
+            recursive = true, enableTotalRecordCount = true)
+        val history = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(datasource.watchHistory(session(), query))
+        val favorites = assertIs<DatasourceResult.Success<PagedResult<SearchResult>>>(datasource.favorites(session(), query))
+        assertEquals(Instant.parse("2026-08-30T07:31:21Z"), history.serverDate)
+        assertEquals(Instant.parse("2026-08-30T07:31:31Z"), favorites.serverDate)
+        assertEquals(2, requestedUrls.size, "Date must come from the activity responses, not a probe request")
+        assertTrue(requestedUrls.all { it.contains("IncludeItemTypes=Movie%2CSeries%2CEpisode") })
+    }
+
+    @Test
+    fun searchFilterOptionsWithoutTotalRecordCountContinueUntilAnEmptyPage() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            if (url.contains("StartIndex=1")) {
+                """{"Items":[]}"""
+            } else {
+                when {
+                    url.contains("/Genres") -> """{"Items":[{"Name":"Drama"}]}"""
+                    url.contains("/Tags") -> """{"Items":[{"Name":"tag-1"}]}"""
+                    url.contains("/Years") -> """{"Items":[{"Name":"2024"}]}"""
+                    url.contains("/OfficialRatings") -> """{"Items":[{"Name":"PG-13"}]}"""
+                    else -> error("Unexpected URL: $url")
+                }
+            }
+        }
+
+        val result = datasource.searchFilterOptions(session(), SearchFilterOptionsQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.SearchFilterOptions>>(result)
+        assertEquals(listOf("Drama"), success.value.genres)
+        assertEquals(listOf("tag-1"), success.value.tags)
+        assertEquals(listOf(2024), success.value.years)
+        assertEquals(listOf("PG-13"), success.value.officialRatings)
+        assertEquals(4, requestedUrls.count { it.contains("StartIndex=1") })
     }
 
     private fun datasourceWith(

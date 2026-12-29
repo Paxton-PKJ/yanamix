@@ -148,6 +148,25 @@ interface MediaDatasource {
 
     suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
 
+    /**
+     * 按多个媒体 id 批量读取详情。默认实现保留既有数据源兼容性；支持批量端点的数据源应覆盖它，
+     * 以便本地成员关系在集级按需补取时只发一个请求。
+     */
+    suspend fun details(
+        session: DatasourceAuthSession,
+        refs: List<MediaRef>,
+    ): DatasourceResult<List<MediaDetail>> {
+        val details = buildList {
+            refs.forEach { ref ->
+                when (val result = details(session, ref)) {
+                    is DatasourceResult.Success -> add(result.value)
+                    is DatasourceResult.Failure -> return result
+                }
+            }
+        }
+        return DatasourceResult.Success(details)
+    }
+
     suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail>
 
     suspend fun setFavorite(

@@ -93,12 +93,38 @@ class RetryContentLoadTest {
     }
 
     @Test
-    fun onlyExternalFailureIsEligibleForAutomaticContentRetry() {
-        assertTrue(partition(DomainError.ExternalFailure("offline")).hasRetryableContentFailure())
+    fun onlyTransientFailuresAreEligibleForAutomaticContentRetry() {
+        assertTrue(partition(DomainError.NetworkFailure("offline")).hasRetryableContentFailure())
+        assertTrue(partition(DomainError.ResponseFailure("server", statusCode = 503)).hasRetryableContentFailure())
+        assertFalse(partition(DomainError.ResponseFailure("client", statusCode = 404)).hasRetryableContentFailure())
+        assertFalse(partition(DomainError.ResponseFailure("unknown")).hasRetryableContentFailure())
+        assertFalse(partition(DomainError.StorageFailure("disk failed")).hasRetryableContentFailure())
+        assertFalse(partition(DomainError.ExternalFailure("unknown external failure")).hasRetryableContentFailure())
         assertFalse(partition(DomainError.Unauthorized("unauthorized")).hasRetryableContentFailure())
         assertFalse(partition(DomainError.NotFound("missing")).hasRetryableContentFailure())
         assertFalse(partition(DomainError.Unsupported("unsupported")).hasRetryableContentFailure())
         assertFalse(partition(DomainError.Validation("invalid")).hasRetryableContentFailure())
+    }
+
+    @Test
+    fun domainFailureRetryCountsOnlyTransientFailures() = runTest {
+        suspend fun attemptsFor(error: DomainError): Int {
+            var calls = 0
+            retryContentLoad(
+                initialFailureCount = 0,
+                isRetryableFailure = { partition(error).hasRetryableContentFailure() },
+                delay = {},
+            ) {
+                calls += 1
+                partition(error)
+            }
+            return calls
+        }
+
+        assertEquals(RetrySpec.maxRetries, attemptsFor(DomainError.NetworkFailure("offline")))
+        assertEquals(RetrySpec.maxRetries, attemptsFor(DomainError.ResponseFailure("server", statusCode = 503)))
+        assertEquals(1, attemptsFor(DomainError.ResponseFailure("client", statusCode = 404)))
+        assertEquals(1, attemptsFor(DomainError.StorageFailure("disk failed")))
     }
 
     private fun partition(error: DomainError): ServerPartition<String> = ServerPartition(

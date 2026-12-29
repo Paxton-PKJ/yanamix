@@ -22,6 +22,7 @@ class DefaultPlaybackSessionManager(
     private val sessionIdFactory: (() -> PlaybackSessionId)? = null,
     private val reportingPolicy: PlaybackReportingPolicy = PlaybackReportingPolicy(),
     private val reportClock: PlaybackReportClock = PlaybackReportClock.monotonic(),
+    private val progressSink: PlaybackProgressSink? = null,
     // Notifies off-screen pages (library continue-watching, details) after a playback-end report
     // succeeds so they re-read on next visible. Optional so existing tests can construct without it;
     // null means no notification (pure session bookkeeping, unchanged behavior). See ADR-0041.
@@ -52,6 +53,7 @@ class DefaultPlaybackSessionManager(
             lastProgressReportedAt = null,
             lastProgressReport = null,
             started = false,
+            startFailure = null,
         )
         return DomainResult.Success(
             PreparedPlaybackSession(
@@ -67,8 +69,11 @@ class DefaultPlaybackSessionManager(
         if (state.started) {
             return DomainResult.Success(Unit)
         }
-        val reporter = state.reporter ?: return reporterUnsupported()
-        return reporter.reportStart(
+        val reporter = state.reporter ?: return recordStartFailure(
+            state,
+            PlaybackError.ReporterUnsupported("Playback reporter is not available for this session."),
+        )
+        return when (val result = reporter.reportStart(
             PlaybackStartReport(
                 serverId = state.mediaRef.serverId,
                 userId = state.userId,
@@ -77,12 +82,17 @@ class DefaultPlaybackSessionManager(
                 playSessionId = state.playSessionId,
                 mediaSourceId = state.mediaSourceId,
             )
-        ).mapReporterResult {
-            activeSession = state.copy(
-                started = true,
-                lastKnownPosition = position,
-                lastProgressReportedAt = reportClock.now(),
-            )
+        )) {
+            is DatasourceResult.Success -> {
+                activeSession = state.copy(
+                    started = true,
+                    startFailure = null,
+                    lastKnownPosition = position,
+                    lastProgressReportedAt = reportClock.now(),
+                )
+                DomainResult.Success(Unit)
+            }
+            is DatasourceResult.Failure -> recordStartFailure(state, result.error.toPlaybackError())
         }
     }
 
@@ -103,19 +113,43 @@ class DefaultPlaybackSessionManager(
             activeSession = state.copy(lastKnownPosition = position)
             return DomainResult.Success(Unit)
         }
-        val reporter = state.reporter ?: return reporterUnsupported()
-        return reporter.reportProgress(
-            PlaybackProgressReport(
-                serverId = state.mediaRef.serverId,
-                userId = state.userId,
-                mediaId = state.mediaRef.mediaId,
-                position = position,
-                duration = state.media.duration,
-                isPaused = isPaused,
-                playSessionId = state.playSessionId,
-                mediaSourceId = state.mediaSourceId,
+        val report = PlaybackProgressReport(
+            serverId = state.mediaRef.serverId,
+            userId = state.userId,
+            mediaId = state.mediaRef.mediaId,
+            position = position,
+            duration = state.media.duration,
+            isPaused = isPaused,
+            playSessionId = state.playSessionId,
+            mediaSourceId = state.mediaSourceId,
+        )
+        val result = try {
+            progressSink?.enqueue(report)?.let { domainResult ->
+                return when (domainResult) {
+                    is DomainResult.Success -> {
+                        activeSession = state.copy(
+                            lastKnownPosition = position,
+                            lastProgressReportedAt = now,
+                            lastProgressReport = progressReport,
+                        )
+                        domainResult
+                    }
+                    is DomainResult.Failure -> domainResult
+                }
+            }
+            val reporter = state.reporter ?: return reporterUnsupported()
+            reporter.reportProgress(report)
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            return DomainResult.Failure(
+                PlaybackError.StorageFailure(
+                    message = "Playback progress storage failure." + (error.message?.let { ": $it" } ?: ""),
+                    cause = error.message,
+                ),
             )
-        ).mapReporterResult {
+        }
+        return result.mapReporterResult {
             activeSession = state.copy(
                 lastKnownPosition = position,
                 lastProgressReportedAt = now,
@@ -165,7 +199,7 @@ class DefaultPlaybackSessionManager(
         if (!state.started) {
             activeSession = null
             lastClosedSessionRef = state.ref
-            return DomainResult.Success(Unit)
+            return state.startFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
         }
         return stopStartedState(state, position, removeWhenStopped)
     }
@@ -216,6 +250,14 @@ class DefaultPlaybackSessionManager(
     private fun reporterUnsupported(): DomainResult.Failure =
         DomainResult.Failure(PlaybackError.ReporterUnsupported("Playback reporter is not available for this session."))
 
+    private fun recordStartFailure(
+        state: PlaybackSessionState,
+        error: PlaybackError,
+    ): DomainResult.Failure {
+        activeSession = state.copy(startFailure = error)
+        return DomainResult.Failure(error)
+    }
+
     private fun DatasourceResult<Unit>.mapReporterResult(onSuccess: () -> Unit): DomainResult<Unit> = when (this) {
         is DatasourceResult.Success -> {
             onSuccess()
@@ -247,6 +289,7 @@ class DefaultPlaybackSessionManager(
         val lastProgressReportedAt: Duration?,
         val lastProgressReport: PlaybackProgressReportState?,
         val started: Boolean,
+        val startFailure: PlaybackError?,
     )
 
     private data class PlaybackProgressReportState(

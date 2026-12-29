@@ -22,6 +22,7 @@ class PlayerPlaybackEventBridge(
 ) {
     private var currentPosition: Duration = initialPosition
     private var started: Boolean = false
+    private var playingObserved: Boolean = false
     private var terminalReported: Boolean = false
 
     // 播放上报全程发生在播放器内，故在本桥的两个公开入口（onEvent / close）统一绑定播放器页面归属，
@@ -38,7 +39,7 @@ class PlayerPlaybackEventBridge(
     private suspend fun dispatchEvent(event: PlayerEvent): DomainResult<Unit> = when (event) {
         is PlayerEvent.PositionChanged -> {
             currentPosition = event.position.position
-            if (started && !terminalReported) {
+            if ((started || playingObserved) && !terminalReported) {
                 playbackUseCase.reportProgress(
                     session = session,
                     position = currentPosition,
@@ -52,7 +53,12 @@ class PlayerPlaybackEventBridge(
         is PlayerEvent.SeekCompleted -> reportPositionCheckpoint(event.position.position, isPaused = false)
         is PlayerEvent.PauseCheckpoint -> reportPositionCheckpoint(event.position.position, isPaused = true)
         is PlayerEvent.StateChanged -> when (event.to) {
-            PlayerState.Playing -> reportStartedOnce()
+            PlayerState.Playing -> {
+                // Remember that playback reached Playing even when the start request failed. Progress
+                // after that point is still a real user intent and must enter the local-first queue.
+                playingObserved = true
+                reportStartedOnce()
+            }
             PlayerState.Paused -> reportProgressCheckpoint(isPaused = true)
             PlayerState.Stopped -> reportStoppedOnce()
             else -> DomainResult.Success(Unit)
@@ -113,7 +119,7 @@ class PlayerPlaybackEventBridge(
     }
 
     private suspend fun reportProgressCheckpoint(isPaused: Boolean): DomainResult<Unit> {
-        if (!started || terminalReported) return DomainResult.Success(Unit)
+        if ((!started && !playingObserved) || terminalReported) return DomainResult.Success(Unit)
         return playbackUseCase.reportProgress(
             session = session,
             position = currentPosition,

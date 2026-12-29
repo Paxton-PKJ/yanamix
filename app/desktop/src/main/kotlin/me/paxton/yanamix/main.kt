@@ -1,6 +1,7 @@
 package me.paxton.yanamix
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,18 +24,31 @@ import me.paxton.yanamix.appshell.DesktopWindowChromeOverlay
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
+import me.paxton.yanamix.appshell.diagnostics.DesktopLibraryStartupProbe
+import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
+import me.paxton.yanamix.appshell.diagnostics.resolveDesktopLibraryStartupProbe
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
 import me.paxton.yanamix.data.player.PlayerBackendChoice
-import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
-import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
-import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
+import me.paxton.yanamix.danmaku.rememberDesktopDanmakuFrameSource
+import me.paxton.yanamix.danmaku.DesktopDanmakuFrameSourceOwner
+import me.paxton.yanamix.danmaku.ui.LocalDanmakuFrameSource
+import me.paxton.yanamix.danmaku.ui.LocalDanmakuWidthPreparationResolver
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import me.paxton.yanamix.diagnostics.GC_CANDIDATE_MODE
+import me.paxton.yanamix.diagnostics.GC_CAPTURE_PROFILE
+import me.paxton.yanamix.diagnostics.GcCandidateCapture
+import me.paxton.yanamix.diagnostics.UNIFIED_CAPTURE_DIR
+import me.paxton.yanamix.appshell.LocalDiagnosticPlaybackScenario
+import me.paxton.yanamix.diagnostics.DesktopPlaybackScenario
+import me.paxton.yanamix.diagnostics.UnifiedCapture
+import me.paxton.yanamix.diagnostics.StallTraceContext
+import me.paxton.yanamix.diagnostics.StallTraceKind
 import me.paxton.yanamix.platform.desktop.desktopPlatformModule
-import me.paxton.yanamix.player.SettingsDrivenMediaPlayerFactory
+import me.paxton.yanamix.player.settingsDrivenMediaPlayerModule
 import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
-import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.mediamp.MediampVideoSurface
 import me.paxton.yanamix.videoplayer.backend.mediamp.mediampMediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.mpv.MpvMediaPlayerFactory
@@ -44,9 +58,9 @@ import me.paxton.yanamix.window.DesktopWindowGeometryStore
 import me.paxton.yanamix.window.WindowsCaptionHitState
 import me.paxton.yanamix.window.WindowsComposeFullscreenController
 import me.paxton.yanamix.window.installWindowsCustomTitleBar
-import org.koin.dsl.bind
-import org.koin.dsl.module
 import java.awt.Dimension
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.PrintStream
@@ -109,29 +123,107 @@ fun main() {
     // 错误重定向为 UTF-8，令日志中文可读、mpv 错误可被正常排查。仅改日志输出编码，不触碰任何数据/播放链路。
     System.setOut(PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8"))
     System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, "UTF-8"))
-    launchDesktopApp()
+    System.getProperty(UNIFIED_CAPTURE_DIR)?.let { directory ->
+        UnifiedCapture.start(java.nio.file.Path.of(directory)).use {
+            launchDesktopApp(startupProbe = null, exitProcessOnExit = false)
+        }
+        finishCaptureProcess()
+    }
+    // Keep the default path free of JFR/JNA/management initialization. The explicit
+    // candidate is verified and recorded before opening the actual application.
+    if (System.getProperty(GC_CANDIDATE_MODE) != null || System.getProperty(GC_CAPTURE_PROFILE) != null) {
+        GcCandidateCapture.runApplication { launchDesktopApp(startupProbe = null, exitProcessOnExit = false) }
+    }
+    // 启动探针默认关闭：仅 yanamix.probe.libraryStartup=true 时创建，且必须显式给出 outputDir。
+    // 关闭路径不读取 outputDir、不创建目录、不启动任何采样。
+    val startupProbe = resolveDesktopLibraryStartupProbe()
+    startupProbe?.marker("process-entry")
+    var applicationFailure: Throwable? = null
+    try {
+        launchDesktopApp(startupProbe)
+    } catch (failure: Throwable) {
+        applicationFailure = failure
+        throw failure
+    } finally {
+        exportStartupProbeOnce(startupProbe, applicationFailure)
+    }
+    // 探针模式等待 application 返回并完成导出后再退出，避免 Compose 提前结束进程。
+    if (startupProbe != null) kotlin.system.exitProcess(0)
 }
 
-private fun launchDesktopApp() = application {
+/**
+ * 应用退出/取消/失败后恰导出一次。输出错误显式暴露：没有原始业务异常时原样抛出；有原始异常时
+ * 作为 suppressed 附加，绝不覆盖或吞掉原异常，也不把导出失败伪造成成功。
+ *
+ * 写盘发生在 `application {}` 返回之后，不进入 Compose 回调或逐帧路径。
+ */
+private fun exportStartupProbeOnce(
+    probe: DesktopLibraryStartupProbe?,
+    applicationFailure: Throwable?,
+) {
+    if (probe == null) return
+    val exportFailure = try {
+        probe.exportOnce()
+        null
+    } catch (failure: Throwable) {
+        failure
+    }
+    if (exportFailure != null) {
+        if (applicationFailure != null) {
+            applicationFailure.addSuppressed(exportFailure)
+        } else {
+            throw exportFailure
+        }
+    }
+}
+
+/**
+ * A capture launch owns this JVM. Join the non-daemon frame CSV writers, then exit explicitly: capture
+ * b81c2713 completed and closed its window, yet a second AWT-EventQueue created during shutdown and
+ * AWT-Shutdown kept the process alive indefinitely (thread dump in that run). Remaining non-daemon
+ * threads are reported, not hidden; why AWT started that queue is still unexplained.
+ */
+private fun finishCaptureProcess() {
+    Thread.getAllStackTraces().keys.filter { it.name == "yanamix-danmaku-frame-trace-writer" }.forEach { it.join() }
+    val lingering = Thread.getAllStackTraces().keys
+        .filter { it.isAlive && !it.isDaemon && it !== Thread.currentThread() && it.name != "DestroyJavaVM" }
+    if (lingering.isNotEmpty()) {
+        System.err.println("[Yanamix unified] non-daemon threads after capture close: " + lingering.joinToString { it.name })
+    }
+    System.err.flush()
+    kotlin.system.exitProcess(0)
+}
+
+private fun launchDesktopApp(
+    startupProbe: LibraryStartupProbe?,
+    exitProcessOnExit: Boolean = startupProbe == null,
+) = application(exitProcessOnExit = exitProcessOnExit) {
     // 启动前同步读取上次窗口尺寸；无有效记录时用桌面默认尺寸。
     val initialWindowSize = remember {
         DesktopWindowGeometryStore.loadSize(DesktopMinimumWindowDpSize) ?: DesktopDefaultWindowDpSize
     }
     val windowState = rememberWindowState(size = initialWindowSize)
     val backendOverride = remember { resolveDesktopBackendOverride() }
+    // 统一采集下的诊断自动播放（显式参数才存在）；普通启动为 null。
+    val playbackScenario = remember { DesktopPlaybackScenario.fromSystemProperty() }
     val appScope = rememberCoroutineScope()
     // 当前活跃后端（供全屏策略与诊断分流用）：初值取覆盖或默认 MediaMP；委托工厂每次创建播放器时
     // 经 onBackendActivated 回写实际所用后端。用可变状态而非固定值，才能让「设置里切了 mpv、下次进
     // 播放页」后，全屏改走 mpv 的 Win32 控制器（不再误切 WindowPlacement）。
     var activeBackend by remember { mutableStateOf(backendOverride ?: PlayerBackendChoice.Mediamp) }
     var interactiveWindowResize by remember { mutableStateOf(false) }
+    val danmakuFrameSourceOwner = remember { DesktopDanmakuFrameSourceOwner() }
+    DisposableEffect(danmakuFrameSourceOwner) { onDispose { danmakuFrameSourceOwner.close() } }
     // 保留标准（非 undecorated）窗口框架：让 DWM 继续提供最小化/最大化/还原动画、Aero Snap、
     // 阴影与原生边缘缩放；标题栏的隐藏与拖拽/缩放命中改由自定义窗口过程接管（见 ADR-0020）。
     Window(
         onCloseRequest = {
-            // 关闭前立即保存当前浮动尺寸，不依赖防抖定时器是否已触发。
-            DesktopWindowGeometryStore.saveSize(windowState.size)
-            exitApplication()
+            danmakuFrameSourceOwner.requestClose {
+                StallTraceContext.mark(StallTraceKind.CloseRequested)
+                // 关闭前立即保存当前浮动尺寸，不依赖防抖定时器是否已触发。
+                DesktopWindowGeometryStore.saveSize(windowState.size)
+                exitApplication()
+            }
         },
         state = windowState,
         title = "Yanamix",
@@ -139,6 +231,21 @@ private fun launchDesktopApp() = application {
         // The adaptive UI spec requires desktop to shrink to a half-screen portrait phone baseline.
         // Keeping the minimum width below the compact breakpoint lets Diagnostics verify Compact / PortraitUi.
         window.minimumSize = DesktopMinimumWindowSize
+
+        if (StallTraceContext.isActive) {
+            DisposableEffect(window) {
+                val listener = object : WindowAdapter() {
+                    override fun windowGainedFocus(event: WindowEvent) = StallTraceContext.mark(StallTraceKind.WindowFocus, true)
+                    override fun windowLostFocus(event: WindowEvent) = StallTraceContext.mark(StallTraceKind.WindowFocus, false)
+                }
+                window.addWindowFocusListener(listener)
+                StallTraceContext.mark(StallTraceKind.WindowFocus, window.isFocused)
+                onDispose {
+                    window.removeWindowFocusListener(listener)
+                    StallTraceContext.mark(StallTraceKind.WindowCompositionDisposed)
+                }
+            }
+        }
 
         // 尺寸变化防抖落盘：最大化时 Compose 仍保留还原用 size，下次启动以浮动窗口恢复该尺寸。
         LaunchedEffect(windowState) {
@@ -191,24 +298,18 @@ private fun launchDesktopApp() = application {
         // 单槽，实例唯一性也只有在这里能保证。
         // 挂在 appScope 上：其消费协程随应用存活，与采集端（全局 handler）同生命周期。
         val mpvLogStore = remember { MpvLogStore(scope = appScope) }
+        val playerDiskCacheDirectory = remember { desktopDiskCacheDir() }
         val playerBackendModule = remember {
-            module {
-                single<MediaPlayerFactory> {
-                    SettingsDrivenMediaPlayerFactory(
-                        repository = get<PlayerBackendSettingsRepository>(),
-                        cacheRepository = get<PlayerCacheSettingsRepository>(),
-                        engineSettingsRepository = get<PlayerEngineSettingsRepository>(),
-                        diskCacheDir = desktopDiskCacheDir(),
-                        mediampFactoryFor = { settings, engineSettings, settingsFlow ->
-                            mediampMediaPlayerFactory(settings, engineSettings, settingsFlow, logSink = mpvLogStore)
-                        },
-                        mpvFactory = { settings -> MpvMediaPlayerFactory(settings) },
-                        overrideChoice = backendOverride,
-                        onBackendActivated = { activeBackend = it },
-                        observeScope = appScope,
-                    )
-                } bind MediaPlayerFactory::class
-            }
+            settingsDrivenMediaPlayerModule(
+                diskCacheDir = playerDiskCacheDirectory,
+                mediampFactoryFor = { settings, engineSettings, settingsFlow ->
+                    mediampMediaPlayerFactory(settings, engineSettings, settingsFlow, logSink = mpvLogStore)
+                },
+                mpvFactory = { settings -> MpvMediaPlayerFactory(settings) },
+                overrideChoice = backendOverride,
+                onBackendActivated = { activeBackend = it },
+                observeScope = appScope,
+            )
         }
         val playerBackendDiagnostics = remember(activeBackend) {
             when (activeBackend) {
@@ -232,15 +333,35 @@ private fun launchDesktopApp() = application {
         // 不重复移窗。activeBackend 为可变状态：设置切换后下次进播放页 createPlayer 回写，全屏随之改道。
         val onPlayerFullscreenChanged: (Boolean) -> Unit = when (activeBackend) {
             PlayerBackendChoice.Mediamp -> { fullscreen ->
+                StallTraceContext.mark(StallTraceKind.FullscreenRequested, fullscreen)
                 mediampFullscreenController.apply(fullscreen)
             }
-            PlayerBackendChoice.Mpv -> { _ -> }
+            PlayerBackendChoice.Mpv -> { fullscreen -> StallTraceContext.mark(StallTraceKind.FullscreenRequested, fullscreen) }
         }
+        val danmakuFrameSource = rememberDesktopDanmakuFrameSource(
+            window, mainWindowContainsPlayer = activeBackend == PlayerBackendChoice.Mediamp,
+            owner = danmakuFrameSourceOwner,
+        )
+        // 场景结束后走与系统关闭相同的路径：先停帧源，再退出应用。
+        playbackScenario?.closeApplication = {
+            danmakuFrameSourceOwner.requestClose {
+                StallTraceContext.mark(StallTraceKind.CloseRequested)
+                DesktopWindowGeometryStore.saveSize(windowState.size)
+                exitApplication()
+            }
+        }
+        CompositionLocalProvider(
+            LocalDanmakuFrameSource provides danmakuFrameSource,
+            LocalDanmakuWidthPreparationResolver provides LocalFontFamilyResolver.current,
+            LocalDiagnosticPlaybackScenario provides playbackScenario,
+        ) {
         YanamixApp(
             platformModule = platformModule,
             datasourceModule = datasourceModule,
             playerBackendModule = playerBackendModule,
             playerBackendDiagnosticsConfig = playerBackendDiagnostics,
+            startupProbe = startupProbe,
+            playerDiskCacheDirectoryPath = playerDiskCacheDirectory,
             platformDiagnosticsConfig = PlatformDiagnosticsConfig.desktop(),
             inputMode = InputMode.Pointer,
             uiFormFactor = UiFormFactor.Desktop,
@@ -292,10 +413,16 @@ private fun launchDesktopApp() = application {
                             WindowPlacement.Maximized
                         }
                     },
-                    onClose = ::exitApplication,
+                    onClose = {
+                        danmakuFrameSourceOwner.requestClose {
+                            StallTraceContext.mark(StallTraceKind.CloseRequested)
+                            exitApplication()
+                        }
+                    },
                 )
             },
         )
+        }
     }
 }
 

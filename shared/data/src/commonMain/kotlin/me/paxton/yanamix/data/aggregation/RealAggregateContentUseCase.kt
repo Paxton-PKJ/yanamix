@@ -3,8 +3,8 @@ package me.paxton.yanamix.data.aggregation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import me.paxton.yanamix.domain.aggregation.ServerPartition
-import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -17,6 +17,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.reconcile
@@ -59,39 +60,79 @@ class RealAggregateContentUseCase(
         searchOnServer(it, keyword, mediaTypes, includePeople)
     }
 
-    override fun favorites(
-        mediaTypes: Set<MediaType>,
-        favoritePeople: Boolean,
-        cachePolicy: CachePolicy,
-    ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = withParticipatingServers { servers ->
-        fanOutByServer(servers) { server ->
-            favoritesOnServer(server, mediaTypes, favoritePeople, cachePolicy)
-        }
-    }
-
     override suspend fun favoritesPartition(
         server: ServerProfile,
         mediaTypes: Set<MediaType>,
         favoritePeople: Boolean,
         cachePolicy: CachePolicy,
     ): ServerPartition<SearchResult> = loadServerPartition(server) {
-        favoritesOnServer(it, mediaTypes, favoritePeople, cachePolicy)
+        // P7.1b（ADR-0070 §6 判据 1）：单服务器一次性读改经响应式读折叠（awaitOnce，
+        // 规则见其 KDoc），可见分类过滤沿用响应式路径的同一条链。
+        //
+        // BR.2-F1：隐藏分类过滤读取本地库清单；收藏主查询仍沿用外层策略，避免离线时辅助
+        // 联网失败丢弃已取得的本地收藏结果。
+        mediaRepository.observeFavorites(
+            MediaQuery(
+                serverId = it.id,
+                mediaTypes = mediaTypes,
+                favoritePeople = favoritePeople,
+                cachePolicy = cachePolicy,
+            ),
+        ).filterResourceByVisibleCategories(it, CachePolicy.CacheOnly) { searchResult ->
+            (searchResult as? SearchResult.Media)?.item
+        }.awaitOnce(cachePolicy)
     }
 
-    override fun continueWatching(
+    override fun observeFavorites(
+        mediaTypes: Set<MediaType>,
+        favoritePeople: Boolean,
         cachePolicy: CachePolicy,
-    ): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> =
-        withParticipatingServers { servers ->
-            fanOutByServer(servers) { server ->
-                continueWatchingOnServer(server, cachePolicy)
+    ): Flow<DomainResult<ServerResourceUpdate<SearchResult>>> = withParticipatingServers { servers ->
+        fanOutResourceByServer(servers) { server ->
+            // BR.2-F1：隐藏分类过滤读取本地库清单；收藏主查询仍沿用外层策略，避免离线时
+            // 辅助联网失败丢弃已取得的本地收藏结果。
+            mediaRepository.observeFavorites(
+                MediaQuery(
+                    serverId = server.id,
+                    mediaTypes = mediaTypes,
+                    favoritePeople = favoritePeople,
+                    cachePolicy = cachePolicy,
+                ),
+            ).filterResourceByVisibleCategories(server, CachePolicy.CacheOnly) { searchResult ->
+                (searchResult as? SearchResult.Media)?.item
             }
         }
+    }
+
+    override fun observeContinueWatching(
+        cachePolicy: CachePolicy,
+    ): Flow<DomainResult<ServerResourceUpdate<MediaItem>>> = withParticipatingServers { servers ->
+        fanOutResourceByServer(servers) { server ->
+            mediaRepository.observeWatchHistory(
+                MediaQuery(
+                    serverId = server.id,
+                    mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
+                    cachePolicy = cachePolicy,
+                ),
+            ).filterResourceByVisibleCategories(server, cachePolicy) { it }
+        }
+    }
 
     override suspend fun continueWatchingPartition(
         server: ServerProfile,
         cachePolicy: CachePolicy,
     ): ServerPartition<MediaItem> =
-        loadServerPartition(server) { continueWatchingOnServer(it, cachePolicy) }
+        loadServerPartition(server) {
+            // P7.1b：同 favoritesPartition，折叠规则见 awaitOnce KDoc。
+            mediaRepository.observeWatchHistory(
+                MediaQuery(
+                    serverId = it.id,
+                    mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
+                    cachePolicy = cachePolicy,
+                ),
+            ).filterResourceByVisibleCategories(it, cachePolicy) { it }
+                .awaitOnce(cachePolicy)
+        }
 
     private suspend fun searchOnServer(
         server: ServerProfile,
@@ -110,43 +151,6 @@ class RealAggregateContentUseCase(
         return filterSuccessfulResult(server, result, CachePolicy.Default) { searchResult ->
             (searchResult as? SearchResult.Media)?.item
         }
-    }
-
-    private suspend fun favoritesOnServer(
-        server: ServerProfile,
-        mediaTypes: Set<MediaType>,
-        favoritePeople: Boolean,
-        cachePolicy: CachePolicy,
-    ): DomainResult<List<SearchResult>> {
-        val result = mediaRepository.favorites(
-            MediaQuery(
-                serverId = server.id,
-                mediaTypes = mediaTypes,
-                favoritePeople = favoritePeople,
-                cachePolicy = cachePolicy,
-            ),
-        )
-        return filterSuccessfulResult(server, result, cachePolicy) { searchResult ->
-            (searchResult as? SearchResult.Media)?.item
-        }
-    }
-
-    /**
-     * 单服务器继续观看：取原始观看历史后，按该服务器「被屏蔽媒体库分类」偏好过滤（ADR-0034/0035）。
-     * 观看历史读取失败直接透传失败（由分区降级承载，不吞错）；过滤只作用于成功结果。
-     */
-    private suspend fun continueWatchingOnServer(
-        server: ServerProfile,
-        cachePolicy: CachePolicy,
-    ): DomainResult<List<MediaItem>> {
-        val result = mediaRepository.watchHistory(
-            MediaQuery(
-                serverId = server.id,
-                mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
-                cachePolicy = cachePolicy,
-            ),
-        )
-        return filterSuccessfulResult(server, result, cachePolicy) { it }
     }
 
     /**
@@ -203,6 +207,34 @@ class RealAggregateContentUseCase(
         return DomainResult.Success(visible)
     }
 
+    /**
+     * 对每一次发射按本服务器「可见分类」偏好过滤，复用 [filterSuccessfulResult] 的同一条规则
+     * （ADR-0034/0035），保证响应式路径与既有 suspend 路径的过滤结果一致。
+     *
+     * 过滤失败（偏好读取、库清单或归属解析失败）时把本次发射降为「本地无值 + 该失败」，
+     * 而不是放行未过滤的列表：隐藏的库漏出来是可见的错误行为，显式失败才符合
+     * AGENTS.md 的错误处理原则。这与单服务器收藏页 `FavoritesStateHolder.filterResource` 同形。
+     *
+     * [Resource.value] 为 null 时原样透传：没有本地值就没什么可过滤，也不该凭空造一个。
+     */
+    private fun <T> Flow<Resource<List<T>>>.filterResourceByVisibleCategories(
+        server: ServerProfile,
+        cachePolicy: CachePolicy,
+        mediaItemOf: (T) -> MediaItem?,
+    ): Flow<Resource<List<T>>> = map { resource ->
+        val value = resource.value ?: return@map resource
+        when (val filtered = filterSuccessfulResult(server, DomainResult.Success(value), cachePolicy, mediaItemOf)) {
+            is DomainResult.Success -> resource.copy(value = filtered.value)
+            is DomainResult.Failure -> Resource(
+                value = null,
+                origin = Resource.Origin.None,
+                lastLoadedAt = null,
+                isRevalidating = false,
+                lastFailure = filtered.error,
+            )
+        }
+    }
+
     private data class HiddenLibraryContext(
         val hiddenIds: Set<LibraryId>,
         val knownLibraryIds: Set<LibraryId>,
@@ -250,9 +282,9 @@ class RealAggregateContentUseCase(
      * 显式暴露 [ServerRepository.servers] 的错误，不伪造空结果（AGENTS.md 错误处理原则）。
      * 无参与服务器时 [block] 收到空列表，最终得到空分区结果，由上层呈现空态。
      */
-    private fun <T> withParticipatingServers(
-        block: (List<ServerProfile>) -> Flow<ServerPartitionUpdate<T>>,
-    ): Flow<DomainResult<ServerPartitionUpdate<T>>> = flow {
+    private fun <U> withParticipatingServers(
+        block: (List<ServerProfile>) -> Flow<U>,
+    ): Flow<DomainResult<U>> = flow {
         when (val servers = serverRepository.servers()) {
             is DomainResult.Success -> block(servers.value.filter { it.participatesInAggregation })
                 .collect { update -> emit(DomainResult.Success(update)) }

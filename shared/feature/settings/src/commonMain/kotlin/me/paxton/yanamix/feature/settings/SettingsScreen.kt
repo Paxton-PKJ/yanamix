@@ -237,7 +237,7 @@ fun SettingsScreen(
                     entry = SettingsHomeEntry.Cache,
                     title = "清理缓存",
                     summary = if (content.isClearingCache) "正在清理…"
-                    else "当前缓存：${formatSizeBytes(content.cacheSizeBytes)}",
+                    else "当前缓存：${formatSizeBytes(content.cacheSize.totalBytes)}",
                     enabled = !content.isClearingCache,
                     error = content.cacheClearError?.let { error ->
                         "${localizedAppText(simplifiedChinese = "缓存清理失败：", english = "Failed to clear cache: ")}$error"
@@ -301,7 +301,43 @@ fun SettingsScreen(
                 )
             },
         ) {
-            Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSizeBytes)}），不会影响服务器上的数据。")
+            Column(verticalArrangement = Arrangement.spacedBy(spacingM)) {
+                Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes)}），不会影响服务器上的数据。")
+                Text(
+                    localizedAppText(
+                        simplifiedChinese = "可清除：${formatSizeBytes(content.cacheSize.clearable.totalBytes)}",
+                        english = "Clearable: ${formatSizeBytes(content.cacheSize.clearable.totalBytes)}",
+                    ),
+                )
+                Text(
+                    localizedAppText(
+                        simplifiedChinese = "本次清理：${formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes)}",
+                        english = "Cleared by this action: ${formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes)}",
+                    ),
+                )
+                Text(
+                    localizedAppText(
+                        simplifiedChinese = "用户内容：${formatSizeBytes(content.cacheSize.userContent.totalBytes)}",
+                        english = "User content: ${formatSizeBytes(content.cacheSize.userContent.totalBytes)}",
+                    ),
+                )
+                Text(
+                    text = localizedAppText(
+                        simplifiedChinese = "用户内容不会随清理缓存删除",
+                        english = "User content is not deleted when clearing cache",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = localizedAppText(
+                        simplifiedChinese = "播放器临时缓存和服务器卡片缓存暂不由此按钮清除",
+                        english = "Player temporary cache and server card cache are not cleared by this action yet",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 

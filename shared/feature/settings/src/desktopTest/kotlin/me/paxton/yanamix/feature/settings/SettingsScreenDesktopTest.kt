@@ -13,6 +13,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -25,6 +26,9 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.data.cache.CacheSizeMeasurement
+import me.paxton.yanamix.data.cache.ClearableCacheSizeMeasurement
+import me.paxton.yanamix.data.cache.UserContentSizeMeasurement
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import org.junit.Rule
 import org.junit.Test
@@ -100,6 +104,22 @@ class SettingsScreenDesktopTest {
         assertTrue(aggregationBounds.top < cacheBounds.top)
         assertTrue(cacheBounds.top < diagnosticsBounds.top)
         assertTrue(cacheBounds.bottom <= diagnosticsBounds.top)
+    }
+
+    @Test
+    fun cacheDialogSeparatesClearableAndUserContent() {
+        setSettingsContent()
+
+        composeRule.onNodeWithTag(
+            settingsHomeEntryRowTestTag(SettingsHomeEntry.Cache),
+            useUnmergedTree = true,
+        ).performScrollTo().performClick()
+
+        composeRule.onNodeWithText("可清除：32.0 MB").assertIsDisplayed()
+        composeRule.onNodeWithText("本次清理：24.0 MB").assertIsDisplayed()
+        composeRule.onNodeWithText("用户内容：3.0 MB").assertIsDisplayed()
+        composeRule.onNodeWithText("用户内容不会随清理缓存删除").assertIsDisplayed()
+        composeRule.onNodeWithText("播放器临时缓存和服务器卡片缓存暂不由此按钮清除").assertIsDisplayed()
     }
 
     @Test
@@ -200,5 +220,16 @@ private fun settingsContent(): SettingsUiState.Content = SettingsUiState.Content
     appDisplayLanguage = AppDisplayLanguage.SimplifiedChinese,
     preferredAudioLanguage = null,
     preferredSubtitleLanguage = null,
-    cacheSizeBytes = 32L * 1024L * 1024L,
+    cacheSize = CacheSizeMeasurement(
+        clearable = ClearableCacheSizeMeasurement(
+            sqlDatabaseBytes = 8L * 1024L * 1024L,
+            imageDiskBytes = 16L * 1024L * 1024L,
+            playerDiskBytes = 4L * 1024L * 1024L,
+            serverCardDetailsBytes = 4L * 1024L * 1024L,
+        ),
+        userContent = UserContentSizeMeasurement(
+            danmakuFontBytes = 2L * 1024L * 1024L,
+            iconPackBytes = 1L * 1024L * 1024L,
+        ),
+    ),
 )

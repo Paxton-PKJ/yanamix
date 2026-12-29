@@ -1,16 +1,40 @@
 package me.paxton.yanamix.data
 
+import app.cash.sqldelight.Query
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertIs
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
+import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
+import me.paxton.yanamix.data.media.SharedScopeMediaGc
+import me.paxton.yanamix.data.playback.PlaybackTracksCacheStore
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
+import me.paxton.yanamix.data.sync.PendingOperationInput
+import me.paxton.yanamix.data.sync.PendingOperationKind
+import me.paxton.yanamix.data.sync.PendingOperationStore
+import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
+import me.paxton.yanamix.data.sync.SyncQueueObserver
+import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
@@ -22,10 +46,16 @@ import me.paxton.yanamix.datasource.api.DatasourceKind
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.datasource.api.PlaybackDelivery
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
@@ -46,6 +76,7 @@ import me.paxton.yanamix.platform.api.logging.CrashReporter
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
+import me.paxton.yanamix.platform.api.logging.currentTraceId
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SecureStorage
@@ -53,15 +84,73 @@ import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
+import me.paxton.yanamix.playback.session.PlaybackProgressReportReason
+import me.paxton.yanamix.playback.session.PlaybackSessionManager
+import me.paxton.yanamix.playback.session.PlaybackSessionPrepareRequest
+import me.paxton.yanamix.playback.session.PreparedPlaybackSession
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
 class DataModuleTest {
+    @Test
+    fun productionModuleCreatesEveryDataLifecycleDefinitionAtApplicationStart() {
+        // This is not a coverage checklist. P4c already taught us that behavior tests can manually
+        // construct a synchronizer while production never constructs the lazy Koin definition, so
+        // the queue looked green but had no consumer. Keep the concrete startup gate next to the
+        // module metadata instead of introducing a reflective scan of every Koin definition.
+        assertProductionLifecycleDefinition(PendingOperationSynchronizer::class)
+        // SettingsRepository.init launches loadFromStore(); it is the other data-module definition
+        // with a construction-time lifecycle side effect and therefore has the same gate.
+        assertProductionLifecycleDefinition(SettingsRepository::class)
+    }
+
+    private fun assertProductionLifecycleDefinition(type: kotlin.reflect.KClass<*>) {
+        assertTrue(
+            dataRealServerModule.eagerInstances.any { it.beanDefinition.primaryType == type },
+            "Production data module must eagerly create lifecycle definition ${type.simpleName}.",
+        )
+    }
+
+    @OptIn(org.koin.core.annotation.KoinInternalApi::class)
+    @Test
+    fun productionModuleDefinesSyncQueueObserverLazily() {
+        // ADR-0072 decision C: the sync centre's single state source. Its SQL subscription is Eagerly
+        // shared *within its own scope*, but the definition itself must stay lazy — the shell resolves
+        // it (nav badge + side sheet), so nothing should subscribe to the queue at application start.
+        //
+        // `Module.mappings` is @KoinInternalApi (Koin 4.0.3): it is the only way to assert "defined but
+        // not eager" without *resolving* the definition, and resolving it would construct the observer
+        // and need a real cache + driver. The opt-in is deliberate and local to this assertion; if a
+        // Koin upgrade moves it, the fix is to re-point this single read, not to drop the gate.
+        val defined = dataRealServerModule.mappings.values.any {
+            it.beanDefinition.primaryType == SyncQueueObserver::class
+        }
+        assertTrue(
+            defined,
+            "Production data module must define SyncQueueObserver (ADR-0072 decision C).",
+        )
+        assertFalse(
+            dataRealServerModule.eagerInstances.any { it.beanDefinition.primaryType == SyncQueueObserver::class },
+            "SyncQueueObserver must stay lazy: the shell resolves it, it is not created at application start.",
+        )
+    }
+
+    @Test
+    fun productionDataEagerDefinitionsRemainAnExplicitKnownSet() {
+        assertEquals(
+            setOf(PendingOperationSynchronizer::class, SettingsRepository::class),
+            dataRealServerModule.eagerInstances.map { it.beanDefinition.primaryType }.toSet(),
+            "Keep the startup lifecycle list explicit; this is a regression gate, not a reflective scanner.",
+        )
+    }
+
     @Test
     fun fakeDataModuleUsesFakeMediaRepositoryWithoutDatasource() {
         val koin = startKoin { modules(dataFakeModule) }.koin
@@ -75,33 +164,7 @@ class DataModuleTest {
 
     @Test
     fun realServerModuleUsesRealMediaRepositoryWhenPlatformAndDatasourceAreProvided() {
-        val supportModule = module {
-            single { FakeDatasource() } bind MediaDatasource::class
-            single { MemorySettingsStore() } bind SettingsStore::class
-            single { TestSystemLanguageProvider() } bind SystemLanguageProvider::class
-            single { FixedSystemAppearanceProvider() } bind SystemAppearanceProvider::class
-            single { MemoryTokenStore() } bind TokenStore::class
-            single { MemorySecureStorage() } bind SecureStorage::class
-            single { TestNetworkMonitor() } bind NetworkMonitor::class
-            single { TestFileSystem() } bind AppFileSystem::class
-            single { TestLogger() } bind AppLogger::class
-            single { NoopCrashReporter } bind CrashReporter::class
-            single {
-                TestPlatformServices(
-                    tokenStore = get(),
-                    secureStorage = get(),
-                    settingsStore = get(),
-                    systemLanguageProvider = get(),
-                    systemAppearanceProvider = get(),
-                    networkMonitor = get(),
-                    fileSystem = get(),
-                    logger = get(),
-                    crashReporter = get(),
-                )
-            } bind PlatformServices::class
-            single { FakeMediaPlayerFactory() } bind MediaPlayerFactory::class
-        }
-        val koin = startKoin { modules(supportModule, dataRealServerModule) }.koin
+        val koin = startKoin { modules(productionSupportModule(), dataRealServerModule) }.koin
         try {
             assertIs<CachingMediaRepository>(koin.get<MediaRepository>())
             assertIs<RealMediaUserDataUseCase>(koin.get<MediaUserDataUseCase>())
@@ -109,6 +172,338 @@ class DataModuleTest {
         } finally {
             stopKoin()
         }
+    }
+
+    /**
+     * 播放进度入队必须自建 trace（日志分组系列 `.10`）。
+     *
+     * 这是**生产接线**断言，不是行为断言：`DataModule` 里 `progressSink` 那个 lambda 就是进度入队的
+     * 唯一生产入口，它的 lambda 体此前没包 `withNewTrace`，真机上表现为 4 条 `kind=SetProgress` 的
+     * 「本地操作已入队」素行（无操作节点）。收藏（`CachingMediaRepository.setFavorite`）与已看
+     * （`RealMediaUserDataUseCase.writeWatchState`）两处写入口在 `.8` 已修，进度这处当时漏了——
+     * 修的时候 grep 的是 `.enqueue(`，而进度走的是另一个函数名 `enqueueProgress(`。
+     *
+     * 因此断言必须经 `PlaybackSessionManager`（Koin 定义内的 `PlaybackProgressSink` lambda）这条
+     * 真实路径产生，而不是另建一个 sink 直接调 store——后者会把「模块里那个 lambda 到底怎么写的」
+     * 整个绕过去，恰好是本次缺陷的形态。红态：入队日志 `traceId` 为 null。
+     */
+    @Test
+    fun progressEnqueueLogOpensATrace() = runTest {
+        val logger = RecordingAppLogger()
+        // 内存库替身：本测试会**真的写入**一行待发操作。落进生产装配的
+        // `build/test-database/yanamix_cache.db` 会跨次运行残留，被下一轮启动的同步器捞出来重发。
+        // Koin 的同类型单例按注册顺序后者覆盖前者，故这个 module 必须排在 dataRealServerModule 之后；
+        // 顺序写错时测试照样绿、但已经污染了文件库，故用 assertSame 把覆盖生效钉住。
+        val (driver, cache) = inMemoryCache()
+        val koin = startKoin {
+            modules(
+                productionSupportModule(logger),
+                dataRealServerModule,
+                module {
+                    single<SqlDriver> { driver }
+                    single { cache }
+                },
+            )
+        }.koin
+        try {
+            assertSame(
+                cache,
+                koin.get<YanamixCache>(),
+                "内存缓存替身必须覆盖生产文件库，否则本测试会把待发操作写进 build/test-database",
+            )
+            assertSame(
+                driver,
+                koin.get<SqlDriver>(),
+                "SqlDriver 绑定必须同步覆盖：SharedScopeMediaGc 与缓存必须共用这一个内存 driver",
+            )
+            val manager = koin.get<PlaybackSessionManager>()
+            val prepared = assertIs<DomainResult.Success<PreparedPlaybackSession>>(
+                manager.prepare(
+                    PlaybackSessionPrepareRequest(
+                        ref = MediaRef(ServerId("server-1"), MediaId("media-1")),
+                        userId = UserId("user-1"),
+                        media = PlayerMedia(
+                            id = "media-1",
+                            sources = listOf(PlayerMediaSource(id = "source-1", uri = "https://example.test/video")),
+                            duration = 30.minutes,
+                        ),
+                        reporter = null,
+                    ),
+                ),
+            )
+            // Checkpoint 而非 Periodic：跳过最小上报间隔门槛，只走入队这一段。
+            val reported = manager.reportProgress(
+                session = prepared.value.ref,
+                position = 5.minutes,
+                reason = PlaybackProgressReportReason.Checkpoint,
+            )
+            assertIs<DomainResult.Success<Unit>>(reported)
+
+            val enqueued = logger.entries.single {
+                it.context?.extras?.get(LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS) ==
+                    LogContext.PENDING_OPERATION_STATUS_ENQUEUED
+            }
+            assertNotNull(
+                enqueued.traceId,
+                "进度入队日志必须带 traceId：为 null 时它在查看器里是没有操作节点的素行——${enqueued.message}",
+            )
+        } finally {
+            // 本测试是文件里唯一真正入队的一个：入队后同步器的消费协程会一直追这行（重试、记日志），
+            // 而它挂在构造时传入的 scope 上、不随 stopKoin 结束。显式停下，免得它活过整个测试 JVM。
+            koin.get<PendingOperationSynchronizer>().stop()
+            stopKoin()
+        }
+    }
+
+    /**
+     * 生产装配断言（ADR-0051 v1.2）：队列、缓存清理、播放信息缓存三处的 `storageContext`
+     * 必须是 `Dispatchers.IO`，而不是「留空 = 跑在调用方线程上」——留空时后者是静默的，
+     * 只有把语句实际执行的线程名钉住才守得住。
+     *
+     * 三个入口都取**生产装配**里的真实实例，从一个具名单线程「界面」线程发起调用；
+     * 任何一处漏传 storageContext，它的语句就会落在 `yanamix-datamodule-caller` 上。
+     *
+     * `PlaybackTracksCacheStore` 的取法选了「在 DataModule 里改成独立 single 再注入」这一种；
+     * 另一种（经生产路径触发写入）要求 FakeDatasource 返回真实的 `DatasourcePlayback`，
+     * 会把这条与播放协商无关的装配断言绑到协商细节上。
+     */
+    @Test
+    fun productionStorageWritesLeaveTheCallerThread() = runTest {
+        val threads = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val rawDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(rawDriver)
+        val cacheDriver = RecordingStatementDriver(threads).wrap(rawDriver)
+        val cache = YanamixCache(cacheDriver)
+        val koin = startKoin {
+            modules(
+                productionSupportModule(),
+                dataRealServerModule,
+                module {
+                    single<SqlDriver> { cacheDriver }
+                    single { cache }
+                },
+            )
+        }.koin
+        val callerExecutor = Executors.newSingleThreadExecutor { Thread(it, "yanamix-datamodule-caller") }
+        try {
+            assertSame(
+                cache,
+                koin.get<YanamixCache>(),
+                "内存缓存替身必须覆盖生产文件库，否则本测试会写进 build/test-database",
+            )
+            assertSame(
+                cacheDriver,
+                koin.get<SqlDriver>(),
+                "SqlDriver 绑定必须同步覆盖：线程断言必须经过这一个被记录的内存 driver",
+            )
+            val store = koin.get<PendingOperationStore>()
+            val lifecycle = koin.get<SqlCacheLifecycle>()
+            val tracksStore = koin.get<PlaybackTracksCacheStore>()
+            val caller = callerExecutor.asCoroutineDispatcher()
+
+            threads.clear()
+            withContext(caller) {
+                store.enqueue(
+                    PendingOperationInput(
+                        serverId = "server-1",
+                        userId = "user-1",
+                        entityId = "media-1",
+                        kind = PendingOperationKind.SetFavorite,
+                        payload = "true",
+                    ),
+                )
+                lifecycle.invalidateServer(ServerId("server-1"))
+                tracksStore.write(
+                    ref = MediaRef(ServerId("server-1"), MediaId("media-1")),
+                    userId = UserId("user-1"),
+                    playback = DatasourcePlayback(
+                        serverId = ServerId("server-1"),
+                        mediaId = MediaId("media-1"),
+                        sources = listOf(
+                            DatasourcePlaybackSource(
+                                id = "source-1",
+                                uri = "https://example.test/video",
+                                delivery = PlaybackDelivery.Direct,
+                                mediaSourceId = "file-1",
+                            ),
+                        ),
+                        duration = 30.minutes,
+                        playSessionId = "session-1",
+                    ),
+                    media = PlayerMedia(
+                        id = "media-1",
+                        sources = listOf(PlayerMediaSource(id = "source-1", uri = "https://example.test/video")),
+                        duration = 30.minutes,
+                    ),
+                )
+            }
+
+            assertTrue(threads.isNotEmpty(), "本用例必须真的产生语句，否则线程断言是空转")
+            assertTrue(
+                threads.all { it.startsWith("DefaultDispatcher-worker") },
+                "生产存储上下文必须是 Dispatchers.IO；实际线程：$threads",
+            )
+            assertTrue(
+                "yanamix-datamodule-caller" !in threads,
+                "三处 storageContext 任何一处漏传都会让语句落回调用方线程：$threads",
+            )
+        } finally {
+            // 本测试真的入队了一行：同步器的消费协程挂在构造时传入的 scope 上、不随 stopKoin 结束。
+            koin.get<PendingOperationSynchronizer>().stop()
+            callerExecutor.shutdown()
+            stopKoin()
+        }
+    }
+
+    /**
+     * CT.5d 生产接线断言：DI 解析出的 SharedScopeMediaGc 必须与缓存共用同一个 SqlDriver，
+     * 且共享根清理的查询通知只在该驱动的**外层提交之后**发生。
+     *
+     * 为什么把「同 driver」做成可失败断言而不是只比对象：组件在已有事务内执行 `CREATE TEMP`，
+     * 其前置检查看的是**它自己那条连接**是否开着事务。若 DI 曾经另建 driver，这里在 `cache.transaction`
+     * 内调用组件会直接抛「必须在已有事务内执行」——不需要另造独立组件，也就绕不开 DI。
+     *
+     * 驱动取**生产桌面驱动**而不是内存 `JdbcSqliteDriver`：本用例的真实并发方是 `dataRealServerModule`
+     * 的 `createdAtStart` 同步器——它在自己的线程上对本驱动做启动与排空事务。内存驱动版本曾分别观察到
+     * `SQLITE_LOCKED (database table is locked)` 和一次「提交后 countAll 监听器应恰好收到一次通知」
+     * 断言失败（`expected:<1> but was:<0>`）；通知异常的根因未确认，也未证明两者同源。
+     * 当前测试用生产桌面驱动验证「同 driver」与「提交后通知」这两个契约：该驱动的写队列按事务串行化
+     * （ADR-0073），与生产路径的串行化语义一致；不据此宣称历史异常已确定性修复。
+     */
+    @Test
+    fun productionSharedGcUsesTheCacheDriverAndDefersNotifications() = runTest {
+        val directory = kotlin.io.path.createTempDirectory("ct5d-")
+        val driver = me.paxton.yanamix.data.cache.createDesktopCacheDriver(directory.toString(), TestLogger())
+        val cache = YanamixCache(driver)
+        val koin = startKoin {
+            modules(
+                productionSupportModule(),
+                dataRealServerModule,
+                module {
+                    single<SqlDriver> { driver }
+                    single { cache }
+                },
+            )
+        }.koin
+        val countAll = cache.cachedMediaItemQueries.countAll()
+        val listener = CountAllListener()
+        countAll.addListener(listener)
+        try {
+            assertSame(driver, koin.get<SqlDriver>(), "本地 driver 必须就是 Koin 的 SqlDriver")
+            assertSame(cache, koin.get<YanamixCache>(), "本地 cache 必须就是 Koin 的 YanamixCache")
+            val sharedGc = koin.get<SharedScopeMediaGc>()
+            val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+
+            cache.transaction {
+                driver.execute(
+                    identifier = null,
+                    sql = "INSERT INTO CachedMediaContributionCommit (commit_id) VALUES (?)",
+                    parameters = 1,
+                ) { bindLong(0, 1L) }.value
+                driver.execute(
+                    identifier = null,
+                    sql = "INSERT INTO CachedMediaItem " +
+                        "(server_id, user_id, media_id, title, type, aggregate_version, " +
+                        "projected_commit_id, cached_at_epoch_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    parameters = 8,
+                ) {
+                    bindString(0, "server-1")
+                    bindString(1, "user-1")
+                    bindString(2, "ct5d-orphan")
+                    bindString(3, "orphan")
+                    bindString(4, "Movie")
+                    bindLong(5, 1L)
+                    bindLong(6, 1L)
+                    bindLong(7, 1L)
+                }.value
+                // 无根条目 + 空详情保护集：共享根集合里没有它，应在本次事务内被删除。
+                sharedGc.deleteUnreferencedMediaRows(scope, emptyList())
+                assertEquals(0, listener.calls, "提交前不得发查询通知")
+            }
+            assertEquals(1, listener.calls, "提交后 countAll 监听器应恰好收到一次通知")
+            assertEquals(0L, countAll.executeAsOne(), "无根条目必须在同一事务内被清理")
+        } finally {
+            countAll.removeListener(listener)
+            koin.get<PendingOperationSynchronizer>().stop()
+            stopKoin()
+            // 本用例显式关闭生产桌面驱动，释放其持有的锚连接。
+            driver.close()
+        }
+    }
+
+    private class CountAllListener : Query.Listener {
+        var calls = 0
+
+        override fun queryResultsChanged() {
+            calls += 1
+        }
+    }
+
+    private class RecordingStatementDriver(
+        private val threads: java.util.concurrent.CopyOnWriteArrayList<String>,
+    ) {
+        fun wrap(delegate: app.cash.sqldelight.db.SqlDriver): app.cash.sqldelight.db.SqlDriver =
+            object : app.cash.sqldelight.db.SqlDriver by delegate {
+                override fun execute(
+                    identifier: Int?,
+                    sql: String,
+                    parameters: Int,
+                    binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?,
+                ): app.cash.sqldelight.db.QueryResult<Long> {
+                    threads += Thread.currentThread().name
+                    return delegate.execute(identifier, sql, parameters, binders)
+                }
+
+                override fun <R> executeQuery(
+                    identifier: Int?,
+                    sql: String,
+                    mapper: (app.cash.sqldelight.db.SqlCursor) -> app.cash.sqldelight.db.QueryResult<R>,
+                    parameters: Int,
+                    binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?,
+                ): app.cash.sqldelight.db.QueryResult<R> {
+                    threads += Thread.currentThread().name
+                    return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+                }
+            }
+    }
+
+    /**
+     * 内存库替身：cache 与其 SqlDriver 必须成对覆盖（CT.5d）。只覆盖 cache 时，解析
+     * SharedScopeMediaGc 会经 `get<SqlDriver>()` 创建生产文件库 `build/test-database`。
+     */
+    private fun inMemoryCache(): Pair<app.cash.sqldelight.db.SqlDriver, YanamixCache> {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        return driver to YanamixCache(driver)
+    }
+
+    // 生产 module 的运行前提（平台服务 + datasource）。抽成函数以便按测试需要替换其中的替身
+    // （如把 AppLogger 换成可读回日志的 RecordingAppLogger）——dataRealServerModule 本身不动。
+    private fun productionSupportModule(logger: AppLogger = TestLogger()) = module {
+        single { FakeDatasource() } bind MediaDatasource::class
+        single { MemorySettingsStore() } bind SettingsStore::class
+        single { TestSystemLanguageProvider() } bind SystemLanguageProvider::class
+        single { FixedSystemAppearanceProvider() } bind SystemAppearanceProvider::class
+        single { MemoryTokenStore() } bind TokenStore::class
+        single { MemorySecureStorage() } bind SecureStorage::class
+        single { TestNetworkMonitor() } bind NetworkMonitor::class
+        single { TestFileSystem() } bind AppFileSystem::class
+        single { logger } bind AppLogger::class
+        single { NoopCrashReporter } bind CrashReporter::class
+        single {
+            TestPlatformServices(
+                tokenStore = get(),
+                secureStorage = get(),
+                settingsStore = get(),
+                systemLanguageProvider = get(),
+                systemAppearanceProvider = get(),
+                networkMonitor = get(),
+                fileSystem = get(),
+                logger = get(),
+                crashReporter = get(),
+            )
+        } bind PlatformServices::class
+        single { FakeMediaPlayerFactory() } bind MediaPlayerFactory::class
     }
 
     private class FakeDatasource : MediaDatasource {
@@ -183,9 +578,11 @@ class DataModuleTest {
     private class TestFileSystem : AppFileSystem {
         override val directories: AppDirectories = AppDirectories(
             cache = FileRef("build/test-cache"),
+            database = FileRef("build/test-database"),
             settings = FileRef("build/test-settings"),
             downloads = FileRef("build/test-downloads"),
             fonts = FileRef("build/test-fonts"),
+            logs = FileRef("build/test-logs"),
         )
 
         override suspend fun exists(file: FileRef): Boolean = false
@@ -198,6 +595,22 @@ class DataModuleTest {
 
     private class TestLogger : AppLogger {
         override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+    }
+
+    // traceId 不在 AppLogger.log() 签名里（生产由 StorageBackedLogger 在 log() 里同步捕获当前
+    // 协程上下文/线程的值），故替身必须自己调 currentTraceId() 才能断言「这条日志有没有操作节点」。
+    private class RecordingAppLogger : AppLogger {
+        data class Entry(
+            val message: String,
+            val traceId: String?,
+            val context: LogContext?,
+        )
+
+        val entries = mutableListOf<Entry>()
+
+        override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+            entries += Entry(message, currentTraceId(), context)
+        }
     }
 
     private class TestPlatformServices(

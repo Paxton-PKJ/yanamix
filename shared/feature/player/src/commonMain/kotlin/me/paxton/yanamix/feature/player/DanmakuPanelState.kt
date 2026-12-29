@@ -64,6 +64,19 @@ internal class DanmakuPanelState {
         this.currentSourceName = sourceName
         this.currentAnimeTitle = animeTitle
         this.currentDanmakuCount = danmakuCount
+        this.loadFailure = null
+    }
+
+    /**
+     * 本次装载请求的明确失败原因（自动匹配失败或无法构造查询）。仅作装载结论读数，供诊断场景区分
+     * 「仍在装载」与「已失败」；面板展示不读它，用户可见行为不变。新的匹配信息写入时清空。
+     */
+    var loadFailure: String? by mutableStateOf(null)
+        private set
+
+    fun recordLoadFailure(reason: String) {
+        updateMatchInfo(null, null)
+        loadFailure = reason
     }
 
     fun updateSuggestedSearchTitle(title: String?) {

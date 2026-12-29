@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -46,6 +47,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
@@ -106,6 +109,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -123,9 +127,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
 import coil3.Image
-import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
-import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
-import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
@@ -159,6 +160,30 @@ enum class YanamixNavigationPlacement {
     Bottom,
 }
 
+/**
+ * 导航项 badge 的严重度档位。**声明顺序即优先级**（`Notice` < `Failure` < `Critical`），
+ * 竖屏悬浮按钮的聚合角标直接取 `maxByOrNull { it.severity }`。
+ *
+ * 档位名是 foundation 的**通用命名**，本文件不知道「同步」这件事：`Backlog` / `Failed` / `Blocked`
+ * 到三档的映射由调用方（app-shell 的同步中心接线）写死，见 ADR-0072 决策 D 与 G。
+ */
+enum class YanamixNavigationBadgeSeverity {
+    Notice,
+    Failure,
+    Critical,
+}
+
+/**
+ * 导航项角标：档位 + 数字。
+ *
+ * [count] <= 0 与 `badge == null` 同效——**不渲染角标**（数字 0 没有语义；渲染一个空角标只会
+ * 让用户以为「有 0 项待处理」）。调用方本就不该传 0，这里不替它兜成一个别的档位。
+ */
+data class YanamixNavigationBadge(
+    val severity: YanamixNavigationBadgeSeverity,
+    val count: Int,
+)
+
 data class YanamixNavigationItem(
     val id: String,
     val label: String,
@@ -167,6 +192,8 @@ data class YanamixNavigationItem(
     val enabled: Boolean = true,
     val disabledLabel: String? = null,
     val placement: YanamixNavigationPlacement = YanamixNavigationPlacement.Main,
+    /** 项角标；null = 无（默认，既有调用点零改动）。语义见 [YanamixNavigationBadge]。 */
+    val badge: YanamixNavigationBadge? = null,
 )
 
 /**
@@ -196,7 +223,9 @@ private val NavigationContentCornerRadius = 24.dp
 
 // 竖屏侧边栏展开时，非侧边栏区域的浅灰色遮罩。用半透明黑表达浅灰，
 // 同时让用户明确侧边栏处于展开态并可点击遮罩收起。
-private val PortraitNavigationScrimColor = Color.Black.copy(alpha = 0.2f)
+// internal 而非 private：通用覆盖层 YanamixSideSheet 复用同一个颜色（并列的第二层覆盖层，
+// 两层遮罩深浅必须一致），故放宽可见性共用一份，而不是各写一份各自漂移。
+internal val PortraitNavigationScrimColor = Color.Black.copy(alpha = 0.2f)
 
 // 整页毛玻璃背景（媒体库 / 详情，全窗口，含侧边栏区域）呈现参数。纯 UI 呈现值、非功能限制。
 // 一张背景图铺满整窗，侧边栏与内容区共用同一张图、同一裁切位置，形成连续的整窗毛玻璃底。
@@ -319,6 +348,7 @@ fun YanamixNavigationScaffold(
     showNavigation: Boolean = true,
     backLabel: String? = null,
     onBack: (() -> Unit)? = null,
+    snackbarHost: @Composable () -> Unit = {},
     contentTopInset: Dp = 0.dp,
     sideNavigationResetSignal: Any? = null,
     sideNavigationResetExpanded: Boolean? = null,
@@ -356,8 +386,25 @@ fun YanamixNavigationScaffold(
     onSidebarServersReordered: (List<String>) -> Unit = {},
     sidebarSortingExitSignal: Any? = null,
     onSidebarSortingChanged: (Boolean) -> Unit = {},
+    /**
+     * 覆盖层槽位：在**导航内容、底部导航栏与竖屏 Drawer 展开层之上**渲染，且位于毛玻璃上下文
+     * （[LocalNavigationFrosted] / [LocalFrostedPageBackground]）**之内**。
+     *
+     * 为什么必须有这个槽位：本仓「浮层跟随侧边栏质感」的唯一实现是
+     * [Modifier.navigationOverlaySurface]，而它读的是 [LocalNavigationFrosted]——那个
+     * `staticCompositionLocalOf` 只在本函数内部的 `CompositionLocalProvider` 里被 provide。
+     * 调用方若把覆盖层放在导航壳**外面**（同一个 `Box` 里、壳之后再画），读到的永远是默认上下文
+     * （`alpha = 0`）⇒ 浮层恒为不透明平面，**结构上不可能**跟随侧边栏的毛玻璃。
+     * 槽位默认空 lambda，既有调用点零改动。
+     *
+     * z 序：在 `when (layout)` 整块**之后**调用，因此压在内容区、底部栏与 Drawer 之上；
+     * 竖屏 Drawer 是 Bottom 分支内部的 `AnimatedVisibility`，同样在槽位之下。
+     */
+    overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
+    val workObserver = LocalNavigationWorkObserver.current
+    if (workObserver != null) ObserveNavigationComposition(workObserver, NavigationWorkStage.Shell)
     var displayedSidebarServers by remember { mutableStateOf(sidebarServers) }
     var sidebarSorting by remember { mutableStateOf(false) }
     var sidebarDragInProgress by remember { mutableStateOf(false) }
@@ -417,7 +464,7 @@ fun YanamixNavigationScaffold(
         }
     }
 
-    val scaffoldModifier = modifier.onPreviewKeyEvent { event ->
+    val scaffoldModifier = modifier.observeNavigationWork(workObserver, NavigationWorkStage.Shell).onPreviewKeyEvent { event ->
         if (sidebarSorting && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
             exitSidebarSorting()
             true
@@ -575,6 +622,7 @@ fun YanamixNavigationScaffold(
                 modifier = Modifier.fillMaxSize().then(scaffoldContainerBackground),
                 containerColor = Color.Transparent,
                 contentColor = scaffoldContentColor,
+                snackbarHost = snackbarHost,
                 bottomBar = {
                     if (showNavigation) {
                         BottomNavigation(
@@ -623,6 +671,14 @@ fun YanamixNavigationScaffold(
                             exitSidebarSorting()
                             portraitNavigationExpanded = true
                         },
+                        // 聚合只看 **Bottom 区**（ADR-0072 决策 G-5）：悬浮按钮打开的是 Drawer，
+                        // 而角标要回答的问题是「抽屉里有没有值得一看的东西」。Main 区项（服务器 / 媒体库 /
+                        // 收藏…）是常驻导航入口，它们的角标不该把汉堡按钮点亮。
+                        // 档位高低由枚举声明顺序决定（`maxByOrNull` 用 ordinal）。
+                        badge = items
+                            .filter { it.placement == YanamixNavigationPlacement.Bottom }
+                            .mapNotNull { it.badge }
+                            .maxByOrNull { it.severity },
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .statusBarsPadding()
@@ -759,6 +815,7 @@ fun YanamixNavigationScaffold(
             modifier = scaffoldModifier.then(scaffoldContainerBackground),
             containerColor = Color.Transparent,
             contentColor = scaffoldContentColor,
+            snackbarHost = snackbarHost,
         ) { innerPadding ->
             Row(
                 modifier = Modifier
@@ -868,6 +925,9 @@ fun YanamixNavigationScaffold(
             }
         }
     }
+        // 覆盖层槽位：必须在 when(layout) 之后（压在内容 / 底部栏 / Drawer 之上），
+        // 且在 CompositionLocalProvider 之内（才读得到 LocalNavigationFrosted ⇒ 才能跟随侧边栏质感）。
+        overlay()
         }
     }
 }
@@ -936,9 +996,7 @@ private fun NavigationFrostedBackdrop(
                             scaleY = 1.08f
                         }
                         // 离屏 layer #1（整窗）：BlurEffect ⇒ 每次合成都要重跑卷积。
-                        // 实验期经 BlurExperiment 覆盖半径，未设覆盖时等价于原 `.blur(blurDp.dp)`。
-                        .reportLayerSize("shell-backdrop-blur")
-                        .experimentalBlur(BlurExperiment.BlurSite.Shell, blurDp),
+                        .blur(blurDp.dp),
                     contentScale = ContentScale.Crop,
                     placeholderLabel = null,
                     // 换图由外层 Crossfade 负责过渡；层内命中缓存时不额外播一遍加载动画。
@@ -957,10 +1015,15 @@ private fun NavigationFrostedBackdrop(
 
 // 竖屏左上角「打开导航」汉堡浮层。返回按钮已下沉到各 NavDisplay 条目内部（PageBackAction），
 // 不再由本浮层承担；此处仅在根页（无返回、visible=true）显示汉堡，push 到子页时 fadeOut 交接。
+//
+// [badge] 是 Drawer 内 Bottom 区各项角标的**最高档聚合**（调用点算好传入，见 ADR-0072 决策 G-5）：
+// 竖屏底部导航不含同步项，收起态下积压/失败的唯一可发现入口就是这个角标——收起态看按钮，
+// 展开态看抽屉里的具体项。本函数只负责渲染，不自己挑档（它拿不到 items）。
 @Composable
 private fun PortraitNavigationAction(
     visible: Boolean,
     onOpenNavigation: () -> Unit,
+    badge: YanamixNavigationBadge?,
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
@@ -973,10 +1036,12 @@ private fun PortraitNavigationAction(
             onClick = onOpenNavigation,
             contentDescription = "打开导航",
         ) {
-            Icon(
-                imageVector = Icons.Filled.Menu,
-                contentDescription = "打开导航",
-            )
+            BadgedNavigationIcon(badge = badge, tagPrefix = PortraitNavigationBadgeTagPrefix) {
+                Icon(
+                    imageVector = Icons.Filled.Menu,
+                    contentDescription = "打开导航",
+                )
+            }
         }
     }
 }
@@ -1196,7 +1261,11 @@ private fun BottomNavigation(
                 selected = item.selected,
                 enabled = item.enabled,
                 onClick = { onItemSelected(item.id) },
-                icon = { Icon(imageVector = item.icon, contentDescription = item.label) },
+                icon = {
+                    BadgedNavigationIcon(badge = item.badge, tagPrefix = NavigationBadgeTagPrefix) {
+                        Icon(imageVector = item.icon, contentDescription = item.label)
+                    }
+                },
                 label = { NavigationItemLabel(item) },
                 alwaysShowLabel = true,
             )
@@ -1483,7 +1552,9 @@ private fun SideNavigationItem(
         modifier = Modifier.navigationDisabledSemantics(item),
         label = { NavigationItemLabel(item, singleLine = true) },
         icon = {
-            Icon(imageVector = item.icon, contentDescription = item.label)
+            BadgedNavigationIcon(badge = item.badge, tagPrefix = NavigationBadgeTagPrefix) {
+                Icon(imageVector = item.icon, contentDescription = item.label)
+            }
         },
     )
 }
@@ -1671,12 +1742,19 @@ private fun SidebarServersSection(
     onDragStarted: () -> Unit,
     onDragStopped: () -> Unit,
 ) {
+    val workObserver = LocalNavigationWorkObserver.current.takeIf { servers.isNotEmpty() }
+    // Unlike the commit range, this covers only synchronous calls in this invocation.
+    // Lazy item subcomposition runs during measure and is observed separately below.
+    val sectionStart = workObserver?.nowNanos()
+    if (workObserver != null) ObserveNavigationComposition(workObserver, NavigationWorkStage.Sidebar)
     val strings = sidebarServerStrings()
     val haptic = LocalHapticFeedback.current
+    val listStateStart = workObserver?.nowNanos()
     val lazyListState = rememberLazyListState()
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
         onServerMoved(from.index, to.index)
     }
+    if (listStateStart != null) workObserver.span(NavigationWorkStage.SidebarListState, "setup", listStateStart, workObserver.nowNanos())
     val sortingRotation = if (sorting) {
         val transition = rememberInfiniteTransition(label = "sidebar-server-sorting-jitter")
         transition.animateFloat(
@@ -1692,7 +1770,7 @@ private fun SidebarServersSection(
         0f
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().observeNavigationWork(workObserver, NavigationWorkStage.Sidebar)) {
         if (error != null) {
             SidebarServersError(
                 message = error,
@@ -1724,7 +1802,9 @@ private fun SidebarServersSection(
                     state = lazyListState,
                 ) {
                     itemsIndexed(servers, key = { _, server -> server.id }) { index, server ->
+                        val reorderItemStart = workObserver?.nowNanos()
                         ReorderableItem(reorderableState, key = server.id) { isDragging ->
+                            val actionsStart = workObserver?.nowNanos()
                             val accessibilityActions = buildList {
                                 if (index > 0) {
                                     add(
@@ -1751,6 +1831,8 @@ private fun SidebarServersSection(
                                     },
                                 )
                             }
+                            if (actionsStart != null) workObserver.span(NavigationWorkStage.SidebarActions, "build", actionsStart, workObserver.nowNanos())
+                            val contentStart = workObserver?.nowNanos()
                             SideNavigationServerItem(
                                 server = server,
                                 expanded = expanded,
@@ -1773,12 +1855,15 @@ private fun SidebarServersSection(
                                 ),
                                 accessibilityActions = accessibilityActions,
                             )
+                            if (contentStart != null) workObserver.span(NavigationWorkStage.SidebarServerContent, "compose-call", contentStart, workObserver.nowNanos())
                         }
+                        if (reorderItemStart != null) workObserver.span(NavigationWorkStage.SidebarReorderItem, "compose-call", reorderItemStart, workObserver.nowNanos())
                     }
                 }
             }
         }
     }
+    if (sectionStart != null) workObserver.span(NavigationWorkStage.Sidebar, "compose-call", sectionStart, workObserver.nowNanos())
 }
 
 @Composable
@@ -2022,6 +2107,62 @@ private fun NavigationSingleLineText(
 
 private fun Modifier.navigationDisabledSemantics(item: YanamixNavigationItem): Modifier =
     if (item.enabled) this else semantics { disabled() }
+
+// 角标 tag 前缀。导航项与竖屏悬浮按钮各一套，渲染断言据此把「项上的角标」与「按钮上的聚合角标」
+// 分开定位（两者可能同时存在，如 Drawer 展开时的悬浮按钮）。
+private const val NavigationBadgeTagPrefix = "navigation-badge"
+private const val PortraitNavigationBadgeTagPrefix = "portrait-navigation-badge"
+
+/**
+ * 把 [badge] 以 M3 [BadgedBox] 挂在 [icon] 右上角；`badge == null` 或 `count <= 0` 时**不渲染角标**
+ * ——`BadgedBox` 的 badge 槽里什么都没有，而不是渲染一个空 badge（见 [YanamixNavigationBadge]）。
+ *
+ * 三档取主题里三组互不相同的配色（[colors]）：notice / failure 两档落在 container 对上（浅底深字），
+ * critical 用饱和的 `error`（深底白字），使「最严重」在色相与明度上都与另外两档区分得开。
+ *
+ * 数字用阿拉伯数字、语言中立，故不经 i18n 分支；`testTag` 是 `$tagPrefix-${severity.name}`，
+ * 档位名进 tag 使三档可分别定位（不是只断言「有一个角标」）。
+ *
+ * **不改变项几何**：M3 [BadgedBox] 把角标挂在图标右上角、不参与宿主的内容流；侧边栏项另有定尺图标槽
+ * （`SideNavigationIconBoxSize = 24.dp`，见 `SideNavigationActionSurface`）把图标与角标一起框住，
+ * 故角标既不推移标签、也不撑高项——这条由 `badgeDoesNotChangeItemBoundsOrSelection` 逐边断言。
+ * （竖屏底部栏走 M3 `NavigationBarItem` 自己的图标槽布局，本单**未**对它的几何做断言。）
+ */
+@Composable
+private fun BadgedNavigationIcon(
+    badge: YanamixNavigationBadge?,
+    tagPrefix: String,
+    icon: @Composable () -> Unit,
+) {
+    BadgedBox(
+        badge = {
+            if (badge != null && badge.count > 0) {
+                val (containerColor, contentColor) = badge.severity.colors()
+                Badge(
+                    containerColor = containerColor,
+                    contentColor = contentColor,
+                    modifier = Modifier.testTag("$tagPrefix-${badge.severity.name}"),
+                ) {
+                    Text(text = badge.count.toString())
+                }
+            }
+        },
+    ) {
+        icon()
+    }
+}
+
+@Composable
+private fun YanamixNavigationBadgeSeverity.colors(): Pair<Color, Color> = when (this) {
+    YanamixNavigationBadgeSeverity.Notice ->
+        MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+
+    YanamixNavigationBadgeSeverity.Failure ->
+        MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+
+    YanamixNavigationBadgeSeverity.Critical ->
+        MaterialTheme.colorScheme.error to MaterialTheme.colorScheme.onError
+}
 
 /**
  * 在 [base] 之上叠加顶部内边距。

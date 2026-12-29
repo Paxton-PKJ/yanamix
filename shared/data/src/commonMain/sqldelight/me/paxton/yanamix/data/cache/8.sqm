@@ -1,0 +1,59 @@
+-- P7.3（ADR-0070 §2 / 判据 2）：删除 CachedMediaItem 的 5 个 legacy 用户态列
+-- （watched_status / playback_position_ms / playback_duration_ms / last_played_epoch_ms /
+-- is_favorite）。用户态唯一真相是 CachedMediaUserState（ADR-0065），legacy 列只是 P1
+-- 过渡期的回退读路径，P7.2 已把「快照缺行判 Corrupt」钉死，本迁移是收口动作。
+-- 搬运 22 个结构列、**不搬**五列（用户态不经此表迁移）：不搬会让每个列表页升级后
+-- 都回源一次；搬结构列则零可见变化（快照点名行仍在，Corrupt 判定不触发）。
+-- ADR-0070 §2「不写数据搬运逻辑」指「不把 legacy 用户态值搬到独立表」——本迁移
+-- 是同表列投影，非那种搬运（v1.8 注，Superseded 原表述见 ADR）。
+-- 本表零不可重建数据，ADR-0067 允许非队列表 DROP+CREATE。
+CREATE TABLE CachedMediaItem_new (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    type TEXT NOT NULL,
+    library_id TEXT,
+    overview TEXT,
+    runtime_ms INTEGER,
+    production_year INTEGER,
+    production_end_year INTEGER,
+    episode_count INTEGER,
+    community_rating REAL,
+    -- 列表字段用 U+001F 单元分隔符编码（genre/tag 显示名可含逗号，避免 split 歧义）。
+    genres TEXT,
+    content_rating TEXT,
+    tags TEXT,
+    -- 集归属（ADR-0054）：仅 Episode 行有值。继续观看卡与收藏「集」卡的**主标题、副标题和点击目标**
+    -- 全靠这四列——`watchHistoryTitle()` 取 series_title、`watchHistorySubtitle()` 取季/集号、
+    -- `toWatchHistoryNavigation()` 靠 series_id 决定「进剧集页并定位该集」而不是「进集自身」。
+    -- 与收藏态相反，这里 **NULL 是合法值**（电影 / 剧集 / 季本来就没有集归属），故不判该行损坏；
+    -- 旧行（写于本列存在之前）由 watchHistory 缓存键递增到 v2 使其失效后重拉。
+    series_id TEXT,
+    series_title TEXT,
+    season_number INTEGER,
+    episode_number INTEGER,
+    -- 聚合根结构版本。旧共享行没有来源 contribution，无法安全迁移，maintenance 会定向失效。
+    aggregate_version INTEGER NOT NULL,
+    -- 本行由哪些 contribution 投影而来的最高数据库 commit 序号，供一致性与排障使用。
+    projected_commit_id INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+INSERT INTO CachedMediaItem_new (
+    server_id, user_id, media_id, title, type, library_id, overview,
+    runtime_ms, production_year, production_end_year, episode_count, community_rating,
+    genres, content_rating, tags,
+    series_id, series_title, season_number, episode_number,
+    aggregate_version, projected_commit_id, cached_at_epoch_ms
+)
+SELECT
+    server_id, user_id, media_id, title, type, library_id, overview,
+    runtime_ms, production_year, production_end_year, episode_count, community_rating,
+    genres, content_rating, tags,
+    series_id, series_title, season_number, episode_number,
+    aggregate_version, projected_commit_id, cached_at_epoch_ms
+FROM CachedMediaItem;
+-- CachedMediaItem 上无索引（1.sqm–7.sqm 核实），无需 DROP INDEX。
+DROP TABLE CachedMediaItem;
+ALTER TABLE CachedMediaItem_new RENAME TO CachedMediaItem;

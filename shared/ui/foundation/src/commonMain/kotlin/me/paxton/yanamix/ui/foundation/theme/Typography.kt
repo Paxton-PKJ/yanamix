@@ -124,3 +124,21 @@ private fun buildYanamixTypography(fontFamily: FontFamily): Typography = Typogra
  */
 @Composable
 fun rememberYanamixTypography(): Typography = buildYanamixTypography(rememberMiSansFontFamily())
+
+/**
+ * 卡片主标题字重：海报格 / 继续观看卡 / 背景卡 / 横幅卡 / 列表行 / 库入口卡 / 详情页各卡片的
+ * **条目名称**统一取 SemiBold。区块标题、对话框标题、空状态文案、设置项标签不属于本令牌范围。
+ *
+ * 卡片主标题走 `titleSmall`(Medium) 或 `bodyMedium`(Normal)，副标题走 `bodySmall`(Normal) + 低强调色，
+ * 二者原本只差 2sp 与颜色（bodyMedium 分支连字重都相同），压在毛玻璃页面背景与详情页 hero 图上时
+ * 层级不明显；加重主标题字重后与副标题拉开区分。
+ *
+ * 之所以做成 theme 令牌而不是各页局部常量：foundation 的公共卡片组件（MediaPoster / ContinueWatchingCard）
+ * 与各 feature 自拼的卡片 caption 必须共用同一个来源，否则「统一口径」只存在于注释里，
+ * 改一处另一处会静默漂移。
+ *
+ * MiSans 内置原生 Semibold(600) 字形并已绑定到 [FontWeight.SemiBold]（见 [rememberMiSansFontFamily]），
+ * 故两端都是真实字重而非合成加粗。字重不参与行高计算，因此依赖真实卡片文字区高度搭出的等高占位
+ * （LibraryRailPlaceholder，ADR-0062）无需同步调整。
+ */
+val cardTitleFontWeight = FontWeight.SemiBold

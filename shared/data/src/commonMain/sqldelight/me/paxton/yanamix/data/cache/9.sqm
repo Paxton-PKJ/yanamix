@@ -1,0 +1,21 @@
+-- P7.5（ADR-0069 §4.10 v1.37 / ADR-0070 v1.10）：CachedMediaSyncWatermark 双列合并为单列。
+-- P5p.2 起两轴同源（metadata/user 均取清单 serverDate−1s），生产读者只剩
+-- selectInitializedScopes 的「metadata 列非空 = 投影就绪」判定；两列的**值**零读点。
+-- 只搬 metadata 列、不 COALESCE(metadata, user)：就绪判定现在只看 metadata 列，取
+-- metadata 列才保证升级前后「哪些 scope 就绪」的集合逐字不变；user 列的值从未被读，
+-- 丢弃无损（活库里「有 metadata 缺 user」的不对称 scope 就绪状态因此保持不变）。
+-- 同迁移清理 P5p.2 已停写的两个旧基线标记 CacheMetadata 行；membership:{server}:{user}
+--（无后缀）是 MembershipFetch.cacheKey 的活键，不在清理范围。
+-- 本表零不可重建数据，ADR-0067 允许非队列表 DROP+CREATE（无索引，无需 DROP INDEX）。
+CREATE TABLE CachedMediaSyncWatermark_new (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    watermark_epoch_ms INTEGER,
+    last_refresh_epoch_ms INTEGER,
+    PRIMARY KEY (server_id, user_id)
+);
+INSERT INTO CachedMediaSyncWatermark_new (server_id, user_id, watermark_epoch_ms, last_refresh_epoch_ms)
+SELECT server_id, user_id, metadata_watermark_epoch_ms, last_refresh_epoch_ms FROM CachedMediaSyncWatermark;
+DROP TABLE CachedMediaSyncWatermark;
+ALTER TABLE CachedMediaSyncWatermark_new RENAME TO CachedMediaSyncWatermark;
+DELETE FROM CacheMetadata WHERE cache_key LIKE 'membership:%:metadata-baseline:v1' OR cache_key LIKE 'membership:%:user-episode-baseline:v1';

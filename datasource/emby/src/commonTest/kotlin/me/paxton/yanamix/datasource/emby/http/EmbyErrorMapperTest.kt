@@ -2,6 +2,7 @@ package me.paxton.yanamix.datasource.emby.http
 
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.HttpMethod
+import io.ktor.utils.io.errors.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -28,6 +29,36 @@ class EmbyErrorMapperTest {
 
         val responseFailure = assertIs<DatasourceError.ResponseFailure>(error)
         assertEquals(500, responseFailure.statusCode)
+    }
+
+    @Test
+    fun clientErrorsKeepStatusCodeForPermanentClassification() {
+        val badRequest = assertIs<DatasourceError.ResponseFailure>(EmbyErrorMapper.fromStatus(HttpStatusCode.BadRequest, request()))
+        val notFound = assertIs<DatasourceError.ResponseFailure>(EmbyErrorMapper.fromStatus(HttpStatusCode.NotFound, request()))
+
+        assertEquals(400, badRequest.statusCode)
+        assertEquals(404, notFound.statusCode)
+        assertEquals(EmbyErrorMapper.Classification.Permanent, EmbyErrorMapper.classify(400))
+        assertEquals(EmbyErrorMapper.Classification.Permanent, EmbyErrorMapper.classify(404))
+        assertEquals(EmbyErrorMapper.Classification.Transient, EmbyErrorMapper.classify(503))
+        assertEquals(EmbyErrorMapper.Classification.Unknown, EmbyErrorMapper.classify(418))
+    }
+
+    @Test
+    fun networkFailurePreservesCauseForTransientClassification() {
+        val error = EmbyErrorMapper.fromNetworkFailure(IOException("offline"))
+
+        assertEquals("offline", error.cause)
+    }
+
+    @Test
+    fun authenticationStrategiesRemainDistinct() {
+        val authenticationRequest = request().copy(unauthorizedStrategy = EmbyUnauthorizedStrategy.AuthenticationFailed)
+
+        assertIs<DatasourceError.AuthenticationFailed>(EmbyErrorMapper.fromStatus(HttpStatusCode.Unauthorized, authenticationRequest))
+        assertIs<DatasourceError.PermissionDenied>(EmbyErrorMapper.fromStatus(HttpStatusCode.Forbidden, request()))
+        assertEquals(EmbyErrorMapper.Classification.Authentication, EmbyErrorMapper.classify(401))
+        assertEquals(EmbyErrorMapper.Classification.Authentication, EmbyErrorMapper.classify(403))
     }
 
     private fun request(): EmbyRequest = EmbyRequest(

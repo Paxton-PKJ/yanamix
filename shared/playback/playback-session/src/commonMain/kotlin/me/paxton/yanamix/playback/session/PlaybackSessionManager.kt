@@ -1,10 +1,11 @@
 package me.paxton.yanamix.playback.session
 
 import kotlin.time.Duration
+import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.domain.error.DomainResult
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
-import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
@@ -30,6 +31,10 @@ data class PreparedPlaybackSession(
 enum class PlaybackProgressReportReason {
     Periodic,
     Checkpoint,
+}
+
+fun interface PlaybackProgressSink {
+    suspend fun enqueue(report: PlaybackProgressReport): DomainResult<Unit>
 }
 
 data class PlaybackReportingPolicy(

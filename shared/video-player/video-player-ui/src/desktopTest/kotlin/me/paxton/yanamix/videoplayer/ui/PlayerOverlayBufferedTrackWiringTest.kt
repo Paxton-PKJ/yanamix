@@ -38,7 +38,7 @@ class PlayerOverlayBufferedTrackWiringTest {
                 Box(Modifier.background(Color.Black).size(width = 900.dp, height = 600.dp)) {
                     PlayerOverlayContent(
                         state = PlayerState.Playing,
-                        position = PlayerPosition(position = 10.seconds, duration = 100.seconds),
+                        positionProvider = { PlayerPosition(position = 10.seconds, duration = 100.seconds) },
                         buffering = buffering,
                         tracks = PlayerTracks(),
                         selected = SelectedTrackState(),
@@ -52,6 +52,7 @@ class PlayerOverlayBufferedTrackWiringTest {
                         onAudioSelected = {},
                         onSubtitleSelected = {},
                         onSourceSelected = {},
+                        pageLock = PlayerPageLockState(),
                     )
                 }
             }

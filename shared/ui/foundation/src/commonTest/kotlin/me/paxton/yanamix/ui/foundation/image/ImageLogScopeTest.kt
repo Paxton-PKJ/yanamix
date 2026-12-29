@@ -3,6 +3,7 @@ package me.paxton.yanamix.ui.foundation.image
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 class ImageLogScopeTest {
     @Test
@@ -56,6 +57,56 @@ class ImageLogScopeTest {
         // 未映射的标识按原样返回，不吞成「未知页面」：新增路由若忘记补映射，露出内部名能被一眼发现，
         // 吞掉则会静默混作一团。
         assertEquals("SomeFutureRoute", logPageLabel("SomeFutureRoute"))
+    }
+
+    @Test
+    fun nonPageOriginsAreLocalized() {
+        // 非页面发起方（LogEntry.pageScope 的保留取值）：后台同步 / 启动期会话恢复不属于任何页面，
+        // 此前只能留空、标签退回业务域（「收藏」「媒体库」），与「从收藏页发起」的显示完全一样——
+        // 用户无从区分「我刚点的」与「它自己在跑」。故这两个取值必须有各自的文案。
+        assertEquals("同步", logPageLabel("Sync"))
+        assertEquals("会话恢复", logPageLabel("SessionRestore"))
+    }
+
+    @Test
+    fun logPageLabelsArePairwiseDistinct() {
+        // 护栏：两个 key 映射到同一文案，日志里就会出现两个同名标签且无从区分（本仓实例：拟名
+        // "Startup" 会与既有 "Splash" → 「启动」撞车，故新取值改叫 "SessionRestore"）。
+        // logPageLabel 是 when 表达式、无法反射枚举，故 key 列表手工维护——新增页面/来源时加一行，
+        // 这是有意的代价。失败消息点名撞车的文案与各自的 key，否则只知道「有重复」而不知是哪一个。
+        val keys = listOf(
+            "Library",
+            "LibraryBrowse",
+            "MediaList",
+            "Details",
+            "PersonDetails",
+            "Search",
+            "Favorites",
+            "AggregateHistory",
+            "ServerManagement",
+            "IconManagement",
+            "Player",
+            "Settings",
+            "AppearanceSettings",
+            "AggregationSettings",
+            "PlayerInteractionSettings",
+            "PlayerBackendSettings",
+            "DanmakuSettings",
+            "LogViewer",
+            "About",
+            "OpenSourceLicenses",
+            "Diagnostics",
+            "Splash",
+            "Sync",
+            "SessionRestore",
+            ImageLogScope.UnknownPage,
+        )
+
+        val duplicates = keys
+            .groupBy { logPageLabel(it) }
+            .filterValues { it.size > 1 }
+
+        assertTrue(duplicates.isEmpty(), "以下文案被多个页面/来源共用，用户无法区分：$duplicates")
     }
 
     @Test

@@ -23,3 +23,16 @@ actual fun formatLocalTimeOfDay(epochMillis: Long): String? = runCatching {
     "${zoned.hour.toString().padStart(2, '0')}:${zoned.minute.toString().padStart(2, '0')}:" +
         "${zoned.second.toString().padStart(2, '0')}.${(zoned.nano / 1_000_000).toString().padStart(3, '0')}"
 }.getOrNull()
+
+/**
+ * Android 平台实现：epoch 毫秒 → `ZoneId.systemDefault()` → 「yyyyMMdd-HHmmss」。
+ * 与 desktop actual 完全一致（同为 JVM），如需改动请两处同步。
+ */
+actual fun formatLogFileTimestamp(epochMillis: Long): String = runCatching {
+    val zoned = java.time.Instant.ofEpochMilli(epochMillis).atZone(java.time.ZoneId.systemDefault())
+    "${zoned.year}${zoned.monthValue.toString().padStart(2, '0')}${zoned.dayOfMonth.toString().padStart(2, '0')}-" +
+        "${zoned.hour.toString().padStart(2, '0')}${zoned.minute.toString().padStart(2, '0')}${zoned.second.toString().padStart(2, '0')}"
+}.getOrElse {
+    val seconds = (epochMillis / 1000).coerceAtLeast(0)
+    "fallback-$seconds"
+}

@@ -2,8 +2,10 @@ package me.paxton.yanamix.data.settings
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.test.runTest
@@ -50,6 +52,18 @@ class RealLibraryCategoryPreferenceRepositoryTest {
         assertTrue(bus.emitted.isEmpty())
     }
 
+    @Test
+    fun cancellationFromStorageIsRethrownInsteadOfMappedToFailure() = runTest {
+        val bus = RecordingDataChangeBus()
+        val repository = RealLibraryCategoryPreferenceRepository(
+            settingsStore = InMemorySettingsStore(throwCancellation = true),
+            dataChangeBus = bus,
+        )
+
+        assertFailsWith<CancellationException> { repository.set(serverId, preference) }
+        assertTrue(bus.emitted.isEmpty())
+    }
+
     private class RecordingDataChangeBus : DataChangeBus {
         private val flow = MutableSharedFlow<DataChangeEvent>()
         override val events: SharedFlow<DataChangeEvent> = flow
@@ -62,6 +76,7 @@ class RealLibraryCategoryPreferenceRepositoryTest {
 
     private class InMemorySettingsStore(
         private val failWrites: Boolean = false,
+        private val throwCancellation: Boolean = false,
     ) : SettingsStore {
         private val strings = mutableMapOf<String, String?>()
         private val booleans = mutableMapOf<String, Boolean?>()
@@ -69,6 +84,7 @@ class RealLibraryCategoryPreferenceRepositoryTest {
         override suspend fun readString(key: String): String? = strings[key]
 
         override suspend fun writeString(key: String, value: String?) {
+            if (throwCancellation) throw CancellationException("test cancellation")
             if (failWrites) error("write failed")
             strings[key] = value
         }

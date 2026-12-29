@@ -11,6 +11,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
+import me.paxton.yanamix.datasource.api.PlaybackProgressReport
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
@@ -356,6 +357,45 @@ class PlaybackSessionManagerTest {
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.AuthenticationExpired>(failure.error)
+    }
+
+    @Test
+    fun failedStartThenStopExposesTheStartFailureInsteadOfReportingSuccess() {
+        val reporter = FakePlaybackReporter(
+            startResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("offline", cause = "offline")),
+        )
+        val manager = manager()
+        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+
+        assertIs<DomainResult.Failure>(runSuspend { manager.reportStarted(session, 1.seconds) })
+        val result = runSuspend { manager.reportStopped(session, 2.seconds) }
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<PlaybackError.NetworkFailure>(failure.error)
+        assertEquals(0, reporter.stops.size)
+    }
+
+    @Test
+    fun localProgressSinkAcceptsProgressWithoutASecondNetworkRequest() {
+        val reporter = FakePlaybackReporter()
+        val reports = mutableListOf<PlaybackProgressReport>()
+        val clock = FakePlaybackReportClock()
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            reportClock = clock,
+            progressSink = PlaybackProgressSink { report ->
+                reports += report
+                DomainResult.Success(Unit)
+            },
+        )
+        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 1.seconds) })
+        clock.advance(10.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 2.seconds) })
+
+        assertEquals(listOf(2.seconds), reports.map { it.position })
+        assertEquals(0, reporter.progresses.size)
     }
 
     private fun manager(clock: FakePlaybackReportClock = FakePlaybackReportClock()): DefaultPlaybackSessionManager {

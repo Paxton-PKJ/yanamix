@@ -1,0 +1,30 @@
+CREATE TABLE CachedMediaSyncWatermark (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    watermark_epoch_ms INTEGER,
+    last_refresh_epoch_ms INTEGER,
+    PRIMARY KEY (server_id, user_id)
+);
+
+selectByScope:
+SELECT * FROM CachedMediaSyncWatermark
+WHERE server_id = ? AND user_id = ?;
+
+selectInitializedScopes:
+SELECT server_id, user_id FROM CachedMediaSyncWatermark
+WHERE watermark_epoch_ms IS NOT NULL;
+
+upsert:
+INSERT OR REPLACE INTO CachedMediaSyncWatermark(
+    server_id, user_id, watermark_epoch_ms, last_refresh_epoch_ms
+)
+VALUES (?, ?, ?, ?);
+
+deleteByServer:
+DELETE FROM CachedMediaSyncWatermark WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CachedMediaSyncWatermark WHERE server_id = ? AND user_id = ?;
+
+deleteAll:
+DELETE FROM CachedMediaSyncWatermark;

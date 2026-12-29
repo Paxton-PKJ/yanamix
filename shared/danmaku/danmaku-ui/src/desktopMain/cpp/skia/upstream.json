@@ -1,0 +1,357 @@
+{
+  "project": "JetBrains/skia",
+  "commit": "1f14f1166a847cb0e148f981600bf1e3e6ca6e46",
+  "skiko_version": "0.150.1",
+  "files": [
+    {
+      "path": "modules/skparagraph/include/Paragraph.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/Paragraph.h",
+      "sha256": "a954365e852255849562c7b0771e21fe3c10acd7d228528d5fe3583b233b929b"
+    },
+    {
+      "path": "modules/skparagraph/include/ParagraphPainter.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/ParagraphPainter.h",
+      "sha256": "9d0169caf475af6a9af8132b7aa622e33203f916bde1a1a14be1b25d3466442c"
+    },
+    {
+      "path": "include/core/SkPaint.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkPaint.h",
+      "sha256": "5bf75aeedd6bee93605847ec7f5e2d86e969808442c54387878f51bea226bbef"
+    },
+    {
+      "path": "include/core/SkPath.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkPath.h",
+      "sha256": "c7ff1d7af60ce49c9b4d647e62d9f4c81fc1c430494d868ae7a65235c4a89b43"
+    },
+    {
+      "path": "include/core/SkTextBlob.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkTextBlob.h",
+      "sha256": "c18c664715f10e64d6cdf56afceb009943799370c5ea84d76ec4468adfed3ae9"
+    },
+    {
+      "path": "modules/skparagraph/include/FontCollection.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/FontCollection.h",
+      "sha256": "5243433e369bb76f28139c39403338f62fd283486412e05fc9574e09f2252a84"
+    },
+    {
+      "path": "modules/skparagraph/include/Metrics.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/Metrics.h",
+      "sha256": "8f5349d579aa2d728a12c3078663c6cf288e2ef9ff593d36c38afc98d13ef4ed"
+    },
+    {
+      "path": "modules/skparagraph/include/ParagraphStyle.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/ParagraphStyle.h",
+      "sha256": "12fe38b1ee988bef2d9cf32562f647fa5a289df67fbddceb2da3f649f0a180e5"
+    },
+    {
+      "path": "modules/skparagraph/include/TextStyle.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/TextStyle.h",
+      "sha256": "dd60ae3037ae9afcfb7056505d11f2b0ee62581530be9070a97d31c46168975c"
+    },
+    {
+      "path": "include/core/SkColor.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkColor.h",
+      "sha256": "5e640def0ebf311fa6c2181cf1a3fe2f6d6cd221df0ff6902ed8a372e71b23f9"
+    },
+    {
+      "path": "include/core/SkFont.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkFont.h",
+      "sha256": "297a4a3bfeb9a1378090876572bfcdb6611d857b1cd6cac96cdc1a636ee57639"
+    },
+    {
+      "path": "include/core/SkFontMetrics.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkFontMetrics.h",
+      "sha256": "fa48365a1196fc96794997956a62b9098489c2eb742b404c744a5533fc242898"
+    },
+    {
+      "path": "include/core/SkFontMgr.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkFontMgr.h",
+      "sha256": "14d7b77d9feef888e81f67003e2276d79ccab0861a867a7b5650bec86c04b009"
+    },
+    {
+      "path": "include/core/SkFontStyle.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkFontStyle.h",
+      "sha256": "6a4472dfb1a1a00aeaf2811a644b5b458b3354023a0a372d9e095ecb3f06040e"
+    },
+    {
+      "path": "include/core/SkFontTypes.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkFontTypes.h",
+      "sha256": "df383f8c6d3ba2b2f1ac016a9838e083f2ca52f2ccf65cd515266a7fa4cb1639"
+    },
+    {
+      "path": "include/core/SkMatrix.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkMatrix.h",
+      "sha256": "d9998207b9e3528c590ca34470521b3658db268e24a0d3afd1561c255dd8d693"
+    },
+    {
+      "path": "include/core/SkPathIter.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkPathIter.h",
+      "sha256": "857992982ac6a6f54f0816b8d3c432dfaa120953a1d44dc43eb1201af25280d3"
+    },
+    {
+      "path": "include/core/SkPathTypes.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkPathTypes.h",
+      "sha256": "53a8e4cb554ba0d72d85099897b4ad826155899ae4e34216fdf61f73753866c5"
+    },
+    {
+      "path": "include/core/SkPoint.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkPoint.h",
+      "sha256": "80982c59c72d8af6b1d3150222568111a16246ad1d96163f73c4c5e45e89eb64"
+    },
+    {
+      "path": "include/core/SkRSXform.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkRSXform.h",
+      "sha256": "7d08f9f820b5436b2524a691e3cb8ddd249f3978ba809cfe15d5ec3e260bf5ef"
+    },
+    {
+      "path": "include/core/SkRect.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkRect.h",
+      "sha256": "195f2d59bebeeaf5001294ad8c40be11f1749d56c90ab66b980be457157a4fb8"
+    },
+    {
+      "path": "include/core/SkRefCnt.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkRefCnt.h",
+      "sha256": "1fa21c776ef9ed2002c54f9fde529220f762a173ef10fcc2a121eee0dfc6ab8b"
+    },
+    {
+      "path": "include/core/SkScalar.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkScalar.h",
+      "sha256": "d8af31c19c5f13f2536a5a073f25f4b7f5f80bb81c8916b75f3000448ce79fff"
+    },
+    {
+      "path": "include/core/SkSpan.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkSpan.h",
+      "sha256": "7da0a6f503bd1f76d214d672d6346bbcec16bf8057d2bafede890a8c4e0eb213"
+    },
+    {
+      "path": "include/core/SkString.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkString.h",
+      "sha256": "f26d92b96ce92f490a114d7331c0b09cd4b5b8e4d06c079b047685a6ab95b2f9"
+    },
+    {
+      "path": "include/core/SkTypes.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkTypes.h",
+      "sha256": "e6d46b011daef0c663dbc3483c9caa2f7c7f5bdfada837c633688be5cd1b9871"
+    },
+    {
+      "path": "include/private/base/SkCPUTypes.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkCPUTypes.h",
+      "sha256": "3b4b118465517b61823aac8495909c1e2738f76aba9dba9a51f2caac35a3c92b"
+    },
+    {
+      "path": "include/private/base/SkDebug.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkDebug.h",
+      "sha256": "16f4f57705e07acef1ab94c98ec0bc34fd2877dc5cc108536b0d9f41b09db087"
+    },
+    {
+      "path": "include/private/base/SkFloatingPoint.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkFloatingPoint.h",
+      "sha256": "f5a23b3a6af862ba964f5aabc0803ac1513158467e21e6e03f602fb6339463b1"
+    },
+    {
+      "path": "include/private/base/SkTemplates.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkTemplates.h",
+      "sha256": "e3bb6fe2340197c22a196dce76cd5fb1f4f3f7098118488b9035d16d5098a36f"
+    },
+    {
+      "path": "include/private/base/SkTo.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkTo.h",
+      "sha256": "cc7d45e56f7850f0a28cdaa3070ef1a47b00614cdb6b710e12f98f6dbeefe83a"
+    },
+    {
+      "path": "include/private/base/SkTypeTraits.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkTypeTraits.h",
+      "sha256": "c534c87c6d288ef5a2534ec35c1e5b451aeeb1e7baa3de1c23df343306a0ef0e"
+    },
+    {
+      "path": "modules/skparagraph/include/DartTypes.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/DartTypes.h",
+      "sha256": "83265e6cf141a98f4dfbc5695d3aa2edbb5d244dbc99e06a188bacb7d53265af"
+    },
+    {
+      "path": "modules/skparagraph/include/FontArguments.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/FontArguments.h",
+      "sha256": "967469f95a278e09ce8dd4a856ed2ec84318c6f8a36fc45cc255a8121849c9b5"
+    },
+    {
+      "path": "modules/skparagraph/include/ParagraphCache.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/ParagraphCache.h",
+      "sha256": "0e930304dce2c6caefe5c164f0135e703d660596fff7a010105009b57f5bc9b5"
+    },
+    {
+      "path": "modules/skparagraph/include/TextShadow.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/include/TextShadow.h",
+      "sha256": "bf3beed5b036421adf604418e332de04d9e05b57a1df8c9bb9571af0fe808ac8"
+    },
+    {
+      "path": "include/core/SkAlphaType.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkAlphaType.h",
+      "sha256": "4e1a8e75b069e79199e3a0b4229ffb3903ff17d3cae7fcdbbb3f60ef2548473e"
+    },
+    {
+      "path": "include/core/SkFontArguments.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkFontArguments.h",
+      "sha256": "049928d8024b45b8185224d895057ca30e2a2058d98d324e30b58fca94a3a38f"
+    },
+    {
+      "path": "include/core/SkPoint3.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkPoint3.h",
+      "sha256": "54ac43e72f487f51ec0bb7048bc2135e6de78824d67ad12e779c75ae9a64517a"
+    },
+    {
+      "path": "include/core/SkSize.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkSize.h",
+      "sha256": "e671b8fc7177760ba4dfd88f2a77d82093003a5abbca47b5fa7a6dd7dc2da16b"
+    },
+    {
+      "path": "include/core/SkTypeface.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkTypeface.h",
+      "sha256": "a3d7e39673bb7b213b918101349ba12971e8a73acfb1f99e062c24aba25dfd93"
+    },
+    {
+      "path": "include/private/base/SkAPI.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkAPI.h",
+      "sha256": "af7897a4dfff88588d1b991bf3a6831c3ee7e13d503b807192c6a26290785bca"
+    },
+    {
+      "path": "include/private/base/SkAlign.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkAlign.h",
+      "sha256": "4b8db059742e952575195c8cee52bbb91a9d076fec614ccf7d0d7d4b1a61fb44"
+    },
+    {
+      "path": "include/private/base/SkAssert.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkAssert.h",
+      "sha256": "0517232e0e98cd625b49e5973022e54f7d243de766f4211b6a0ec56d141e57cf"
+    },
+    {
+      "path": "include/private/base/SkAttributes.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkAttributes.h",
+      "sha256": "2ff4d36ed11c5eb007e6f3368f45adf33f99bf9fd1d8e62682fee7efa780c766"
+    },
+    {
+      "path": "include/private/base/SkFeatures.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkFeatures.h",
+      "sha256": "d20d246f13400fe5a0e9f335611d825f936fa469e043e967849db673476196d1"
+    },
+    {
+      "path": "include/private/base/SkLoadUserConfig.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkLoadUserConfig.h",
+      "sha256": "fd5930c317956a3837ef0bf221def1088815031dc7db9f83ffe64a3a9b08ac4b"
+    },
+    {
+      "path": "include/private/base/SkMacros.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkMacros.h",
+      "sha256": "70eb34ea1ed7939079359623402efbad0ae7c031b944fd8c85ca786a1a066bf5"
+    },
+    {
+      "path": "include/private/base/SkMalloc.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkMalloc.h",
+      "sha256": "9b7f832e30dac2d44867f782b7d3e45cd4a60b47a8294bf47451f9affb0f2e21"
+    },
+    {
+      "path": "include/private/base/SkMath.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkMath.h",
+      "sha256": "7292f09319be31930cbb47b91d470197c49c5652988e98f7679c26b91bc33708"
+    },
+    {
+      "path": "include/private/base/SkMutex.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkMutex.h",
+      "sha256": "abc7fcdb59358dfe8629842907da294d1dd44e8bbda3d6b6e3edde278ca81ea2"
+    },
+    {
+      "path": "include/private/base/SkPoint_impl.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkPoint_impl.h",
+      "sha256": "1ba7c9af79beec2dc9cc99a1b6610f09265ce6eba39c77382e94ead12a61cb97"
+    },
+    {
+      "path": "include/private/base/SkSafe32.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkSafe32.h",
+      "sha256": "8f781850db0c6fd3e56c18323e81089de9e287d842850ff669892c61a11e5f9b"
+    },
+    {
+      "path": "include/private/base/SkSpan_impl.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkSpan_impl.h",
+      "sha256": "bcaa9415025114569828e04cdfec48971196225bfce8e1a5210ee5bc3df20a30"
+    },
+    {
+      "path": "include/private/base/SkTFitsIn.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkTFitsIn.h",
+      "sha256": "c94ce20dc01516c88a9628f1f9097a42cdb8f5bb1b35d2eb41501a8b2edb9960"
+    },
+    {
+      "path": "include/private/base/SkTLogic.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkTLogic.h",
+      "sha256": "fb0678e3deb88cc9db88df0f07963d6e76c39e2fec48144c89f76c42667062ab"
+    },
+    {
+      "path": "include/private/base/SkTPin.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkTPin.h",
+      "sha256": "6a37dcfe77a2c5b2482fa2340db3771b681b6ea87596704a35fa29923e9ee611"
+    },
+    {
+      "path": "include/config/SkUserConfig.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/config/SkUserConfig.h",
+      "sha256": "e24518c884b871f2e0a243739028d489f690449f9a5470a78dbc562eda939727"
+    },
+    {
+      "path": "include/core/SkFontParameters.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkFontParameters.h",
+      "sha256": "e0e44227883cf121849863b7ad94113f09d4f0e1ec2d20ae58026d87f166bfc0"
+    },
+    {
+      "path": "include/core/SkFourByteTag.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/core/SkFourByteTag.h",
+      "sha256": "7fe02015178519760ab209c7851a9b344ab5da950f6b7c415df196f1b4155a41"
+    },
+    {
+      "path": "include/private/SkWeakRefCnt.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/SkWeakRefCnt.h",
+      "sha256": "a4ea1a122d1b2167230ec1d04ed462e48d619a88aa91e6bd009d6b341ae1fb0e"
+    },
+    {
+      "path": "include/private/base/SkLog.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkLog.h",
+      "sha256": "350ed8d4e08d1ca14230d0b110dbaadb14b118b6439f23fd99afecf99db0ac47"
+    },
+    {
+      "path": "include/private/base/SkLogPriority.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkLogPriority.h",
+      "sha256": "6fcd70ad1a6228067396542a99000d32bc4ea1cc0b50d26694e07e36ffa60bfc"
+    },
+    {
+      "path": "include/private/base/SkOnce.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkOnce.h",
+      "sha256": "1dcb408d62dc1a92ca2f6670db707466ffd81e198fd9b9e73b1990b0c017f164"
+    },
+    {
+      "path": "include/private/base/SkSemaphore.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkSemaphore.h",
+      "sha256": "11e0ee988d0717541dcf2e015591c9accd44147f06a31a48d1d0c99ee66143ba"
+    },
+    {
+      "path": "include/private/base/SkThreadAnnotations.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkThreadAnnotations.h",
+      "sha256": "8e8e582b955b24ec3b79610e516b6373c76994fd7e5b1fc7626db2b808e3c0c5"
+    },
+    {
+      "path": "include/private/base/SkThreadID.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/include/private/base/SkThreadID.h",
+      "sha256": "212cb87c98bba9f1ca18132f5b20e28889cb7332d50e25ddc46a9f43143a2846"
+    },
+    {
+      "path": "modules/skparagraph/src/ParagraphPainterImpl.h",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/src/ParagraphPainterImpl.h",
+      "sha256": "4da36b5d0479e46a5bc88f17ecb4751f3d9f358dbacb9986724a63b22796577e"
+    },
+    {
+      "path": "modules/skparagraph/src/ParagraphPainterImpl.cpp",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/modules/skparagraph/src/ParagraphPainterImpl.cpp",
+      "sha256": "b87dfe64e5af3f75b6b9126d4696d9a1b12df2b04e8ed535ed9f3a9466afec2a"
+    },
+    {
+      "path": "LICENSE",
+      "url": "https://raw.githubusercontent.com/JetBrains/skia/1f14f1166a847cb0e148f981600bf1e3e6ca6e46/LICENSE",
+      "sha256": "5f787c1dee3c56547f09ccc2906ab5f5293c4d8dd6c8654e573216c38e908dbd"
+    }
+  ]
+}

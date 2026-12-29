@@ -308,11 +308,29 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         }
     }
 
-    // 操作标题：直接取组内首个非空 operation。原先必须「先在 ownLogs 里找、再回退 entries」来绕开
-    // 传输层日志——那时 HTTP 日志的 operation 恒为 "HTTP请求"，而最新在前排序会把它排到业务日志之前，
-    // 导致标题误取成 "HTTP请求"。ADR-0048 把 operation 收敛为「只表业务目的」、传输层不再写它之后，
-    // 该冲突从根上消失，无需再分两批候选。全组都无 operation（理论上罕见）时回退到 tag。
-    val operation = entries.firstNotNullOfOrNull { it.context?.operation }
+    // 操作标题：取「带非空 operation 的条目中 timestamp 最大者」——标题归编排层。
+    //
+    // 历史：原先必须「先在 ownLogs 里找、再回退 entries」来绕开传输层日志——那时 HTTP 日志的 operation
+    // 恒为 "HTTP请求"，而最新在前排序会把它排到业务日志之前，导致标题误取成 "HTTP请求"。ADR-0048 把
+    // operation 收敛为「只表业务目的」、传输层不再写它之后，该冲突从根上消失，无需再分两批候选。
+    //
+    // 为什么写明「时间最晚」而非沿用「序中首个非空」：buildLogTree 的契约输入是最新在前（见其 KDoc），
+    // 二者今天结果一致；但离线写队列补发、成员投影同步接入 trace 作用域后，同一节点会首次出现两个不同
+    // 的 operation 取值（编排层写业务目的如「同步收藏队列操作」，数据源层写「设置收藏状态」），「标题取
+    // 编排层 = 时间最晚的那条」必须是有测试守护的明文契约，而不是排序的副产物。
+    //
+    // 零行为变化论证，依据两条已写明的契约：①LogStorage.readRecentLogs 明文「按时间倒序排列（最新在前）」，
+    // readContent 把它的结果直接传给 buildLogTree，故 entries 是时间倒序——「首个非空 operation」与
+    // 「最晚的非空 operation」即同一元素；②同毫秒并列时 filter 保持原顺序，而 maxByOrNull 在多个元素并列
+    // 最大时返回遍历中第一个达到最大值的元素（已在真实运行时实测验证），故并列时两种取法命中同一条。
+    //
+    // 形态必须保持「先过滤、再取最大」：若写成 entries.maxByOrNull { it.timestamp }?.context?.operation，
+    // 组内时间最晚的条目一旦无 operation（传输层日志按契约从不写它，且往往最后到达），标题会退化为 tag。
+    // 全组都无 operation（理论上罕见）时回退到 tag。
+    val operation = entries
+        .filter { it.context?.operation != null }
+        .maxByOrNull { it.timestamp }
+        ?.context?.operation
     val title = operation ?: entries.first().tag
 
     // 业务域：取组内首个非空（传输层不写 domain，由此自然冒泡到操作节点），与 serverName 同路径。
@@ -343,17 +361,36 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
 
     // 缓存结果：由缓存层（CachingMediaRepository）写入业务日志的 extras[EXTRA_CACHE_RESULT]。
     // 取首个非空即可——一次操作只记一条缓存结果日志（命中/回源）。不走缓存的操作无此项，折叠态不显示缓存标签。
-    // 特殊处理陈旧缓存：若操作内既有 CACHE_RESULT_HIT_STALE（陈旧命中），又有 refresh.status=success（后台刷新成功），
-    // 则合成 CACHE_RESULT_REFRESHED，使"陈旧缓存·刷新中"标签在刷新成功后切换为"缓存已刷新"。
+    //
+    // 陈旧命中有三种终局，按**这个盒子自己那次刷新的终态**区分（决策 28i）：
+    // ① refresh.status=success：合成 CACHE_RESULT_REFRESHED ⇒ 标签「缓存已刷新」；
+    // ② refresh.status=failed：合成 CACHE_RESULT_STALE_REFRESH_FAILED ⇒ 「陈旧缓存·刷新失败」；
+    // ③ refresh.status=cancelled：合成 CACHE_RESULT_STALE_REFRESH_CANCELLED ⇒ 「陈旧缓存·刷新已取消」。
+    // 三者都没有（刷新真的还在跑）：保持 CACHE_RESULT_HIT_STALE ⇒「陈旧缓存·刷新中」。
+    //
+    // 标签只反映这个盒子**自己**那次刷新的终态，不看别人做了什么：
+    // - coordination 角色（producer / joined）是**盒内信息**，不参与合成。并入者并非拿不到终态——它等到的
+    //   结果照常经 logBackgroundRefreshResult 写进**它自己的 trace**（真机实测：09-20 日志 3/6、09-24 日志
+    //   2/4 的 joined 盒子带 success）。`.10` 曾据「并入者永远等不到终态」的假设合成「已并入」标签，
+    //   该假设已被上述交叉统计推翻，标签随之撤销。
+    // - 因此「陈旧缓存·刷新中」只留给真正还没结束的刷新。
+    //
+    // 优先序 success > failed > cancelled：成功说明缓存确实更新了，这是对用户最重要的事实。三者同盒在
+    // 真实日志里不该发生（同一盒子只会有一条终态），此处只是把顺序定死，避免顺序被调换后单态测试全绿、
+    // 行为却相反。
     val cacheResult = entries.firstNotNullOfOrNull {
         it.context?.extras?.get(LogContext.EXTRA_CACHE_RESULT)
     }.let { initialCacheResult ->
         if (initialCacheResult == LogContext.CACHE_RESULT_HIT_STALE) {
-            val refreshSucceeded = entries.any {
-                it.context?.extras?.get(LogContext.EXTRA_REFRESH_STATUS) ==
-                    LogContext.REFRESH_STATUS_SUCCESS
+            val refreshStatuses = entries.mapNotNull {
+                it.context?.extras?.get(LogContext.EXTRA_REFRESH_STATUS)
             }
-            if (refreshSucceeded) LogContext.CACHE_RESULT_REFRESHED else initialCacheResult
+            when {
+                LogContext.REFRESH_STATUS_SUCCESS in refreshStatuses -> LogContext.CACHE_RESULT_REFRESHED
+                LogContext.REFRESH_STATUS_FAILED in refreshStatuses -> LogContext.CACHE_RESULT_STALE_REFRESH_FAILED
+                LogContext.REFRESH_STATUS_CANCELLED in refreshStatuses -> LogContext.CACHE_RESULT_STALE_REFRESH_CANCELLED
+                else -> initialCacheResult
+            }
         } else {
             initialCacheResult
         }

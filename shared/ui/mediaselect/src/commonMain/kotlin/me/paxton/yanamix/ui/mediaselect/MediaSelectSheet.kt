@@ -37,7 +37,9 @@ fun MediaSelectSheet(
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
     modifier: Modifier = Modifier,
+    versionNameContext: MediaVersionNameContext = MediaVersionNameContext(),
 ) {
+    val displayNames = versionDisplayNames(sources, versionNameContext)
     Column(modifier = modifier.padding(horizontal = spacingM)) {
         // 视频轨：仅当单个文件真的含多条视频轨时才出现。Emby 的一个版本（MediaSource）通常只有
         // 一条视频轨，此时该分组是只有一个选项的死入口——版本间的画质差异由下方「版本」分组表达。
@@ -101,7 +103,7 @@ fun MediaSelectSheet(
             TrackSectionHeader(title = "版本")
             sources.forEach { source ->
                 TrackRow(
-                    label = source.versionTitle(),
+                    label = source.versionTitle(displayNames),
                     subtitle = source.versionTags().takeIf { it.isNotEmpty() }?.joinToString(" · "),
                     selected = selected.sourceId == source.id,
                     onClick = { onSourceSelected(source) },

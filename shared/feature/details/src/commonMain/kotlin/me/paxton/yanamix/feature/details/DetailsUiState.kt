@@ -15,13 +15,16 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.MediaChapter
 import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.ui.mediaselect.MediaVersionNameContext
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.data.sync.PendingOperationRecord
 
 sealed interface DetailsUiState {
     data object Loading : DetailsUiState
@@ -53,6 +56,8 @@ sealed interface DetailsUiState {
         val persistedTrackSelection: UserTrackSelection? = null,
         val trackPreviewState: TrackPreviewState = TrackPreviewState.Idle,
         val tracksError: String? = null,
+        /** Durable Failed queue rows for this detail and its loaded seasons/episodes. */
+        val failedOperations: List<PendingOperationRecord> = emptyList(),
         val favoriteError: String? = null,
         val watchedError: String? = null,
         /** Season watched 写入成功、但随后详情真值重读失败。与写入失败共用一个 UI 错误区域。 */
@@ -60,18 +65,30 @@ sealed interface DetailsUiState {
         /** 非空时表示一个 Season watched 写入 + 服务端真值重读正在进行。 */
         val seasonWatchedInFlightId: MediaId? = null,
         /**
-         * 本地乐观覆盖：标记已看/取消已看写回成功后，覆盖当前播放目标的已看状态。
-         * 用于在没有 watchedState（未看过）的媒体上仍能即时反映「已看」按钮态，避免伪造 WatchedState。
-         * null=沿用 [me.paxton.yanamix.domain.media.MediaDetail.watchedState] / 集级 watchedState。
+         * 详情主体（[MediaDetail.ref]：剧集根 / 电影 / 单集条目自身）已看态的本地乐观覆盖（ADR-0047 §6）。
+         * 标记已看/取消已看写回成功后即时反映主按钮态；不伪造
+         * [me.paxton.yanamix.domain.playback.WatchedState]（其需要 userId，此处不可得）。
+         * null=沿用 [MediaDetail.watchedState] 的服务器真值。
+         *
+         * 与 [episodeWatchedOverrides] 相互独立：集卡片按钮写该集 ref，主按钮写主体 ref，两者不互相覆盖。
+         * 切集 / 切季（`selectEpisode` / `selectSeason`）不得清掉它——主体状态与播放目标无关。
+         *
+         * 生命周期（ADR-0047 §7）：它是「已写成功、尚未被详情资源确认」的短暂覆盖，不是永久锁。
+         * 详情资源重投影在同一 `detail.ref` 下把它继续携带，旧资源回放不得把刚写成功的值打回；
+         * 直到投影出的 [MediaDetail.watchedState] 非 null 且其布尔语义与该覆盖一致（资源自己确认了
+         * 这个值）才释放，之后相反的主体状态必须正常显示。`watchedState == null` 不构成确认——
+         * UI 显示 false 不等于资源确认了 Unwatched；[WatchStatus.InProgress] 按未看语义参与比较。
          */
-        val localTargetWatchedOverride: Boolean? = null,
+        val localDetailWatchedOverride: Boolean? = null,
         /**
          * 集级已看的本地乐观覆盖：key 为集 [MediaId]，value 为写回成功后的已看态。
-         * 与 [localTargetWatchedOverride] 同理——集卡片右上「已看」按钮切换成功后即时反映，
+         * 与 [localDetailWatchedOverride] 同理——集卡片右上「已看」按钮切换成功后即时反映，
          * 且不伪造 [me.paxton.yanamix.domain.playback.WatchedState]（其需要 userId，此处不可得）。
          * 缺 key 时以该集自身 [me.paxton.yanamix.domain.media.EpisodeSummary.watchedState] 为准。
          */
         val episodeWatchedOverrides: Map<MediaId, Boolean> = emptyMap(),
+        /** 季级已看本地覆盖；季的 unplayedItemCount 仍只来自服务端派生值。 */
+        val seasonWatchedOverrides: Map<MediaId, Boolean> = emptyMap(),
         /**
          * 跨服务器「同一部」匹配状态（ADR-0042 聚合模式 surface 4）。
          * 聚合模式关闭或参与聚合服务器不足时为 [CrossServerMatchState.Hidden]，卡片块整体不渲染。
@@ -82,12 +99,8 @@ sealed interface DetailsUiState {
          * 刷新完成（成功替换内容或失败保留旧内容）后回落为 false。
          */
         val isRefreshing: Boolean = false,
-        /**
-         * 本条内容的来源（ADR-0053）。[DetailProvenance.CachedSummary] = 首屏由本地缓存的条目摘要
-         * 画出，季 / 集 / 演职人员 / 章节 / 外部链接为空**只表示尚未可得**，UI 不得据此渲染「暂无 XX」；
-         * 服务器详情到达后原子替换为 [DetailProvenance.Server]。
-         */
-        val provenance: DetailProvenance = DetailProvenance.Server,
+        /** false 只表示当前载荷是摘要层，缺失的详情字段尚未可得。 */
+        val hasFullDetailFields: Boolean = true,
     ) : DetailsUiState {
         val seasons: List<SeasonSummary> get() = detail.seasons
 
@@ -103,6 +116,33 @@ sealed interface DetailsUiState {
             get() = if (sources.isNotEmpty()) sources else cachedSources
 
         /**
+         * 版本文件名清洗所用的结构化信息。剧集页用详情标题当作品名；
+         * Episode 详情没有 SeriesName 字段，不拿集标题去猜作品名，避免误删版本信息。
+         */
+        fun versionNameContext(): MediaVersionNameContext {
+            val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+            val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+            return when (detail.type) {
+                MediaType.Series, MediaType.Season -> MediaVersionNameContext(
+                    mediaTitle = detail.title,
+                    seasonNumber = episode?.seasonNumber ?: selectedSeasonNumber,
+                    episodeNumber = episode?.episodeNumber,
+                    isEpisode = episode != null,
+                )
+                MediaType.Episode -> MediaVersionNameContext(
+                    mediaTitle = null,
+                    seasonNumber = episode?.seasonNumber,
+                    episodeNumber = episode?.episodeNumber,
+                    isEpisode = true,
+                )
+                else -> MediaVersionNameContext(
+                    mediaTitle = detail.title,
+                    isEpisode = false,
+                )
+            }
+        }
+
+        /**
          * 选轨胶囊此刻能不能点。缓存态只能**看**不能**选**：一次选择会写
          * `UserTrackSelection.preferredSourceId` 并影响真实播放，而缓存里的 source id 可能已经不在
          * 服务器上（换过文件 / 转码档变了）。让它可点等于允许用户对陈旧数据下决定。
@@ -110,18 +150,15 @@ sealed interface DetailsUiState {
         val trackSelectionEnabled: Boolean get() = sources.isNotEmpty()
 
         /**
-         * 当前播放目标（[playbackTargetRef]，回退到详情主对象）是否已看：
-         * 优先取 [localTargetWatchedOverride]（写回成功后的乐观覆盖），否则以集级 / 详情主对象 watchedState 为准。
-         * 供「标记已看」按钮态与 [me.paxton.yanamix.feature.details.DetailsStateHolder.toggleWatched] 共用同一判断。
+         * 详情主体（[MediaDetail.ref]：剧集根 / 电影 / 单集条目自身）是否已看（ADR-0047 §6）：
+         * 优先取 [localDetailWatchedOverride]（写回成功后的乐观覆盖），否则以 [MediaDetail.watchedState] 为准。
+         * 供「标记已看」主按钮态与 [me.paxton.yanamix.feature.details.DetailsStateHolder.toggleWatched] 共用同一判断。
+         *
+         * **不读播放目标（集 / 季）**：选择集 / 季改变的是播放目标，不得改变主按钮状态。
          */
-        val currentTargetWatched: Boolean
-            get() {
-                localTargetWatchedOverride?.let { return it }
-                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
-                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
-                val status = episode?.watchedState?.status ?: detail.watchedState?.status
-                return status == WatchStatus.Watched
-            }
+        val detailWatched: Boolean
+            get() = localDetailWatchedOverride
+                ?: (detail.watchedState?.status == WatchStatus.Watched)
 
         /**
          * 某一集是否已看：优先取 [episodeWatchedOverrides]（集卡片按钮切换成功后的乐观覆盖），
@@ -132,10 +169,15 @@ sealed interface DetailsUiState {
             return episode.watchedState?.status == WatchStatus.Watched
         }
 
+        fun seasonWatched(season: SeasonSummary): Boolean {
+            seasonWatchedOverrides[season.id]?.let { return it }
+            return season.watchedState?.status == WatchStatus.Watched
+        }
+
         /**
          * 当前播放目标（[playbackTargetRef]，回退到详情主对象）的入库时间：
          * 剧集取对应集的 [me.paxton.yanamix.domain.media.EpisodeSummary.dateCreated]，否则取详情主对象。
-         * 供「媒体信息」栏展示当前选中集的添加日期，与 [currentTargetWatched] 同构。
+         * 供「媒体信息」栏展示当前选中集的添加日期，与 [currentTargetRuntime] 同构（播放目标轴）。
          */
         val currentTargetDateCreated: Instant?
             get() {

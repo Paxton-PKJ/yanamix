@@ -143,4 +143,41 @@ class LogPageScopePropagationTest {
 
         assertNull(seen.single().pageScope)
     }
+
+    @Test
+    fun withPageScopeAppliesWhenNoPageContextExists() = kotlinx.coroutines.test.runTest {
+        // 页面归属机制护栏 A：无页面上下文时 withPageScope 生效。壳层的 LaunchedEffect /
+        // rememberCoroutineScope 是组合作用域、拿不到 Holder 注入的页面归属（本仓既有教训），
+        // 故启动期会话解析那段必须显式包裹才带得上来源。
+        assertNull(currentPageScope(), "测试前提：进入包裹前无页面上下文")
+
+        var inside: String? = null
+        withPageScope("SessionRestore") {
+            inside = currentPageScope()
+        }
+
+        assertEquals("SessionRestore", inside, "withPageScope 内应读到传入的来源")
+        assertNull(currentPageScope(), "退出包裹后归属必须恢复为 null")
+    }
+
+    @Test
+    fun innerWithPageScopeOverridesOuterPageContext() = kotlinx.coroutines.test.runTest {
+        // 页面归属机制护栏 B（关键）：内层 withPageScope 会**覆盖**外层归属。这正是「不得在
+        // RealServerRepository.currentUser 里无条件填 SessionRestore」的机制依据——currentUser 是通用
+        // 方法，其调用点之一（ServerManagementStateHolder）跑在 serverManagementPageScope 上，
+        // 在里面无条件包一层会把用户在服务器管理页的主动操作错标成「会话恢复」。
+        var inner: String? = null
+        var afterInner: String? = null
+        withPageScope("ServerManagement") {
+            assertEquals("ServerManagement", currentPageScope(), "外层归属应先生效")
+            withPageScope("SessionRestore") {
+                inner = currentPageScope()
+            }
+            afterInner = currentPageScope()
+        }
+
+        assertEquals("SessionRestore", inner, "内层必须覆盖外层归属")
+        assertEquals("ServerManagement", afterInner, "退出内层后必须恢复为外层归属")
+        assertNull(currentPageScope(), "退出外层后归属恢复为 null")
+    }
 }

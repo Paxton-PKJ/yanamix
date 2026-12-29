@@ -1,0 +1,21 @@
+-- P5p.1（ADR-0069 §4.10）：成员表去库。旧表按 (server_id, user_id, library_id, media_id)
+-- 主键可能为同一 media 保留多库多行；折叠为 (server_id, user_id, media_id) 单行，本地所有权
+-- 声明（local_intent）取最大——迁移不得降级已确认的本地声明。本表零不可重建数据，
+-- ADR-0067 允许非队列表 DROP+CREATE。
+CREATE TABLE CachedMediaLibraryMembership_new (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    local_intent INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+INSERT OR IGNORE INTO CachedMediaLibraryMembership_new
+SELECT server_id, user_id, media_id, MAX(local_intent)
+FROM CachedMediaLibraryMembership
+GROUP BY server_id, user_id, media_id;
+-- SQLDelight 的迁移分析不把 DROP TABLE 视为释放索引名，必须显式 DROP INDEX 才能在下方重建。
+DROP INDEX CachedMediaLibraryMembership_local_intent_idx;
+DROP TABLE CachedMediaLibraryMembership;
+ALTER TABLE CachedMediaLibraryMembership_new RENAME TO CachedMediaLibraryMembership;
+CREATE INDEX CachedMediaLibraryMembership_local_intent_idx
+ON CachedMediaLibraryMembership(server_id, user_id, media_id) WHERE local_intent = 1;

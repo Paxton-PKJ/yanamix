@@ -1,0 +1,63 @@
+-- P5p.1（ADR-0069 §4.10）：library 维度已移除。成员表退为无库候选集：主键
+-- (server_id, user_id, media_id)，不再记录条目所属库——列表内容以服务器清单快照为准，
+-- 库标签由页面自带 ParentId 的接口提供。表名暂不改（P7 清理再议）。
+CREATE TABLE CachedMediaLibraryMembership (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    -- A durable local ownership claim, not pending-queue state or proof of server completeness.
+    local_intent INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+
+-- Covers scoped local-ID selection without indexing remote-only rows. P5o.1 moved per-media GC
+-- lookups to the membership key; since P5p.1 that key is the table's PRIMARY KEY
+-- (server_id, user_id, media_id), so GC member lookups walk the PK autoindex.
+CREATE INDEX CachedMediaLibraryMembership_local_intent_idx
+ON CachedMediaLibraryMembership(server_id, user_id, media_id) WHERE local_intent = 1;
+
+selectAllMediaIds:
+SELECT DISTINCT media_id FROM CachedMediaLibraryMembership
+WHERE server_id = ? AND user_id = ?
+ORDER BY media_id;
+
+selectLocallyOwnedMediaIds:
+SELECT DISTINCT media_id FROM CachedMediaLibraryMembership
+WHERE server_id = ? AND user_id = ? AND local_intent = 1
+ORDER BY media_id;
+
+insertOrIgnore:
+INSERT OR IGNORE INTO CachedMediaLibraryMembership(server_id, user_id, media_id)
+VALUES (?, ?, ?);
+
+-- 服务器在任一 sync 响应里返回该媒体即视为观察（P5o.4，ADR-0069 §4.8.4）。P5p.1 起成员表
+-- 无库维度，释放天然不限库。分批由调用方按 MediaSummaryBatchSize 完成。
+releaseLocallyOwnedByMediaIds:
+UPDATE CachedMediaLibraryMembership
+SET local_intent = 0
+WHERE server_id = ?
+  AND user_id = ?
+  AND local_intent = 1
+  AND media_id IN ?;
+
+-- insertOrIgnore 本身不碰 local_intent；释放只由同批次的 releaseLocallyOwnedByMediaIds
+-- 显式完成（P5o.4，ADR-0069 §4.8.4）；队列确认不释放。
+insertOrReplaceLocal:
+INSERT OR REPLACE INTO CachedMediaLibraryMembership(server_id, user_id, media_id, local_intent)
+VALUES (?, ?, ?, 1);
+
+-- P5p.2（ADR-0069 §4.10）：同步现在拉的是收藏与 Resume 的**完整清单**，替换是正确语义——
+-- 清单之外的远端成员退休。local_intent = 1 的本机声明行不删，由被清单观察到的
+-- releaseLocallyOwnedByMediaIds 释放（P5o.4 语义不变）。
+deleteRemoteByScope:
+DELETE FROM CachedMediaLibraryMembership
+WHERE server_id = ? AND user_id = ? AND local_intent = 0;
+
+deleteByServer:
+DELETE FROM CachedMediaLibraryMembership WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CachedMediaLibraryMembership WHERE server_id = ? AND user_id = ?;
+
+deleteAll:
+DELETE FROM CachedMediaLibraryMembership;

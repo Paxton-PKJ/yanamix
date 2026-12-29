@@ -30,6 +30,13 @@ CREATE TABLE CachedMediaItemContribution (
     PRIMARY KEY (server_id, user_id, media_id, source_key)
 );
 
+-- 全局 commit 引用回收专用：`CachedMediaContributionCommit` 行的存活条件是「至少有一条 contribution
+-- 引用它」，deleteUnreferencedCommits 按 commit_id 反查本表（DISTINCT 子查询），没有该索引时
+-- 该子查询只能全表扫并建临时 B-tree。GC 一次覆盖全部 scope，故不加 server/user 前缀；
+-- 它只是查找结构，不是身份或唯一性约束（非唯一、非 partial）。
+CREATE INDEX CachedMediaItemContribution_commit_id_idx
+ON CachedMediaItemContribution(commit_id);
+
 insertCommit:
 INSERT INTO CachedMediaContributionCommit DEFAULT VALUES;
 
@@ -61,9 +68,67 @@ deleteBySource:
 DELETE FROM CachedMediaItemContribution
 WHERE server_id = ? AND user_id = ? AND source_key = ?;
 
+deleteBySourceMediaIds:
+DELETE FROM CachedMediaItemContribution
+WHERE server_id = ? AND user_id = ? AND source_key = ? AND media_id IN ?;
+
 deleteBySources:
 DELETE FROM CachedMediaItemContribution
 WHERE server_id = ? AND user_id = ? AND source_key IN ?;
+
+deleteBySourcesExceptMediaIds:
+DELETE FROM CachedMediaItemContribution
+WHERE server_id = :serverId AND user_id = :userId
+AND source_key IN :sourceKeys
+AND media_id NOT IN :protectedMediaIds
+AND NOT EXISTS (
+    SELECT 1 FROM CachedMediaLibraryMembership AS member
+    WHERE member.server_id = CachedMediaItemContribution.server_id
+      AND member.user_id = CachedMediaItemContribution.user_id
+      AND member.media_id = CachedMediaItemContribution.media_id
+);
+
+deleteUnreferencedByScopeWithPendingOperations:
+-- Query unbounded membership roots in SQL instead of expanding them into SQLite host parameters.
+-- P5o.1 (ADR-0069 §4.8.1): membership itself is the GC root — any member row protects, regardless of local_intent.
+DELETE FROM CachedMediaItemContribution
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+)
+AND NOT EXISTS (
+    SELECT 1 FROM CachedMediaLibraryMembership AS member
+    WHERE member.server_id = CachedMediaItemContribution.server_id
+      AND member.user_id = CachedMediaItemContribution.user_id
+      AND member.media_id = CachedMediaItemContribution.media_id
+)
+AND NOT EXISTS (
+    SELECT 1 FROM PendingOperation
+    WHERE PendingOperation.server_id = :serverId
+      AND PendingOperation.user_id = :userId
+      AND PendingOperation.entity_id = CachedMediaItemContribution.media_id
+      AND PendingOperation.state IN ('Pending', 'InFlight')
+);
+
+deleteUnreferencedByScopeWithProtectedMediaIdsAndPendingOperations:
+DELETE FROM CachedMediaItemContribution
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (SELECT media_id FROM CachedQueryResult WHERE server_id = :serverId AND user_id = :userId)
+AND media_id NOT IN :protectedMediaIds
+AND NOT EXISTS (
+    SELECT 1 FROM CachedMediaLibraryMembership AS member
+    WHERE member.server_id = CachedMediaItemContribution.server_id
+      AND member.user_id = CachedMediaItemContribution.user_id
+      AND member.media_id = CachedMediaItemContribution.media_id
+)
+AND NOT EXISTS (
+    SELECT 1 FROM PendingOperation
+    WHERE PendingOperation.server_id = :serverId
+      AND PendingOperation.user_id = :userId
+      AND PendingOperation.entity_id = CachedMediaItemContribution.media_id
+      AND PendingOperation.state IN ('Pending', 'InFlight')
+);
 
 deleteUnreferencedByScope:
 DELETE FROM CachedMediaItemContribution
@@ -72,6 +137,15 @@ AND media_id NOT IN (
     SELECT media_id FROM CachedQueryResult
     WHERE server_id = :serverId AND user_id = :userId
 );
+
+deleteUnreferencedByScopeWithProtectedMediaIds:
+DELETE FROM CachedMediaItemContribution
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+)
+AND media_id NOT IN :protectedMediaIds;
 
 deleteByServer:
 DELETE FROM CachedMediaItemContribution WHERE server_id = ?;

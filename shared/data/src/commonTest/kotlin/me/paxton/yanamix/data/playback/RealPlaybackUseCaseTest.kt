@@ -9,6 +9,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -57,6 +58,7 @@ import me.paxton.yanamix.playback.testing.PlaybackTestMediaPlayerFactory
 import me.paxton.yanamix.playback.testing.datasourcePlaybackFixture
 import me.paxton.yanamix.playback.testing.directPlaybackSourceFixture
 import me.paxton.yanamix.playback.testing.mpvDesktopPlayerCapabilitiesFixture
+import me.paxton.yanamix.platform.api.logging.currentTraceId
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
@@ -381,6 +383,37 @@ class RealPlaybackUseCaseTest {
         assertTrue(cache.writes.isEmpty(), "登出后的旧请求不得写入播放轨道缓存")
     }
 
+    /**
+     * `.8` 主判据：`resolvePlayback` 必须自建 trace，使**协调器日志**与 datasource 取数落进同一个操作节点。
+     *
+     * 本文件此前零 trace 包裹：`CacheInFlightCoordinator` 的协调日志（真机实测 `PlaybackTracks` 每会话
+     * 7 条）写在 `datasource.playback` **之前**，既落在 datasource 自开的 trace（生产由
+     * `TracingMediaDatasource` 建）之外，也没有父 trace 可依附，于是整批协调日志都成了素行。
+     * 红态：协调器观察到的 traceId 为 null（而 datasource 侧因自开 trace 仍非 null，两摊互不相干）。
+     */
+    @Test
+    fun resolvePlaybackOpensOneTraceSharedByCoordinatorAndDatasource() = runTest {
+        val coordinatorTraceIds = mutableListOf<String?>()
+        val datasource = FakePlaybackDatasource()
+        val useCase = useCase(
+            datasource = datasource,
+            playbackCacheCoordinator = CacheInFlightCoordinator { coordinatorTraceIds += currentTraceId() },
+        )
+
+        assertIs<DomainResult.Success<*>>(useCase.resolvePlayback(mediaRef))
+
+        assertTrue(coordinatorTraceIds.isNotEmpty(), "协调器必须留下协调日志（producer / joined）")
+        assertTrue(
+            coordinatorTraceIds.all { it != null },
+            "协调日志必须带 traceId：为 null 时它在查看器里是没有操作节点的素行——$coordinatorTraceIds",
+        )
+        assertEquals(
+            1,
+            (coordinatorTraceIds + datasource.playbackTraceIds).toSet().size,
+            "协调日志与 datasource 取数必须共享同一 trace：$coordinatorTraceIds / ${datasource.playbackTraceIds}",
+        )
+    }
+
     @Test
     fun startedProgressAndCompletedForwardToSessionManagerReporter() = runTest {
         val reporter = FakePlaybackReporter()
@@ -438,6 +471,7 @@ class RealPlaybackUseCaseTest {
         settingsStore: MemorySettingsStore = MemorySettingsStore(),
         tokenStore: MemoryTokenStore = MemoryTokenStore(),
         playbackTracksCache: PlaybackTracksCache? = null,
+        playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
     ): RealPlaybackUseCase {
         if (writeSession) writeStoredSession(settingsStore, tokenStore)
         settings.forEach { (key, value) -> settingsStore.writeString(key, value) }
@@ -453,6 +487,7 @@ class RealPlaybackUseCaseTest {
             playerFactory = playerFactory,
             trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
             playbackTracksCache = playbackTracksCache,
+            playbackCacheCoordinator = playbackCacheCoordinator,
         )
     }
 
@@ -497,6 +532,11 @@ class RealPlaybackUseCaseTest {
         val playbackSessions = mutableListOf<DatasourceAuthSession>()
         val playbackRequests = mutableListOf<DatasourcePlaybackRequest>()
 
+        // `.8`：就地观察取数发生时协程上下文里的 traceId——data 层测试无法依赖 `TracingMediaDatasource`
+        // 的日志（那是 datasource:emby 侧的生产包裹），故与 `CountingMediaDatasource.watchHistoryTraceId`
+        // 同一范式，在替身内部直接读。
+        val playbackTraceIds = mutableListOf<String?>()
+
         override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
         override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = unsupported()
         override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(session)
@@ -523,6 +563,7 @@ class RealPlaybackUseCaseTest {
             playbackCalls += 1
             playbackSessions += session
             playbackRequests += request
+            playbackTraceIds += currentTraceId()
             playbackGate?.await()
             return playbackResult
         }
@@ -544,7 +585,8 @@ class RealPlaybackUseCaseTest {
 
         override fun read(ref: MediaRef, userId: UserId) = null
 
-        override fun write(
+        // 写入改为 suspend（ADR-0051 v1.2）：真实 store 要能切到 storageContext 上落库。
+        override suspend fun write(
             ref: MediaRef,
             userId: UserId,
             playback: DatasourcePlayback,

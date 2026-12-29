@@ -16,6 +16,9 @@ import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import org.koin.core.module.Module
+import org.koin.dsl.bind
+import org.koin.dsl.module
 
 /**
  * 桌面播放器后端的运行期委托工厂：每次 [createPlayer]（即每次进入播放页）从
@@ -113,4 +116,29 @@ class SettingsDrivenMediaPlayerFactory(
         // mpv（经典）后端与播放缓存设置脱钩，沿用其内置行为（ADR-0048 v2.0）。
         PlayerBackendChoice.Mpv -> mpvFactory(engineSettings)
     }
+}
+
+internal fun settingsDrivenMediaPlayerModule(
+    diskCacheDir: String,
+    mediampFactoryFor: (PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>) -> MediaPlayerFactory,
+    mpvFactory: (PlayerEngineSettings) -> MediaPlayerFactory,
+    overrideChoice: PlayerBackendChoice?,
+    onBackendActivated: (PlayerBackendChoice) -> Unit,
+    observeScope: CoroutineScope,
+): Module = module {
+    // The factory subscribes to observeBackend() from init so capabilities follow the persisted
+    // choice before the first player is created. Keep that production subscription an eager root.
+    single<MediaPlayerFactory>(createdAtStart = true) {
+        SettingsDrivenMediaPlayerFactory(
+            repository = get<PlayerBackendSettingsRepository>(),
+            cacheRepository = get<PlayerCacheSettingsRepository>(),
+            engineSettingsRepository = get<PlayerEngineSettingsRepository>(),
+            diskCacheDir = diskCacheDir,
+            mediampFactoryFor = mediampFactoryFor,
+            mpvFactory = mpvFactory,
+            overrideChoice = overrideChoice,
+            onBackendActivated = onBackendActivated,
+            observeScope = observeScope,
+        )
+    } bind MediaPlayerFactory::class
 }

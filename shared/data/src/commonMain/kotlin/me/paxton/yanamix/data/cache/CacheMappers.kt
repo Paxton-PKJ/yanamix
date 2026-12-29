@@ -26,7 +26,7 @@ internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySumm
         name = name,
         supportedTypes = supported_types.split(",")
             .filter { it.isNotBlank() }
-            .mapNotNull { runCatching { MediaType.valueOf(it) }.getOrNull() }
+            .map { runCatching { MediaType.valueOf(it) }.getOrNull() ?: return null }
             .toSet(),
         images = restoredImages,
     )
@@ -39,19 +39,22 @@ internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySumm
  * 1. `watched_status` 非空但无法解析。不得默认成 `Unwatched`——那会让「播放状态」筛选与继续观看
  *    进度静默给出错误结果（`.trellis/spec/backend/network-retry-cache-governance.md` §3 明禁
  *    default-to-false）。
- * 2. 独立用户状态与 legacy `CachedMediaItem.is_favorite` 均为 NULL。独立用户状态的 NULL
- *    表示该来源尚未建立权威收藏值；legacy 列仍作为旧缓存兼容回退。两处都未知时才判定损坏，
- *    不得默认成 false，否则详情页摘要态的收藏按钮会显示一个错值。
+ * 2. 独立用户状态（[CachedMediaUserState]）为 NULL 或其 `is_favorite` 为 NULL
+ *    （P7.3：legacy `CachedMediaItem` 列已随 8.sqm 删除，判据退化为单 NULL——ADR-0065 §5 v1.x）。
+ *    NULL 表示该来源尚未建立权威收藏值，读到即判损坏、回源取真值，不得默认成 false，
+ *    否则详情页摘要态的收藏按钮会显示一个错值。
  */
 internal fun CachedMediaItem.toDomain(
     images: List<CachedMediaImage>,
     userState: CachedMediaUserState? = null,
 ): MediaItem? {
     if (aggregate_version != CachedMediaAggregateVersion || projected_commit_id <= 0L) return null
-    val rawWatchedStatus = userState?.watched_status ?: watched_status
-    val rawPositionMs = userState?.playback_position_ms ?: playback_position_ms
-    val rawDurationMs = userState?.playback_duration_ms ?: playback_duration_ms
-    val rawLastPlayedMs = userState?.last_played_epoch_ms ?: last_played_epoch_ms
+    // P7.3：观看态唯一真相是独立表（ADR-0065）；无独立行 = 无观看记录（watchedState == null，
+    // ADR-0065 §5 第一条），与「有记录但 Unwatched」由行的存在与否区分。
+    val rawWatchedStatus = userState?.watched_status
+    val rawPositionMs = userState?.playback_position_ms
+    val rawDurationMs = userState?.playback_duration_ms
+    val rawLastPlayedMs = userState?.last_played_epoch_ms
     // 四列全为 null ⇔ 无观看记录。只要 watched_status 有值就必须解析成功，否则该行损坏。
     val watched = if (rawWatchedStatus == null) {
         null
@@ -68,7 +71,7 @@ internal fun CachedMediaItem.toDomain(
             lastPlayedDate = rawLastPlayedMs?.let { Instant.fromEpochMilliseconds(it) },
         )
     }
-    val favorite = userState?.is_favorite ?: is_favorite ?: return null
+    val favorite = userState?.is_favorite ?: return null
     val mediaType = MediaType.entries.firstOrNull { it.name == type } ?: return null
     val restoredImages = images.map { it.toDomain() ?: return null }
     return MediaItem(

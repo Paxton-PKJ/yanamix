@@ -9,11 +9,39 @@ CREATE TABLE CachedGenre (
     PRIMARY KEY (cache_key, server_id, user_id, library_id, genre_id)
 );
 
+CREATE INDEX CachedGenre_scope_idx
+ON CachedGenre(server_id, user_id);
+
 selectByLibrary:
 SELECT * FROM CachedGenre
 WHERE server_id = ? AND user_id = ? AND library_id = ?
   AND cache_key = ?
 ORDER BY name COLLATE NOCASE ASC;
+
+selectSnapshotByLibrary:
+SELECT
+    metadata.last_refresh_epoch_ms AS metadata_last_refresh_epoch_ms,
+    genre.genre_id AS genre_id,
+    genre.name AS genre_name,
+    image.url AS image_url,
+    image.full_size_url AS image_full_size_url,
+    image.kind AS image_kind
+FROM CacheMetadata AS metadata
+LEFT JOIN CachedGenre AS genre
+    ON genre.cache_key = metadata.cache_key
+    AND genre.server_id = metadata.server_id
+    AND genre.user_id = metadata.user_id
+    AND genre.library_id = :libraryId
+LEFT JOIN CachedMediaImage AS image
+    ON image.server_id = genre.server_id
+    AND image.user_id = genre.user_id
+    AND image.owner_kind = 'Genre'
+    AND image.owner_id = genre.genre_id
+    AND image.source_key = genre.cache_key
+WHERE metadata.cache_key = :cacheKey
+    AND metadata.server_id = :serverId
+    AND metadata.user_id = :userId
+ORDER BY genre.name COLLATE NOCASE ASC, image.kind ASC;
 
 insertOrReplace:
 INSERT OR REPLACE INTO CachedGenre (cache_key, server_id, user_id, library_id, genre_id, name, cached_at_epoch_ms)

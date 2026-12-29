@@ -7,10 +7,68 @@ CREATE TABLE CachedQueryResult (
     PRIMARY KEY (cache_key, media_id, server_id, user_id)
 );
 
+CREATE INDEX CachedQueryResult_scope_media_idx
+ON CachedQueryResult(server_id, user_id, media_id);
+
 selectByKey:
 SELECT media_id, server_id FROM CachedQueryResult
 WHERE cache_key = ? AND server_id = ? AND user_id = ?
 ORDER BY position ASC;
+
+selectReactiveSnapshotByKey:
+-- The item primary key matches the scoped result member. Its fields are identical across
+-- the image/user-state join fanout within each member group; return them here rather than
+-- opening another connection to select the same item rows afterwards.
+SELECT
+    metadata.last_refresh_epoch_ms AS metadata_last_refresh_epoch_ms,
+    result.media_id AS result_media_id,
+    result.server_id AS result_server_id,
+    item.server_id AS item_server_id,
+    item.user_id AS item_user_id,
+    item.media_id AS item_media_id,
+    item.title AS item_title,
+    item.type AS item_type,
+    item.library_id AS item_library_id,
+    item.overview AS item_overview,
+    item.runtime_ms AS item_runtime_ms,
+    item.production_year AS item_production_year,
+    item.production_end_year AS item_production_end_year,
+    item.episode_count AS item_episode_count,
+    item.community_rating AS item_community_rating,
+    item.genres AS item_genres,
+    item.content_rating AS item_content_rating,
+    item.tags AS item_tags,
+    item.series_id AS item_series_id,
+    item.series_title AS item_series_title,
+    item.season_number AS item_season_number,
+    item.episode_number AS item_episode_number,
+    item.aggregate_version AS item_aggregate_version,
+    item.projected_commit_id AS item_projected_commit_id,
+    item.cached_at_epoch_ms AS item_cached_at_epoch_ms
+FROM CacheMetadata AS metadata
+LEFT JOIN CachedQueryResult AS result
+    ON result.cache_key = metadata.cache_key
+    AND result.server_id = metadata.server_id
+    AND result.user_id = metadata.user_id
+LEFT JOIN CachedMediaItem AS item
+    ON item.server_id = result.server_id
+    AND item.user_id = result.user_id
+    AND item.media_id = result.media_id
+LEFT JOIN CachedMediaUserState AS user_state
+    ON user_state.server_id = result.server_id
+    AND user_state.user_id = result.user_id
+    AND user_state.media_id = result.media_id
+LEFT JOIN CachedMediaImage AS image
+    ON image.server_id = result.server_id
+    AND image.user_id = result.user_id
+    AND image.owner_kind = 'Media'
+    AND image.owner_id = result.media_id
+    AND image.source_key = result.cache_key
+WHERE metadata.cache_key = :cacheKey
+    AND metadata.server_id = :serverId
+    AND metadata.user_id = :userId
+GROUP BY metadata.last_refresh_epoch_ms, result.media_id, result.server_id, result.position
+ORDER BY result.position ASC;
 
 insertOrReplace:
 INSERT OR REPLACE INTO CachedQueryResult (cache_key, media_id, server_id, user_id, position)

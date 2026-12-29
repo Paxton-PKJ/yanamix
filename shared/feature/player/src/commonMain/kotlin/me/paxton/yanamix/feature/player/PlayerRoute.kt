@@ -1,9 +1,20 @@
 package me.paxton.yanamix.feature.player
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -12,8 +23,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -41,12 +58,15 @@ import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.ui.PlayerDanmakuIconState
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
+import me.paxton.yanamix.videoplayer.ui.PlayerPageLockOverlay
+import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
 
 @Composable
@@ -84,8 +104,16 @@ fun PlayerRoute(
     videoSurface: (@Composable (MediaPlayer, androidx.compose.ui.Modifier) -> Unit)? = null,
     // true only while a ComposeCanvas exit animation retains this route; pause preserves the last frame.
     isExiting: Boolean = false,
+    // 页面会话锁态：由 app-shell 持有并下发（一个播放页会话一份，换集/全屏保留、退出重置）。null＝未注入
+    // （假数据装配 / 预览）→ 本 route 自持一份 remember 状态，行为等价于「不锁定」。
+    // **不得**以 mediaRef 之类媒体身份作 remember key：那样每次换集都会悄悄解锁。
+    pageLock: PlayerPageLockState? = null,
 ) {
     val routeScope = rememberCoroutineScope()
+    // 诊断自动播放场景（仅桌面统一采集显式提供；普通启动为 null）。弹幕层可见性只控制本次 Host 挂载。
+    val diagnosticScenario = LocalPlayerDiagnosticScenario.current
+    // 注入优先，缺失时自持一份。remember 无 key ⇒ 跨重组稳定；键里没有 mediaRef ⇒ 原地换集不重置锁。
+    val lockState = pageLock ?: remember { PlayerPageLockState() }
     // The active media shown by the player UI. Created once and re-load()ed on episode switch, so the
     // surface binding and desktop native fullscreen controller survive the switch (a route teardown
     // would drop native fullscreen while app-shell still believed it was fullscreen, and reloading the
@@ -98,6 +126,65 @@ fun PlayerRoute(
     // returns. Drives the overlay buffering spinner across the prepare() network window, where the
     // player's own state would otherwise read Stopped and show nothing.
     var switching by remember { mutableStateOf(false) }
+
+    // ---------------------------------------------------------------- 自动续播
+    // 「自然播完自动续到同剧下一集」的会话资格所有者（见 PlayerAutoNextController）。**不**读锁态：自动续播
+    // 是播放业务事件，锁定 UI 的门控不得门控它——这正是用户「锁定时没有自动跳转下一集」的修复点。
+    val autoNextController = remember { PlayerAutoNextController() }
+    // 采集器是 LaunchedEffect(Unit) 的长生命周期协程，不会随重组重启；若它直接读形参 mediaRef / onPlayEpisode /
+    // isExiting，就会把这些**初次组合**的值固化进闭包——第一次续集能对，第二次切集后仍用旧的 ref 拼下一集、
+    // 用旧回调导航。故一律经 rememberUpdatedState 取**实时快照**，采集器每次判定都读当前值。
+    val currentMediaRef by rememberUpdatedState(mediaRef)
+    val currentOnPlayEpisode by rememberUpdatedState(onPlayEpisode)
+    val currentIsExiting by rememberUpdatedState(isExiting)
+
+    // 自动续播的一次尝试。只在「本集完成事件的上报已成功」之后由采集器调用；调用内**不再挂起**，故从判定到
+    // 导航之间不会被打断（判定与会话作废都在同一组合线程里原子发生）。
+    fun tryAutoPlayNext(bridge: PlayerPlaybackEventBridge) {
+        // 会话还是当前：本集 bridge 若已被换集替换/关闭，本次完成属旧会话，放弃。
+        if (eventBridge !== bridge) return
+        // 换集窗口（旧集已停、新集未就绪）内不再续播。
+        if (switching) return
+        // 页面正在退出：不再起一次导航。
+        if (currentIsExiting) return
+        // 宿主未注入切集回调（假装配/预览）时不动作；claimCompletion 再据身份/实时 ref/认领闩/有无 next 判定。
+        val play = currentOnPlayEpisode ?: return
+        val next = autoNextController.claimCompletion(bridge, currentMediaRef) ?: return
+        // 与手动切集同一入口：宿主经 App.kt 的 onPlayEpisode 原地 nav.replaceCurrent，复用同一 MediaPlayer/
+        // surface/锁态/全屏。claimCompletion 已同步闩住本场会话，同一集重复完成不会再进来。
+        play(next)
+    }
+
+    // ---------------------------------------------------------------- 截图动作
+    // 动作生命周期（忙态 / 在途 job / 局部提示）归 route 所有，但实现收在
+    // PlayerScreenshotActionController（见 PlayerScreenshotAction.kt）：后端只提供 capture、平台只提供
+    // save，route 只做透明转发。可测试的生命周期规则——重复点击不排队、换集/卸载取消、旧轮次迟到结果
+    // 不污染新轮次——都在那个类里。
+    val screenshotSaver = rememberPlayerScreenshotSaver()
+    val screenshotController = remember(routeScope, appLogger) {
+        PlayerScreenshotActionController(scope = routeScope, logger = appLogger)
+    }
+    val screenshotBusy by screenshotController.busy.collectAsState()
+    val screenshotNotice by screenshotController.notice.collectAsState()
+
+    // ---------------------------------------------------------------- 页面锁定
+    // 锁定前置（取消在途截图 + 抑制 native 统计 OSD）与解除恢复收在 PlayerPageLockController；本 route 只
+    // 提供锁态、入口回调与解除按钮。锁定/解除的 UI 呈现都不依赖 error / loading 分支，见下方 Box。
+    val lockController = remember(lockState, screenshotController, appLogger) {
+        PlayerPageLockController(
+            lockState = lockState,
+            scope = routeScope,
+            screenshotController = screenshotController,
+            logger = appLogger,
+        )
+    }
+    val lockNotice by lockController.notice.collectAsState()
+    // 锁定前置进行中（抑制 native 统计在途）：截图入口据此保持禁用，见 screenshotEnabled / 点击回调。
+    val lockTransitioning by lockController.transitioning.collectAsState()
+    // route 卸载即释放锁控制器：取消在途 native 任务并拒绝迟到结果（scope 取消是另一道兜底）。
+    DisposableEffect(lockController) {
+        onDispose { lockController.dispose() }
+    }
 
     // Player interaction/overlay preferences (gesture toggles, overlay info clusters, long-press speed).
     // Observed live so a change made in the settings subpage takes effect on the open player at once;
@@ -130,9 +217,38 @@ fun PlayerRoute(
             try {
                 activePlayer.events.collect { event ->
                     val bridge = eventBridge ?: return@collect
+                    // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。放在 onEvent 之前
+                    // 与终止态判定同一处理步，使「本会话已播」这一事实不被本事件可能挂起的网络上报推迟。
+                    if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
+                        autoNextController.markPlaying(bridge)
+                    }
+                    // 会话终态事件（stop/error/release）一到即作废本会话的自动续播资格，且必须在 await 上报之前：
+                    // 这样即便随后有一个**迟到**的 PlaybackCompleted（其上报入口会因 terminalReported 已置位而
+                    // 直接返回 no-op Success），也因会话已作废而不放行——stop/error 后的迟到完成不得重启续播。
+                    // 放在 onEvent 之前使作废与「停/错」在同一处理步内原子发生，不被本事件可能挂起的网络上报推迟。
+                    // 自然播完的 Completed **不**作废：那正是要放行的一种终态。
+                    //
+                    // **按「已激活」作废**（invalidateActiveSession）：换集 `stop()` 的 Stopped 若因 prepare 命中
+                    // 缓存而被采集器归属到刚建立、尚未收到自身 Playing 的**新** bridge，不得把新会话一并作废——
+                    // 否则一次快速 prepare 就会让新集无法自动续播。已激活会话收到自身终态则如实作废。
+                    if (event.endsAutoNextEligibility()) {
+                        autoNextController.invalidateActiveSession(bridge)
+                    }
                     when (val result = bridge.onEvent(event)) {
-                        is DomainResult.Success -> Unit
-                        is DomainResult.Failure -> error = result.error.message
+                        // 上报成功后，仅当本事件是「自然播完」（MediaMP MediaEnded → PlaybackCompleted）
+                        // 时才考虑自动续播：先走完上报（成功）才允许导航；失败走下方原错误通道，不假成功、不导航。
+                        is DomainResult.Success -> if (event is PlayerEvent.PlaybackCompleted) {
+                            tryAutoPlayNext(bridge)
+                        }
+                        is DomainResult.Failure -> {
+                            error = result.error.message
+                            // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
+                            // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
+                            // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
+                            if (event is PlayerEvent.PlaybackCompleted) {
+                                autoNextController.invalidateSession(bridge)
+                            }
+                        }
                     }
                 }
             } finally {
@@ -153,6 +269,8 @@ fun PlayerRoute(
                         )
                         is PlayerResult.Success -> Unit
                     }
+                    // 会话关闭与 release 都已执行：诊断场景的宿主据此关闭应用。
+                    diagnosticScenario?.playerReleased()
                 }
             }
         }
@@ -167,8 +285,15 @@ fun PlayerRoute(
     // 原先 pageScope 为空、在查看器里回退显示成域标签「媒体库」——用户只在详情页与播放器之间切换却看到
     // 「媒体库」的操作节点，正是此因（ADR-0048 决策 18 声称「播放上报一处覆盖全部路径」时漏了 prepare
     // 这条**取数**路径：决策 18 只包了 PlayerPlaybackEventBridge 的上报入口）。
-    LaunchedEffect(mediaRef, resume, startPosition, player, isExiting) {
-        val activePlayer = player ?: return@LaunchedEffect
+    // 组合时捕获**稳定局部**，effect 内只读它、不再读动态委托 `player`：否则 player 由 null 变为实例时，
+    // 以 null 为 key 启动的那次 effect 会读到**后来**的非 null player 而先跑一遍 prepare/load，紧接着 key 变化
+    // 又重启一遍——双重 prepare 且中途误停刚加载好的本集。夹具不再用人工挂起掩盖这一点（见 PlayerRouteAutoNextTest）。
+    val mediaLifecyclePlayer = player
+    LaunchedEffect(mediaRef, resume, startPosition, mediaLifecyclePlayer, isExiting) {
+        // 任意一场新媒体生命周期开始（换集 / 续播参数变化 / player 就绪 / 退出）即同步作废旧会话的自动续播
+        // 资格：这样即便旧集的完成上报正挂起、期间用户已手动切集或退出，其迟到结果也因会话身份不再匹配而不放行。
+        autoNextController.invalidate()
+        val activePlayer = mediaLifecyclePlayer ?: return@LaunchedEffect
         if (isExiting) return@LaunchedEffect
         // 早退分支不记日志，故放在 withPageScope 之外——避免为两个 return 把整段包进嵌套 lambda。
         withPageScope(PlayerPageScope) {
@@ -193,14 +318,23 @@ fun PlayerRoute(
                     // new episode when the collector resets per-episode state on StateChanged→Loading (which
                     // load() emits). The bridge is set first too, so load's start events report to the new
                     // session.
-                    eventBridge = PlayerPlaybackEventBridge(
+                    val newBridge = PlayerPlaybackEventBridge(
                         playbackUseCase = playbackUseCase,
                         session = pb.session,
                         ref = mediaRef,
                         trackSelectionRepository = trackSelectionRepository,
                         initialPosition = pb.resumePosition?.position ?: kotlin.time.Duration.ZERO,
                     )
+                    eventBridge = newBridge
                     media = pb.media
+                    // 建立本场会话的自动续播资格：身份＝本集 bridge，ref＝本集，next＝本集同剧下一集（无则
+                    // null）。load 失败会在下方 invalidate，使该代际不被放行。
+                    autoNextController.beginSession(
+                        identity = newBridge,
+                        ref = mediaRef,
+                        next = pb.media.episodeContext?.next
+                            ?.let { next -> MediaRef(mediaRef.serverId, MediaId(next.id)) },
+                    )
                     // Fold the start position into load() (mpv start= option) instead of a post-load seek,
                     // so playback begins at the target position with no frame-0 flash — on both first
                     // entry and an in-place switch. 章节点播：startPosition 参数非空时优先，覆盖服务端续播位置；
@@ -213,6 +347,9 @@ fun PlayerRoute(
                             eventBridge?.close()
                             eventBridge = null
                             error = loadResult.error.displayMessage()
+                            // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
+                            // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
+                            autoNextController.invalidateSession(newBridge)
                         }
                     }
                     switching = false
@@ -225,10 +362,24 @@ fun PlayerRoute(
         }
     }
 
-    LaunchedEffect(isExiting, player) {
+    LaunchedEffect(isExiting, mediaLifecyclePlayer) {
         if (isExiting) {
-            player?.let { activePlayer -> pausePlayerForExit(activePlayer, appLogger) }
+            // 开始退出即取消在途锁定前置：退出动画期间 route 被保留，晚返回的 native 抑制不得再置锁。
+            lockController.onExit()
+            // 同 media 生命周期：读组合期捕获的稳定局部，避免 body 与 key 读到不同的 player 快照。
+            mediaLifecyclePlayer?.let { activePlayer -> pausePlayerForExit(activePlayer, appLogger) }
+        } else {
+            // 退出动画被中止、同一 route 槽位重新活跃（isExiting 回到 false）：显式恢复活跃，否则 onExit 置的
+            // exiting=true 会让该 controller 永久拒绝再次锁定。onActive 自身是幂等的（仅在 exiting=true 时动作）。
+            lockController.onActive()
         }
+    }
+
+    // 换集（mediaRef 变）、开始退出（isExiting）都取消在途截图动作并清掉旧提示：旧集的截图结果或失败
+    // 不应出现在新集的界面上。route 卸载由 rememberCoroutineScope 的取消覆盖同一条路径。
+    LaunchedEffect(mediaRef, isExiting) {
+        screenshotController.cancelActive()
+        lockController.dismissNotice()
     }
 
     fun exitPlayer() {
@@ -237,6 +388,10 @@ fun PlayerRoute(
         // 严格执行 eventBridge.close() + player.release()，因此提前导航不会丢失关闭上报或 native 释放。
         onExit()
     }
+
+    var diagnosticDanmakuVisible by remember { mutableStateOf(true) }
+    var diagnosticStrokeOff by remember { mutableStateOf(diagnosticScenario?.danmakuStrokeOff == true) }
+    val currentExit by rememberUpdatedState(onExit)
 
     val danmakuController = if (player != null) {
         rememberPlayerDanmakuController(
@@ -247,9 +402,36 @@ fun PlayerRoute(
             settingsRepository = danmakuSettingsRepository,
             danmakuFontStore = danmakuFontStore,
             logger = appLogger,
+            diagnosticStrokeOff = diagnosticStrokeOff,
         )
     } else {
         null
+    }
+
+    if (diagnosticScenario != null) {
+        val scenarioPlayer = player
+        val panelState = danmakuController?.panelState
+        LaunchedEffect(diagnosticScenario, scenarioPlayer, panelState != null) {
+            if (scenarioPlayer == null || panelState == null) return@LaunchedEffect
+            val readiness = ScenarioDanmakuReadiness(
+                enabled = { panelState.config.enabled },
+                loadedCount = { panelState.currentDanmakuCount },
+                loadFailure = { panelState.loadFailure },
+            )
+            val failure = runPlayerDiagnosticScenario(
+                scenario = diagnosticScenario,
+                player = scenarioPlayer,
+                danmaku = readiness,
+                awaitDanmakuReady = {
+                    snapshotFlow { readiness.loadedCount() != null || readiness.loadFailure() != null }.first { it }
+                },
+                setDanmakuVisible = { diagnosticDanmakuVisible = it },
+                setStrokeOff = { diagnosticStrokeOff = it },
+                awaitFrames = { repeat(2) { withFrameNanos { } } },
+            )
+            diagnosticScenario.finished(failure)
+            currentExit()
+        }
     }
 
     // 播放页强制深色（沉浸式），不受全局主题模式 / 场景动态主题影响，退出播放页自然恢复外层主题。
@@ -259,12 +441,17 @@ fun PlayerRoute(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
-            when {
-                error != null -> ErrorState(
-                    message = error!!,
+            PlayerPageLockFrame(
+                lockState = lockState,
+                onUnlock = { lockController.requestUnlock() },
+            ) {
+                PlayerPageBody(
+                    locked = lockState.isLocked,
+                    error = error,
                     onRetry = { exitPlayer() },
-                )
-                player != null && media != null -> {
+                    loadingMessage = playerLoadingMessage(),
+                    hasVideo = player != null && media != null,
+                ) {
                     VideoPlayerUi(
                         player = player!!,
                         media = media!!,
@@ -272,10 +459,49 @@ fun PlayerRoute(
                         isFullscreen = isFullscreen,
                         onToggleFullscreen = onToggleFullscreen,
                         loadingOverride = switching,
-                        onPlayEpisode = onPlayEpisode?.let { play ->
-                            { episodeId -> play(MediaRef(mediaRef.serverId, MediaId(episodeId))) }
+                        // 双重门控：后端实现了截图能力 + 平台有保存能力 + 当前媒体有视频轨。任缺其一
+                        // 入口整条不出现（经典 mpv / Android 当前后端都走这条）。
+                        onScreenshot = if (
+                            canOfferPlayerScreenshot(player, screenshotSaver, media)
+                        ) {
+                            {
+                                // 执行期门控：读 lockController 的**实时**值（transitioning.value）与锁态当前
+                                // 值，而非上面 collectAsState 的重组快照——从「按钮被点到」到「回调执行」之间
+                                // 锁态可能已翻转（抑制 native 统计在途），过期快照会误放行一次截图，导致锁定后
+                                // 仍写出截图、穿透锁态。这里调用的 canStartScreenshot() 是生产判定入口，
+                                // 其内部正是读 _transitioning.value 与 lockState 当前值。
+                                if (lockController.canStartScreenshot()) {
+                                    val activePlayer = player
+                                    val activeSaver = screenshotSaver
+                                    if (activePlayer != null && activeSaver != null) {
+                                        screenshotController.start(
+                                            player = activePlayer,
+                                            saver = activeSaver,
+                                            suggestedFileName = playerScreenshotFileName(),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            null
                         },
-                        danmakuContent = danmakuController?.danmakuContent,
+                        // 忙（动作进行中）、换集窗口内、已锁定、或锁定前置（抑制 native 统计）在途时，
+                        // 按钮可见但禁用，不排队也不隐藏——锁定等待期间不得再起一轮截图。
+                        screenshotEnabled = !screenshotBusy && !switching &&
+                            !lockState.isLocked && !lockTransitioning,
+                        pageLock = lockState,
+                        // 锁入口：锁定前置（取消在途截图、抑制 native 统计）在 controller 内完成，
+                        // 抑制失败不置锁并给局部提示，避免把用户困在仍显示统计的锁定页。
+                        onRequestLock = { lockController.requestLock(player) },
+                        onPlayEpisode = onPlayEpisode?.let { play ->
+                            { episodeId ->
+                                // 用户手动换集：同步作废旧集的自动续播资格，避免旧集的完成上报迟到时把用户
+                                // 手动选的集覆盖成旧集的下一集。
+                                autoNextController.invalidate()
+                                play(MediaRef(mediaRef.serverId, MediaId(episodeId)))
+                            }
+                        },
+                        danmakuContent = danmakuController?.danmakuContent?.takeIf { diagnosticDanmakuVisible },
                         danmakuPanelContent = danmakuController?.panelContent,
                         danmakuIconState = danmakuController?.panelState?.let { panelState ->
                             resolvePlayerDanmakuIconState(
@@ -302,11 +528,131 @@ fun PlayerRoute(
                         },
                     )
                 }
-                else -> LoadingState(message = playerLoadingMessage())
+                // 局部提示（截图结果 / 锁定抑制失败 / 解除恢复失败）：叠在播放器之上的一小块可关闭提示，
+                // **不替换**播放器内容（失败时用户仍能继续看视频），也不依赖宿主注入的全局通知器。
+                // 锁定态下不呈现任何提示——锁态承诺「全页只剩视频与解除按钮」，提示属于常规 UI。
+                if (!lockState.isLocked) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        lockNotice?.let { notice ->
+                            PlayerScreenshotNotice(
+                                text = notice,
+                                onDismiss = { lockController.dismissNotice() },
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+                        screenshotNotice?.let { notice ->
+                            PlayerScreenshotNotice(
+                                text = notice,
+                                onDismiss = { screenshotController.dismissNotice() },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
+
+/**
+ * 播放页内容 + 全页锁定层的外壳：锁定层是 content 的**顶层兄弟**、恒在其之上，故 content 渲染的是播放器、
+ * 加载态还是错误态，都不影响解除按钮存在。锁态取自 [lockState]（唯一状态源），锁层还会把焦点状态写回它，
+ * 供 App 根键门控判断是否放行 Enter/Space。
+ *
+ * 抽出来是为了让「解除入口在 error / loading 分支之外」这条契约可被离屏渲染直接验证（见
+ * PlayerPageLockFrameTest）——如果它内联在 PlayerRoute 里，就只能读代码而不能守。
+ */
+@Composable
+internal fun PlayerPageLockFrame(
+    lockState: PlayerPageLockState,
+    onUnlock: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        content()
+        if (lockState.isLocked) {
+            PlayerPageLockOverlay(onUnlock = onUnlock, lockState = lockState)
+        }
+    }
+}
+
+/**
+ * 播放页正文三分支（错误 / 视频 / 加载）的 **锁态呈现门控**，是 PlayerRoute 实际消费的那段逻辑。
+ *
+ * 为什么必须是独立的生产组件而不是内联在 PlayerRoute 的 `when`：锁定时的语义是「非视频 UI 完全不呈现」——
+ * 错误页与加载页**不是**被锁层盖住，而是根本不组合。把它们内联在 route 里只能读代码而无法离屏守住。
+ *
+ * 关键约束：
+ * - **未锁定时保持历史「错误优先」语义**：`error != null` 就显示错误页（即便已有视频实例），不被改动；
+ * - **已锁定且已有视频实例**（[hasVideo]）时走**同一个** `video()` 调用点：锁定只隐藏错误/加载呈现，
+ *   不卸载、不重建、不重绑视频 surface——业务状态（error / 加载）仍在 route 里，解锁后按最新值重现；
+ * - 无视频（[hasVideo] 为假）时：未锁定显示加载态，锁定时正文为空——页面只剩锁层的黑底与解除按钮
+ *   （此时即便 error 非空也不呈现错误，解锁后才按最新错误重现）。
+ */
+@Composable
+internal fun PlayerPageBody(
+    locked: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
+    loadingMessage: String,
+    hasVideo: Boolean,
+    video: @Composable () -> Unit,
+) {
+    when {
+        // 未锁定：错误优先（历史语义不变）。
+        !locked && error != null -> ErrorState(message = error, onRetry = onRetry)
+        // 有视频实例：锁与不锁都走这一同一调用点，错误/加载不夺走画面，锁态不重建 surface。
+        hasVideo -> video()
+        // 无视频：未锁定显示加载态；锁定时不组合。
+        !locked -> LoadingState(message = loadingMessage)
+    }
+}
+
+/**
+ * 截图动作结果的局部提示条。可关闭；不自动消失（失败原因需要用户自己决定什么时候看够）。
+ *
+ * 文案限制在最宽 [PlayerScreenshotNoticeMaxWidth]，[Text] 用 `weight(1f, fill = false)` 收缩换行，
+ * 使较长的错误不会把关闭按钮挤出提示条之外（关闭按钮所在列始终保有自己的布局空间）。
+ */
+@Composable
+private fun PlayerScreenshotNotice(
+    text: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.widthIn(max = PlayerScreenshotNoticeMaxWidth),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = MaterialTheme.shapes.medium,
+        tonalElevation = 3.dp,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                // fill=false：允许在极窄宽度下收缩到内容以下换行，同时为右侧关闭按钮保留布局空间。
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = localizedAppText("关闭提示", "Dismiss"),
+                )
+            }
+        }
+    }
+}
+
+private val PlayerScreenshotNoticeMaxWidth = 480.dp
 
 internal fun playerLoadingMessage(): String = localizedAppText(
     simplifiedChinese = "正在加载播放器…",
@@ -335,6 +681,21 @@ internal fun resolvePlayerDanmakuIconState(
     !enabled -> PlayerDanmakuIconState.Disabled
     currentDanmakuCount == null -> PlayerDanmakuIconState.EnabledUnmatched
     else -> PlayerDanmakuIconState.EnabledMatched
+}
+
+/**
+ * 该事件是否表示**本场会话已终止**（不再允许自动续播）：stop / error / released 三种终态，外加后端直接上报的
+ * [PlayerEvent.ErrorOccurred]。由 [PlayerRoute] 的事件采集器在 `bridge.onEvent` **之前**据此作废该会话的续播资格。
+ *
+ * **`Completed` 明确不在内**：`StateChanged→Completed` 与紧随其后的 `PlaybackCompleted` 是自然播完的标记，
+ * 正是要放行自动续播的那一种终态；把它也算作终止会让每次自然播完自我作废、续播永不生效。
+ */
+private fun PlayerEvent.endsAutoNextEligibility(): Boolean = when (this) {
+    is PlayerEvent.ErrorOccurred -> true
+    is PlayerEvent.StateChanged -> to == PlayerState.Stopped ||
+        to == PlayerState.Error ||
+        to == PlayerState.Released
+    else -> false
 }
 
 private const val PlayerRouteLogTag = "PlayerRoute"

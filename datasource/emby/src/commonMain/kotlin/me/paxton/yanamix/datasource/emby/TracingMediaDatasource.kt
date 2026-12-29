@@ -52,6 +52,12 @@ import me.paxton.yanamix.platform.api.logging.withNewTrace
  * 其内部的「操作套操作」调用（如 searchResults 内部调 search）走的是 raw delegate 自身方法、不经本装饰器，
  * 故内层不会再开 traceId，整条链共享一个 traceId。此外 [withNewTrace] 语义为「有则复用、无则新建」：
  * 若上游（如 CachingMediaRepository）已开 trace，本装饰器复用该 traceId，使缓存日志与回源 HTTP 归到同一操作节点。
+ *
+ * 契约（P5o.5a，ADR-0069 §4.8.5a）：装饰器必须覆写接口**每一个**方法，含带默认实现的。接口默认
+ * 实现可能把一次调用拆回单条方法（如 `details(refs)` 默认逐条循环 `details(ref)`），绕开被装饰者
+ * 的批量/特化实现——曾缺 `details(refs)` 覆写，使 ADR-0069 §4.4 的「一次 `Ids=` 批量补齐」在生产
+ * 从未生效（真机表现为几十条连续 `/Items/{id}` 单请求）。反射护栏
+ * `everyMediaDatasourceMethodIsOverriddenByTracingDecorator` 把这条契约钉死，防接口日后新增默认方法时再犯。
  */
 internal class TracingMediaDatasource(
     private val delegate: MediaDatasource,
@@ -159,6 +165,11 @@ internal class TracingMediaDatasource(
 
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         withNewTrace { delegate.details(session, ref) }
+
+    // P5o.5a：必须覆写批量形态——接口默认实现是逐条循环单条 details，会把一次 Ids= 批量补齐
+    // 拆回 N 个单请求，绕开 EmbyDatasource 的批量端点（ADR-0069 §4.4 / §4.8.5a）。
+    override suspend fun details(session: DatasourceAuthSession, refs: List<MediaRef>): DatasourceResult<List<MediaDetail>> =
+        withNewTrace { delegate.details(session, refs) }
 
     override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> =
         withNewTrace { delegate.personDetails(session, ref) }

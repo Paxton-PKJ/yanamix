@@ -104,8 +104,6 @@ class RealResolvePlaybackTargetUseCaseTest {
 
     private class FakeMediaRepository(private val detail: MediaDetail?) : MediaRepository {
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = error("not needed")
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = error("not needed")
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = error("not needed")
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery): DomainResult<List<me.paxton.yanamix.domain.media.Genre>> = error("not needed")
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = error("not needed")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =

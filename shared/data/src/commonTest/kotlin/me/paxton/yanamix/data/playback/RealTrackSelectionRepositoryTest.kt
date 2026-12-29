@@ -2,8 +2,10 @@ package me.paxton.yanamix.data.playback
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -80,6 +82,13 @@ class RealTrackSelectionRepositoryTest {
     }
 
     @Test
+    fun cancellationFromStorageIsRethrownInsteadOfMappedToFailure() = runTest {
+        val repo = RealTrackSelectionRepository(CancellingSettingsStore())
+
+        assertFailsWith<CancellationException> { repo.get(ref) }
+    }
+
+    @Test
     fun observeEmitsInitialStoredValueThenReEmitsAfterMatchingWrite() = runTest {
         val store = MemorySettingsStore()
         store.writeString("emby.servers", sessionJson)
@@ -131,5 +140,12 @@ class RealTrackSelectionRepositoryTest {
         override suspend fun writeBoolean(key: String, value: Boolean?) {
             if (value == null) booleans.remove(key) else booleans[key] = value
         }
+    }
+
+    private class CancellingSettingsStore : SettingsStore {
+        override suspend fun readString(key: String): String? = throw CancellationException("test cancellation")
+        override suspend fun writeString(key: String, value: String?) = throw CancellationException("test cancellation")
+        override suspend fun readBoolean(key: String): Boolean? = null
+        override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
     }
 }

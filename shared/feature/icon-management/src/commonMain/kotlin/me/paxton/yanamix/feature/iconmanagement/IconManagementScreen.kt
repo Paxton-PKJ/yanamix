@@ -71,6 +71,7 @@ import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
@@ -310,6 +311,9 @@ private fun IconManagementContent(
                                     Text(
                                         text = icon.name,
                                         style = MaterialTheme.typography.labelMedium,
+                                        // 图标包网格单元是 YanamixCard 内唯一的条目名称，按卡片主标题同口径加重
+                                        // （见 cardTitleFontWeight）。此处无副标题，加重仅为与其余卡片一致。
+                                        fontWeight = cardTitleFontWeight,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,

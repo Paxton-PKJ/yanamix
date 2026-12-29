@@ -1,0 +1,922 @@
+package me.paxton.yanamix.data.cache
+
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import java.nio.file.Files
+import kotlin.io.path.createTempDirectory
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
+
+class DesktopCacheMigrationTest {
+    @Test
+    fun newDatabaseCreatesCurrentSchemaAndRecordsVersion() {
+        val database = createTempDirectory("yanamix-cache-create").resolve("yanamix_cache.db")
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+
+        initializeDesktopCacheSchema(driver, databaseExisted = false)
+
+        assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+        assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
+        assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
+        assertEquals(cacheTableNames, driver.tableNames())
+        // CT.3b（G1）：新库自带 commit_id 单列非唯一索引——index_info 只有 commit_id 一列，
+        // index_list 上非唯一、非 partial。
+        assertEquals(listOf(IndexedColumn(0, "commit_id")), driver.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
+        driver.assertCommitIndexShape()
+        driver.close()
+    }
+
+    @Test
+    fun legacyVersionOneDatabaseMigratesToCurrentSchemaAndClearsCache() {
+        val baseline = java.io.File("src/commonMain/sqldelight/databases/1.db").toPath()
+        val database = createTempDirectory("yanamix-cache-migration").resolve("yanamix_cache.db")
+        Files.copy(baseline, database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        driver.execute(
+            null,
+            """
+                INSERT INTO CachedMediaUserState (
+                    server_id, user_id, media_id, is_favorite, cached_at_epoch_ms
+                ) VALUES ('server-1', 'user-1', 'season-1', 1, 1)
+            """.trimIndent(),
+            0,
+            null,
+        )
+        assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState"))
+
+        initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+        assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+        assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
+        assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
+        assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState"))
+        assertEquals(cacheTableNames, driver.tableNames())
+        driver.close()
+    }
+
+    @Test
+    fun versionFiveMigrationPreservesMembersAndPendingIntents() {
+        val database = createTempDirectory("p5h-membership-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 5L)
+            driver.execute(null, "PRAGMA user_version = 5", 0, null)
+            driver.execute(null,
+                "INSERT INTO CachedMediaLibraryMembership(server_id, user_id, library_id, media_id) VALUES ('s', 'u', 'l', 'm')", 0, null)
+            driver.execute(null, """
+                INSERT INTO PendingOperation(server_id, user_id, entity_id, op_kind, payload, coalesce_key,
+                    state, created_at_epoch_ms, updated_at_epoch_ms, attempt_count)
+                VALUES ('s', 'u', 'm', 'SetFavorite', 'true', 'fixture-coalesce', 'Pending', 100, 200, 3)
+            """.trimIndent(), 0, null)
+            val pendingId = driver.singleLong("SELECT id FROM PendingOperation")
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
+            assertEquals(0L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM PendingOperation WHERE server_id='s' AND user_id='u' AND entity_id='m' AND payload='true'"))
+            assertEquals(pendingId, driver.singleLong("SELECT id FROM PendingOperation"))
+            assertEquals(100L, driver.singleLong("SELECT created_at_epoch_ms FROM PendingOperation"))
+            assertEquals(200L, driver.singleLong("SELECT updated_at_epoch_ms FROM PendingOperation"))
+            assertEquals(3L, driver.singleLong("SELECT attempt_count FROM PendingOperation"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun versionSixMigrationAddsLocalOwnershipIndexWithoutChangingMembersOrIntents() {
+        val database = createTempDirectory("p5h-local-index-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 6L)
+            driver.execute(null, "PRAGMA user_version = 6", 0, null)
+            driver.execute(null, """
+                INSERT INTO CachedMediaLibraryMembership(server_id, user_id, library_id, media_id, local_intent)
+                VALUES ('s', 'u', 'l', 'local', 1), ('s', 'u', 'l', 'remote', 0)
+            """.trimIndent(), 0, null)
+            driver.execute(null, """
+                INSERT INTO PendingOperation(server_id, user_id, entity_id, op_kind, payload, coalesce_key,
+                    state, created_at_epoch_ms, updated_at_epoch_ms, attempt_count)
+                VALUES ('s', 'u', 'local', 'SetFavorite', 'true', 'index-migration', 'Pending', 100, 200, 3)
+            """.trimIndent(), 0, null)
+            val intentId = driver.singleLong("SELECT id FROM PendingOperation")
+            assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE name='CachedMediaLibraryMembership_local_intent_idx'"))
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='CachedMediaLibraryMembership_local_intent_idx'"))
+            assertEquals(2L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
+            assertEquals(1L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id='local'"))
+            assertEquals(0L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id='remote'"))
+            assertEquals(intentId, driver.singleLong("SELECT id FROM PendingOperation"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM PendingOperation WHERE payload='true' AND state='Pending' AND created_at_epoch_ms=100 AND updated_at_epoch_ms=200 AND attempt_count=3"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * P5p.1（ADR-0069 §4.10）：成员表去库迁移。同一 media 的跨库多行折叠为一行且
+     * local_intent 取最大（本地声明不因迁移降级）；library_id 列消失；partial index 重建；
+     * scope_library_idx 随旧表 DROP 一并消失。
+     */
+    @Test
+    fun migrationSevenCollapsesCrossLibraryRowsAndKeepsLocalIntent() {
+        val database = createTempDirectory("p5p-membership-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 7L)
+            driver.execute(null, "PRAGMA user_version = 7", 0, null)
+            driver.execute(null, """
+                INSERT INTO CachedMediaLibraryMembership(server_id, user_id, library_id, media_id, local_intent)
+                VALUES ('s', 'u', 'lib-a', 'shared', 1), ('s', 'u', 'lib-b', 'shared', 0),
+                       ('s', 'u', 'lib-c', 'solo', 0)
+            """.trimIndent(), 0, null)
+            assertEquals(3L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            // 跨库两行折叠为一行，local_intent 取最大；另一 media 单行保留。
+            assertEquals(2L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
+            assertEquals(1L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = 'shared'"))
+            assertEquals(0L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = 'solo'"))
+            assertFalse(
+                driver.tableColumns("CachedMediaLibraryMembership").contains("library_id"),
+                "library 维度已随 P5p 移除",
+            )
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='CachedMediaLibraryMembership_local_intent_idx'"))
+            assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE name='CachedMediaLibraryMembership_scope_library_idx'"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * P7.3（ADR-0070 判据 2 / §2）：CachedMediaItem 五个 legacy 用户态列删除迁移。
+     * 22 个结构列逐字保留（同表列投影），五列不搬（用户态唯一真相在 CachedMediaUserState）。
+     * P7.6 补：既有快照（CachedQueryResult）点名的行迁移后仍可 JOIN——.3 当时只由活库
+     * canary 实证，本断言把「搬结构列 = 升级零可见变化」钉进测试。
+     */
+    @Test
+    fun migrationEightDropsLegacyUserStateColumnsAndPreservesStructureColumns() {
+        val database = createTempDirectory("p7-legacy-columns-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 8L)
+            driver.execute(null, "PRAGMA user_version = 8", 0, null)
+            // 种一行：五列非 NULL + 全部结构列有辨识度的值。
+            driver.execute(
+                null,
+                """
+                INSERT INTO CachedMediaItem (
+                    server_id, user_id, media_id, title, type, library_id, overview,
+                    runtime_ms, production_year, production_end_year, episode_count, community_rating,
+                    genres, content_rating, tags,
+                    watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms,
+                    is_favorite,
+                    series_id, series_title, season_number, episode_number,
+                    aggregate_version, projected_commit_id, cached_at_epoch_ms
+                ) VALUES (
+                    's', 'u', 'media-1', 'Title', 'Movie', 'lib-1', 'Overview',
+                    3600000, 2020, null, 12, 7.5,
+                    'Action', 'PG-13', 'space',
+                    'InProgress', 60000, 3600000, 5000,
+                    1,
+                    null, null, null, null,
+                    1, 42, 1000
+                )
+                """.trimIndent(),
+                0,
+                null,
+            )
+            // P7.6 补（.3 缺口）：一条既有查询快照点名 media-1——迁移后该行必须仍在，
+            // 否则 readCachedItems 会判 Corrupt（快照在、行不在），升级变成回源一次。
+            // JDBC execute 不接受 `;` 拼接的多语句（只执行第一条），两条分别执行。
+            driver.execute(
+                null,
+                """
+                INSERT INTO CacheMetadata (cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)
+                VALUES ('browse:v8:s:u:lib-1', 's', 'u', 'browse', 1)
+                """.trimIndent(),
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                """
+                INSERT INTO CachedQueryResult (cache_key, media_id, server_id, user_id, position)
+                VALUES ('browse:v8:s:u:lib-1', 'media-1', 's', 'u', 0)
+                """.trimIndent(),
+                0,
+                null,
+            )
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            // (a) P7.6 补（.3 缺口）：既有快照点名的行迁移后仍可 JOIN——「搬结构列」不得把
+            // 快照变成 Corrupt（快照在、行不在 ⇒ readCachedItems 判损坏、列表页回源一次）。
+            // 放在结构断言之前：no-carry 变异（删 INSERT…SELECT）下红首先落在本断言。
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult q JOIN CachedMediaItem i" +
+                        " ON i.server_id = q.server_id AND i.user_id = q.user_id AND i.media_id = q.media_id" +
+                        " WHERE q.cache_key = 'browse:v8:s:u:lib-1'",
+                ),
+                "迁移后既有快照点名的行仍可 JOIN，不得因重建表而丢失",
+            )
+            // (b) 五列消失。
+            val columns = driver.tableColumns("CachedMediaItem")
+            listOf(
+                "watched_status", "playback_position_ms", "playback_duration_ms",
+                "last_played_epoch_ms", "is_favorite",
+            ).forEach { legacy ->
+                assertFalse(columns.contains(legacy), "legacy 列 $legacy 应随 P7.3 移除")
+            }
+            // (c) 22 个结构列值逐字保留。
+            assertEquals("Title", driver.singleString("SELECT title FROM CachedMediaItem WHERE media_id = 'media-1'"))
+            assertEquals(3600000L, driver.singleLong("SELECT runtime_ms FROM CachedMediaItem WHERE media_id = 'media-1'"))
+            assertEquals(2020L, driver.singleLong("SELECT production_year FROM CachedMediaItem WHERE media_id = 'media-1'"))
+            assertEquals(12L, driver.singleLong("SELECT episode_count FROM CachedMediaItem WHERE media_id = 'media-1'"))
+            assertEquals(7.5, driver.singleDouble("SELECT community_rating FROM CachedMediaItem WHERE media_id = 'media-1'"), 1e-9)
+            assertEquals(42L, driver.singleLong("SELECT projected_commit_id FROM CachedMediaItem WHERE media_id = 'media-1'"))
+            assertEquals(1000L, driver.singleLong("SELECT cached_at_epoch_ms FROM CachedMediaItem WHERE media_id = 'media-1'"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * P7.5（ADR-0069 §4.10 v1.37 / ADR-0070 v1.10）：水位双列合并 + 旧基线标记行清理。
+     * 只搬 metadata 列（不 COALESCE）：就绪判定只看 metadata 列，取它才保证升级前后
+     * 「哪些 scope 就绪」集合逐字不变；仅 user 列有值的 scope 合并后为 NULL（未就绪，
+     * 与升级前一致）。两个基线后缀行删除，无后缀活键（MembershipFetch.cacheKey）存活。
+     */
+    @Test
+    fun migrationNineMergesWatermarkColumnsAndDropsBaselineMarkers() {
+        val database = createTempDirectory("p7-watermark-merge-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 9L)
+            driver.execute(null, "PRAGMA user_version = 9", 0, null)
+            // 三条水位行：A 仅 metadata / B 仅 user / C 两列；last_refresh 各异。
+            driver.execute(null, """
+                INSERT INTO CachedMediaSyncWatermark(server_id, user_id, metadata_watermark_epoch_ms, user_watermark_epoch_ms, last_refresh_epoch_ms)
+                VALUES ('s', 'a', 1000, 900, 5000),
+                       ('s', 'b', NULL, 950, 5001),
+                       ('s', 'c', 1100, 1050, 5002)
+            """.trimIndent(), 0, null)
+            // CacheMetadata：两条基线标记（应删）+ 无后缀活键 + 普通键（均应存活）。
+            driver.execute(null, """
+                INSERT INTO CacheMetadata(cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)
+                VALUES ('membership:s:a:metadata-baseline:v1', 's', 'a', 'membership', 1),
+                       ('membership:s:a:user-episode-baseline:v1', 's', 'a', 'membership', 2),
+                       ('membership:s:a', 's', 'a', 'membership', 3),
+                       ('browse:v8:s:a:lib-1', 's', 'a', 'browse', 4)
+            """.trimIndent(), 0, null)
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            // (a) 旧双列消失、新单列在。
+            val columns = driver.tableColumns("CachedMediaSyncWatermark")
+            assertFalse(columns.contains("metadata_watermark_epoch_ms"), "metadata 列应随 P7.5 合并移除")
+            assertFalse(columns.contains("user_watermark_epoch_ms"), "user 列应随 P7.5 合并移除")
+            assertTrue(columns.contains("watermark_epoch_ms"))
+            // (b) 只搬 metadata：A=1000、C=1100；B 仅 user 列 ⇒ NULL（就绪集合逐字不变）。
+            assertEquals(1000L, driver.singleLong("SELECT watermark_epoch_ms FROM CachedMediaSyncWatermark WHERE user_id = 'a'"))
+            assertEquals(null, driver.singleLongOrNull("SELECT watermark_epoch_ms FROM CachedMediaSyncWatermark WHERE user_id = 'b'"),
+                "仅 user 列有值的 scope 合并后必须为 NULL，不得 COALESCE")
+            assertEquals(1100L, driver.singleLong("SELECT watermark_epoch_ms FROM CachedMediaSyncWatermark WHERE user_id = 'c'"))
+            // (c) last_refresh_epoch_ms 保留。
+            assertEquals(5001L, driver.singleLong("SELECT last_refresh_epoch_ms FROM CachedMediaSyncWatermark WHERE user_id = 'b'"))
+            // (d) 两条基线标记行删除。
+            assertEquals(0L, driver.singleLong(
+                "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key LIKE '%baseline:v1'"))
+            // (e) 无后缀活键与普通键存活。
+            assertEquals(1L, driver.singleLong(
+                "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'membership:s:a'"))
+            assertEquals(1L, driver.singleLong(
+                "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'browse:v8:s:a:lib-1'"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * CT.3b（G1）：10→11 迁移只新增 `CachedMediaItemContribution.commit_id` 单列非唯一索引。
+     *
+     * CT.3b.1 补强（初版只比第一 scope 的 contribution、投影/快照只查 JOIN 行数、第二 scope 造数
+     * 未查）：升级前捕获**完整业务状态**——夹具实际写入的两个 scope 全部 contribution、全部
+     * `CachedMediaItem` 投影行、`CacheMetadata`、`CachedQueryResult`、`PendingOperation` 与
+     * `sqlite_sequence` 的**全部行、全列值**（含 NULL，按主键定序）；升级后在新取号**之前**整组
+     * 比较（迁移保数），取号之后再另存重开期望，两种状态不混用。关库重开并再次走生产初始化后，
+     * 对这同一组业务状态（不只贡献/commit）再整体比较一次。原「快照点名的行仍可 JOIN」断言额外保留。
+     *
+     * 另保留四条结构/取号断言：版本 11、索引形状（只有 commit_id 一列、非唯一、非 partial）、
+     * `sqlite_sequence` 不得被改写、存活 `MAX(commit_id)` 不变且新取号必须大于升级前已分配过的最高
+     * 水位——重建 commit 表会静默复用已退休序号。
+     */
+    @Test
+    fun migrationTenAddsContributionCommitIndexWithoutTouchingDataOrCommitSequence() {
+        val database = createTempDirectory("ct3b-commit-index-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        // 取号之后的完整状态（含新号与推进后的序列）：只用于重开比较，不与迁移保数状态混用。
+        lateinit var reopenedExpectation: BusinessStateSnapshot
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            // 真实历史迁移链（1.sqm–9.sqm）构造出版本 10，不手工拼表。
+            YanamixCache.Schema.migrate(driver, 1L, 10L)
+            driver.execute(null, "PRAGMA user_version = 10", 0, null)
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '$CONTRIBUTION_COMMIT_INDEX_NAME'",
+                ),
+                "前置：版本 10 的库里不得已有该索引",
+            )
+
+            val cache = YanamixCache(driver)
+            val contributions = cache.cachedMediaItemContributionQueries
+            val sharedCommit = cache.newCommitId()
+            val otherScopeCommit = cache.newCommitId()
+            // 高位 commit 先创建、再解除引用被回收：它的序号此后只留在 sqlite_sequence 里。
+            val retiredHighWater = cache.newCommitId()
+            insertContributionRow(
+                driver, "server-a", "user-a", "media-1", "source-a", sharedCommit,
+                title = "Title 1", type = "Movie", libraryId = "lib-1", overview = "overview-1",
+                runtimeMs = 3_600_000, productionYear = 2020, episodeCount = 12, communityRating = 7.5,
+                genres = "Action", contentRating = "PG-13", tags = "space", favoriteHint = 1,
+                cachedAtEpochMs = 1000,
+            )
+            // 另一行只填 NOT NULL 列：全列比较里 NULL 语义原样参与，既不被全 NULL 掩盖、也不被清空掩盖。
+            insertContributionRow(
+                driver, "server-a", "user-a", "media-2", "source-a", sharedCommit,
+                cachedAtEpochMs = 1500,
+            )
+            // 第二 scope：非空值与第一 scope 可辨识地不同，且带集归属列。
+            insertContributionRow(
+                driver, "server-b", "user-b", "media-1", "source-b", otherScopeCommit,
+                sourceKind = "watchHistory", title = "Title B", type = "Episode", libraryId = "lib-b",
+                overview = "overview-b", runtimeMs = 1_800_000, productionYear = 2021, productionEndYear = 2022,
+                episodeCount = 6, communityRating = 8.5, genres = "Drama", contentRating = "TV-14",
+                tags = "tv", favoriteHint = 0, seriesId = "series-b", seriesTitle = "Series B",
+                seasonNumber = 2, episodeNumber = 3, cachedAtEpochMs = 2000,
+            )
+            contributions.deleteUnreferencedCommits()
+            assertEquals(
+                0L,
+                driver.singleLong("SELECT COUNT(*) FROM CachedMediaContributionCommit WHERE commit_id = $retiredHighWater"),
+                "前置：高位 commit 必须在升级前已回收",
+            )
+
+            insertProjectedRow(driver, "media-1", "Title 1", "Movie", sharedCommit, aggregateVersion = 1, cachedAt = 1000)
+            insertProjectedRow(driver, "media-2", "Title 2", "Episode", otherScopeCommit, aggregateVersion = 2, cachedAt = 1001)
+            driver.execute(
+                null,
+                "INSERT INTO CacheMetadata (cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)" +
+                    " VALUES ('browse:v10:server-a:user-a:lib-1', 'server-a', 'user-a', 'browse', 8765432100)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedQueryResult (cache_key, media_id, server_id, user_id, position)" +
+                    " VALUES ('browse:v10:server-a:user-a:lib-1', 'media-1', 'server-a', 'user-a', 5)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO PendingOperation (server_id, user_id, entity_id, op_kind, payload, coalesce_key," +
+                    " state, created_at_epoch_ms, updated_at_epoch_ms, attempt_count)" +
+                    " VALUES ('server-a', 'user-a', 'media-1', 'SetFavorite', '{\"favorite\":true}', 'ct3b-coalesce'," +
+                    " 'Pending', 1700000000000, 1700000000001, 3)",
+                0,
+                null,
+            )
+            assertEquals(
+                retiredHighWater,
+                driver.singleLong("SELECT seq FROM sqlite_sequence WHERE name = 'CachedMediaContributionCommit'"),
+                "前置：取号高水位应停在已回收的那个高位 commit 上",
+            )
+            // 升级前的完整业务状态：升级后与新取号后的重开比较都以它为基准。
+            val expectedState = captureBusinessState(driver)
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            // === 迁移保数：在新取号之前整组比较（不与取号后的重开期望混用）===
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(listOf(IndexedColumn(0, "commit_id")), driver.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
+            driver.assertCommitIndexShape()
+            // (a) 两个 scope 的 contribution、全部投影行、CacheMetadata、CachedQueryResult、队列行、
+            //     commit 集合与 sqlite_sequence：全部行、全列值（含 NULL）逐项相等。
+            assertBusinessStateUnchanged(expectedState, captureBusinessState(driver), "升级 10→11 后")
+            // (b) 既有查询快照点名的行迁移后仍可 JOIN（快照在、行不在是另一种故障，本迁移不得制造）。
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult q JOIN CachedMediaItem i" +
+                        " ON i.server_id = q.server_id AND i.user_id = q.user_id AND i.media_id = q.media_id" +
+                        " WHERE q.cache_key = 'browse:v10:server-a:user-a:lib-1'",
+                ),
+            )
+            // (c) 高水位不退：升级本身不改序列（已含在上面整组比较里），新取号必须跨过已退休的序号。
+            assertEquals(
+                otherScopeCommit,
+                driver.singleLong("SELECT MAX(commit_id) FROM CachedMediaContributionCommit"),
+                "存活的最高 commit 序号应保持不变",
+            )
+            val nextCommit = cache.newCommitId()
+            assertTrue(
+                nextCommit > retiredHighWater,
+                "升级后新取号（$nextCommit）必须大于升级前已分配过的最高水位（$retiredHighWater），" +
+                    "不得回退到「存活 MAX + 1」",
+            )
+            // 取号之后的状态另存为重开期望：序列与 commit 集合此时才含新号。
+            reopenedExpectation = captureBusinessState(driver)
+            assertEquals(listOf(sharedCommit, otherScopeCommit, nextCommit), reopenedExpectation.commitIds)
+            assertEquals(
+                retiredHighWater + 1,
+                driver.singleLong("SELECT seq FROM sqlite_sequence WHERE name = 'CachedMediaContributionCommit'"),
+                "取号必须把 sqlite_sequence 推进到新号（高水位只增不减）",
+            )
+        } finally {
+            driver.close()
+        }
+
+        // 关库重开：已是最新版本时再次经生产初始化不得重复迁移；版本、索引与**同一组业务状态**
+        // （不只贡献/commit）逐项不变。
+        val reopened = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            initializeDesktopCacheSchema(reopened, databaseExisted = true)
+
+            assertEquals(11L, reopened.singleLong("PRAGMA user_version"))
+            assertEquals(
+                1L,
+                reopened.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '$CONTRIBUTION_COMMIT_INDEX_NAME'",
+                ),
+            )
+            assertEquals(listOf(IndexedColumn(0, "commit_id")), reopened.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
+            assertBusinessStateUnchanged(reopenedExpectation, captureBusinessState(reopened), "关库重开并再次生产初始化后")
+        } finally {
+            reopened.close()
+        }
+    }
+
+    /**
+     * T14a（DB.1）：新库走**生产工厂函数**建库。除 schema 结果外还钉住驱动类型——
+     * 生产装配若退回 `JdbcSqliteDriver`，本断言先红。
+     *
+     * DB.2 追加：生产装配开 WAL，且 `journal_size_limit` 连接属性真的落到了业务连接上。
+     */
+    @Test
+    fun productionFactoryCreatesCurrentSchemaForNewDatabase() {
+        val directory = createTempDirectory("db1-new-database")
+        val driver = createDesktopCacheDriver(directory.toAbsolutePath().toString(), recordingLogger())
+        try {
+            assertIs<SerializedWriteSqliteDriver>(driver)
+
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
+            assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
+            assertEquals(cacheTableNames, driver.tableNames())
+            assertEquals(
+                DESKTOP_CACHE_JOURNAL_SIZE_LIMIT_BYTES,
+                driver.singleLong("PRAGMA journal_size_limit"),
+                "生产装配必须把 journal_size_limit 连接属性下发给业务连接",
+            )
+            assertEquals("wal", externalJournalMode(directory), "生产建的新库必须以 WAL 运行")
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** T14b（DB.1）：`1.db` 旧库经生产工厂迁移到当前版本，结果与旧驱动一致。DB.2 追加：迁移后处于 WAL。 */
+    @Test
+    fun productionFactoryMigratesLegacyVersionOneDatabase() {
+        val directory = createTempDirectory("db1-legacy-migration")
+        val database = directory.resolve("yanamix_cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = createDesktopCacheDriver(directory.toAbsolutePath().toString(), recordingLogger())
+        try {
+            assertIs<SerializedWriteSqliteDriver>(driver)
+
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
+            assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
+            assertEquals(cacheTableNames, driver.tableNames())
+            // CT.3b（G1）：生产工厂打开的旧库经真实迁移链后必须带上新索引（迁移接线的生产路径证据）。
+            assertEquals(listOf(IndexedColumn(0, "commit_id")), driver.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
+            driver.assertCommitIndexShape()
+            // 迁移按既有语义清空缓存表；本断言只钉「迁移确实跑过」，不清空即说明走的是新库分支。
+            assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState"))
+            assertEquals("wal", externalJournalMode(directory), "旧回滚日志库经工厂打开后必须切到 WAL")
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** 外部连接读回库文件当前的日志模式（不经过驱动）。 */
+    private fun externalJournalMode(directory: java.nio.file.Path): String {
+        val url = "jdbc:sqlite:${directory.resolve("yanamix_cache.db").toAbsolutePath()}"
+        return java.sql.DriverManager.getConnection(url).use { connection ->
+            connection.prepareStatement("PRAGMA journal_mode").use { statement ->
+                statement.executeQuery().use { rows ->
+                    check(rows.next()) { "PRAGMA journal_mode 必须返回一行" }
+                    rows.getString(1)
+                }
+            }
+        }
+    }
+
+    private fun recordingLogger(): AppLogger = object : AppLogger {
+        override fun log(
+            level: LogLevel,
+            tag: String,
+            message: String,
+            cause: Throwable?,
+            context: LogContext?,
+        ) = Unit
+    }
+
+    private fun SqlDriver.singleLongOrNull(sql: String): Long? = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            if (cursor.next().value) {
+                QueryResult.Value(cursor.getLong(0))
+            } else {
+                QueryResult.Value(null)
+            }
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.singleLong(sql: String): Long = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next().value
+            QueryResult.Value(cursor.getLong(0) ?: error("Expected Long from: $sql"))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.singleDouble(sql: String): Double =
+        singleLong(sql).toDouble().let { longAsDouble ->
+            // SQLite REAL 经 JDBC getLong 截断（7.5 → 7）；改用字符串还原精确值。
+            executeQuery(
+                identifier = null,
+                sql = sql,
+                mapper = { cursor ->
+                    cursor.next().value
+                    QueryResult.Value((cursor.getString(0) ?: error("Expected Double from: $sql")).toDouble())
+                },
+                parameters = 0,
+                binders = null,
+            ).value ?: longAsDouble
+        }
+
+    private fun SqlDriver.singleString(sql: String): String = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next().value
+            QueryResult.Value(cursor.getString(0) ?: error("Expected String from: $sql"))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.tableColumns(table: String): Set<String> = executeQuery(
+        identifier = null,
+        sql = "PRAGMA table_info($table)",
+        mapper = { cursor ->
+            val columns = buildSet {
+                while (cursor.next().value) add(cursor.getString(1) ?: error("Missing column name for $table"))
+            }
+            QueryResult.Value(columns)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.tableNames(): Set<String> = executeQuery(
+        identifier = null,
+        sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        mapper = { cursor ->
+            val names = buildSet {
+                while (cursor.next().value) add(cursor.getString(0) ?: error("Missing table name"))
+            }
+            QueryResult.Value(names)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.queryLongs(sql: String): List<Long> = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            val values = mutableListOf<Long>()
+            while (cursor.next().value) values += cursor.getLong(0) ?: error("Missing Long from: $sql")
+            QueryResult.Value(values)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    /**
+     * CT.3b.1：通用整行读取——列名显式列出（列数即读取宽度），每个值按字符串读出以保留
+     * INTEGER/REAL 的精确文本形态，NULL 读成 null 参与比较；行序由调用方给出的 ORDER BY 确定。
+     */
+    private fun SqlDriver.rowsAsStrings(columns: List<String>, table: String, orderBy: String): List<List<String?>> =
+        executeQuery(
+            identifier = null,
+            sql = "SELECT ${columns.joinToString(", ")} FROM $table ORDER BY $orderBy",
+            mapper = { cursor ->
+                val rows = mutableListOf<List<String?>>()
+                while (cursor.next().value) {
+                    val row = ArrayList<String?>(columns.size)
+                    for (index in columns.indices) row += cursor.getString(index)
+                    rows += row
+                }
+                QueryResult.Value(rows)
+            },
+            parameters = 0,
+            binders = null,
+        ).value
+
+    /**
+     * CT.3b.1：升级/重开前后用于逐项比较的**完整**业务状态——夹具实际写入的两个 scope 全部行、
+     * 全列值（含 NULL），按主键定序；不拿行数或 JOIN 结果代替。
+     */
+    private fun captureBusinessState(driver: SqlDriver): BusinessStateSnapshot = BusinessStateSnapshot(
+        contributions = driver.rowsAsStrings(
+            contributionColumns,
+            "CachedMediaItemContribution",
+            "server_id, user_id, media_id, source_key",
+        ),
+        projections = driver.rowsAsStrings(projectionColumns, "CachedMediaItem", "server_id, user_id, media_id"),
+        metadata = driver.rowsAsStrings(metadataColumns, "CacheMetadata", "cache_key, server_id, user_id"),
+        queryResults = driver.rowsAsStrings(
+            queryResultColumns,
+            "CachedQueryResult",
+            "cache_key, media_id, server_id, user_id",
+        ),
+        pendingOperations = driver.rowsAsStrings(pendingOperationColumns, "PendingOperation", "id"),
+        sequences = driver.rowsAsStrings(sequenceColumns, "sqlite_sequence", "name"),
+        commitIds = driver.queryLongs("SELECT commit_id FROM CachedMediaContributionCommit ORDER BY commit_id"),
+    )
+
+    /** CT.3b.1：同一组业务状态逐项比较；失败信息点名是哪张表，红态落点可直接核对。 */
+    private fun assertBusinessStateUnchanged(
+        expected: BusinessStateSnapshot,
+        actual: BusinessStateSnapshot,
+        phase: String,
+    ) {
+        assertEquals(
+            expected.contributions,
+            actual.contributions,
+            "$phase：两个 scope 的全部 contribution 行（全列值，含 NULL）必须逐字保留",
+        )
+        assertEquals(expected.projections, actual.projections, "$phase：CachedMediaItem 投影行（全列值）必须逐字保留")
+        assertEquals(expected.metadata, actual.metadata, "$phase：CacheMetadata 行必须逐字保留")
+        assertEquals(expected.queryResults, actual.queryResults, "$phase：CachedQueryResult 快照行必须逐字保留")
+        assertEquals(expected.pendingOperations, actual.pendingOperations, "$phase：PendingOperation 队列行必须逐字保留")
+        assertEquals(expected.sequences, actual.sequences, "$phase：sqlite_sequence（含 commit 取号高水位）必须逐字保留")
+        assertEquals(expected.commitIds, actual.commitIds, "$phase：commit 集合必须逐字保留")
+    }
+
+    /**
+     * 与生产同形的取号：`insertCommit` 与 `selectLastCommitId` 必须在**同一个事务**内。
+     *
+     * 文件型 `JdbcSqliteDriver` 用线程级连接管理器（`ThreadedConnectionManager`）：事务外每条语句
+     * 执行完就关闭连接，下一次语句换新连接 ⇒ `last_insert_rowid()` 会读成 0。生产写入本就在
+     * `cache.transaction` 内（`CachingMediaRepository.writeCachedItems`），夹具必须保持同一形状。
+     */
+    private fun YanamixCache.newCommitId(): Long = transactionWithResult {
+        cachedMediaItemContributionQueries.insertCommit()
+        cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
+    }
+
+    /** `PRAGMA index_info`：索引列按 seqno 顺序返回（复合索引会给出多列）。 */
+    private fun SqlDriver.indexColumns(indexName: String): List<IndexedColumn> = executeQuery(
+        identifier = null,
+        sql = "PRAGMA index_info($indexName)",
+        mapper = { cursor ->
+            val columns = mutableListOf<IndexedColumn>()
+            while (cursor.next().value) {
+                columns += IndexedColumn(
+                    seqNo = cursor.getLong(0) ?: error("Missing seqno for $indexName"),
+                    columnName = cursor.getString(2) ?: error("Missing column name for $indexName"),
+                )
+            }
+            QueryResult.Value(columns)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    /** `PRAGMA index_list`：(seq, name, unique, origin, partial) 五列取名前四列语义。 */
+    private fun SqlDriver.tableIndexes(table: String): List<TableIndex> = executeQuery(
+        identifier = null,
+        sql = "PRAGMA index_list($table)",
+        mapper = { cursor ->
+            val indexes = mutableListOf<TableIndex>()
+            while (cursor.next().value) {
+                indexes += TableIndex(
+                    name = cursor.getString(1) ?: error("Missing index name for $table"),
+                    // 读不到 unique/partial 时明确失败：不得把「读不到」当成 0（= 非唯一 / 非 partial）而通过。
+                    unique = (cursor.getLong(2) ?: error("PRAGMA index_list($table) 的 unique 列读不到值")) != 0L,
+                    partial = (cursor.getLong(4) ?: error("PRAGMA index_list($table) 的 partial 列读不到值")) != 0L,
+                )
+            }
+            QueryResult.Value(indexes)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.assertCommitIndexShape() {
+        val index = tableIndexes("CachedMediaItemContribution")
+            .singleOrNull { it.name == CONTRIBUTION_COMMIT_INDEX_NAME }
+            ?: error("CachedMediaItemContribution 上缺少 $CONTRIBUTION_COMMIT_INDEX_NAME")
+        assertFalse(index.unique, "$CONTRIBUTION_COMMIT_INDEX_NAME 不得是唯一索引")
+        assertFalse(index.partial, "$CONTRIBUTION_COMMIT_INDEX_NAME 不得是 partial index")
+    }
+
+    /**
+     * 迁移测试的种子行：一次绑定全部 24 列，未给的列绑定 NULL——全列比较里 NULL 语义原样参与，
+     * 「被清成 NULL」与「值被改写」一样会被比较抓住。
+     */
+    @Suppress("LongParameterList")
+    private fun insertContributionRow(
+        driver: SqlDriver,
+        serverId: String,
+        userId: String,
+        mediaId: String,
+        sourceKey: String,
+        commitId: Long,
+        sourceKind: String = "browse",
+        title: String? = null,
+        type: String? = null,
+        libraryId: String? = null,
+        overview: String? = null,
+        runtimeMs: Long? = null,
+        productionYear: Long? = null,
+        productionEndYear: Long? = null,
+        episodeCount: Long? = null,
+        communityRating: Double? = null,
+        genres: String? = null,
+        contentRating: String? = null,
+        tags: String? = null,
+        favoriteHint: Long? = null,
+        seriesId: String? = null,
+        seriesTitle: String? = null,
+        seasonNumber: Long? = null,
+        episodeNumber: Long? = null,
+        cachedAtEpochMs: Long,
+    ) {
+        driver.execute(
+            null,
+            "INSERT INTO CachedMediaItemContribution" +
+                " (server_id, user_id, media_id, source_key, source_kind, commit_id," +
+                " title, type, library_id, overview, runtime_ms, production_year, production_end_year," +
+                " episode_count, community_rating, genres, content_rating, tags, favorite_hint," +
+                " series_id, series_title, season_number, episode_number, cached_at_epoch_ms)" +
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            24,
+        ) {
+            bindString(0, serverId)
+            bindString(1, userId)
+            bindString(2, mediaId)
+            bindString(3, sourceKey)
+            bindString(4, sourceKind)
+            bindLong(5, commitId)
+            bindString(6, title)
+            bindString(7, type)
+            bindString(8, libraryId)
+            bindString(9, overview)
+            bindLong(10, runtimeMs)
+            bindLong(11, productionYear)
+            bindLong(12, productionEndYear)
+            bindLong(13, episodeCount)
+            bindDouble(14, communityRating)
+            bindString(15, genres)
+            bindString(16, contentRating)
+            bindString(17, tags)
+            bindLong(18, favoriteHint)
+            bindString(19, seriesId)
+            bindString(20, seriesTitle)
+            bindLong(21, seasonNumber)
+            bindLong(22, episodeNumber)
+            bindLong(23, cachedAtEpochMs)
+        }
+    }
+
+    /** 投影行种子：title/type/projected_commit_id/cached_at 每次都传可辨识的非空值。 */
+    private fun insertProjectedRow(
+        driver: SqlDriver,
+        mediaId: String,
+        title: String,
+        type: String,
+        commitId: Long,
+        aggregateVersion: Long,
+        cachedAt: Long,
+    ) {
+        driver.execute(
+            null,
+            "INSERT INTO CachedMediaItem" +
+                " (server_id, user_id, media_id, title, type, aggregate_version, projected_commit_id, cached_at_epoch_ms)" +
+                " VALUES ('server-a', 'user-a', '$mediaId', '$title', '$type', $aggregateVersion, $commitId, $cachedAt)",
+            0,
+            null,
+        )
+    }
+
+    private companion object {
+        val contributionColumns = listOf(
+            "server_id", "user_id", "media_id", "source_key", "source_kind", "commit_id",
+            "title", "type", "library_id", "overview", "runtime_ms", "production_year", "production_end_year",
+            "episode_count", "community_rating", "genres", "content_rating", "tags", "favorite_hint",
+            "series_id", "series_title", "season_number", "episode_number", "cached_at_epoch_ms",
+        )
+        val projectionColumns = listOf(
+            "server_id", "user_id", "media_id", "title", "type", "library_id", "overview",
+            "runtime_ms", "production_year", "production_end_year", "episode_count", "community_rating",
+            "genres", "content_rating", "tags", "series_id", "series_title", "season_number",
+            "episode_number", "aggregate_version", "projected_commit_id", "cached_at_epoch_ms",
+        )
+        val metadataColumns = listOf("cache_key", "server_id", "user_id", "family_key", "last_refresh_epoch_ms")
+        val queryResultColumns = listOf("cache_key", "media_id", "server_id", "user_id", "position")
+        val pendingOperationColumns = listOf(
+            "id", "server_id", "user_id", "entity_id", "op_kind", "payload", "coalesce_key", "state",
+            "created_at_epoch_ms", "updated_at_epoch_ms", "attempt_count", "next_attempt_at_epoch_ms",
+            "response_received_at_epoch_ms", "last_error_kind", "last_error_detail",
+        )
+        val sequenceColumns = listOf("name", "seq")
+
+        val cacheTableNames = setOf(
+            "CacheMetadata",
+            "CachedGenre",
+            "CachedLibrary",
+            "CachedMediaContributionCommit",
+            "CachedMediaDetail",
+            "CachedMediaImage",
+            "CachedMediaItem",
+            "CachedMediaItemContribution",
+            "CachedMediaLibraryMembership",
+            "CachedMediaSyncWatermark",
+            "CachedMediaUserState",
+            "CachedPersonDetail",
+            "CachedPersonList",
+            "CachedPlaybackTracks",
+            "CachedQueryResult",
+            "ItemLibraryAttribution",
+            "PendingOperation",
+        )
+    }
+}
+
+/**
+ * CT.3b.1：升级/重开前后用于逐项比较的完整业务状态快照——每张表都是「全部行、全列值（含 NULL）」，
+ * 行序由主键定序；commit 集合单独取出，序列取 `sqlite_sequence` 全表（含 commit 高水位）。
+ */
+private data class BusinessStateSnapshot(
+    val contributions: List<List<String?>>,
+    val projections: List<List<String?>>,
+    val metadata: List<List<String?>>,
+    val queryResults: List<List<String?>>,
+    val pendingOperations: List<List<String?>>,
+    val sequences: List<List<String?>>,
+    val commitIds: List<Long>,
+)
+
+/** `PRAGMA index_info` 的一列。 */
+private data class IndexedColumn(val seqNo: Long, val columnName: String)
+
+/** `PRAGMA index_list` 的一行（只取本测试判定的三个字段）。 */
+private data class TableIndex(val name: String, val unique: Boolean, val partial: Boolean)

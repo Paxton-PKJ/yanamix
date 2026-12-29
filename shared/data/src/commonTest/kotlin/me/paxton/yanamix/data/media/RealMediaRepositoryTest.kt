@@ -3,6 +3,8 @@ package me.paxton.yanamix.data.media
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -56,15 +58,19 @@ class RealMediaRepositoryTest {
         val repository = RealMediaRepository(FakeLibraryDatasource(), settingsStore, tokenStore)
 
         val libraries = assertIs<DomainResult.Success<List<LibrarySummary>>>(repository.libraries(LibraryQuery(serverId)))
-        val browse = assertIs<DomainResult.Success<List<MediaItem>>>(repository.browse(MediaQuery(serverId, LibraryId("library-1"))))
-        val watchHistory = assertIs<DomainResult.Success<List<MediaItem>>>(repository.watchHistory(MediaQuery(serverId)))
+        // P7.1（ADR-0070 §6 判据 1）：suspend browse 已删，改经 observeBrowse 单发射取值。
+        val browse = repository.observeBrowse(MediaQuery(serverId, LibraryId("library-1"))).first()
+        // P7.1b：suspend watchHistory 同理，改经 observeWatchHistory 单发射取值。
+        val watchHistory = repository.observeWatchHistory(MediaQuery(serverId)).first()
         val search = assertIs<DomainResult.Success<List<MediaItem>>>(repository.search(SearchQuery(serverId, keyword = "Movie")))
         val suggestions = assertIs<DomainResult.Success<List<SearchSuggestion>>>(repository.searchSuggestions(SearchSuggestionQuery(serverId)))
         val details = assertIs<DomainResult.Success<MediaDetail>>(repository.details(MediaRef(serverId, MediaId("media-1"))))
 
         assertEquals("library-1", libraries.value.first().id.value)
-        assertEquals("media-1", browse.value.first().ref.mediaId.value)
-        assertEquals("media-1", watchHistory.value.first().ref.mediaId.value)
+        assertEquals(null, browse.lastFailure)
+        assertEquals("media-1", assertNotNull(browse.value).first().ref.mediaId.value)
+        assertEquals(null, watchHistory.lastFailure)
+        assertEquals("media-1", assertNotNull(watchHistory.value).first().ref.mediaId.value)
         assertEquals("media-1", search.value.first().ref.mediaId.value)
         assertEquals(listOf("Movie"), suggestions.value.map { it.text })
         assertEquals("media-1", details.value.ref.mediaId.value)
@@ -122,10 +128,11 @@ class RealMediaRepositoryTest {
     fun browseWithoutStoredSessionReturnsUnauthorized() = runTest {
         val repository = RealMediaRepository(FakeLibraryDatasource(), MemorySettingsStore(), MemoryTokenStore())
 
-        val result = repository.browse(MediaQuery(ServerId("missing-server")))
+        // P7.1：suspend browse 已删，错误映射断言改经 observeBrowse 单发射的 lastFailure。
+        val resource = repository.observeBrowse(MediaQuery(ServerId("missing-server"))).first()
 
-        val failure = assertIs<DomainResult.Failure>(result)
-        assertIs<DomainError.Unauthorized>(failure.error)
+        assertEquals(null, resource.value)
+        assertIs<DomainError.Unauthorized>(resource.lastFailure)
     }
 
     @Test
@@ -139,7 +146,7 @@ class RealMediaRepositoryTest {
         val result = repository.details(MediaRef(serverId, MediaId("missing-media")))
 
         val failure = assertIs<DomainResult.Failure>(result)
-        assertIs<DomainError.ExternalFailure>(failure.error)
+        assertIs<DomainError.ResponseFailure>(failure.error)
     }
 
     @Test
@@ -150,10 +157,11 @@ class RealMediaRepositoryTest {
         writeStoredSession(settingsStore, tokenStore, serverId)
         val repository = RealMediaRepository(FailingBrowseDatasource(DatasourceError.InvalidSession("expired")), settingsStore, tokenStore)
 
-        val result = repository.browse(MediaQuery(serverId))
+        // P7.1：suspend browse 已删，错误映射断言改经 observeBrowse 单发射的 lastFailure。
+        val resource = repository.observeBrowse(MediaQuery(serverId)).first()
 
-        val failure = assertIs<DomainResult.Failure>(result)
-        assertIs<DomainError.Unauthorized>(failure.error)
+        assertEquals(null, resource.value)
+        assertIs<DomainError.Unauthorized>(resource.lastFailure)
     }
 
     @Test
@@ -164,10 +172,10 @@ class RealMediaRepositoryTest {
         writeStoredSession(settingsStore, tokenStore, serverId)
         val repository = RealMediaRepository(FailingBrowseDatasource(DatasourceError.NetworkFailure("offline")), settingsStore, tokenStore)
 
-        val result = repository.browse(MediaQuery(serverId))
+        val resource = repository.observeBrowse(MediaQuery(serverId)).first()
 
-        val failure = assertIs<DomainResult.Failure>(result)
-        assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals(null, resource.value)
+        assertIs<DomainError.NetworkFailure>(resource.lastFailure)
     }
 
     @Test
@@ -178,10 +186,10 @@ class RealMediaRepositoryTest {
         writeStoredSession(settingsStore, tokenStore, serverId)
         val repository = RealMediaRepository(FailingBrowseDatasource(DatasourceError.ResponseFailure("bad response", statusCode = 500)), settingsStore, tokenStore)
 
-        val result = repository.browse(MediaQuery(serverId))
+        val resource = repository.observeBrowse(MediaQuery(serverId)).first()
 
-        val failure = assertIs<DomainResult.Failure>(result)
-        assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals(null, resource.value)
+        assertIs<DomainError.ResponseFailure>(resource.lastFailure)
     }
 
     private open class FakeLibraryDatasource : MediaDatasource {

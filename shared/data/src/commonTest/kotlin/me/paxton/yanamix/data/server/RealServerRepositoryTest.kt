@@ -2,16 +2,22 @@ package me.paxton.yanamix.data.server
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
@@ -90,6 +96,25 @@ class RealServerRepositoryTest {
 
         val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(repository.currentUser(servers.value.first().id))
         assertEquals("Demo", current.value?.profile?.displayName)
+    }
+
+    @Test
+    fun successfulLoginNotifiesSessionUpdatedAfterLocalPersistence() = runTest {
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val result = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+
+        val authenticated = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(result)
+        assertEquals(listOf(authenticated.value.server.id), updated)
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(authenticated.value.server.id)))
     }
 
     @Test
@@ -926,11 +951,13 @@ class RealServerRepositoryTest {
     @Test
     fun deleteServerInvalidatesOnlyTheDeletedServerCacheScope() = runTest {
         val invalidated = mutableListOf<ServerId>()
+        val discarded = mutableListOf<ServerId>()
         val repository = newRepository(
             datasource = FakeAuthDatasource(),
             settingsStore = MemorySettingsStore(),
             tokenStore = MemoryTokenStore(),
             invalidateServerCache = { invalidated += it },
+            discardPendingOperations = { discarded += it },
         )
         val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
             repository.login(ServerLoginRequest("https://delete.example.test", "demo", "secret")),
@@ -939,6 +966,7 @@ class RealServerRepositoryTest {
         assertIs<DomainResult.Success<Unit>>(repository.deleteServer(login.value.server.id))
 
         assertEquals(listOf(login.value.server.id), invalidated)
+        assertEquals(listOf(login.value.server.id), discarded)
     }
 
     @Test
@@ -968,11 +996,13 @@ class RealServerRepositoryTest {
     @Test
     fun logoutRetainsServerCache() = runTest {
         val invalidated = mutableListOf<ServerId>()
+        val discarded = mutableListOf<ServerId>()
         val repository = newRepository(
             datasource = FakeAuthDatasource(),
             settingsStore = MemorySettingsStore(),
             tokenStore = MemoryTokenStore(),
             invalidateServerCache = { invalidated += it },
+            discardPendingOperations = { discarded += it },
         )
         val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
             repository.login(ServerLoginRequest("https://logout.example.test", "demo", "secret")),
@@ -981,18 +1011,281 @@ class RealServerRepositoryTest {
         assertIs<DomainResult.Success<Unit>>(repository.logout(login.value.server.id))
 
         assertTrue(invalidated.isEmpty())
+        assertTrue(discarded.isEmpty())
     }
 
-    private fun newRepository(
+    // ── 取消契约（ADR-0051 v1.2 §3.2）────────────────────────────────────────────
+    // 三个时机：(a) 还没开始改就被取消 ⇒ 什么都不改；(b) 已开始改 ⇒ 改完并补齐必要通知；
+    // (c) 已提交但还没返回 ⇒ 通知不丢、调用方拿不到返回值。
+    // 每条都用「把返回值赋给外部变量、断言它从未被赋值」来判定调用方是否真的没拿到结果——
+    // 只断言 `await()` 抛取消不够：协程自身被取消时它无论如何都会抛，区分不出成功返回。
+
+    @Test
+    fun currentUserCancelledDuringRestoreDoesNotPersistOrNotify() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val before = settingsStore.readString("emby.servers")
+        val restoreStarted = CompletableDeferred<Unit>()
+        val continueRestore = CompletableDeferred<Unit>()
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(
+                restoredServerVersion = "4.8.11.0",
+                restoreStarted = restoreStarted,
+                continueRestore = continueRestore,
+            ),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        var result: DomainResult<me.paxton.yanamix.domain.server.AuthenticatedUser?>? = null
+        val caller = async { result = repository.currentUser(ServerId("s1")) }
+        restoreStarted.await()
+        caller.cancel()
+        assertFailsWith<CancellationException> { caller.await() }
+        continueRestore.complete(Unit)
+
+        assertNull(result, "被取消的恢复流程不得拿到返回值，也不得被报成 ExternalFailure")
+        assertTrue(updated.isEmpty(), "会话钩子不得被调用")
+        assertEquals(before, settingsStore.readString("emby.servers"), "不得写入任何记录")
+    }
+
+    @Test
+    fun currentUserSessionHookCompletesWhenCallerCancelledDuringHook() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val hookStarted = CompletableDeferred<Unit>()
+        val hookRelease = CompletableDeferred<Unit>()
+        var hookFinished = false
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(restoredServerVersion = "4.8.11.0"),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = {
+                hookStarted.complete(Unit)
+                hookRelease.await()
+                hookFinished = true
+            },
+        )
+
+        var result: DomainResult<me.paxton.yanamix.domain.server.AuthenticatedUser?>? = null
+        val caller = async { result = repository.currentUser(ServerId("s1")) }
+        hookStarted.await()
+        caller.cancel()
+        hookRelease.complete(Unit)
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertTrue(hookFinished, "钩子必须跑完：它负责解除队列阻塞并启动成员同步")
+        assertNull(result, "调用方不得拿到返回值")
+    }
+
+    @Test
+    fun loginSessionHookCompletesWhenCallerCancelledDuringHook() = runTest {
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        val hookStarted = CompletableDeferred<Unit>()
+        val hookRelease = CompletableDeferred<Unit>()
+        var hookFinished = false
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = {
+                hookStarted.complete(Unit)
+                hookRelease.await()
+                hookFinished = true
+            },
+        )
+
+        var result: DomainResult<me.paxton.yanamix.domain.server.AuthenticatedUser>? = null
+        val caller = async {
+            result = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+        hookStarted.await()
+        caller.cancel()
+        hookRelease.complete(Unit)
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertTrue(hookFinished, "登录路径的钩子同样必须跑完")
+        assertNull(result, "调用方不得拿到返回值")
+        assertEquals(
+            "token-1",
+            tokenStore.read(RealServerRepository.tokenKey(RealServerRepository.serverIdFromUrl("https://emby.example.test"))),
+            "登录结果必须已经持久化（那是不可逆点）",
+        )
+    }
+
+    @Test
+    fun cancellationAfterSessionHookIsRethrownInsteadOfSuccess() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        var callerJob: Job? = null
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(restoredServerVersion = "4.8.11.0"),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            // 钩子的最后一行取消调用方：会话已经持久化，但调用方不该再拿到 Success 去覆盖共享状态。
+            onSessionUpdated = { callerJob?.cancel() },
+        )
+
+        var result: DomainResult<me.paxton.yanamix.domain.server.AuthenticatedUser?>? = null
+        val caller = async {
+            callerJob = currentCoroutineContext()[Job]
+            result = repository.currentUser(ServerId("s1"))
+        }
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertNull(result, "钩子后立即被取消：不得把 Success 交回调用方")
+    }
+
+    @Test
+    fun deleteServerCancelledBeforeMutationLeavesEverythingUntouched() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val before = settingsStore.readString("emby.servers")
+        val inFlightStarted = CompletableDeferred<Unit>()
+        val continueInFlight = CompletableDeferred<Unit>()
+        val invalidated = mutableListOf<ServerId>()
+        val discarded = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateServerCache = { invalidated += it },
+            invalidateInFlightCache = {
+                inFlightStarted.complete(Unit)
+                continueInFlight.await()
+            },
+            discardPendingOperations = { discarded += it },
+        )
+
+        var result: DomainResult<Unit>? = null
+        val caller = async { result = repository.deleteServer(ServerId("s1")) }
+        inFlightStarted.await()
+        caller.cancel()
+        assertFailsWith<CancellationException> { caller.await() }
+        continueInFlight.complete(Unit)
+
+        assertNull(result, "取消不得被报成存储失败")
+        assertTrue(invalidated.isEmpty(), "清缓存不得被调用")
+        assertTrue(discarded.isEmpty(), "丢弃队列不得被调用")
+        assertEquals(before, settingsStore.readString("emby.servers"), "记录不得变化")
+        assertEquals("""{"serverIds":["s1"]}""", settingsStore.readString("emby.sidebarPinnedServers"), "pins 不得变化")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前服务器不得变化")
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "token 不得变化")
+    }
+
+    @Test
+    fun deleteServerCancelledDuringCacheInvalidationCompletesLocalDeletion() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val invalidateStarted = CompletableDeferred<Unit>()
+        val continueInvalidate = CompletableDeferred<Unit>()
+        val discarded = mutableListOf<ServerId>()
+        val datasource = FakeAuthDatasource()
+        val repository = newRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateServerCache = {
+                invalidateStarted.complete(Unit)
+                continueInvalidate.await()
+            },
+            discardPendingOperations = { discarded += it },
+        )
+
+        var result: DomainResult<Unit>? = null
+        val caller = async { result = repository.deleteServer(ServerId("s1")) }
+        invalidateStarted.await()
+        caller.cancel()
+        continueInvalidate.complete(Unit)
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertNull(result, "调用方不得拿到返回值")
+        assertEquals(listOf(ServerId("s1")), discarded, "丢弃队列必须完成")
+        assertEquals("", settingsStore.readString("emby.lastActiveServer"), "active 必须已清除")
+        // pins 走 domain 读回断言，不比对落盘 JSON 文本：`SidebarPinnedServersDto.serverIds` 有默认值，
+        // 空列表在 encodeDefaults=false 下被省略，落盘形态是 `{}` 而不是 `{"serverIds":[]}`。
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.sidebarServers(),
+            ).value.isEmpty(),
+            "pins 必须已移除",
+        )
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.isEmpty(),
+            "记录必须已删除",
+        )
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "token 必须已清除")
+        assertTrue(datasource.logoutCalls.isEmpty(), "远端登出不得发起")
+    }
+
+    @Test
+    fun deleteServerCancelledDuringRemoteLogoutKeepsLocalDeletion() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val logoutStarted = CompletableDeferred<Unit>()
+        val continueLogout = CompletableDeferred<Unit>()
+        val discarded = mutableListOf<ServerId>()
+        val datasource = FakeAuthDatasource(
+            logoutStarted = logoutStarted,
+            continueLogout = continueLogout,
+        )
+        val repository = newRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { discarded += it },
+        )
+
+        var result: DomainResult<Unit>? = null
+        val caller = async { result = repository.deleteServer(ServerId("s1")) }
+        logoutStarted.await()
+        caller.cancel()
+        assertFailsWith<CancellationException> { caller.await() }
+        continueLogout.complete(Unit)
+
+        assertNull(result, "调用方不得拿到返回值")
+        assertEquals(listOf(ServerId("s1")), discarded, "本地删除必须已完成")
+        assertEquals("", settingsStore.readString("emby.lastActiveServer"))
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+        assertEquals(1, datasource.logoutCalls.size, "远端登出已经发起，取消它不撤销已完成的本地删除")
+    }
+
+    private fun seededServerStore(): MemorySettingsStore = MemorySettingsStore().apply {
+        seedString(
+            "emby.servers",
+            """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}}]}""",
+        )
+        seedString("emby.sidebarPinnedServers", """{"serverIds":["s1"]}""")
+        seedString("emby.lastActiveServer", "s1")
+    }
+
+    private fun seededTokenStore(): MemoryTokenStore = MemoryTokenStore().apply {
+        seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
+    }
+
+    private fun TestScope.newRepository(
         datasource: MediaDatasource,
         settingsStore: SettingsStore,
         tokenStore: TokenStore,
-        invalidateServerCache: (ServerId) -> Unit = {},
+        // 清缓存改为 suspend（ADR-0051 v1.2）：它要把整段删除事务搬到 storageContext 上。
+        invalidateServerCache: suspend (ServerId) -> Unit = {},
+        invalidateInFlightCache: suspend (ServerId) -> Unit = {},
+        discardPendingOperations: suspend (ServerId) -> Unit = {},
+        onSessionUpdated: suspend (ServerId) -> Unit = {},
     ): RealServerRepository = RealServerRepository(
         datasource = datasource,
         settingsStore = settingsStore,
         tokenStore = tokenStore,
         invalidateServerCache = invalidateServerCache,
+        invalidateInFlightCache = invalidateInFlightCache,
+        discardPendingOperations = discardPendingOperations,
+        cpuDispatcher = StandardTestDispatcher(testScheduler),
+        onSessionUpdated = onSessionUpdated,
     )
 
     private class FakeAuthDatasource(
@@ -1002,7 +1295,11 @@ class RealServerRepositoryTest {
         private val restoredServerVersion: String? = null,
         private val logoutStarted: CompletableDeferred<Unit>? = null,
         private val continueLogout: CompletableDeferred<Unit>? = null,
+        private val restoreStarted: CompletableDeferred<Unit>? = null,
+        private val continueRestore: CompletableDeferred<Unit>? = null,
     ) : MediaDatasource {
+        /** 远端登出是否真的发起过——取消用例断言「本地删除完成了，但远端登出没发」。 */
+        val logoutCalls = mutableListOf<DatasourceAuthSession>()
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
 
@@ -1034,6 +1331,8 @@ class RealServerRepositoryTest {
         )
 
         override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> {
+            restoreStarted?.complete(Unit)
+            continueRestore?.await()
             val failure = restoreFailures[session.serverUrl]
             return if (failure == null) {
                 DatasourceResult.Success(
@@ -1045,6 +1344,7 @@ class RealServerRepositoryTest {
         }
 
         override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> {
+            logoutCalls += session
             logoutStarted?.complete(Unit)
             continueLogout?.await()
             return DatasourceResult.Success(Unit)

@@ -1,5 +1,8 @@
 package me.paxton.yanamix.data.media
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlin.time.Clock
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
@@ -28,6 +31,7 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -43,6 +47,9 @@ class RealMediaRepository(
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
+
+    override fun observeLibraries(query: LibraryQuery): Flow<Resource<List<LibrarySummary>>> =
+        observeServerResult { libraries(query) }
 
     override suspend fun collectionCounts(serverId: ServerId): DomainResult<MediaCollectionCounts> = withStorageErrorMapping {
         val session = readSession(serverId) ?: return@withStorageErrorMapping unauthorized(serverId)
@@ -60,15 +67,9 @@ class RealMediaRepository(
         }
     }
 
-    override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
-        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.latest(session, query)) {
-            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
-            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
-        }
-    }
-
-    override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+    // P7.1b（ADR-0070 §6 判据 1）：接口的 suspend watchHistory 已删除；本实现只服务
+    // observeWatchHistory 的 observeServerResult { watchHistory(query) }，随之下沉为 private。
+    private suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.watchHistory(session, query)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
@@ -76,13 +77,21 @@ class RealMediaRepository(
         }
     }
 
-    override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+    override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+        observeServerResult { watchHistory(query) }
+
+    // P7.1（ADR-0070 §6 判据 1）：接口的 suspend browse 已删除；本实现只服务
+    // observeBrowse（observeServerResult 单发射），随之下沉为 private。
+    private suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.browse(session, query)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
+
+    override fun observeBrowse(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+        observeServerResult { browse(query) }
 
     override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
@@ -129,13 +138,17 @@ class RealMediaRepository(
         }
     }
 
-    override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping {
+    // P7.1b：同 watchHistory，下沉 private 只服务 observeFavorites。
+    private suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.favorites(session, query)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
+
+    override fun observeFavorites(query: MediaQuery): Flow<Resource<List<SearchResult>>> =
+        observeServerResult { favorites(query) }
 
     override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
@@ -161,6 +174,9 @@ class RealMediaRepository(
         }
     }
 
+    override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> =
+        observeServerResult { details(ref) }
+
     override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = withStorageErrorMapping {
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.personDetails(session, ref)) {
@@ -168,6 +184,9 @@ class RealMediaRepository(
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
+
+    override fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> =
+        observeServerResult { personDetails(ref) }
 
     override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = withStorageErrorMapping {
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
@@ -189,4 +208,25 @@ class RealMediaRepository(
 
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> =
         DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${serverId.value}"))
+
+    private fun <T> observeServerResult(load: suspend () -> DomainResult<T>): Flow<Resource<T>> = flow {
+        emit(
+            when (val result = load()) {
+                is DomainResult.Success -> Resource(
+                    value = result.value,
+                    origin = Resource.Origin.Server,
+                    lastLoadedAt = Clock.System.now(),
+                    isRevalidating = false,
+                    lastFailure = null,
+                )
+                is DomainResult.Failure -> Resource(
+                    value = null,
+                    origin = Resource.Origin.None,
+                    lastLoadedAt = null,
+                    isRevalidating = false,
+                    lastFailure = result.error,
+                )
+            },
+        )
+    }
 }

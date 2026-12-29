@@ -74,8 +74,8 @@ import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
 import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyleSheet
 import me.paxton.yanamix.ui.foundation.component.MediaItemFilterSheet
 import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
+import me.paxton.yanamix.ui.foundation.component.MediaPosterImage
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixList
@@ -92,6 +92,7 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightShadow
+import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
@@ -549,9 +550,11 @@ private fun BrowserListRow(item: MediaItem, onClick: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(spacingM),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MediaPoster(
-                title = item.title,
+            // 只取海报图：标题与副标题由右侧列承担，用 MediaPoster 会在图下再渲染一份题注，
+            // 同一标题在一行内出现两次（左侧被 140dp 挤成截断版）。
+            MediaPosterImage(
                 images = item.images,
+                contentDescription = item.title,
                 imageScale = imageScale,
                 episodeCount = item.episodeCountIfSeriesOrSeason(),
                 communityRating = item.communityRating,
@@ -560,6 +563,8 @@ private fun BrowserListRow(item: MediaItem, onClick: () -> Unit) {
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.titleMedium,
+                    // 卡片主标题统一加重字重，与下方 bodySmall 低强调副标题拉开层级（见 cardTitleFontWeight）。
+                    fontWeight = cardTitleFontWeight,
                 )
                 Text(
                     text = item.libraryMediaCardSubtitle(),
@@ -654,6 +659,9 @@ private fun BrowserCaption(title: String, subtitle: String?) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
+            // 卡片主标题统一加重字重：与海报格（MediaPoster）同口径，
+            // 切换显示样式（海报格 / 背景卡 / 横幅卡）时标题粗细不跳变（见 cardTitleFontWeight）。
+            fontWeight = cardTitleFontWeight,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,

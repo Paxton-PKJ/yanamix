@@ -437,12 +437,6 @@ class SearchStateTest {
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
             DomainResult.Success(emptyList())
 
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(emptyList())
-
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(emptyList())
-
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
             DomainResult.Success(emptyList())
 
@@ -489,12 +483,6 @@ class SearchStateTest {
         var searchCount: Int = 0
 
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
-            DomainResult.Success(emptyList())
-
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(emptyList())
-
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(emptyList())
 
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
@@ -569,12 +557,6 @@ class SearchStateTest {
     ) : MediaRepository {
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
             DomainResult.Success(libraries)
-
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(emptyList())
-
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(emptyList())
 
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
             DomainResult.Success(emptyList())

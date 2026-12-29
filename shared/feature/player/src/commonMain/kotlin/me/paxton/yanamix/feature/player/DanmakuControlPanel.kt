@@ -202,6 +202,7 @@ internal fun DanmakuControlPanel(
                 defaultValue = DEFAULT_CONFIG.fontScale,
                 valueFormat = { "%.2fx".format(it) },
                 onValueChange = { onConfigChange(state.config.copy(fontScale = it)) },
+                commitOnRelease = true,
             )
             SliderRow(
                 label = localizedAppText(simplifiedChinese = "速度", english = "Speed"),
@@ -226,6 +227,7 @@ internal fun DanmakuControlPanel(
                 defaultValue = DEFAULT_CONFIG.strokeWidth,
                 valueFormat = { "%.1f".format(it) },
                 onValueChange = { onConfigChange(state.config.copy(strokeWidth = it)) },
+                commitOnRelease = true,
             )
         }
 
@@ -501,14 +503,61 @@ private fun CurrentMatchStatus(sourceName: String?, animeTitle: String?, danmaku
     }
 }
 
+/**
+ * [commitOnRelease]：拖动期间只更新本行滑块与数值，松手（含点按、键盘调整结束）才回调一次。
+ * 用于每个新值都会让全部可见弹幕重建文字布局与图集的项（描边粗细、字号）；复位仍立即回调。
+ */
 @Composable
-private fun SliderRow(
+internal fun SliderRow(
     label: String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     defaultValue: Float,
     valueFormat: (Float) -> String,
     onValueChange: (Float) -> Unit,
+    commitOnRelease: Boolean = false,
+) {
+    if (commitOnRelease) {
+        // 进行中的值只属于本次手势；外部配置变化（如复位或另一入口写入）时放弃未提交的值。
+        var pending by remember(value) { mutableStateOf<Float?>(null) }
+        SliderRowContent(
+            label = label,
+            value = pending ?: value,
+            valueRange = valueRange,
+            resetEnabled = (pending ?: value) != defaultValue,
+            valueFormat = valueFormat,
+            onReset = { pending = null; onValueChange(defaultValue) },
+            onValueChange = { pending = it },
+            onValueChangeFinished = {
+                val committed = pending
+                pending = null
+                if (committed != null && committed != value) onValueChange(committed)
+            },
+        )
+    } else {
+        SliderRowContent(
+            label = label,
+            value = value,
+            valueRange = valueRange,
+            resetEnabled = value != defaultValue,
+            valueFormat = valueFormat,
+            onReset = { onValueChange(defaultValue) },
+            onValueChange = onValueChange,
+            onValueChangeFinished = null,
+        )
+    }
+}
+
+@Composable
+private fun SliderRowContent(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    resetEnabled: Boolean,
+    valueFormat: (Float) -> String,
+    onReset: () -> Unit,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (() -> Unit)?,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -526,14 +575,15 @@ private fun SliderRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             ResetIconButton(
-                enabled = value != defaultValue,
-                onClick = { onValueChange(defaultValue) },
+                enabled = resetEnabled,
+                onClick = onReset,
             )
         }
         Slider(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
+            onValueChangeFinished = onValueChangeFinished,
         )
     }
 }

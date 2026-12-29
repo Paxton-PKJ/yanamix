@@ -361,7 +361,14 @@ internal class WindowsMpvEngine(
                     listOf(eventProcessingFailure(error))
                 }
                 for (event in events) {
-                    eventFlow.emit(event)
+                    val diagnosticId = me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.begin("mpv.emit", event)
+                    var completed = false
+                    try {
+                        eventFlow.emit(event)
+                        completed = true
+                    } finally {
+                        me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.end("mpv.emit", event, diagnosticId, completed)
+                    }
                 }
             }
         } catch (error: CancellationException) {
@@ -438,7 +445,12 @@ internal class WindowsMpvEngine(
                 }
                 WindowsMpvConstants.EventLogMessage -> {
                     val logMessage = event.data as? WindowsMpvNativeEventData.LogMessage
-                    if (logMessage != null) logSink.log(logMessage)
+                    if (logMessage != null) {
+                        me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.engineLog(
+                            "mpv", logMessage.prefix, logMessage.level, logMessage.text,
+                        )
+                        logSink.log(logMessage)
+                    }
                 }
                 WindowsMpvConstants.EventEndFile -> events += endFileEvent(event)
                 WindowsMpvConstants.EventPropertyChange -> propertyEvent(event)?.let { events += it }

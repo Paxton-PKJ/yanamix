@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -260,7 +261,9 @@ class ServerManagementStateHolderTest {
     fun deleteCallbackRunsOnlyAfterSuccess() = runTest {
         val target = server("s1", "第一台").copy(pinnedToSidebar = true)
         val successRepository = MemoryServerRepository(listOf(target))
-        val successHolder = newHolder(successRepository)
+        val successCacheStore = MemoryServerCardDetailsCacheStore()
+        successCacheStore.write(ServerCardDetailsCache(serverId = target.id.value, cachedAt = 1L))
+        val successHolder = newHolder(successRepository, successCacheStore)
         advanceUntilIdle()
         var deleted: ServerProfile? = null
 
@@ -269,12 +272,15 @@ class ServerManagementStateHolderTest {
 
         assertEquals(target, deleted)
         assertTrue(assertIs<ServerManagementUiState.Content>(successHolder.state.value).servers.isEmpty())
+        assertEquals(null, successCacheStore.read(target.id))
 
         val failureRepository = MemoryServerRepository(
             initialServers = listOf(target),
             deleteResult = DomainResult.Failure(DomainError.ExternalFailure("删除失败")),
         )
-        val failureHolder = newHolder(failureRepository)
+        val failureCacheStore = MemoryServerCardDetailsCacheStore()
+        failureCacheStore.write(ServerCardDetailsCache(serverId = target.id.value, cachedAt = 1L))
+        val failureHolder = newHolder(failureRepository, failureCacheStore)
         advanceUntilIdle()
         var failureCalls = 0
 
@@ -285,13 +291,41 @@ class ServerManagementStateHolderTest {
         val failed = assertIs<ServerManagementUiState.Content>(failureHolder.state.value)
         assertEquals(listOf(target), failed.servers)
         assertTrue(failed.message.orEmpty().contains("删除失败"))
+        assertNotNull(failureCacheStore.read(target.id))
     }
 
-    private suspend fun newHolder(repository: ServerRepository): ServerManagementStateHolder = ServerManagementStateHolder(
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cacheDeleteFailureKeepsServerDeletionSuccessAndShowsContext() = runTest {
+        val target = server("s1", "第一台")
+        val repository = MemoryServerRepository(listOf(target))
+        val cacheStore = MemoryServerCardDetailsCacheStore(
+            deleteFailure = IllegalStateException("disk write failed"),
+        )
+        val holder = newHolder(repository, cacheStore)
+        advanceUntilIdle()
+        var deleted: ServerProfile? = null
+
+        holder.deleteServer(target) { deleted = it }
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertTrue(content.servers.isEmpty())
+        assertEquals(target, deleted)
+        assertEquals(
+            "服务器已删除，但本地服务器卡片缓存删除失败：disk write failed",
+            content.message,
+        )
+    }
+
+    private suspend fun newHolder(
+        repository: ServerRepository,
+        cacheStore: ServerCardDetailsCacheStore = MemoryServerCardDetailsCacheStore(),
+    ): ServerManagementStateHolder = ServerManagementStateHolder(
         serverRepo = repository,
         mediaRepo = FakeMediaRepository(),
         categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
-        cacheStore = MemoryServerCardDetailsCacheStore(),
+        cacheStore = cacheStore,
         scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext()),
         readIconPresentation = { ServerIconPresentation.Leading },
         writeIconPresentation = {},
@@ -308,7 +342,9 @@ class ServerManagementStateHolderTest {
 
     // 卡片详情缓存的内存假实现：初始为空 = 缓存未命中，走与引入缓存前一致的真实拉取路径。
     // 只做 map 读写，不复制过期判定等生产逻辑，避免测试依赖缓存策略细节。
-    private class MemoryServerCardDetailsCacheStore : ServerCardDetailsCacheStore {
+    private class MemoryServerCardDetailsCacheStore(
+        private val deleteFailure: Throwable? = null,
+    ) : ServerCardDetailsCacheStore {
         private val entries = mutableMapOf<String, ServerCardDetailsCache>()
 
         override suspend fun read(serverId: ServerId): ServerCardDetailsCache? = entries[serverId.value]
@@ -318,6 +354,7 @@ class ServerManagementStateHolderTest {
         }
 
         override suspend fun delete(serverId: ServerId) {
+            deleteFailure?.let { throw it }
             entries.remove(serverId.value)
         }
     }
@@ -967,10 +1004,6 @@ class ServerManagementStateHolderTest {
             return countsByServer[serverId]
                 ?: DomainResult.Failure(DomainError.Unsupported("not configured"))
         }
-
-        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = unsupported()
-
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = unsupported()
 
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = unsupported()
 

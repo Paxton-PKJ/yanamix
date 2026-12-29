@@ -42,7 +42,7 @@ internal data class CachedPersonDetailPayload(
          * 读取端比较该值，不等即当作未命中（旧行不是损坏，只是结构已经不认了）。
          */
         // Long 而非 Int：SQLDelight 把 INTEGER 列映射成 Long。
-        const val VERSION: Long = 1L
+        const val VERSION: Long = 2L
     }
 }
 
@@ -87,7 +87,6 @@ internal data class PersonWorkPayload(
     @SerialName("py") val productionYear: Int? = null,
     @SerialName("pey") val productionEndYear: Int? = null,
     @SerialName("im") val images: List<ImagePayload> = emptyList(),
-    @SerialName("ws") val watchedState: WatchedStatePayload? = null,
     @SerialName("st") val seriesTitle: String? = null,
     @SerialName("sid") val seriesId: String? = null,
     @SerialName("sn") val seasonNumber: Int? = null,
@@ -96,7 +95,6 @@ internal data class PersonWorkPayload(
     @SerialName("g") val genres: List<String> = emptyList(),
     @SerialName("tg") val tags: List<String> = emptyList(),
     @SerialName("ec") val episodeCount: Int? = null,
-    @SerialName("fav") val isFavorite: Boolean = false,
     @SerialName("cmr") val communityRating: Double? = null,
 )
 
@@ -131,7 +129,6 @@ private fun MediaItem.toPersonWorkPayload() = PersonWorkPayload(
     productionYear = productionYear,
     productionEndYear = productionEndYear,
     images = images.map { it.toPayload() },
-    watchedState = watchedState?.toPayload(),
     seriesTitle = seriesTitle,
     seriesId = seriesRef?.mediaId?.value,
     seasonNumber = seasonNumber,
@@ -140,7 +137,6 @@ private fun MediaItem.toPersonWorkPayload() = PersonWorkPayload(
     genres = genres,
     tags = tags,
     episodeCount = episodeCount,
-    isFavorite = isFavorite,
     communityRating = communityRating,
 )
 
@@ -154,7 +150,11 @@ private fun MediaItem.toPersonWorkPayload() = PersonWorkPayload(
  * **不做「猜一个默认值」**：猜 `MediaType.Unknown` 会让参演 rail 上的卡片按错类型渲染、
  * 点进去落到错的详情形态。
  */
-internal fun CachedPersonDetailPayload.toDomain(scope: CacheScope, personId: PersonId): PersonDetail? {
+internal fun CachedPersonDetailPayload.toDomain(
+    scope: CacheScope,
+    personId: PersonId,
+    userStates: Map<String, CachedMediaUserState>,
+): PersonDetail? {
     val restoredImages = images.map { it.toDomain() ?: return null }
     return PersonDetail(
         ref = PersonRef(scope.serverId, personId, name),
@@ -166,8 +166,8 @@ internal fun CachedPersonDetailPayload.toDomain(scope: CacheScope, personId: Per
         externalIds = externalIds.entries.associate { (name, id) ->
             (ExternalIdSource.entries.firstOrNull { it.name == name } ?: return null) to id
         },
-        movies = movies.map { it.toDomain(scope) ?: return null },
-        series = series.map { it.toDomain(scope) ?: return null },
+        movies = movies.map { it.toDomain(scope, userStates) ?: return null },
+        series = series.map { it.toDomain(scope, userStates) ?: return null },
     )
 }
 
@@ -185,10 +185,13 @@ private fun PersonSummaryPayload.toDomain(scope: CacheScope): PersonSearchItem? 
     )
 }
 
-private fun PersonWorkPayload.toDomain(scope: CacheScope): MediaItem? {
+private fun PersonWorkPayload.toDomain(
+    scope: CacheScope,
+    userStates: Map<String, CachedMediaUserState>,
+): MediaItem? {
     val mediaType = MediaType.entries.firstOrNull { it.name == type } ?: return null
     val restoredImages = images.map { it.toDomain() ?: return null }
-    val restoredWatchedState = watchedState?.let { it.toDomain(scope) ?: return null }
+    val userState = userStates[mediaId]?.toDetailUserState(scope) ?: return null
     return MediaItem(
         ref = MediaRef(scope.serverId, MediaId(mediaId)),
         title = title,
@@ -198,7 +201,7 @@ private fun PersonWorkPayload.toDomain(scope: CacheScope): MediaItem? {
         runtime = runtimeMs?.milliseconds,
         productionYear = productionYear,
         images = restoredImages,
-        watchedState = restoredWatchedState,
+        watchedState = userState.watchedState,
         seriesTitle = seriesTitle,
         seriesRef = seriesId?.let { MediaRef(scope.serverId, MediaId(it)) },
         seasonNumber = seasonNumber,
@@ -207,7 +210,7 @@ private fun PersonWorkPayload.toDomain(scope: CacheScope): MediaItem? {
         genres = genres,
         tags = tags,
         episodeCount = episodeCount,
-        isFavorite = isFavorite,
+        isFavorite = userState.isFavorite,
         productionEndYear = productionEndYear,
         communityRating = communityRating,
     )

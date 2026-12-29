@@ -1,0 +1,83 @@
+name: Windows verification
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: ${{ matrix.target }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [desktop, android]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      - name: Install the Android platform declared by the project
+        shell: pwsh
+        run: |
+          $catalog = Get-Content -LiteralPath gradle/libs.versions.toml -Raw
+          if ($catalog -notmatch '(?m)^android-compileSdk = "(\d+)"') {
+            throw 'Missing android-compileSdk in the version catalog'
+          }
+          # The SDK repository publishes API 37 as platforms;android-37.0.
+          $platform = "android-$($Matches[1]).0"
+          if (-not (Test-Path -LiteralPath "$env:ANDROID_HOME/platforms/$platform/android.jar")) {
+            & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" "platforms;$platform"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run Gradle verification
+        id: gradle
+        shell: pwsh
+        run: |
+          $tasks = if ('${{ matrix.target }}' -eq 'desktop') {
+            # The real-window VBlank fixture requires a hardware display. Keep
+            # software/virtual adapters visible in the job log and JUnit report.
+            $displays = Get-CimInstance Win32_VideoController
+            $displays | Format-Table Name, AdapterCompatibility, CurrentRefreshRate | Out-Host
+            if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+                -not ($displays | Where-Object { $_.Name -notmatch 'Microsoft|Hyper-V' })) {
+              $env:YANAMIX_TEST_VIRTUAL_DISPLAY = 'true'
+            }
+            # build-native.ps1 runs in Windows PowerShell 5.1. It must load its own
+            # Microsoft.PowerShell.Utility, not the module inherited from pwsh 7.
+            $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+            powershell.exe -NoProfile -Command '$null = Get-Command Get-FileHash -ErrorAction Stop'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            'desktopTest', ':app:desktop:test'
+          } else {
+            ':shared:platform:android:testAndroidHostTest',
+            ':app:android-mobile:compileDebugKotlin', ':app:android-tv:compileDebugKotlin'
+          }
+          Write-Output "Commit $env:GITHUB_SHA, Gradle tasks $tasks"
+          .\gradlew.bat @tasks --rerun-tasks --no-build-cache --continue --console=plain --stacktrace 2>&1 |
+            Tee-Object -FilePath gradle.log
+          $result = $LASTEXITCODE
+          Write-Output "GRADLE_EXIT=$result"
+          exit $result
+
+      - name: Preserve test results and Gradle output
+        if: always() && steps.gradle.outcome != 'skipped'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.target }}-${{ github.run_attempt }}
+          path: |
+            gradle.log
+            **/build/test-results/**/TEST-*.xml
+          if-no-files-found: error

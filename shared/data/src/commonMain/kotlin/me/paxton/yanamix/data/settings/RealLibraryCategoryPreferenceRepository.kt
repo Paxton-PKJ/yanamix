@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.settings
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -56,6 +57,8 @@ class RealLibraryCategoryPreferenceRepository(
 
     private suspend inline fun <T> withStorageErrorMapping(block: () -> DomainResult<T>): DomainResult<T> = try {
         block()
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: Throwable) {
         DomainResult.Failure(
             DomainError.ExternalFailure("Library category preference storage failure.", error.message),

@@ -1,0 +1,175 @@
+CREATE TABLE PendingOperation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    op_kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    coalesce_key TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created_at_epoch_ms INTEGER NOT NULL,
+    updated_at_epoch_ms INTEGER NOT NULL,
+    attempt_count INTEGER NOT NULL,
+    next_attempt_at_epoch_ms INTEGER,
+    response_received_at_epoch_ms INTEGER,
+    last_error_kind TEXT,
+    last_error_detail TEXT
+);
+
+CREATE UNIQUE INDEX PendingOperation_pending_coalesce_idx
+ON PendingOperation(coalesce_key)
+WHERE state = 'Pending';
+
+CREATE INDEX PendingOperation_bucket_idx
+ON PendingOperation(server_id, user_id, entity_id, id);
+
+selectPendingByCoalesceKey:
+SELECT * FROM PendingOperation WHERE coalesce_key = ? AND state = 'Pending' LIMIT 1;
+
+selectById:
+SELECT * FROM PendingOperation WHERE id = ?;
+
+selectPendingByBucket:
+SELECT * FROM PendingOperation
+WHERE server_id = ? AND user_id = ? AND entity_id = ? AND state = 'Pending'
+ORDER BY id ASC;
+
+selectNextPendingByBucket:
+SELECT * FROM PendingOperation
+WHERE server_id = ? AND user_id = ? AND entity_id = ? AND state = 'Pending'
+ORDER BY id ASC
+LIMIT 1;
+
+selectPending:
+SELECT * FROM PendingOperation WHERE state = 'Pending' ORDER BY id ASC;
+
+selectFailedByBucket:
+SELECT * FROM PendingOperation
+WHERE server_id = ? AND user_id = ? AND entity_id = ? AND state = 'Failed'
+ORDER BY id ASC;
+
+selectFailed:
+SELECT * FROM PendingOperation WHERE state = 'Failed' ORDER BY id ASC;
+
+selectActiveByCoalesceKeyExcept:
+SELECT * FROM PendingOperation
+WHERE coalesce_key = ? AND id != ? AND state IN ('Pending', 'InFlight')
+ORDER BY id DESC
+LIMIT 1;
+
+insert:
+INSERT INTO PendingOperation (
+    server_id, user_id, entity_id, op_kind, payload, coalesce_key, state,
+    created_at_epoch_ms, updated_at_epoch_ms, attempt_count,
+    next_attempt_at_epoch_ms, response_received_at_epoch_ms,
+    last_error_kind, last_error_detail
+) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, 0, NULL, NULL, NULL, NULL);
+
+-- DELETE+INSERT moves a coalesced intent to the bucket tail; see ADR-0068 §4 ordering invariant.
+deleteCoalescedPending:
+DELETE FROM PendingOperation WHERE id = ? AND state = 'Pending';
+
+insertReplacement:
+INSERT INTO PendingOperation (
+    server_id, user_id, entity_id, op_kind, payload, coalesce_key, state,
+    created_at_epoch_ms, updated_at_epoch_ms, attempt_count,
+    next_attempt_at_epoch_ms, response_received_at_epoch_ms,
+    last_error_kind, last_error_detail
+) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, NULL, ?, ?, ?);
+
+markInFlight:
+UPDATE PendingOperation SET state = 'InFlight', updated_at_epoch_ms = ?, attempt_count = attempt_count + 1
+WHERE id = ? AND state = 'Pending';
+
+markSucceeded:
+DELETE FROM PendingOperation WHERE id = ?;
+
+markRetry:
+UPDATE PendingOperation SET state = 'Pending', updated_at_epoch_ms = ?,
+    next_attempt_at_epoch_ms = ?, response_received_at_epoch_ms = ?,
+    last_error_kind = ?, last_error_detail = ?
+WHERE id = ? AND state = 'InFlight';
+
+markBlocked:
+UPDATE PendingOperation SET state = 'Pending', updated_at_epoch_ms = ?,
+    next_attempt_at_epoch_ms = NULL, response_received_at_epoch_ms = ?,
+    last_error_kind = ?, last_error_detail = ?
+WHERE id = ? AND state = 'InFlight';
+
+clearBlockedByServer:
+UPDATE PendingOperation SET response_received_at_epoch_ms = NULL,
+    last_error_kind = NULL, last_error_detail = NULL
+WHERE server_id = ? AND state = 'Pending' AND last_error_kind = 'Blocked';
+
+deleteSuperseded:
+DELETE FROM PendingOperation WHERE id = ? AND state = 'InFlight';
+
+deleteFailed:
+DELETE FROM PendingOperation WHERE id = ? AND state = 'Failed';
+
+retryFailed:
+UPDATE PendingOperation SET state = 'Pending', updated_at_epoch_ms = ?,
+    next_attempt_at_epoch_ms = NULL, response_received_at_epoch_ms = NULL,
+    last_error_kind = NULL, last_error_detail = NULL
+WHERE id = ? AND state = 'Failed';
+
+markFailed:
+UPDATE PendingOperation SET state = 'Failed', updated_at_epoch_ms = ?,
+    response_received_at_epoch_ms = ?, last_error_kind = ?, last_error_detail = ?,
+    next_attempt_at_epoch_ms = NULL
+WHERE id = ? AND state = 'InFlight';
+
+resetInFlight:
+UPDATE PendingOperation SET state = 'Pending', updated_at_epoch_ms = ?
+WHERE state = 'InFlight';
+
+resetInFlightById:
+UPDATE PendingOperation SET state = 'Pending', updated_at_epoch_ms = ?
+WHERE id = ? AND state = 'InFlight';
+
+deleteByServer:
+DELETE FROM PendingOperation WHERE server_id = ?;
+
+countByBucket:
+SELECT COUNT(*) FROM PendingOperation WHERE server_id = ? AND user_id = ? AND entity_id = ?;
+
+countPending:
+SELECT COUNT(*) FROM PendingOperation WHERE state = 'Pending';
+
+selectInFlight:
+SELECT * FROM PendingOperation WHERE state = 'InFlight' ORDER BY id ASC;
+
+-- ADR-0072 决策 A：取消一条尚未发出的意图。核 state 与删行在**同一条语句**内完成，
+-- 因此「刚判定为 Pending、转手已被 markInFlight 标成 InFlight」这个窗口不存在。
+-- 受影响行数经 selectChanges 取（SQLDelight 2.0.2 的 generated DELETE 返回 Unit）。
+cancelPending:
+DELETE FROM PendingOperation WHERE id = ? AND state = 'Pending';
+
+-- ADR-0072 决策 A：清空 = Pending + Failed。**不动 InFlight**——请求已在发送中，
+-- 删掉它只会让前驱的 completeX 无所依附而队列少了一条真实在途记录。
+clearPendingAndFailed:
+DELETE FROM PendingOperation WHERE state IN ('Pending', 'Failed');
+
+clearPendingAndFailedByServer:
+DELETE FROM PendingOperation WHERE server_id = ? AND state IN ('Pending', 'Failed');
+
+-- 紧随 cancelPending / clearPendingAndFailed 执行的受影响行数。SQLite 的 changes() 是
+-- **同连接**上最近一条 INSERT/UPDATE/DELETE 的行数，不受 BEGIN/COMMIT/ROLLBACK 影响；
+-- 故必须与删除语句在同一次调用内背靠背执行，中间不得插入任何其它语句。
+selectChanges:
+SELECT changes();
+
+-- ADR-0072 决策 C：同步中心队列行的唯一读出点。LEFT JOIN 是硬要求而非冗余——
+-- admitLocalMember 在 MissingSummary/CorruptSummary 时不写 local_intent=1 成员行
+-- （MediaMembershipStore.kt:60-78），而成员行是 CachedMediaItem 的 GC 根
+-- （CachedMediaItem.sq:89-105），故摘要行可能已被回收；INNER JOIN 会让这条队列行**静默消失**，
+-- 等于伪造「没有这条待同步操作」。摘要列为 null 时由展示层如实呈现缺失。
+selectQueueRows:
+SELECT p.id, p.server_id, p.user_id, p.entity_id, p.op_kind, p.state, p.attempt_count,
+       p.next_attempt_at_epoch_ms, p.last_error_kind, p.created_at_epoch_ms,
+       m.title, m.type, m.series_title, m.season_number, m.episode_number
+FROM PendingOperation p
+LEFT JOIN CachedMediaItem m
+  ON m.server_id = p.server_id AND m.user_id = p.user_id AND m.media_id = p.entity_id
+ORDER BY p.id ASC;
+

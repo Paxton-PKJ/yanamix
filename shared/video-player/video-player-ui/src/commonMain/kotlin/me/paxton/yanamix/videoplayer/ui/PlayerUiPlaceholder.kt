@@ -50,13 +50,16 @@ import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
  * - 桌面端（mpv --wid 后端）：mpv child window 留在应用页面区域，控制层用透明 overlay 叠加并跟随页面 bounds
  * - 桌面端（Compose 画布后端，如 MediaMP Render API）：宿主注入 videoSurface，视频与控制层同在主窗口
  *   Compose 树内 Box 叠加，无独立 overlay 窗口
+ *
+ * `positionProvider` 是位置读取的**唯一**入口：ComposeCanvas / Android 路径由控制层在独立组合作用域内
+ * 消费它（见 [PlayerPositionReadScope]）；classic child-window（mpv --wid）仍在本层读值再传，保留原路径。
  */
 @Composable
 internal expect fun PlatformPlayerSurfaceContent(
     player: MediaPlayer,
     media: PlayerMedia,
     state: PlayerState,
-    position: PlayerPosition,
+    positionProvider: () -> PlayerPosition,
     buffering: PlayerBufferingState,
     tracks: PlayerTracks,
     selected: SelectedTrackState,
@@ -91,6 +94,15 @@ internal expect fun PlatformPlayerSurfaceContent(
     batteryPercent: Int?,
     currentSpeed: PlaybackSpeed,
     onSpeedSelected: ((Float) -> Unit)?,
+    // 截图入口（宿主 feature:player 下发）。null = 不该显示入口：后端未实现 PlayerScreenshotSupport、
+    // 平台无保存能力，或当前媒体没有视频轨——三重判断都在宿主完成，UI 层只负责「给了就画、没给就不画」。
+    onScreenshot: (() -> Unit)?,
+    // 截图动作进行中 / 换集窗口内：入口**可见但禁用**（不排队、也不把按钮藏起来）。仅在 onScreenshot 非空时有意义。
+    screenshotEnabled: Boolean,
+    // 页面会话锁态（宿主下发）：平台内容据此门控弹幕绘制并透传给 PlayerOverlayContent。见 PlayerPageLockState。
+    pageLock: PlayerPageLockState,
+    // 锁入口回调（宿主下发），原样透传给 overlay。
+    onRequestLock: (() -> Unit)?,
     // 后端注入的视频画布 Composable（Compose 画布渲染路径，如 MediaMP Render API）。
     // null=当前后端使用平台原生 surface（Android SurfaceView / 桌面 --wid child window），
     // 走各平台既有宿主；非 null 且后端 renderPaths 含 ComposeCanvas 时桌面端改走 Box 叠加布局。
@@ -126,6 +138,14 @@ fun VideoPlayerUi(
     // null=宿主未提供（假数据装配 / 预览）→ 不上报，行为与既有实现完全一致。
     onTrackSwitched: (suspend (PlayerTrackSwitch) -> Unit)? = null,
     onVideoEnhancementModeChanged: (VideoEnhancementMode) -> Unit = {},
+    // 截图入口（见 PlatformPlayerSurfaceContent 的同名参数）。默认 null = 不显示入口，保持既有装配零回归。
+    onScreenshot: (() -> Unit)? = null,
+    screenshotEnabled: Boolean = true,
+    // 页面会话锁态（宿主 app-shell → PlayerRoute 下发，见 PlayerOverlayContent）。必填：锁态必须是页面会话
+    // 那一份共享实例，且本层要据它隐藏 Anime4K 菜单（它挂在 surface 内容之外，不随 overlay 卸载）。
+    pageLock: PlayerPageLockState,
+    // 锁入口回调（宿主下发）；非空时工具栏显示锁定入口。见 PlayerOverlayContent 的同名参数。
+    onRequestLock: (() -> Unit)? = null,
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -289,21 +309,32 @@ fun VideoPlayerUi(
     // 电量百分比：仅在 showBattery 开启时由平台 actual 注册监听（Android 读电量广播，桌面恒为 null → overlay 隐藏该项）。
     val batteryPercent = rememberBatteryPercent(interactionOptions.showBattery)
 
+    // 把 `position` 包成一个稳定引用交给平台内容，由其在独立组合作用域内读取（见 PlayerPositionReadScope）。
+    // `remember` 不取 key：provider 实例不随位置变化而更换，故位置值变化不再从该参数订阅父作用域。
+    // 此处**不得**读 `position` 的值——读一次就等于把父作用域重新挂回位置订阅（onSeek 等回调仍各自独立读取）。
+    val positionProvider: () -> PlayerPosition = remember { { position } }
+
     Surface(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
         Box(Modifier.fillMaxSize()) {
             when {
-                media == null -> EmptyState(message = "未准备播放媒体")
-                playerState == PlayerState.Error -> ErrorState(
+                // 页面锁定＝全页只剩视频与解除按钮：错误 / 空媒体这两个**业务呈现**锁定时不画（业务状态仍
+                // 保留在 playerState / playerError 里，解锁后按最新值重现）。`else` 分支（视频 surface）的
+                // 条件与组合调用点不随锁态改变，故锁定不重建、不重绑视频画面。
+                media == null -> if (!pageLock.isLocked) EmptyState(message = "未准备播放媒体")
+                // 内部错误态在锁定时不呈现，但**必须继续走 `else` 的 surface 调用点**：若此处照常返回
+                // ErrorState，锁态下的 playerState.Error 会让视频 surface 被卸载（进而解锁时重绑），违背
+                // 「锁定不重建、不重绑画面」。未锁定时保持历史语义——错误页替换播放器。
+                playerState == PlayerState.Error && !pageLock.isLocked -> ErrorState(
                     message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
                 )
                 else -> PlatformPlayerSurfaceContent(
                 player = player,
                 media = media,
                 state = playerState,
-                position = position,
+                positionProvider = positionProvider,
                 buffering = if (loadingOverride) buffering.copy(isBuffering = true) else buffering,
                 tracks = tracks,
                 selected = selected,
@@ -377,14 +408,22 @@ fun VideoPlayerUi(
                 } else {
                     null
                 },
+                onScreenshot = onScreenshot,
+                screenshotEnabled = screenshotEnabled,
+                pageLock = pageLock,
+                onRequestLock = onRequestLock,
                 videoSurface = videoSurface,
                 )
             }
-            Anime4kModeMenu(
-                player = player,
-                onModeSelected = onVideoEnhancementModeChanged,
-                modifier = Modifier.align(Alignment.TopEnd),
-            )
+            // 锁定时隐藏 Anime4K 入口：它是本组合树里的独立兄弟节点（不在 PlayerOverlayContent 子树内，
+            // 后者锁定后整棵卸载），故必须单独门控，否则锁定后仍能点开画质菜单。
+            if (!pageLock.isLocked) {
+                Anime4kModeMenu(
+                    player = player,
+                    onModeSelected = onVideoEnhancementModeChanged,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
+            }
         }
     }
 }

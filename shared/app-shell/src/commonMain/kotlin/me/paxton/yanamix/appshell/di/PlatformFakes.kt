@@ -73,7 +73,14 @@ class FakeSystemLanguageProvider(
 
 class FakeAppFileSystem : AppFileSystem {
     override val directories: AppDirectories =
-        AppDirectories(FileRef("cache"), FileRef("settings"), FileRef("downloads"), FileRef("fonts"))
+        AppDirectories(
+            cache = FileRef("cache"),
+            database = FileRef("database"),
+            settings = FileRef("settings"),
+            downloads = FileRef("downloads"),
+            fonts = FileRef("fonts"),
+            logs = FileRef("logs"),
+        )
 
     override suspend fun exists(file: FileRef): Boolean = false
     override suspend fun readBytes(file: FileRef): ByteArray = ByteArray(0)

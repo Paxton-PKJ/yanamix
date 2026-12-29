@@ -4,10 +4,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
@@ -23,10 +28,10 @@ import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.SortDirection
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.repository.DataChangeBus
-import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 
@@ -34,33 +39,25 @@ import me.paxton.yanamix.domain.settings.reconcile
 // 同时用作本地合成/出口截断的目标，保证「任何情况下推荐区页数 ≤ 10」。
 private const val RecommendationMaxPages: Int = 10
 
-// 本地合成亲和度打分中「库亲和」相对「题材命中」的权重系数（纯排序权重，非硬阈值）。
-// <1：题材相似优先于同库，库亲和作次要加成。可调；此默认值使同题材内容优先浮出、同库内容其次。
-private const val RecommendationLibraryAffinityFactor: Double = 0.5
-
-/**
- * 推荐定稿池条目：保留分区 browse 时的顶层库归属（[sourceLibraryId]）。
- *
- * 真实 Emby 条目的 `MediaItem.libraryId` 可能缺失或指向子文件夹（非顶层库），
- * 若仅靠 [LibraryStateHolder.resolvedLibraryId] 判定可见性，无归属时会「保留不误伤」
- * 而把被屏蔽库分区里的内容漏进推荐区。分区 browse 的 [LibrarySection.library] 才是权威来源。
- */
-private data class RecommendationDraftEntry(
-    val item: MediaItem,
-    val sourceLibraryId: LibraryId,
-)
+// [RecommendationLibraryAffinityFactor]、[RecommendationDraftEntry] 与推荐纯算法（亲和排序、
+// 确定性洗牌、归属判定）已迁至同包 LibraryRecommendationProjection.kt（2026-10-13 行为等价迁移）。
 
 private sealed interface LibraryLoadBranchResult {
-    data class Failure(val message: String) : LibraryLoadBranchResult
-    data object Empty : LibraryLoadBranchResult
+    data class Failure(val error: DomainError) : LibraryLoadBranchResult
     data class Loaded(
         val orderedLibraries: List<LibrarySummary>,
         val preference: LibraryCategoryPreference,
         val preferenceChanged: Boolean,
-        val sectionResults: List<Pair<LibrarySummary, DomainResult<List<MediaItem>>>>,
+        val sectionResults: List<Pair<LibrarySummary, ObservedRead<List<MediaItem>>>>,
+        val libraryFailure: DomainError?,
     ) : LibraryLoadBranchResult
     data object Superseded : LibraryLoadBranchResult
 }
+
+private data class ObservedRead<T>(
+    val value: T?,
+    val failure: DomainError?,
+)
 
 class LibraryStateHolder(
     private val mediaRepo: MediaRepository,
@@ -68,7 +65,9 @@ class LibraryStateHolder(
     private val serverId: ServerId,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
-    private val currentUserId: me.paxton.yanamix.domain.id.UserId? = null,
+    // 可选启动工作负载诊断：默认 null 时全部诊断走原调用路径（不读时钟、不建事件、不新增 Job/IO）。
+    // 见 LibraryWorkloadDiagnostics 与 docs/work/61b28a71-ee28-40cb-afe3-91d9f261ec43-library-startup-jank/plan.md Task 1。
+    private val diagnostics: LibraryWorkloadDiagnostics? = null,
 ) {
     private val _state = MutableStateFlow<LibraryUiState>(LibraryUiState.Loading)
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -112,8 +111,20 @@ class LibraryStateHolder(
     // 待页面下次可见（Route 层调 onVisible）时才重读继续观看，成功后清位；重读失败保留旧数据并保留脏位。
     private var dirtyWatchHistory: Boolean = false
 
-    // 后台 SWR 刷新落库后的静默重读任务。用它做「已在重读中就不重复启动」的收敛。
-    private var cacheReloadJob: Job? = null
+    private var cacheObservationJob: Job? = null
+
+    /**
+     * 每个媒体库的分区订阅，按 [LibraryId] 索引，由 [syncSectionSubscriptions] 增量维护。
+     *
+     * 为什么需要它：这些订阅原先直接建在外层 `collectLatest` 的 lambda 里，导致库清单每发射一次
+     * 就整体重建（详见 [syncSectionSubscriptions] 的注释与 `LibrarySubscriptionRebuildTest`）。
+     * 把 job 提到 lambda 之外持有，才能做到「身份不变则复用」。
+     *
+     * 生命周期与 [cacheObservationJob] 一致：这些 job 是它的子协程，故它被取消时它们一并取消；
+     * 表本身在 [startLoad] 清空，避免下一代加载把上一代
+     * 已取消的 job 当成「已有订阅」。
+     */
+    private val sectionSubscriptionJobs = mutableMapOf<LibraryId, Job>()
 
     // request-ownership.md：主加载的请求归属。新意图（初次加载 / forceRefresh / retry）经 [startLoad]
     // 自增 [loadGeneration] 并取消上一个 [loadJob]；[load] 把这一代号透传到每个提交点，旧代的迟到结果
@@ -126,6 +137,22 @@ class LibraryStateHolder(
         observeDataChanges()
     }
 
+    // 诊断默认关闭时直接执行原 block。显式 if/else 而不是 `diagnostics?.measure(...) ?: block()`：
+    // 后者在 block 合法返回 null 时会再执行一次，改变业务调用次数。
+    private fun <T> measureDiagnostic(phase: String, block: () -> T): T {
+        val diagnostics = diagnostics ?: return block()
+        return diagnostics.measure(phase, block)
+    }
+
+    private suspend fun <T> measureDiagnosticSuspend(phase: String, block: suspend () -> T): T {
+        val diagnostics = diagnostics ?: return block()
+        return diagnostics.measureSuspend(phase, block)
+    }
+
+    private fun diagnosticMarker(phase: String) {
+        diagnostics?.marker(phase)
+    }
+
     /**
      * 启动一次「主加载」（request-ownership.md §2）：自增代号、取消上一个主加载 job，再以新代号启动 [load]。
      * 同步执行（不额外包 launch），使代号自增与 job 取消在调用点即刻生效，符合 §3「取代即刻清旧、不依赖
@@ -136,16 +163,27 @@ class LibraryStateHolder(
         preserveOnError: LibraryUiState? = null,
     ) {
         val generation = ++loadGeneration
+        // 每代加载开始标记：在 launch 之前记录，包含协程调度前的时间边界。
+        diagnosticMarker(LibraryWorkloadPhases.LoadBegin)
+        cacheObservationJob?.cancel()
+        cacheObservationJob = null
+        // 子 job 随 cacheObservationJob 取消，但表必须清空：否则下一代 syncSectionSubscriptions
+        // 会把已取消的 job 当成「已有订阅」而跳过新建，那一库将永远收不到数据。
+        sectionSubscriptionJobs.clear()
         loadJob?.cancel()
-        loadJob = scope.launch { load(cachePolicy, generation, preserveOnError) }
+        val session = LibraryObservationSession(scope)
+        cacheObservationJob = session.job
+        loadJob = scope.launch {
+            try {
+                load(cachePolicy, generation, preserveOnError, session)
+            } finally {
+                if (!session.isCommitted) session.job.cancel()
+            }
+        }
     }
 
     // ADR-0041：媒体库只关心影响「继续观看」行的变更——显式 mark watched/unwatched 与播放结束。
     // 只置脏、不在此重读（本页多处于离屏），把重读推迟到可见边界，避免离屏页被频繁唤醒发网络请求。
-    //
-    // 「缺陷：缓存已刷新」是例外，它必须就地处理而非等可见边界：这条路径**零网络**
-    // （CacheOnly 读本地快照，且已离开主线程，见 ADR-0051），而它要解决的正是
-    // 「陈旧数据显示出来后一直不更新」——推迟到下次可见就完全失去意义了。
     private fun observeDataChanges() {
         scope.launch {
             dataChangeBus.events.collect { event ->
@@ -157,106 +195,9 @@ class LibraryStateHolder(
                     }
                     is DataChangeEvent.FavoriteChanged -> Unit // 收藏不影响媒体库任何行
                     is DataChangeEvent.LibraryCategoryPreferenceChanged -> Unit
-                    is DataChangeEvent.CachedContentRefreshed -> {
-                        if (event.serverId != serverId) return@collect
-                        if (event.userId != null && event.userId != currentUserId) return@collect
-                        // 本页读四类缓存端点：libraries（分区骨架）、browse（每库 rail）、
-                        // latest（推荐）、watchHistory（继续观看，ADR-0052）。题材与本页无关。
-                        if (event.kind == CachedContentKind.Genres) return@collect
-                        // 一次 load() 会发 N 条 browse，它们各自刷新完都会来一个事件。
-                        // 「已在重读中就不再启动」是自然收敛，不是节流阈值、也不设次数上限。
-                        if (cacheReloadJob?.isActive == true) return@collect
-                        cacheReloadJob = scope.launch { reloadFromCacheSilently() }
-                    }
+                    else -> Unit
                 }
             }
-        }
-    }
-
-    /**
-     * 后台 SWR 刷新落库后的静默重读：以 [CachePolicy.CacheOnly] 重读每库 rail 与继续观看（零网络），只换内容。
-     * **不进 Loading、不置 isRefreshing**——这不是用户发起的操作，不该出现进度指示，
-     * 更不能把已显示的媒体库换回转圈。
-     *
-     * 三处刻意的收窄：
-     * 1. **rail 与继续观看在同一次里读回、一起提交**。ADR-0052 起 `watchHistory` 也是缓存端点，
-     *    故 `CacheOnly` 读它同样零网络。继续观看是推荐定稿池的输入
-     *    （`继续观看 → 推荐 → hero → coverSeed → 场景主题`），整链必须用同一份快照算定——
-     *    拿旧继续观看配新 rail 去重算会让推荐轮播跳变、进而触发 480ms 全色板动画（缺陷 B-2 一族）。
-     *    故继续观看未命中时保留旧值但**不重算定稿池**（只换 rail 内容），命中时才整链重算。
-     * 2. **不重读 `libraries`、不重跑 `reconcile`**：后者在 `changed` 时会**回写偏好**
-     *    （`categoryPreferenceRepo.set`），静默路径上不该带写副作用；且分区骨架极少变化。
-     * 3. **逐库独立替换**（ADR-0062 v1.1，缺陷三）：某库 CacheOnly 未命中就保留该库现有 section
-     *    （连同其 status），命中的库正常换新。原先「任一库未命中就整次放弃」反而是缺陷来源，
-     *    理由见函数体内注释。
-     *
-     * 读失败（含 CacheOnly 未命中）保留旧内容、不覆盖为 Error，沿用 ADR-0041 §4.5 的重读失败语义。
-     * 且**不清除 `errors`**：本路径只读本地快照，无权宣布网络失败已解除（见提交处）。
-     */
-    private suspend fun reloadFromCacheSilently() {
-        // 本路径不是新意图、不自增代号，只记下启动时的代号：若期间 forceRefresh/retry 接管，
-        // 它拿的是网络新值，本次静默重读的结果就是旧的，不得覆盖（request-ownership.md §3）。
-        val generation = loadGeneration
-        if (_state.value !is LibraryUiState.Content && _state.value !is LibraryUiState.Partial) return
-        // ADR-0062 v1.1（缺陷三）：逐库独立替换，不再「任一库未命中就整次放弃」。
-        // 原先整体 return 的理由是避免「某几个 rail 换新、其余留旧」的错位；但 ADR-0062 让失败分区
-        // 带着旧 items + Degraded 留在 allSections 后，未命中缓存的库往往正是刚失败的那个——
-        // 于是其它库落库触发的这次静默重读会稳定命中 return，本地有新内容的库也一起不更新。
-        // 那正是「刷新失败之后某些本地内容直接不加载」。逐库替换不会错位：未命中的库保持原样，不被清空。
-        val existingByLibrary = allSections.associateBy { it.library.id }
-        val sections = cachedLibraries.map { lib ->
-            val result = mediaRepo.browse(sectionQuery(lib.id, CachePolicy.CacheOnly))
-            when (val items = (result as? DomainResult.Success)?.value) {
-                // 未命中：保留该库现有 section（连同其 status），不清空、不降级。
-                // 首次加载途中理论上不会走到（本路径要求已是 Content/Partial），兜底给空 section。
-                null -> existingByLibrary[lib.id] ?: LibrarySection(library = lib, items = emptyList())
-                // 命中：换新内容并把 status 归位 Loaded——该库此刻本地确有可信快照。
-                // 胶囊提示是否消失由 errors 单独决定（见提交处），不因 status 归位而被静默清掉。
-                else -> LibrarySection(library = lib, items = items, status = SectionStatus.Loaded)
-            }
-        }
-        // 继续观看也已是缓存端点（ADR-0052），故一并 CacheOnly 读回，让整条依赖链
-        // （继续观看 → 推荐定稿池 → hero → coverSeed → 场景主题）**用同一份快照一次算定**。
-        // 这正是 ADR-0052 选「整链同时可得」而不是「分片渲染」的理由：分两次算会让推荐轮播跳变、
-        // 进而触发 480ms 全色板动画（缺陷 B-2 一族）。
-        // 继续观看未命中时保留旧值（不再整次放弃），但**不重算推荐定稿池**——
-        // ADR-0052 要求「继续观看 → 推荐 → hero → coverSeed → 场景主题」整链用同一份快照算定，
-        // 拿旧继续观看配新 rail 去重算会让推荐轮播跳变、触发 480ms 全色板动画。
-        val historyRead = (mediaRepo.watchHistory(watchHistoryQuery(CachePolicy.CacheOnly)) as? DomainResult.Success)
-            ?.value
-        val history = historyRead ?: allWatchHistory
-        // 归属解析：与 load / reloadWatchHistory 两条既有路径一致，否则新出现的条目会被错误过滤。
-        // 绝大多数条目命中本地 ItemLibraryAttribution 表；仅「新出现且自身 libraryId 不指向已知顶层库」
-        // 的条目会走祖先链，那一小部分不是零网络——这是为了过滤正确性接受的代价。
-        val resolvedAttribution = resolveAttribution(history)
-        // 期间用户可能已离开 Content（切服务器 / 重登会重建 holder，那是新实例，不走这里）。
-        if (_state.value !is LibraryUiState.Content && _state.value !is LibraryUiState.Partial) return
-        if (generation != loadGeneration) return
-        itemLibraryById.putAll(resolvedAttribution)
-        allSections = sections
-        allWatchHistory = history
-        // 只有继续观看这一侧确实读到了新快照，才重生推荐定稿池——保证整链同一份快照（ADR-0052）。
-        // 未命中时沿用旧继续观看 + 旧定稿池，只换 rail 内容，推荐轮播因此不跳变。
-        if (historyRead != null) {
-            recommendationDraft = buildRecommendationDraft()
-        }
-        // buildContentState 在无可见分区时返回 Empty；静默路径不把已显示的页面降级成空态。
-        val rebuilt = buildContentState()
-        _state.value = when (val current = _state.value) {
-            // ADR-0062 v1.1（缺陷四）：静默重读**不清除 errors**。
-            // 原先 rebuilt 为 Content 时会走 `else -> rebuilt`，把 Partial 直接替换成 Content，
-            // 胶囊提示随之消失——但这次读到的只是**本地快照**，不代表网络已恢复。
-            // 失败是否解除只由「下一次真加载成功」决定，不能被一次零网络的缓存重读宣布解决。
-            is LibraryUiState.Partial -> when (rebuilt) {
-                is LibraryUiState.Content -> current.copy(
-                    latestItems = rebuilt.latestItems,
-                    watchHistoryItems = rebuilt.watchHistoryItems,
-                    sections = rebuilt.sections,
-                )
-                // 重建落到 Empty（可见分区为空）等非内容态：保持现状，静默路径不降级已显示的页面。
-                else -> current
-            }
-            else -> rebuilt
         }
     }
 
@@ -278,11 +219,13 @@ class LibraryStateHolder(
         // ForceRefresh 而非 Default：ADR-0052 把 watchHistory 变成「缓存 + TTL=0」端点后，Default 会
         // **先返回本地快照**。而本路径的前提是「已知别处改过观看状态」，要的就是服务器真值——
         // 若拿缓存就清脏（`dirtyWatchHistory = false`），脏标记的契约「只有成功取得真值才清」就破了。
-        val result = mediaRepo.watchHistory(watchHistoryQuery(CachePolicy.ForceRefresh))
-        when (result) {
-            is DomainResult.Success -> {
+        val result = awaitObserved(mediaRepo.observeWatchHistory(watchHistoryQuery(CachePolicy.ForceRefresh)))
+        when {
+            result.failure == null && result.value != null -> {
                 // 归属解析后按可见性过滤，与 load 路径一致；成功才清脏。
-                val resolvedAttribution = resolveAttribution(result.value)
+                val resolvedAttribution = measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
+                    resolveAttribution(result.value)
+                }
                 // 期间被 forceRefresh/retry 接管：主加载会带回同样的服务器真值并自行提交，
                 // 本次不提交也不清脏——脏位由那条路径下次可见时再处理，不静默清脏（ADR-0041）。
                 if (generation != loadGeneration) return
@@ -336,13 +279,13 @@ class LibraryStateHolder(
             // 重读却失败」变成完全无声——用户看到的继续观看行是旧数据，却没有任何迹象表明它没刷上。
             // 故 Content 升格 Partial 并带上 WatchHistory 失败；已是 Partial 则合并该来源的错误
             // （去重：同来源只保留一条，避免多次重读把提示堆成一串）。
-            is DomainResult.Failure -> {
+            else -> {
                 if (generation != loadGeneration) return
                 val latestState = _state.value
                 if (latestState !is LibraryUiState.Content && latestState !is LibraryUiState.Partial) return
                 val failure = LibraryLoadFailure(
                     source = LibraryLoadFailureSource.WatchHistory,
-                    message = result.error.message,
+                    message = result.failure?.message ?: "Watch history did not produce a value.",
                 )
                 _state.value = when (latestState) {
                     is LibraryUiState.Content -> LibraryUiState.Partial(
@@ -427,9 +370,10 @@ class LibraryStateHolder(
         cachePolicy: CachePolicy,
         generation: Long,
         preserveOnError: LibraryUiState? = null,
+        session: LibraryObservationSession,
     ) {
         // 仅当前代可提交。旧代被取代时无需在此清 isRefreshing——取代方 forceRefresh 已即刻重置该标志。
-        fun isCurrent(): Boolean = generation == loadGeneration
+        fun isCurrent(): Boolean = generation == loadGeneration && session.job.isActive
         if (!isCurrent()) return
         if (_state.value !is LibraryUiState.Content && _state.value !is LibraryUiState.Partial) {
             _state.value = LibraryUiState.Loading
@@ -457,15 +401,26 @@ class LibraryStateHolder(
         }
 
         val (watchHistoryResult, libraryBranchResult) = coroutineScope {
-            val watchHistory = async { mediaRepo.watchHistory(watchHistoryQuery(cachePolicy)) }
+            val watchHistory = async {
+                awaitInitial(
+                    observeSession(session, mediaRepo.observeWatchHistory(watchHistoryQuery(cachePolicy)), LibraryWorkloadPhases.WatchHistoryObservation) { resource, revalidation ->
+                        updateWatchHistory(generation, resource, revalidation)
+                    },
+                    LibraryWorkloadPhases.WatchHistoryInitial,
+                )
+            }
             val libraryBranch = async {
-                val libsResult = mediaRepo.libraries(LibraryQuery(serverId, cachePolicy = cachePolicy))
+                val libsResult = awaitInitial(
+                    observeSession(session, mediaRepo.observeLibraries(LibraryQuery(serverId, cachePolicy = cachePolicy)), LibraryWorkloadPhases.LibrariesObservation) { resource, revalidation ->
+                        updateLibraries(session, generation, resource, revalidation)
+                    },
+                    LibraryWorkloadPhases.LibrariesInitial,
+                )
                 if (!isCurrent()) return@async LibraryLoadBranchResult.Superseded
-                val libraries = when (libsResult) {
-                    is DomainResult.Success -> libsResult.value
-                    is DomainResult.Failure -> return@async LibraryLoadBranchResult.Failure(libsResult.error.message)
-                }
-                if (libraries.isEmpty()) return@async LibraryLoadBranchResult.Empty
+                val libraries = libsResult.value
+                    ?: return@async LibraryLoadBranchResult.Failure(
+                        libsResult.failure ?: DomainError.ExternalFailure("Libraries did not produce a value."),
+                    )
 
                 val preferenceResult = categoryPreferenceRepo.get(serverId)
                 if (!isCurrent()) return@async LibraryLoadBranchResult.Superseded
@@ -476,7 +431,16 @@ class LibraryStateHolder(
                 val reconciled = preference.reconcile(libraries)
                 val sectionResults = coroutineScope {
                     reconciled.orderedLibraries.map { lib ->
-                        async { lib to mediaRepo.browse(sectionQuery(lib.id, cachePolicy)) }
+                        async {
+                            val observation = observeSession(session, mediaRepo.observeBrowse(sectionQuery(lib.id, cachePolicy)), LibraryWorkloadPhases.BrowseObservation) { resource, revalidation ->
+                                updateSection(generation, lib.id, resource, revalidation)
+                            }
+                            sectionSubscriptionJobs[lib.id] = observation.job
+                            lib to awaitInitial(
+                                observation,
+                                LibraryWorkloadPhases.BrowseInitial,
+                            )
+                        }
                     }.map { it.await() }
                 }
                 if (!isCurrent()) return@async LibraryLoadBranchResult.Superseded
@@ -485,6 +449,7 @@ class LibraryStateHolder(
                     preference = reconciled.preference,
                     preferenceChanged = reconciled.changed,
                     sectionResults = sectionResults,
+                    libraryFailure = libsResult.failure,
                 )
             }
             watchHistory.await() to libraryBranch.await()
@@ -497,18 +462,14 @@ class LibraryStateHolder(
                 // libraries 端点本身失败：整页无骨架可用。带一条 LibrarySection 归属的失败项，
                 // 使内容态刷新时胶囊仍能提示（libraryName 为空——失败的是骨架而非某个具体库）。
                 fail(
-                    libraryBranchResult.message,
+                    libraryBranchResult.error.message,
                     listOf(
                         LibraryLoadFailure(
                             source = LibraryLoadFailureSource.LibrarySection,
-                            message = libraryBranchResult.message,
+                            message = libraryBranchResult.error.message,
                         ),
                     ),
                 )
-                return
-            }
-            LibraryLoadBranchResult.Empty -> {
-                _state.value = LibraryUiState.Empty
                 return
             }
             is LibraryLoadBranchResult.Loaded -> libraryBranchResult
@@ -517,17 +478,18 @@ class LibraryStateHolder(
 
         val watchHistoryErrors = mutableListOf<LibraryLoadFailure>()
         if (!isCurrent()) return
-        val watchHistoryItems = when (watchHistoryResult) {
-            is DomainResult.Success -> watchHistoryResult.value
-            is DomainResult.Failure -> {
-                // 观看历史与媒体库分区是独立数据源。历史失败不应丢掉随后成功取得的 rail；
-                // 只有最终没有任何可展示分区时才落到整页 Error。
-                watchHistoryErrors += LibraryLoadFailure(
-                    source = LibraryLoadFailureSource.WatchHistory,
-                    message = watchHistoryResult.error.message,
-                )
-                emptyList()
-            }
+        val watchHistoryItems = watchHistoryResult.value.orEmpty()
+        watchHistoryResult.failure?.let { failure ->
+            watchHistoryErrors += LibraryLoadFailure(
+                source = LibraryLoadFailureSource.WatchHistory,
+                message = failure.message,
+            )
+        }
+        librarySnapshot.libraryFailure?.let { failure ->
+            watchHistoryErrors += LibraryLoadFailure(
+                source = LibraryLoadFailureSource.LibrarySection,
+                message = failure.message,
+            )
         }
 
         // 对齐后若与存储不一致（剔除失效分类 / 落地新分类默认可见），回写清理后的偏好。
@@ -547,31 +509,38 @@ class LibraryStateHolder(
         librarySnapshot.sectionResults.forEach { (lib, itemsResult) ->
             // 并发读取期间可能被取代：全部子任务仍受 loadJob 结构化取消，迟到结果不得进入归约或提交。
             if (!isCurrent()) return
-            when (itemsResult) {
-                is DomainResult.Success ->
-                    sections += LibrarySection(library = lib, items = itemsResult.value)
-                is DomainResult.Failure -> {
+            val items = itemsResult.value
+            val failure = itemsResult.failure
+            when {
+                items != null && failure == null ->
+                    sections += LibrarySection(library = lib, items = items)
+                failure != null -> {
                     sectionErrors += LibraryLoadFailure(
                         source = LibraryLoadFailureSource.LibrarySection,
                         libraryName = lib.name,
-                        message = itemsResult.error.message,
+                        libraryId = lib.id,
+                        message = failure.message,
                     )
                     // ADR-0062：失败分区不再被整段丢弃。带上一轮旧 items + Degraded 入列，
                     // 使随后的 `allSections = sections` 不会把本地已有内容抹掉（旧行为下该 rail 会直接消失）。
                     // 本地也没有旧内容时 items 为空，由 UI 渲染等高错误占位；两者的区分即 items.isEmpty()。
                     sections += LibrarySection(
                         library = lib,
-                        items = previousItemsByLibrary[lib.id].orEmpty(),
-                        status = SectionStatus.Degraded(itemsResult.error),
+                        items = items ?: previousItemsByLibrary[lib.id].orEmpty(),
+                        status = SectionStatus.Degraded(failure),
                     )
                 }
+                else -> sections += LibrarySection(
+                    library = lib,
+                    items = previousItemsByLibrary[lib.id].orEmpty(),
+                )
             }
         }
 
         // 全部分区都失败**且**本地都没有旧内容时才没有任何可展示内容，沿用整页 Error。
         // 只要有任一分区仍持有内容（本轮成功或保留了旧 items），就继续走内容态——
         // 这同时消除了旧行为的不一致：全部失败会经 fail() 保留旧内容，部分失败却把数据丢了。
-        if (sections.all { it.items.isEmpty() }) {
+        if (sections.isNotEmpty() && sections.all { it.items.isEmpty() }) {
             // 这里必有至少一条错误：分区全空只可能因为全部失败，或本就没有内容（后者上游已返回 Empty）。
             val message = (watchHistoryErrors + sectionErrors).firstOrNull()?.message
             if (message != null) {
@@ -583,7 +552,11 @@ class LibraryStateHolder(
         // 继续观看中「自身 libraryId 不指向已知顶层库」的条目：解析其顶层库归属（ADR-0035），
         // 先本地归属缓存、未命中走祖先链兜底。剧集按 seriesId 解析；parentId 缺失/指向子文件夹的电影按自身 id 解析。
         // 平库条目（libraryId 已是已知顶层库）直接采信，不发请求。
-        val resolvedAttribution = resolveAttribution(watchHistoryItems, resolvedKnownLibraryIds)
+        val resolvedAttribution = if (sections.isEmpty()) emptyMap() else {
+            measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
+                resolveAttribution(watchHistoryItems, resolvedKnownLibraryIds)
+            }
+        }
         // 归属解析含网络往返，是本次加载最后一个悬挂点：此后才写共享缓存并提交。
         if (!isCurrent()) return
 
@@ -613,6 +586,250 @@ class LibraryStateHolder(
                 else -> state
             }
         }
+        // 原子首内容提交完成：释放同一代 producer 的背压，继续收后续发射。
+        diagnosticMarker(LibraryWorkloadPhases.ContentCommit)
+        session.commit()
+    }
+
+    /**
+     * 首次读取：消费同一 Flow 的 `first`，不额外 collect、不 share、不改查询/缓存策略。
+     * [phase] 非空时用挂起区间包住整个 `first` 生命周期（正常取到值后结束）；为空表示本路径不测。
+     */
+    private suspend fun <T> awaitObserved(
+        flow: Flow<Resource<T>>,
+        phase: String? = null,
+    ): ObservedRead<T> {
+        val read: suspend () -> ObservedRead<T> = {
+            val resource = flow.first { emission ->
+                emission.value != null || !emission.isRevalidating || emission.lastFailure != null
+            }
+            ObservedRead(
+                value = resource.value,
+                failure = resource.lastFailure,
+            )
+        }
+        return if (phase == null) read() else measureDiagnosticSuspend(phase) { read() }
+    }
+
+    private suspend fun <T> awaitInitial(
+        observation: LibraryObservationSession.Observation<T>,
+        phase: String,
+    ): ObservedRead<T> = measureDiagnosticSuspend(phase) {
+        val resource = observation.initial.await()
+        ObservedRead(resource.value, resource.lastFailure)
+    }
+
+    private fun <T> observeSession(
+        session: LibraryObservationSession,
+        source: Flow<Resource<T>>,
+        phase: String,
+        initialSnapshot: Boolean = true,
+        update: suspend (Resource<T>, Boolean) -> Unit,
+    ): LibraryObservationSession.Observation<T> = session.observe(
+        source = source,
+        initialSnapshot = initialSnapshot,
+        collectSource = { collect -> measureDiagnosticSuspend(phase) { collect() } },
+        onEmission = { diagnosticMarker(LibraryWorkloadPhases.emission(phase)) },
+        update = update,
+    )
+
+    private suspend fun updateWatchHistory(
+        generation: Long,
+        resource: Resource<List<MediaItem>>,
+        observedRevalidation: Boolean,
+    ) {
+        if (generation != loadGeneration) return
+        resource.value?.let { value ->
+            val resolvedAttribution = measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
+                resolveAttribution(value)
+            }
+            if (generation != loadGeneration || !currentCoroutineContext().isActive) return
+            itemLibraryById.putAll(resolvedAttribution)
+            allWatchHistory = value
+            recommendationDraft = buildRecommendationDraft()
+        }
+        val failure = resource.lastFailure
+        when {
+            failure != null -> setReactiveFailure(
+                LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, failure.message),
+            )
+            observedRevalidation && !resource.isRevalidating ->
+                clearReactiveFailure { it.source == LibraryLoadFailureSource.WatchHistory }
+            else -> commitReactiveContent()
+        }
+    }
+
+    private suspend fun updateLibraries(
+        session: LibraryObservationSession,
+        generation: Long,
+        resource: Resource<List<LibrarySummary>>,
+        observedRevalidation: Boolean,
+    ) {
+        if (generation != loadGeneration || !currentCoroutineContext().isActive) return
+        resource.lastFailure?.let { failure ->
+            setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, failure.message))
+        }
+        val libraries = resource.value ?: return
+        if (resource.lastFailure == null && observedRevalidation && !resource.isRevalidating) {
+            clearReactiveFailure { it.source == LibraryLoadFailureSource.LibrarySection && it.libraryName == null }
+        }
+        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> cachedPreference
+        }
+        val reconciled = preference.reconcile(libraries)
+        if (reconciled.changed) categoryPreferenceRepo.set(serverId, reconciled.preference)
+        if (generation != loadGeneration || !currentCoroutineContext().isActive) return
+        cachedLibraries = reconciled.orderedLibraries
+        cachedPreference = reconciled.preference
+        knownLibraryIds = libraries.mapTo(mutableSetOf()) { it.id }
+        _categories.value = buildCategories()
+        val existing = allSections.associateBy { it.library.id }
+        allSections = reconciled.orderedLibraries.map { library ->
+            existing[library.id]?.copy(library = library)
+                ?: LibrarySection(library = library, items = emptyList())
+        }
+        recommendationDraft = buildRecommendationDraft()
+        commitReactiveContent()
+        // Producers are session children, never children of this finite resource callback.
+        syncSectionSubscriptions(session, reconciled.orderedLibraries, generation)
+    }
+
+    /**
+     * 让 [sectionSubscriptionJobs] 与 [libraries] 的成员身份对齐：多余的取消、缺的新建、已有的原样保留。
+     *
+     * 只按 [LibraryId] 判断身份。库的显示名等字段变化不影响订阅——`observeBrowse` 的查询只用到 id。
+     * 名称变化由外层 lambda 更新进 `allSections`；内层 collector 每次发射时都按 [LibraryId] 从
+     * `allSections` 现读当前库元数据，因此复用的旧 job 不会把改名后的分区名/失败项回退成旧名。
+     */
+    private fun syncSectionSubscriptions(
+        session: LibraryObservationSession,
+        libraries: List<LibrarySummary>,
+        generation: Long,
+    ) {
+        val wanted = libraries.map { it.id }.toSet()
+        val iterator = sectionSubscriptionJobs.iterator()
+        while (iterator.hasNext()) {
+            val (libraryId, job) = iterator.next()
+            if (libraryId !in wanted) {
+                job.cancel()
+                iterator.remove()
+            }
+        }
+        libraries.forEach { library ->
+            if (sectionSubscriptionJobs.containsKey(library.id)) return@forEach
+            sectionSubscriptionJobs[library.id] = observeSession(
+                session,
+                mediaRepo.observeBrowse(sectionQuery(library.id, CachePolicy.Default)),
+                LibraryWorkloadPhases.BrowseObservation,
+                initialSnapshot = false,
+            ) { resource, revalidation ->
+                updateSection(generation, library.id, resource, revalidation)
+            }.job
+        }
+    }
+
+    private suspend fun updateSection(
+        generation: Long,
+        libraryId: LibraryId,
+        sectionResource: Resource<List<MediaItem>>,
+        observedRevalidation: Boolean,
+    ) {
+        if (generation != loadGeneration) return
+        val value = sectionResource.value
+        val failure = sectionResource.lastFailure
+        // 按稳定 LibraryId 读取当前展示元数据，复用的 producer 不得回退改名；已移除库不再提交。
+        val currentLibrary = allSections.firstOrNull { it.library.id == libraryId }?.library ?: return
+        if (value != null || failure != null) {
+            allSections = allSections.map { section ->
+                if (section.library.id == currentLibrary.id) {
+                    section.copy(
+                        items = value ?: section.items,
+                        status = failure?.let(SectionStatus::Degraded) ?: SectionStatus.Loaded,
+                    )
+                } else {
+                    section
+                }
+            }
+            recommendationDraft = buildRecommendationDraft()
+        }
+        when {
+            failure != null -> setReactiveFailure(
+                LibraryLoadFailure(
+                    source = LibraryLoadFailureSource.LibrarySection,
+                    libraryName = currentLibrary.name,
+                    libraryId = currentLibrary.id,
+                    message = failure.message,
+                ),
+            )
+            observedRevalidation && !sectionResource.isRevalidating -> clearReactiveFailure {
+                it.source == LibraryLoadFailureSource.LibrarySection && it.libraryId == currentLibrary.id
+            }
+            else -> commitReactiveContent()
+        }
+    }
+
+    private fun commitReactiveContent() {
+        val current = _state.value
+        if (current !is LibraryUiState.Content && current !is LibraryUiState.Partial && current !is LibraryUiState.Empty) return
+        val rebuilt = buildContentState()
+        _state.value = when {
+            current is LibraryUiState.Content && rebuilt is LibraryUiState.Content -> current.copy(
+                latestItems = rebuilt.latestItems,
+                watchHistoryItems = rebuilt.watchHistoryItems,
+                sections = rebuilt.sections,
+            )
+            current is LibraryUiState.Partial && rebuilt is LibraryUiState.Content -> current.copy(
+                latestItems = rebuilt.latestItems,
+                watchHistoryItems = rebuilt.watchHistoryItems,
+                sections = rebuilt.sections,
+            )
+            rebuilt is LibraryUiState.Empty -> rebuilt
+            current is LibraryUiState.Empty -> rebuilt
+            else -> current
+        }
+    }
+
+    private fun setReactiveFailure(failure: LibraryLoadFailure) {
+        commitReactiveContent()
+        _state.value = when (val current = _state.value) {
+            is LibraryUiState.Content -> LibraryUiState.Partial(
+                latestItems = current.latestItems,
+                watchHistoryItems = current.watchHistoryItems,
+                sections = current.sections,
+                errors = listOf(failure),
+                isRefreshing = current.isRefreshing,
+            )
+            is LibraryUiState.Partial -> current.copy(
+                // 失败身份判同：同一 source 下，有稳定 libraryId 的按 **id** 判同——库改名不改变
+                // 失败身份（改名后 A 再失败须替换同 id 的旧错误，否则 Partial 会留下同 id 两条）；
+                // 无 libraryId 的失败（继续观看、库清单骨架）保留原 source + name 语义，避免把不同
+                // 无身份来源错误误合并。详见 LibrarySubscriptionRebuildTest 的
+                // renamedLibraryReactiveFailureKeepsSingleIdentityAndClearsByLibraryId。
+                errors = current.errors.filterNot { existing ->
+                    existing.source == failure.source &&
+                        existing.libraryId == failure.libraryId &&
+                        (failure.libraryId != null || existing.libraryName == failure.libraryName)
+                } + failure,
+            )
+            else -> current
+        }
+    }
+
+    private fun clearReactiveFailure(predicate: (LibraryLoadFailure) -> Boolean) {
+        commitReactiveContent()
+        val current = _state.value as? LibraryUiState.Partial ?: return
+        val remaining = current.errors.filterNot(predicate)
+        _state.value = if (remaining.isEmpty()) {
+            LibraryUiState.Content(
+                latestItems = current.latestItems,
+                watchHistoryItems = current.watchHistoryItems,
+                sections = current.sections,
+                isRefreshing = current.isRefreshing,
+            )
+        } else {
+            current.copy(errors = remaining)
+        }
     }
 
     /**
@@ -624,212 +841,76 @@ class LibraryStateHolder(
      * 屏蔽切换只走这条路径，不重新推算；真生成/重算只在 [load]/[forceRefresh]/[reloadWatchHistory] 时发生。
      * 可见分区为空时上游返回 Empty（推荐也随之为空，但 UI 渲染空态占位，推荐区仍存在）。
      */
-    private fun buildContentState(): LibraryUiState {
-        val orderIndex = cachedPreference.entries.withIndex()
-            .associate { (index, entry) -> entry.libraryId to index }
-        val visibleIds = cachedPreference.entries
-            .filter { it.visible }
-            .mapTo(mutableSetOf()) { it.libraryId }
+    private fun buildContentState(): LibraryUiState =
+        measureDiagnostic(LibraryWorkloadPhases.ContentProjection) {
+            val orderIndex = cachedPreference.entries.withIndex()
+                .associate { (index, entry) -> entry.libraryId to index }
+            val visibleIds = cachedPreference.entries
+                .filter { it.visible }
+                .mapTo(mutableSetOf()) { it.libraryId }
 
-        val visibleSections = allSections
-            .filter { it.library.id in visibleIds }
-            .sortedBy { orderIndex[it.library.id] ?: Int.MAX_VALUE }
+            val visibleSections = allSections
+                .filter { it.library.id in visibleIds }
+                .sortedBy { orderIndex[it.library.id] ?: Int.MAX_VALUE }
 
-        if (visibleSections.isEmpty()) {
-            return LibraryUiState.Empty
-        }
-
-        // 继续观看按同一归属判定过滤（ADR-0035）：条目自身 libraryId 若是已知顶层库则直接判定；
-        // 否则用祖先链解析出的归属（剧集经 seriesId、电影经自身 id）判定；仍无归属者保留（不误伤）。
-        val visibleWatchHistory = allWatchHistory.filter { item ->
-            isItemVisible(item, visibleIds)
-        }
-
-        // 推荐定稿池按当前可见集合就地过滤 + 补满 10。
-        // 过滤权威键是分区 browse 写入的 sourceLibraryId（不是 item.libraryId / 祖先链解析），
-        // 保证被屏蔽库分区内即便条目 libraryId 缺失/指向子文件夹也不会漏进推荐区。
-        val recommendations = recommendationDraft
-            .filter { it.sourceLibraryId in visibleIds }
-            .take(RecommendationMaxPages)
-            .map { it.item }
-
-        return LibraryUiState.Content(
-            latestItems = recommendations,
-            watchHistoryItems = visibleWatchHistory,
-            sections = visibleSections,
-        )
-    }
-
-    /**
-     * 生成推荐定稿池（本提案 / Stage Change Proposal「推荐由继续观看推算 + 无记录时随机精选」）。
-     * **只在「真加载」时调用一次**（[load]/[forceRefresh]/[reloadWatchHistory]），结果缓存到 [recommendationDraft]；
-     * 此后的屏蔽切换只走 [buildContentState] 的「从池过滤 + 补满 10」路径，**不重算、不重抽**。
-     *
-     * 候选来源：**全部分区**（含被屏蔽库）的全部条目（已 Movie/Series、CreatedAt 降序），按 ref 去重、剔除正在继续观看项。
-     * 此处**刻意包含被屏蔽库的条目**——屏蔽库触发的是「过滤剔除」而非「重算」：
-     * 屏蔽某库后 [buildContentState] 按 [RecommendationDraftEntry.sourceLibraryId] 立刻剔除该库条目并从池内其他可见项补满 10；
-     * 下次「真加载」该库时才按当前可见集合重生本池。
-     *
-     * 继续观看信号：**仅使用当前未被屏蔽库的继续观看**（用户要求「存在观看记录时不含被本地屏蔽内容」）。
-     *
-     * 排列策略：
-     * - **有有效继续观看**：**完全由继续观看推算**。按近期衰减 `w=1/(1+i)` 累积题材权重 `genreWeight`
-     *   与库亲和权重 `libraryWeight`，候选按亲和度 `score = Σ命中题材权重 + RecommendationLibraryAffinityFactor×归属库权重` 排序。
-     *   **聚焦候选优先**——继续观看所属媒体库分类中、命中任一在看 `genres`/`tags` 的条目按亲和度排序在前，
-     *   其后接其他候选按亲和度排序继续补齐（聚焦项不重复入选），无需端点打底。
-     * - **无有效继续观看**：从候选池中**伪随机精选**。伪随机为**确定性**——以 `ref.mediaId.value` 稳定哈希为种子的 Fisher-Yates
-     *   洗牌，保证同一候选集合在多次加载间结果稳定（避免每次可见就变序列），且可单测复现；不依赖 `Math.random` 等不可控随机源。
-     *
-     * 返回**完整定稿池**（不截断）；由调用方 [buildContentState] 按可见集合过滤后 `take(RecommendationMaxPages)`。
-     * 候选数本就不足时有多少给多少（极端场景，不重复填充、不伪造）。
-     */
-    private fun buildRecommendationDraft(): List<RecommendationDraftEntry> {
-        val visibleIds = cachedPreference.entries
-            .filter { it.visible }
-            .mapTo(mutableSetOf()) { it.libraryId }
-
-        // 口味信号只采信当前可见库的继续观看（屏蔽库内的在看不参与推算）。
-        val effectiveWatchHistory = allWatchHistory.filter { isItemVisible(it, visibleIds) }
-
-        // 排除已在继续观看中的条目（按 ref / 剧集按 seriesRef），避免推荐区与继续观看行重复。
-        // 这里用完整 allWatchHistory：即使在看项属于被屏蔽库，也不应出现在推荐区造成重复感。
-        val watchingRefs: Set<MediaId> = allWatchHistory.mapNotNullTo(mutableSetOf()) { item ->
-            when (item.type) {
-                MediaType.Episode -> item.seriesRef?.mediaId
-                else -> item.ref.mediaId
-            }
-        }
-        // 全量候选：全部分区全部条目（含被屏蔽库；已 Movie/Series、CreatedAt 降序），按 ref 去重、剔除正在继续观看项。
-        // sourceLibraryId = 分区顶层库 id，是后续屏蔽过滤的权威键。
-        val candidates = buildList {
-            val seen = mutableSetOf<MediaId>()
-            for (section in allSections) {
-                val sourceLibraryId = section.library.id
-                for (item in section.items) {
-                    val id = item.ref.mediaId
-                    if (id in watchingRefs) continue
-                    if (seen.add(id)) {
-                        add(RecommendationDraftEntry(item = item, sourceLibraryId = sourceLibraryId))
-                    }
+            if (visibleSections.isEmpty()) {
+                LibraryUiState.Empty
+            } else {
+                // 继续观看按同一归属判定过滤（ADR-0035）：条目自身 libraryId 若是已知顶层库则直接判定；
+                // 否则用祖先链解析出的归属（剧集经 seriesId、电影经自身 id）判定；仍无归属者保留（不误伤）。
+                val visibleWatchHistory = allWatchHistory.filter { item ->
+                    isItemVisible(item, visibleIds)
                 }
-            }
-        }
-        if (candidates.isEmpty()) return emptyList()
 
-        if (effectiveWatchHistory.isEmpty()) {
-            // 无有效继续观看 → 伪随机精选（确定性洗牌，见 KDoc）。
-            return pseudoRandomDraft(candidates)
-        }
+                // 推荐定稿池按当前可见集合就地过滤 + 补满 10。
+                // 过滤权威键是分区 browse 写入的 sourceLibraryId（不是 item.libraryId / 祖先链解析），
+                // 保证被屏蔽库分区内即便条目 libraryId 缺失/指向子文件夹也不会漏进推荐区。
+                val recommendations = recommendationDraft
+                    .filter { it.sourceLibraryId in visibleIds }
+                    .take(RecommendationMaxPages)
+                    .map { it.item }
 
-        // 有有效继续观看 → 完全由继续观看推算：亲和度排序，聚焦候选优先。
-        // 题材权重 + 库亲和权重，按列表顺序近期衰减（越近期权重越大）。
-        val genreWeight = mutableMapOf<String, Double>()
-        val libraryWeight = mutableMapOf<LibraryId, Double>()
-        effectiveWatchHistory.forEachIndexed { index, item ->
-            val w = 1.0 / (1.0 + index) // 近期衰减权重（排序权重，非硬阈值），越靠前越近期、权重越大
-            for (genre in item.genres) {
-                genreWeight[genre] = (genreWeight[genre] ?: 0.0) + w
-            }
-            resolvedLibraryId(item)?.let { libId ->
-                libraryWeight[libId] = (libraryWeight[libId] ?: 0.0) + w
+                LibraryUiState.Content(
+                    latestItems = recommendations,
+                    watchHistoryItems = visibleWatchHistory,
+                    sections = visibleSections,
+                )
             }
         }
-        // 聚焦候选 = 继续观看所属媒体库分类条目中、命中任一在看 genres/tags 者。
-        // 库判定用 sourceLibraryId（分区权威），不用 item.libraryId。
-        val watchingLibs = effectiveWatchHistory.mapNotNullTo(mutableSetOf()) { resolvedLibraryId(it) }
-        val watchingSignals = effectiveWatchHistory.flatMapTo(mutableSetOf()) { it.genres + it.tags }
-        val hasSignal = genreWeight.isNotEmpty() || libraryWeight.isNotEmpty()
-        if (!hasSignal) {
-            // 有继续观看但无题材且归属未解析（无口味信号）→ 退化为亲和度全量排序（等价于按 communityRating/原序兜底）。
-            return rankByAffinity(candidates, genreWeight, libraryWeight)
-        }
-        val focused = candidates.filter { entry ->
-            entry.sourceLibraryId in watchingLibs &&
-                ((entry.item.genres + entry.item.tags).any { it in watchingSignals })
-        }
-        if (focused.isEmpty()) return rankByAffinity(candidates, genreWeight, libraryWeight)
-        val focusedRank = rankByAffinity(focused, genreWeight, libraryWeight)
-        val focusedIds = focusedRank.mapTo(mutableSetOf()) { it.item.ref.mediaId }
-        val remaining = candidates.filter { it.item.ref.mediaId !in focusedIds }
-        return focusedRank + rankByAffinity(remaining, genreWeight, libraryWeight)
-    }
 
     /**
-     * 确定性伪随机洗牌生成定稿池（无继续观看时使用）。以 `MediaId.value` 的稳定 String hashCode 为种子，
-     * 对候选集做 Fisher-Yates 洗牌：同一候选集合结果在多次加载间稳定（不每次可见就变）且可单测复现；
-     * 不依赖 `Math.random` / 平台时间等不可控、不可复现的随机源。
+     * 生成推荐定稿池（纯算法见 [buildLibraryRecommendationDraft]，本方法只做输入捕获与委派）。
+     *
+     * **调用时机（2026-10-13 更正）**：本方法**不止真加载调用**——[load]/[forceRefresh]/
+     * [reloadWatchHistory] 三条真加载路径，以及 [startCacheObservation] 里 watchHistory、libraries、
+     * 分区 browse 三条长期 collector 的**每一次**发射都会调用，结果覆盖到 [recommendationDraft]。
+     * 旧注释「只在真加载时调用一次」与源码不符，此处随迁移一并更正（调用时机本身未变）。
+     *
+     * 本方法自身只做「在 Holder 同步上下文捕获当前字段组成不可变输入 → 交给纯函数」这一步：
+     * 不挂起、不新增可变 state、不做全局 memo，纯函数也不回读 Holder 字段。算法、输入字段含义与
+     * 屏蔽/信号语义见 [buildLibraryRecommendationDraft] 与 [LibraryRecommendationInput] 的 KDoc；
+     * rail 订阅身份与偏好应用边界见 `docs/development/ui/request-ownership.md`。
      */
-    private fun pseudoRandomDraft(candidates: List<RecommendationDraftEntry>): List<RecommendationDraftEntry> {
-        if (candidates.size <= 1) return candidates
-        val list = candidates.toMutableList()
-        // 种子由候选集各 MediaId 值聚合而成，保证「同一集合 → 同一序列」，而集合变化时序列也随之改变。
-        var seed = 0L
-        for (entry in list) {
-            seed = seed * 31L + entry.item.ref.mediaId.value.hashCode()
-        }
-        for (i in list.lastIndex downTo 1) {
-            // xorshift 风格从 seed 推进，避免引入平台随机；i+1 保证取模后落到 [0, i]。
-            seed = seed xor (seed shl 13)
-            seed = seed xor (seed.ushr(7))
-            seed = seed xor (seed shl 17)
-            val j = (seed and Long.MAX_VALUE).toInt().let { pos ->
-                if (pos < 0) 0 else pos % (i + 1)
-            }
-            list[i] = list[j].also { list[j] = list[i] }
-        }
-        return list
-    }
-
-    /**
-     * 亲和度打分排序：score = Σ 命中题材权重 + 库亲和系数 × 归属库权重。
-     * 排序 score 降序 → communityRating 降序 → 保持候选原序（分区 CreatedAt 降序）稳定兜底。
-     * 库亲和用 [RecommendationDraftEntry.sourceLibraryId]（分区权威），不用 item.libraryId。
-     */
-    private fun rankByAffinity(
-        candidates: List<RecommendationDraftEntry>,
-        genreWeight: Map<String, Double>,
-        libraryWeight: Map<LibraryId, Double>,
-    ): List<RecommendationDraftEntry> {
-        fun score(entry: RecommendationDraftEntry): Double {
-            val genreScore = entry.item.genres.sumOf { genreWeight[it] ?: 0.0 }
-            val libScore = libraryWeight[entry.sourceLibraryId] ?: 0.0
-            return genreScore + RecommendationLibraryAffinityFactor * libScore
-        }
-        // withIndex 保序：score / rating 相等时按候选原序（分区已 CreatedAt 降序）稳定排列。
-        return candidates.withIndex()
-            .sortedWith(
-                compareByDescending<IndexedValue<RecommendationDraftEntry>> { score(it.value) }
-                    .thenByDescending { it.value.item.communityRating ?: Double.NEGATIVE_INFINITY }
-                    .thenBy { it.index },
+    private fun buildRecommendationDraft(): List<RecommendationDraftEntry> =
+        measureDiagnostic(LibraryWorkloadPhases.Recommendation) {
+            buildLibraryRecommendationDraft(
+                LibraryRecommendationInput(
+                    sections = allSections,
+                    watchHistory = allWatchHistory,
+                    preference = cachedPreference,
+                    knownLibraryIds = knownLibraryIds,
+                    attribution = itemLibraryById,
+                ),
             )
-            .map { it.value }
-    }
-
-    /**
-     * 条目是否在可见集合内（ADR-0035，推荐与继续观看共用）：
-     * 经 [resolvedLibraryId] 取得顶层库归属；解析不出（无 seriesRef / 未命中归属）-> 保留（不误伤）。
-     */
-    private fun isItemVisible(item: MediaItem, visibleIds: Set<LibraryId>): Boolean {
-        val libraryId = resolvedLibraryId(item) ?: return true
-        return libraryId in visibleIds
-    }
-
-    /**
-     * 解析条目所属顶层库 id（ADR-0035）：
-     * - 剧集：经 seriesId -> 顶层库归属映射（[itemLibraryById]）判定；无 seriesRef 或未解析 -> null。
-     * - 其他（电影/剧集顶层项）：自身 libraryId 若是已知顶层库则直接采信；否则查归属映射；仍无 -> null。
-     */
-    private fun resolvedLibraryId(item: MediaItem): LibraryId? =
-        when (item.type) {
-            MediaType.Episode -> {
-                val seriesId = item.seriesRef?.mediaId ?: return null
-                itemLibraryById[seriesId]
-            }
-            else -> {
-                val own = item.libraryId
-                if (own != null && own in knownLibraryIds) own else itemLibraryById[item.ref.mediaId]
-            }
         }
+
+    /**
+     * 条目是否在可见集合内（ADR-0035，继续观看过滤用）：
+     * 委托同包纯入口 [isItemVisibleFor]（Holder 字段作输入），使内容投影与推荐投影共用同一套
+     * 归属判定（[resolvedLibraryIdFor]），避免两处逻辑分叉；解析不出 -> 保留（不误伤）。
+     */
+    private fun isItemVisible(item: MediaItem, visibleIds: Set<LibraryId>): Boolean =
+        isItemVisibleFor(item, visibleIds, knownLibraryIds, itemLibraryById)
 
     /**
      * 解析继续观看 / 推荐中「自身 libraryId 不指向已知顶层库」的条目归属（ADR-0035）。

@@ -44,6 +44,7 @@ data class LibraryLoadFailure(
     val source: LibraryLoadFailureSource,
     val message: String,
     val libraryName: String? = null,
+    val libraryId: me.paxton.yanamix.domain.id.LibraryId? = null,
 )
 
 enum class LibraryLoadFailureSource {
