@@ -3,6 +3,7 @@ package me.paxton.yanamix.data.media
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlin.time.Clock
+import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
@@ -200,11 +201,10 @@ class RealMediaRepository(
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? =
         readStoredSession(serverId, settingsStore, tokenStore)
 
-    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
-        block()
-    } catch (error: Throwable) {
-        DomainResult.Failure(DomainError.ExternalFailure("Media repository storage failure.", error.message))
-    }
+    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
+        mapStorageErrors({ error ->
+            DomainResult.Failure(DomainError.ExternalFailure("Media repository storage failure.", error.message))
+        }) { block() }
 
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> =
         DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${serverId.value}"))

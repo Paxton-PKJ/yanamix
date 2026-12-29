@@ -2,10 +2,12 @@ package me.paxton.yanamix.data.media
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.logging.LogContext
 
 /**
@@ -92,16 +94,23 @@ class CacheInFlightCoordinator internal constructor(
                         }
                         return value
                     } catch (error: CancellationException) {
-                        state.mutex.withLock {
-                            if (state.current === entry) state.current = null
+                        // 收尾必须走完：已取消的协程在锁有竞争时 withLock 会直接抛取消，跳过 result.cancel，
+                        // 加入者就永远停在 await。完成 result 也放在 NonCancellable 块内：withContext 返回到已取消的
+                        // 上下文时可能再抛取消，块外的语句会被跳过。同 SharedCacheReadSource 收尾。
+                        withContext(NonCancellable) {
+                            state.mutex.withLock {
+                                if (state.current === entry) state.current = null
+                            }
+                            entry.result.cancel(error)
                         }
-                        entry.result.cancel(error)
                         throw error
                     } catch (error: Throwable) {
-                        state.mutex.withLock {
-                            if (state.current === entry) state.current = null
+                        withContext(NonCancellable) {
+                            state.mutex.withLock {
+                                if (state.current === entry) state.current = null
+                            }
+                            entry.result.completeExceptionally(error)
                         }
-                        entry.result.completeExceptionally(error)
                         throw error
                     }
                 } else {
@@ -114,13 +123,16 @@ class CacheInFlightCoordinator internal constructor(
                 }
             }
         } finally {
-            val removable = state.mutex.withLock {
-                state.participants -= 1
-                state.participants == 0 && state.current == null
-            }
-            if (removable) {
-                registryMutex.withLock {
-                    if (states[identity] === state) states.remove(identity)
+            // 参与计数必须归还，否则 identity 永不移除；取消路径上同样不可被打断。
+            withContext(NonCancellable) {
+                val removable = state.mutex.withLock {
+                    state.participants -= 1
+                    state.participants == 0 && state.current == null
+                }
+                if (removable) {
+                    registryMutex.withLock {
+                        if (states[identity] === state) states.remove(identity)
+                    }
                 }
             }
         }

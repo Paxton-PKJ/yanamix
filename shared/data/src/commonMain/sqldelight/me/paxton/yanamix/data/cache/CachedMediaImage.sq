@@ -37,20 +37,29 @@ DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND owner_kind 
 deleteBySourceKeys:
 DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND source_key IN ?;
 
+-- 退休旧版本的图片删除分两步，详情根保护集不作为 NOT IN 参数列表发出（它随缓存的详情增长）：
+-- 非媒体图片直接按来源删；媒体图片先取候选 owner、在 Kotlin 侧减去保护集，再分批删差集。
 -- P5o.1 (ADR-0069 §4.8.1): membership itself is the GC root — any member row protects, regardless of local_intent.
-deleteBySourceKeysExceptMediaOwnerIds:
+selectMediaOwnerIdsBySourceKeys:
+SELECT DISTINCT owner_id FROM CachedMediaImage
+WHERE server_id = :serverId AND user_id = :userId AND owner_kind = 'Media' AND source_key IN :sourceKeys;
+
+deleteNonMediaBySourceKeys:
+DELETE FROM CachedMediaImage
+WHERE server_id = :serverId AND user_id = :userId AND owner_kind != 'Media' AND source_key IN :sourceKeys;
+
+deleteMediaBySourceKeysAndOwnerIdsExceptMembers:
 DELETE FROM CachedMediaImage
 WHERE server_id = :serverId AND user_id = :userId
+AND owner_kind = 'Media'
 AND source_key IN :sourceKeys
-AND (owner_kind != 'Media' OR (
-    owner_id NOT IN :protectedOwnerIds
-    AND NOT EXISTS (
-        SELECT 1 FROM CachedMediaLibraryMembership AS member
-        WHERE member.server_id = CachedMediaImage.server_id
-          AND member.user_id = CachedMediaImage.user_id
-          AND member.media_id = CachedMediaImage.owner_id
-    )
-));
+AND owner_id IN :ownerIds
+AND NOT EXISTS (
+    SELECT 1 FROM CachedMediaLibraryMembership AS member
+    WHERE member.server_id = CachedMediaImage.server_id
+      AND member.user_id = CachedMediaImage.user_id
+      AND member.media_id = CachedMediaImage.owner_id
+);
 
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Each owner set is evaluated once for the scope instead of as a correlated scan per image.

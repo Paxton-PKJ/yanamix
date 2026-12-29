@@ -205,10 +205,7 @@ class MediaMembershipStore(
 
     fun unplayedItemCount(serverId: ServerId, userId: UserId, episodeIds: List<MediaId>): Int {
         if (episodeIds.isEmpty()) return 0
-        val watched = cache.cachedMediaUserStateQueries
-            .selectEffectiveUserStates(serverId.value, userId.value, episodeIds.map(MediaId::value))
-            .executeAsList()
-            .associateBy { it.media_id }
+        val watched = cache.readEffectiveUserStates(CacheScope(serverId, userId), episodeIds.map(MediaId::value))
         return episodeIds.count { watched[it.value]?.watched_status != WatchStatus.Watched.name }
     }
 

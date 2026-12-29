@@ -424,11 +424,14 @@ class LibraryStateHolder(
 
                 val preferenceResult = categoryPreferenceRepo.get(serverId)
                 if (!isCurrent()) return@async LibraryLoadBranchResult.Superseded
+                // 读失败仍以空偏好展示（不阻断页面），但空偏好对任何非空库列表都判 changed：
+                // 只有读取成功的偏好才允许回写，否则一次读失败就会覆盖存储里的隐藏与排序。
                 val preference = when (preferenceResult) {
                     is DomainResult.Success -> preferenceResult.value
                     is DomainResult.Failure -> LibraryCategoryPreference.Empty
                 }
                 val reconciled = preference.reconcile(libraries)
+                val preferenceReadSucceeded = preferenceResult is DomainResult.Success
                 val sectionResults = coroutineScope {
                     reconciled.orderedLibraries.map { lib ->
                         async {
@@ -447,7 +450,7 @@ class LibraryStateHolder(
                 LibraryLoadBranchResult.Loaded(
                     orderedLibraries = reconciled.orderedLibraries,
                     preference = reconciled.preference,
-                    preferenceChanged = reconciled.changed,
+                    preferenceChanged = preferenceReadSucceeded && reconciled.changed,
                     sectionResults = sectionResults,
                     libraryFailure = libsResult.failure,
                 )
@@ -673,12 +676,16 @@ class LibraryStateHolder(
         if (resource.lastFailure == null && observedRevalidation && !resource.isRevalidating) {
             clearReactiveFailure { it.source == LibraryLoadFailureSource.LibrarySection && it.libraryName == null }
         }
-        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
-            is DomainResult.Success -> result.value
+        val preferenceResult = categoryPreferenceRepo.get(serverId)
+        val preference = when (preferenceResult) {
+            is DomainResult.Success -> preferenceResult.value
             is DomainResult.Failure -> cachedPreference
         }
         val reconciled = preference.reconcile(libraries)
-        if (reconciled.changed) categoryPreferenceRepo.set(serverId, reconciled.preference)
+        // 同 load：读失败时内存里的 cachedPreference 不是存储真值，不得据此回写。
+        if (preferenceResult is DomainResult.Success && reconciled.changed) {
+            categoryPreferenceRepo.set(serverId, reconciled.preference)
+        }
         if (generation != loadGeneration || !currentCoroutineContext().isActive) return
         cachedLibraries = reconciled.orderedLibraries
         cachedPreference = reconciled.preference

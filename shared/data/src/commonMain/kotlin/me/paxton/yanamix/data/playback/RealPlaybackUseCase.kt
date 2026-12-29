@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.playback
 
 import kotlin.time.Duration
+import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.media.CacheRefreshIntent
@@ -290,24 +291,21 @@ class RealPlaybackUseCase(
         )
     }
 
-    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
-        block()
-    } catch (cancellation: kotlinx.coroutines.CancellationException) {
-        // Cancellation is structured-concurrency control flow, not a storage failure. PlayerRoute
-        // cancels an in-flight prepare() when its media LaunchedEffect re-keys (player init, episode
-        // switch); swallowing it here surfaced a false "Playback storage failure." to the user.
-        throw cancellation
-    } catch (error: Throwable) {
-        // Surface the real cause in the message: the UI only shows DomainError.message, so an opaque
-        // "Playback storage failure." with the cause hidden in a dropped field gives the user (and us)
-        // nothing to act on. Keep the typed StorageFailure for callers that branch on it.
-        DomainResult.Failure(
-            PlaybackError.StorageFailure(
-                message = "Playback storage failure." + (error.message?.let { ": $it" } ?: ""),
-                cause = error.message,
-            ),
-        )
-    }
+    // Cancellation is structured-concurrency control flow, not a storage failure (rethrown by
+    // mapStorageErrors). PlayerRoute cancels an in-flight prepare() when its media LaunchedEffect
+    // re-keys (player init, episode switch); swallowing it surfaced a false "Playback storage failure.".
+    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
+        mapStorageErrors({ error ->
+            // Surface the real cause in the message: the UI only shows DomainError.message, so an opaque
+            // "Playback storage failure." with the cause hidden in a dropped field gives the user (and us)
+            // nothing to act on. Keep the typed StorageFailure for callers that branch on it.
+            DomainResult.Failure(
+                PlaybackError.StorageFailure(
+                    message = "Playback storage failure." + (error.message?.let { ": $it" } ?: ""),
+                    cause = error.message,
+                ),
+            )
+        }) { block() }
 
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> = DomainResult.Failure(
         PlaybackError.AuthenticationExpired("No active Emby session for server: ${serverId.value}"),

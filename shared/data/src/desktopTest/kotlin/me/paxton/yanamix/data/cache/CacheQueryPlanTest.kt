@@ -36,8 +36,9 @@ class CacheQueryPlanTest {
             cache.cachedMediaItemContributionQueries.deleteUnreferencedByScopeWithProtectedMediaIdsAndPendingOperations("s", "u", listOf("detail"))
             cache.cachedMediaItemQueries.deleteUnreferencedByScopeWithProtectedMediaIdsAndPendingOperations("s", "u", listOf("detail"))
             cache.cachedMediaUserStateQueries.deleteUnreferencedByScopeWithProtectedMediaIdsAndPendingOperations("s", "u", listOf("detail"))
-            cache.cachedMediaItemContributionQueries.deleteBySourcesExceptMediaIds("s", "u", listOf("retired"), emptyList())
-            cache.cachedMediaImageQueries.deleteBySourceKeysExceptMediaOwnerIds("s", "u", listOf("retired"), emptyList())
+            // 退休旧版本的受保护删除：保护集已在 Kotlin 侧减掉，成员保护子查询仍须走成员表主键。
+            cache.cachedMediaItemContributionQueries.deleteBySourcesAndMediaIdsExceptMembers("s", "u", listOf("retired"), listOf("candidate"))
+            cache.cachedMediaImageQueries.deleteMediaBySourceKeysAndOwnerIdsExceptMembers("s", "u", listOf("retired"), listOf("candidate"))
             // P5o.4：释放语句（ADR-0069 §4.8.4）。local_intent = 1 谓词使 partial index 可用；
             // P5p.1 起成员表主键 (server_id, user_id, media_id) 同为候选。任选其一即可，
             // 但不得退化为成员表 SCAN。

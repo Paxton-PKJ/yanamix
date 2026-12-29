@@ -2,7 +2,10 @@ package me.paxton.yanamix.data.media
 
 import me.paxton.yanamix.data.cache.CachedImageOwnerKind
 import me.paxton.yanamix.data.cache.ItemCacheSource
+import me.paxton.yanamix.data.cache.executeInBatches
+import me.paxton.yanamix.data.cache.observeInBatches
 import me.paxton.yanamix.data.cache.readEffectiveUserStates
+import me.paxton.yanamix.data.cache.selectInBatches
 import me.paxton.yanamix.data.cache.readMediaSummaries
 import me.paxton.yanamix.data.cache.readMediaSummary
 import me.paxton.yanamix.data.cache.toCachedMediaSummary
@@ -64,6 +67,7 @@ import me.paxton.yanamix.data.cache.selectEffectiveUserStates
 import me.paxton.yanamix.data.cache.toPayload
 import me.paxton.yanamix.data.cache.toPersonListPayload
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
@@ -1618,14 +1622,20 @@ class CachingMediaRepository internal constructor(
         return readCachedItems(rows, scope, cacheKey)
     }
 
-    private fun observeCachedItems(scope: CacheScope, cacheKey: String): Flow<CacheRead<List<MediaItem>>> =
-        cache.cachedQueryResultQueries.selectReactiveSnapshotByKey(
+    private fun observeCachedItems(scope: CacheScope, cacheKey: String): Flow<CacheRead<List<MediaItem>>> {
+        val snapshot = cache.cachedQueryResultQueries.selectReactiveSnapshotByKey(
             cacheKey = cacheKey,
             serverId = scope.serverId.value,
             userId = scope.userId.value,
-        ).asFlow()
+        )
+        // readCachedItems 经有效用户态查询叠加 PendingOperation，但快照查询本身不依赖该表：离线收藏/已看
+        // 只入队时不会重发，列表停在旧状态。这里只为登记 PendingOperation 表依赖订阅一个仅依赖该表的查询
+        // （asFlow 不执行它），表变化时重发快照；不用 selectEffectiveUserStates，以免用户态写入触发两次重读。
+        val pendingQueue = cache.pendingOperationQueries.countPending()
+        return combine(snapshot.asFlow(), pendingQueue.asFlow()) { query, _ -> query }
             .mapToList(storageContext)
             .map { rows -> readCachedItems(rows, scope, cacheKey) }
+    }
 
     private fun observeDerivedItems(
         scope: CacheScope,
@@ -1864,13 +1874,12 @@ class CachingMediaRepository internal constructor(
                 "Query snapshot references ${mediaIds.distinct().size} items but only ${items.size} rows exist.",
             )
         }
-        val allImages = cache.cachedMediaImageQueries.selectBySourceOwnerIds(
-            scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, cacheKey, mediaIds,
-        ).executeAsList()
-        val userStates = cache.cachedMediaUserStateQueries
-            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, mediaIds)
-            .executeAsList()
-            .associateBy { it.media_id }
+        val allImages = mediaIds.selectInBatches { batch ->
+            cache.cachedMediaImageQueries.selectBySourceOwnerIds(
+                scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, cacheKey, batch,
+            ).executeAsList()
+        }
+        val userStates = cache.readEffectiveUserStates(scope, mediaIds)
         val imagesByMedia = allImages.groupBy { it.owner_id }
         val itemsById = items.associateBy { it.media_id }
         val mapped = refs.map { ref ->
@@ -1937,10 +1946,8 @@ class CachingMediaRepository internal constructor(
             .executeAsOneOrNull()
         return when (val decoded = decodeCachedDetail(row, ref)) {
             is CacheRead.Hit -> {
-                val userStates = cache.cachedMediaUserStateQueries
-                    .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, decoded.value.mediaIds)
-                    .executeAsList()
-                    .associateBy { it.media_id }
+                // 长剧集的集 id 可远超一批（宿主参数上限见 MediaSummaryBatchSize），走分批读。
+                val userStates = cache.readEffectiveUserStates(scope, decoded.value.mediaIds.toList())
                 decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
             }
             CacheRead.Miss -> CacheRead.Miss
@@ -1956,10 +1963,11 @@ class CachingMediaRepository internal constructor(
             .mapToOneOrNull(storageContext)
             .flatMapLatest { row ->
                 when (val decoded = decodeCachedDetail(row, ref)) {
-                    is CacheRead.Hit -> cache.cachedMediaUserStateQueries
-                        .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, decoded.value.mediaIds)
-                        .asFlow()
-                        .mapToList(storageContext)
+                    is CacheRead.Hit -> decoded.value.mediaIds
+                        .observeInBatches(storageContext) { batch ->
+                            cache.cachedMediaUserStateQueries
+                                .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
+                        }
                         .map { rows ->
                             decoded.value.toCacheRead(
                                 scope = scope,
@@ -2102,10 +2110,7 @@ class CachingMediaRepository internal constructor(
                 val userStates = if (decoded.value.mediaIds.isEmpty()) {
                     emptyMap()
                 } else {
-                    cache.cachedMediaUserStateQueries
-                        .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, decoded.value.mediaIds)
-                        .executeAsList()
-                        .associateBy { it.media_id }
+                    cache.readEffectiveUserStates(scope, decoded.value.mediaIds.toList())
                 }
                 decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
             }
@@ -2125,10 +2130,11 @@ class CachingMediaRepository internal constructor(
                     is CacheRead.Hit -> if (decoded.value.mediaIds.isEmpty()) {
                         flowOf(decoded.value.toCacheRead(scope, ref, emptyMap(), decoded.lastLoadedAtEpochMs))
                     } else {
-                        cache.cachedMediaUserStateQueries
-                            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, decoded.value.mediaIds)
-                            .asFlow()
-                            .mapToList(storageContext)
+                        decoded.value.mediaIds
+                            .observeInBatches(storageContext) { batch ->
+                                cache.cachedMediaUserStateQueries
+                                    .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
+                            }
                             .map { rows ->
                                 decoded.value.toCacheRead(
                                     scope = scope,
@@ -2597,18 +2603,32 @@ class CachingMediaRepository internal constructor(
             cache.cachedMediaImageQueries.deleteBySourceKeys(scope.serverId.value, scope.userId.value, retired)
             cache.cachedMediaItemContributionQueries.deleteBySources(scope.serverId.value, scope.userId.value, retired)
         } else {
-            cache.cachedMediaImageQueries.deleteBySourceKeysExceptMediaOwnerIds(
-                scope.serverId.value,
-                scope.userId.value,
-                retired,
-                detailProtectedMediaIds,
-            )
-            cache.cachedMediaItemContributionQueries.deleteBySourcesExceptMediaIds(
-                scope.serverId.value,
-                scope.userId.value,
-                retired,
-                detailProtectedMediaIds,
-            )
+            // 详情根保护集随缓存的详情（长剧集的全部集）增长，不能作为一条 NOT IN 参数列表发出。
+            // 候选取自退休来源本身，在 Kotlin 侧减去保护集，差集按 MediaSummaryBatchSize 分批删除；
+            // 成员保护仍在 SQL 内。同一事务内无并发写入，候选与删除之间不会插入新行。
+            cache.cachedMediaImageQueries.deleteNonMediaBySourceKeys(scope.serverId.value, scope.userId.value, retired)
+            cache.cachedMediaImageQueries
+                .selectMediaOwnerIdsBySourceKeys(scope.serverId.value, scope.userId.value, retired)
+                .executeAsList()
+                .filterNot { it in detailProtectedMediaIds }
+                .executeInBatches { batch ->
+                    cache.cachedMediaImageQueries.deleteMediaBySourceKeysAndOwnerIdsExceptMembers(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        retired,
+                        batch,
+                    )
+                }
+            affectedMediaIds
+                .filterNot { it in detailProtectedMediaIds }
+                .executeInBatches { batch ->
+                    cache.cachedMediaItemContributionQueries.deleteBySourcesAndMediaIdsExceptMembers(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        retired,
+                        batch,
+                    )
+                }
         }
         reprojectMediaRoots(scope, affectedMediaIds, clock())
         cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
@@ -3842,23 +3862,23 @@ class CachingMediaRepository internal constructor(
                 timing?.recordSize(LogContext.CACHE_TIMING_PREVIOUS_MEDIA_IDS_SIZE, previousMediaIds.size)
             }
             timing?.recordSize(LogContext.CACHE_TIMING_RETIRED_MEDIA_IDS_SIZE, retiredMediaIds.size)
-            if (retiredMediaIds.isNotEmpty()) {
+            // 以下 id 列表随响应与快照规模增长，按宿主参数上限分批（MediaSummaryBatchSize）。
+            retiredMediaIds.executeInBatches { batch ->
                 cache.cachedMediaItemContributionQueries.deleteBySourceMediaIds(
                     scope.serverId.value,
                     scope.userId.value,
                     cacheKey,
-                    retiredMediaIds,
+                    batch,
                 )
             }
             if (source != ItemCacheSource.WatchHistory) {
-                val replacedImageOwnerIds = (mediaIds + retiredMediaIds).distinct()
-                if (replacedImageOwnerIds.isNotEmpty()) {
+                (mediaIds + retiredMediaIds).executeInBatches { batch ->
                     cache.cachedMediaImageQueries.deleteBySourceOwnerIds(
                         scope.serverId.value,
                         scope.userId.value,
                         CachedImageOwnerKind.Media.name,
                         cacheKey,
-                        replacedImageOwnerIds,
+                        batch,
                     )
                 }
             }
@@ -3867,13 +3887,13 @@ class CachingMediaRepository internal constructor(
                 val removedMediaIds = previousMediaIds.filterNot {
                     it in mediaIds || it in locallyOwnedMediaIds || it in detailProtectedMediaIds
                 }
-                if (removedMediaIds.isNotEmpty()) {
+                removedMediaIds.executeInBatches { batch ->
                     cache.cachedMediaImageQueries.deleteBySourceOwnerIds(
                         scope.serverId.value,
                         scope.userId.value,
                         CachedImageOwnerKind.Media.name,
                         cacheKey,
-                        removedMediaIds,
+                        batch,
                     )
                 }
             }
@@ -4026,14 +4046,17 @@ class CachingMediaRepository internal constructor(
     private fun reprojectMediaRoots(scope: CacheScope, mediaIds: Collection<String>, now: Long) {
         val distinctMediaIds = mediaIds.distinct()
         if (distinctMediaIds.isEmpty()) return
-        val contributionsByMediaId = cache.cachedMediaItemContributionQueries
-            .selectByMediaIds(scope.serverId.value, scope.userId.value, distinctMediaIds)
-            .executeAsList()
-            .groupBy { it.media_id }
-        val userStatesByMediaId = cache.cachedMediaUserStateQueries
-            .selectByMediaIds(scope.serverId.value, scope.userId.value, distinctMediaIds)
-            .executeAsList()
-            .associateBy { it.media_id }
+        // 按 media_id 分批：同一条目的全部贡献落在同一批内，批内 ORDER BY 决定的组内顺序不变。
+        val contributionsByMediaId = distinctMediaIds.selectInBatches { batch ->
+            cache.cachedMediaItemContributionQueries
+                .selectByMediaIds(scope.serverId.value, scope.userId.value, batch)
+                .executeAsList()
+        }.groupBy { it.media_id }
+        val userStatesByMediaId = distinctMediaIds.selectInBatches { batch ->
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds(scope.serverId.value, scope.userId.value, batch)
+                .executeAsList()
+        }.associateBy { it.media_id }
         val invalidMediaIds = mutableListOf<String>()
 
         distinctMediaIds.forEach { mediaId ->
@@ -4077,11 +4100,11 @@ class CachingMediaRepository internal constructor(
                 cached_at_epoch_ms = now,
             )
         }
-        if (invalidMediaIds.isNotEmpty()) {
+        invalidMediaIds.executeInBatches { batch ->
             cache.cachedMediaItemQueries.deleteByMediaIds(
                 scope.serverId.value,
                 scope.userId.value,
-                invalidMediaIds,
+                batch,
             )
         }
     }
@@ -4093,11 +4116,11 @@ class CachingMediaRepository internal constructor(
         responseReceivedAtEpochMs: Long = now,
     ) {
         if (inputs.isEmpty()) return
-        val mediaIds = inputs.map { it.mediaId }.distinct()
-        val existingByMediaId = cache.cachedMediaUserStateQueries
-            .selectByMediaIds(scope.serverId.value, scope.userId.value, mediaIds)
-            .executeAsList()
-            .associateBy { it.media_id }
+        val existingByMediaId = inputs.map { it.mediaId }.selectInBatches { batch ->
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds(scope.serverId.value, scope.userId.value, batch)
+                .executeAsList()
+        }.associateBy { it.media_id }
         inputs.forEach { input ->
             val existing = existingByMediaId[input.mediaId]
             val responseIsCurrent = existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms
@@ -4503,13 +4526,9 @@ class CachingMediaRepository internal constructor(
      */
     private suspend fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
         withContext(storageContext) {
-            try {
-                block()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
+            mapStorageErrors({ error ->
                 DomainResult.Failure(DomainError.StorageFailure("Media repository storage failure.", error.message))
-            }
+            }) { block() }
         }
 
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> =

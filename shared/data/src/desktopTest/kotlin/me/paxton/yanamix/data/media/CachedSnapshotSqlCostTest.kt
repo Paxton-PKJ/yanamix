@@ -163,7 +163,7 @@ class CachedSnapshotSqlCostTest {
             subscribe("A4", "A")
             drain()
             assertEquals(0, metrics.selects.size, "Four same-key observers must still own one materialization chain")
-            assertEquals(1, metrics.listeners.size, "Four same-key observers share one generated query listener")
+            assertEquals(listenersPerUpstream, metrics.listeners.size, "Four same-key observers share one generated listener set")
             stage("same-key-four-observers", setOf("A1"), listOf("A1", "A2", "A3", "A4").associateWith { 1 }) {
                 writeImage("changed-A-four")
             }
@@ -184,12 +184,12 @@ class CachedSnapshotSqlCostTest {
             // The first participant's cancellation must not cancel the shared upstream, whose
             // measured context still carries A1. Only A4 remains after these three departures.
             for (job in jobs.take(3)) job.cancelAndJoin()
-            assertEquals(2, metrics.listeners.size, "One listener per still-active full query identity")
+            assertEquals(2 * listenersPerUpstream, metrics.listeners.size, "One listener set per still-active full query identity")
             stage("first-participant-cancelled", setOf("A1", "B1"), mapOf("A4" to 1), verify = {
                 assertEquals("surviving-A", emissions.getValue("A4").last().value!!.single().images.single().url)
             }) { writeImage("surviving-A") }
             jobs[3].cancelAndJoin()
-            assertEquals(1, metrics.listeners.size, "Last A participant must release A's listener before cancellation returns")
+            assertEquals(listenersPerUpstream, metrics.listeners.size, "Last A participant must release A's listeners before cancellation returns")
             metrics.reset()
             writeImage("detached-A")
             drain()
@@ -209,7 +209,7 @@ class CachedSnapshotSqlCostTest {
             drain()
             assertEquals(3, metrics.selects.size, "A different session fingerprint must not consume the previous session's replay")
             assertEquals(emissions.getValue("A-new").last().value, emissions.getValue("A-new-session").last().value)
-            assertEquals(3, metrics.listeners.size, "Session identities own separate upstream listeners")
+            assertEquals(3 * listenersPerUpstream, metrics.listeners.size, "Session identities own separate upstream listeners")
             metrics.report("new-session", System.nanoTime() - started, mapOf("A-new-session" to emissions.getValue("A-new-session").size))
             assertEquals(2, networkCalls)
             for (job in jobs) job.cancelAndJoin()
@@ -343,5 +343,8 @@ class CachedSnapshotSqlCostTest {
     private companion object {
         val server = ServerId("server-synthetic")
         const val user = "user-synthetic"
+        // 每个快照上游登记两个生成查询监听：快照本身，以及只为登记 PendingOperation 表依赖的队列查询
+        // （asFlow 不执行它，不增加 select；工作记录 c521d49c 第 6 项）。
+        const val listenersPerUpstream = 2
     }
 }

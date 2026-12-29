@@ -1015,6 +1015,31 @@ class LibraryStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun preferenceReadFailureShowsDefaultsButNeverWritesBack() = runTest {
+        // 读失败时以空偏好展示（不阻断页面），但空偏好对任何非空库列表都会判 changed；
+        // 若此时写回，一次读失败就会永久覆盖存储里用户的隐藏与排序。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集")),
+            sectionsByLibrary = mapOf(
+                LibraryId("lib-a") to listOf(movie("m-a", "lib-a")),
+                LibraryId("lib-b") to listOf(series("se-b", "lib-b")),
+            ),
+        )
+        val prefRepo = FailingReadCategoryPreferenceRepository()
+        val holder = LibraryStateHolder(repo, prefRepo, serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("lib-a", "lib-b"),
+            assertIs<LibraryUiState.Content>(holder.state.value).sections.map { it.library.id.value },
+        )
+        assertTrue(prefRepo.getCount > 0, "the failing read must actually be reached")
+        assertEquals(0, prefRepo.setCount)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun recommendationFiltersBySectionSourceLibraryEvenWhenItemLibraryIdMissing() = runTest {
         // 推荐候选取自分区 browse：过滤权威键是 section.library.id，不是 item.libraryId。
         // 真实 Emby 条目 libraryId 可能缺失/指向子文件夹；若仍用 isItemVisible 的「无归属保留」，
@@ -1782,6 +1807,29 @@ class LibraryStateHolderTest {
         ): DomainResult<Unit> {
             setCount++
             return super.set(serverId, preference)
+        }
+    }
+
+    /** 读取恒失败（存储里有用户偏好但解不出），记录读写次数。 */
+    private class FailingReadCategoryPreferenceRepository : LibraryCategoryPreferenceRepository {
+        var getCount: Int = 0
+            private set
+        var setCount: Int = 0
+            private set
+
+        override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> {
+            getCount++
+            return DomainResult.Failure(
+                me.paxton.yanamix.domain.error.DomainError.ExternalFailure("preference storage unreadable"),
+            )
+        }
+
+        override suspend fun set(
+            serverId: ServerId,
+            preference: LibraryCategoryPreference,
+        ): DomainResult<Unit> {
+            setCount++
+            return DomainResult.Success(Unit)
         }
     }
 

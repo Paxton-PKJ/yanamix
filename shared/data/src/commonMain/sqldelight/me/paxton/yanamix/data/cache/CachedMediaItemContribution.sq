@@ -76,11 +76,14 @@ deleteBySources:
 DELETE FROM CachedMediaItemContribution
 WHERE server_id = ? AND user_id = ? AND source_key IN ?;
 
-deleteBySourcesExceptMediaIds:
+-- 退休旧版本时的受保护删除：详情根保护集随缓存的详情增长，不能作为 NOT IN 参数列表发出。
+-- 调用方先取候选 id、在 Kotlin 侧减去保护集，再按 MediaSummaryBatchSize 分批传入差集；
+-- 成员保护仍在 SQL 内（P5o.1：任何成员行都是 GC 根）。
+deleteBySourcesAndMediaIdsExceptMembers:
 DELETE FROM CachedMediaItemContribution
 WHERE server_id = :serverId AND user_id = :userId
 AND source_key IN :sourceKeys
-AND media_id NOT IN :protectedMediaIds
+AND media_id IN :mediaIds
 AND NOT EXISTS (
     SELECT 1 FROM CachedMediaLibraryMembership AS member
     WHERE member.server_id = CachedMediaItemContribution.server_id
