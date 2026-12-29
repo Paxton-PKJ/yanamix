@@ -25,12 +25,11 @@ internal fun FavoritesEntryContent(
     padding: PaddingValues,
     strings: AppShellStrings,
     activeServerState: State<ServerProfile?>,
-    favoritesHolder: FavoritesStateHolder?,
+    favoritesHolder: Lazy<FavoritesStateHolder?>,
     aggregateFavoritesHolder: AggregateFavoritesStateHolder?,
     aggregationEnabled: Boolean,
     requestServerLogin: (ServerId) -> Unit,
 ) {
-    val activeServer by activeServerState
     // 聚合收藏不绑定单一 activeServer；仅单服务器模式进入登录态门控。
     if (aggregationEnabled && aggregateFavoritesHolder != null) {
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -45,7 +44,7 @@ internal fun FavoritesEntryContent(
         }
     } else {
         ActiveServerContent(
-            target = ActiveServerContentTarget(activeServer, favoritesHolder),
+            target = ActiveServerContentTarget(activeServerState.value, favoritesHolder.value),
             strings = strings,
             missingMessage = strings.missingServerForFavorites,
             contentPadding = padding,

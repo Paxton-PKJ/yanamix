@@ -3,10 +3,8 @@ package me.paxton.yanamix.appshell
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
@@ -14,12 +12,7 @@ import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.SceneThemeTarget
 import me.paxton.yanamix.appshell.theme.rememberResolvedColorScheme
 import me.paxton.yanamix.appshell.theme.PageTransitionThemeTargetCoordinator
-import me.paxton.yanamix.domain.error.DomainResult
-import me.paxton.yanamix.domain.id.UserId
-import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.settings.ThemeMode
-import me.paxton.yanamix.platform.api.logging.LogEntry
-import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import androidx.compose.runtime.MutableState
 
@@ -50,48 +43,6 @@ internal fun rememberAppSceneTheme(
     // 场景种子色（封面/推荐图取色），在导航壳层级统一 resolveColorScheme + animateColorSchemeAsState 派生
     // 缓动 ColorScheme，用 YanamixTheme 包裹整棵 YanamixNavigationScaffold——侧边栏 / 底部栏 / 抽屉 + 内容区
     // 全部跟随场景动态主题色，调色板在该页完全不生效。场景 seed=null（未启用 / 未取色）时回退全局方案。
-    val themeMode = globalTheme.themeMode
-    val amoledBlack = globalTheme.amoledBlack
-    val systemInDark = globalTheme.systemInDark
-    val systemAccentArgb = globalTheme.systemAccentArgb
-    val libraryDynamicThemeEnabled by settingsRepository.libraryDynamicThemeEnabled.collectAsState()
-    val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
-    // 媒体库 / 详情整页毛玻璃背景（外观设置开关；关闭后两页用纯色底）。
-    val frostedPageBackgroundEnabled by settingsRepository.frostedPageBackgroundEnabled.collectAsState()
-    // 毛玻璃遮罩强度（外观设置，仅毛玻璃开启时生效）：主内容区与侧边栏两路独立不透明度，下发导航壳。
-    val frostedContentScrimAlpha by settingsRepository.frostedContentScrimAlpha.collectAsState()
-    val frostedSidebarScrimAlpha by settingsRepository.frostedSidebarScrimAlpha.collectAsState()
-    // 背景模糊半径（外观设置，仅毛玻璃开启时生效）：用户可调模糊强度，下发导航壳。
-    val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
-    // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
-    val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
-    val aggregateUserIds = remember { mutableStateMapOf<me.paxton.yanamix.domain.id.ServerId, UserId>() }
-    LaunchedEffect(serverRepo, aggregationEnabled) {
-        // 同上：聚合模式的逐服务器会话解析同属壳层会话恢复，标为「会话恢复」来源。
-        withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
-            if (!aggregationEnabled) {
-                aggregateUserIds.clear()
-            } else {
-                when (val result = serverRepo.servers()) {
-                    is DomainResult.Success -> {
-                        val resolved = buildMap {
-                            result.value.filter { it.participatesInAggregation && it.loggedIn }.forEach { server ->
-                                when (val user = serverRepo.currentUser(server.id)) {
-                                    is DomainResult.Success -> user.value?.profile?.id?.let { put(server.id, it) }
-                                    is DomainResult.Failure -> Unit
-                                }
-                            }
-                        }
-                        aggregateUserIds.clear()
-                        aggregateUserIds.putAll(resolved)
-                    }
-                    is DomainResult.Failure -> aggregateUserIds.clear()
-                }
-            }
-        }
-    }
-    val globalSeed = globalTheme.seed
-
     // 场景种子色（ADR-0031 §4.2 P-T6 / §4.3 P-T8，v1.6 导航壳覆盖；v1.7 场景色生命周期）：
     // 由当前页 LibraryRoute/DetailsRoute 经 onSceneSeedChange 回传封面/推荐图取色种子。
     //

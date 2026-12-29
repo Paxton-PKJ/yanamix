@@ -23,12 +23,11 @@ internal fun SearchEntryContent(
     padding: PaddingValues,
     strings: AppShellStrings,
     activeServerState: State<ServerProfile?>,
-    searchHolder: SearchStateHolder?,
+    searchHolder: Lazy<SearchStateHolder?>,
     aggregateSearchHolder: AggregateSearchStateHolder?,
     aggregationEnabled: Boolean,
     requestServerLogin: (ServerId) -> Unit,
 ) {
-    val activeServer by activeServerState
     // 聚合搜索不绑定单一 activeServer；仅单服务器模式进入登录态门控。
     if (aggregationEnabled && aggregateSearchHolder != null) {
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -40,7 +39,7 @@ internal fun SearchEntryContent(
         }
     } else {
         ActiveServerContent(
-            target = ActiveServerContentTarget(activeServer, searchHolder),
+            target = ActiveServerContentTarget(activeServerState.value, searchHolder.value),
             strings = strings,
             missingMessage = strings.missingServerForSearch,
             contentPadding = padding,

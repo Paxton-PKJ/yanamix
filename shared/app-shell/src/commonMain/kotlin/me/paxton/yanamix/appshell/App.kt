@@ -28,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -496,8 +497,44 @@ private fun AppShell(
         }
     }
 
-    // 场景动态主题上下文（ADR-0031 §4.2 P-T6 / §4.3 P-T8，v1.6 导航壳覆盖）：复用
-    // ResolvedYanamixTheme 已解析的全局主题，并接收 LibraryRoute/DetailsRoute 经 onSceneSeedChange 回传的
+    val libraryDynamicThemeEnabled by settingsRepository.libraryDynamicThemeEnabled.collectAsState()
+    val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
+    // 媒体库 / 详情整页毛玻璃背景（外观设置开关；关闭后两页用纯色底）。
+    val frostedPageBackgroundEnabled by settingsRepository.frostedPageBackgroundEnabled.collectAsState()
+    // 毛玻璃遮罩强度（外观设置，仅毛玻璃开启时生效）：主内容区与侧边栏两路独立不透明度，下发导航壳。
+    val frostedContentScrimAlpha by settingsRepository.frostedContentScrimAlpha.collectAsState()
+    val frostedSidebarScrimAlpha by settingsRepository.frostedSidebarScrimAlpha.collectAsState()
+    // 背景模糊半径（外观设置，仅毛玻璃开启时生效）：用户可调模糊强度，下发导航壳。
+    val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
+    // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
+    val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
+    val aggregateUserIds = remember { mutableStateMapOf<ServerId, UserId>() }
+    LaunchedEffect(serverRepo, aggregationEnabled) {
+        // 同上：聚合模式的逐服务器会话解析同属壳层会话恢复，标为「会话恢复」来源。
+        withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
+            if (!aggregationEnabled) {
+                aggregateUserIds.clear()
+            } else {
+                when (val result = serverRepo.servers()) {
+                    is DomainResult.Success -> {
+                        val resolved = buildMap {
+                            result.value.filter { it.participatesInAggregation && it.loggedIn }.forEach { server ->
+                                when (val user = serverRepo.currentUser(server.id)) {
+                                    is DomainResult.Success -> user.value?.profile?.id?.let { put(server.id, it) }
+                                    is DomainResult.Failure -> Unit
+                                }
+                            }
+                        }
+                        aggregateUserIds.clear()
+                        aggregateUserIds.putAll(resolved)
+                    }
+                    is DomainResult.Failure -> aggregateUserIds.clear()
+                }
+            }
+        }
+    }
+
+    // 全局主题由 ResolvedYanamixTheme 解析，场景主题只处理当前页面的取色与过渡。
     val sceneTheme = rememberAppSceneTheme(
         currentRoute, globalTheme, libraryDynamicThemeEnabled, detailDynamicThemeEnabled,
         frostedPageBackgroundEnabled, pageTransitions, tabTransitionRunning,
@@ -641,7 +678,6 @@ private fun AppShell(
     )
     val serverManagementHolder = rootPageHolders.serverManagementHolder
     val libraryHolder = rootPageHolders.libraryHolder
-    val searchHolder by rootPageHolders.searchHolder
     val favoritesHolder by rootPageHolders.favoritesHolder
     val aggregateHistoryHolder = rootPageHolders.aggregateHistoryHolder
     val aggregateSearchHolder = rootPageHolders.aggregateSearchHolder
@@ -1168,7 +1204,7 @@ private fun AppShell(
                             padding = padding,
                             strings = strings,
                             activeServerState = activeServerState,
-                            searchHolder = searchHolder,
+                            searchHolder = rootPageHolders.searchHolder,
                             aggregateSearchHolder = aggregateSearchHolder,
                             aggregationEnabled = aggregationEnabled,
                             requestServerLogin = ::requestServerLogin,
@@ -1180,7 +1216,7 @@ private fun AppShell(
                             padding = padding,
                             strings = strings,
                             activeServerState = activeServerState,
-                            favoritesHolder = favoritesHolder,
+                            favoritesHolder = rootPageHolders.favoritesHolder,
                             aggregateFavoritesHolder = aggregateFavoritesHolder,
                             aggregationEnabled = aggregationEnabled,
                             requestServerLogin = ::requestServerLogin,
@@ -1302,7 +1338,7 @@ private fun AppShell(
                             settingsWriteErrors = settingsWriteErrors,
                             systemBackHandler = systemBackHandler,
                             syncSheetOpen = syncSheetOpen,
-                            systemAccentArgb = systemAccentArgb,
+                            systemAccentArgb = globalTheme.systemAccentArgb,
                         )
                     }
                     entry<AppRoute.AggregationSettings> {
@@ -1719,10 +1755,10 @@ private fun AppShell(
             logViewerAlwaysOnTop,
             logViewerFocusRequest,
             detachedHolder,
-            themeMode,
-            systemInDark,
-            globalSeed,
-            amoledBlack,
+            globalTheme.themeMode,
+            globalTheme.systemInDark,
+            globalTheme.seed,
+            globalTheme.amoledBlack,
             uiFormFactor,
         ) {
             DetachedWindowSpec(
