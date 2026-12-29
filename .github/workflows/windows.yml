@@ -63,6 +63,7 @@ jobs:
             'desktopTest', ':app:desktop:test'
           } else {
             ':shared:platform:android:testAndroidHostTest',
+            ':shared:video-player:video-player-backend-mpv:testAndroidHostTest',
             ':app:android-mobile:compileDebugKotlin', ':app:android-tv:compileDebugKotlin'
           }
           Write-Output "Commit $env:GITHUB_SHA, Gradle tasks $tasks"

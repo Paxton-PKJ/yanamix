@@ -302,15 +302,21 @@ class AndroidPlatformServices(
 private fun Context.privatePreferences(name: String): SharedPreferences =
     getSharedPreferences(name, Context.MODE_PRIVATE)
 
-private fun Context.encryptedPreferences(name: String): SharedPreferences {
+// Restored ciphertext can predate the backup exclusions. Preserve it and report the
+// original storage failure instead of deleting credentials or opening a plaintext store.
+private fun Context.encryptedPreferences(name: String): SharedPreferences = try {
     val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-    return EncryptedSharedPreferences.create(
+    EncryptedSharedPreferences.create(
         name,
         masterKeyAlias,
         this,
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
     )
+} catch (error: java.security.GeneralSecurityException) {
+    throw IllegalStateException("Cannot open Android encrypted preferences: $name", error)
+} catch (error: java.io.IOException) {
+    throw IllegalStateException("Cannot read Android encrypted preferences: $name", error)
 }
 
 private inline fun SharedPreferences.editAndCommit(block: SharedPreferences.Editor.() -> Unit) {
