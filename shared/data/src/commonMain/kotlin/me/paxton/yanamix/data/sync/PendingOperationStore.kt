@@ -82,11 +82,13 @@ sealed class PendingOperationDisposition {
         val continueImmediately: Boolean = false,
     ) : PendingOperationDisposition()
 
-    /** Authentication is recoverable, so the row returns to Pending while its server is blocked. */
+    /** Authentication is recoverable, so the row returns to Pending while its user scope is blocked. */
     data class Blocked(
         val errorKind: String,
         val errorDetail: String?,
         val responseReceivedAtEpochMs: Long? = null,
+        /** The synchronizer can commit the marker under its session lock before publishing the block. */
+        internal val alreadyCommitted: Boolean = false,
     ) : PendingOperationDisposition()
 
     data class Failed(
@@ -671,7 +673,7 @@ class PendingOperationStore(
                             stopAfterDisposition = !disposition.continueImmediately
                         }
                         is PendingOperationDisposition.Blocked -> {
-                            markBlocked(
+                            if (!disposition.alreadyCommitted) markBlocked(
                                 id = operation.id,
                                 errorKind = disposition.errorKind,
                                 errorDetail = disposition.errorDetail,
