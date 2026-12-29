@@ -156,5 +156,6 @@ private fun mpvEventCapabilities(): PlayerEventCapabilities = PlayerEventCapabil
     supportsSourceChanged = true,
     supportsSurfaceChanged = true,
     supportsSeekCompleted = true,
-    supportsPauseCheckpoint = true,
+    // 播放器与两个引擎都不构造 PlayerEvent.PauseCheckpoint（暂停经 StateChanged→Paused 上报 checkpoint），不声称支持。
+    supportsPauseCheckpoint = false,
 )

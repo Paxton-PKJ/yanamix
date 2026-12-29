@@ -1,108 +1,104 @@
 package me.paxton.yanamix.videoplayer.backend.mpv
 
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.transform
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 /**
- * Maps native mpv callbacks/properties after they have been emitted as [MpvEngineEvent].
- * Engine wakeup callbacks should only publish to [MpvEngine.events]; this adapter moves
- * event interpretation onto [eventDispatcher] so render/native callback threads do not run
- * playback reporting collectors.
+ * Maps one native mpv callback/property (already emitted as [MpvEngineEvent]) to the public
+ * [PlayerEvent]s it produces, given the player's current public state.
+ *
+ * The adapter is stateless: [MpvMediaPlayer] owns the single engine collector and calls [map] under
+ * its state lock, so each engine event is interpreted exactly once and `StateChanged.from` is always
+ * the state actually published (see docs/architecture/player-backends.md「mpv 公共层事件模型」).
  */
 internal class MpvEventAdapter(
-    private val engine: MpvEngine,
-    private val initialState: () -> PlayerState = { PlayerState.Idle },
     private val errorMapper: MpvErrorMapper = MpvErrorMapper(),
-    eventDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    val events: Flow<PlayerEvent> = flow {
-        var currentState = initialState()
+    fun map(event: MpvEngineEvent, currentState: PlayerState): List<PlayerEvent> = buildList {
+        var state = currentState
+        fun moveTo(next: PlayerState) {
+            if (state != next) {
+                add(PlayerEvent.StateChanged(state, next))
+                state = next
+            }
+        }
 
-        engine.events.transform { event ->
-            when (event) {
-                is MpvEngineEvent.Player -> {
-                    currentState = event.event.applyTo(currentState)
-                    emit(event.event)
+        when (event) {
+            is MpvEngineEvent.Player -> add(event.event)
+            is MpvEngineEvent.State -> moveTo(event.state)
+            is MpvEngineEvent.Position -> add(PlayerEvent.PositionChanged(event.position))
+            is MpvEngineEvent.Buffering -> add(PlayerEvent.BufferingChanged(event.buffering))
+            is MpvEngineEvent.Tracks -> {
+                // Engine-sourced track events are mpv's own observation/auto-selection (System
+                // origin). The engine builds them from the load request, so tracks and selection
+                // already carry datasource ids (see ADR-0023) — emit straight through.
+                add(
+                    PlayerEvent.TracksChanged(
+                        tracks = event.tracks,
+                        selected = event.selected,
+                        origin = TrackChangeOrigin.System,
+                    ),
+                )
+            }
+            is MpvEngineEvent.Source -> add(PlayerEvent.SourceChanged(event.sourceId))
+            is MpvEngineEvent.Speed -> add(PlayerEvent.SpeedChanged(event.speed))
+            is MpvEngineEvent.SeekCompleted -> {
+                add(PlayerEvent.PositionChanged(event.position))
+                add(PlayerEvent.SeekCompleted(event.position))
+            }
+            is MpvEngineEvent.EndFile -> {
+                if (event.position != null) {
+                    add(PlayerEvent.PositionChanged(event.position))
                 }
-                is MpvEngineEvent.State -> {
-                    if (event.state != currentState) {
-                        emit(PlayerEvent.StateChanged(currentState, event.state))
-                        currentState = event.state
+                when (event.reason) {
+                    MpvEndFileReason.Completed -> {
+                        moveTo(PlayerState.Completed)
+                        add(PlayerEvent.PlaybackCompleted)
                     }
-                }
-                is MpvEngineEvent.Position -> {
-                    emit(PlayerEvent.PositionChanged(event.position))
-                }
-                is MpvEngineEvent.Buffering -> emit(PlayerEvent.BufferingChanged(event.buffering))
-                is MpvEngineEvent.Tracks -> {
-                    // Engine-sourced track events are mpv's own observation/auto-selection (System
-                    // origin). The engine builds them from the load request, so tracks and selection
-                    // already carry datasource ids (see ADR-0023) — emit straight through.
-                    emit(
-                        PlayerEvent.TracksChanged(
-                            tracks = event.tracks,
-                            selected = event.selected,
-                            origin = TrackChangeOrigin.System,
-                        ),
-                    )
-                }
-                is MpvEngineEvent.Source -> emit(PlayerEvent.SourceChanged(event.sourceId))
-                is MpvEngineEvent.Speed -> emit(PlayerEvent.SpeedChanged(event.speed))
-                is MpvEngineEvent.SeekCompleted -> {
-                    emit(PlayerEvent.PositionChanged(event.position))
-                    emit(PlayerEvent.SeekCompleted(event.position))
-                }
-                is MpvEngineEvent.EndFile -> {
-                    if (event.position != null) {
-                        emit(PlayerEvent.PositionChanged(event.position))
-                    }
-                    when (event.reason) {
-                        MpvEndFileReason.Completed -> {
-                            if (currentState != PlayerState.Completed) {
-                                emit(PlayerEvent.StateChanged(currentState, PlayerState.Completed))
-                                currentState = PlayerState.Completed
-                            }
-                            emit(PlayerEvent.PlaybackCompleted)
-                        }
-                        MpvEndFileReason.Stopped -> {
-                            if (currentState != PlayerState.Stopped) {
-                                emit(PlayerEvent.StateChanged(currentState, PlayerState.Stopped))
-                                currentState = PlayerState.Stopped
-                            }
-                        }
-                        MpvEndFileReason.Error -> {
-                            if (currentState != PlayerState.Error) {
-                                emit(PlayerEvent.StateChanged(currentState, PlayerState.Error))
-                                currentState = PlayerState.Error
-                            }
-                            event.failure?.let { failure ->
-                                emit(PlayerEvent.ErrorOccurred(errorMapper.map(failure)))
-                            }
+                    MpvEndFileReason.Stopped -> moveTo(PlayerState.Stopped)
+                    MpvEndFileReason.Error -> {
+                        moveTo(PlayerState.Error)
+                        event.failure?.let { failure ->
+                            add(PlayerEvent.ErrorOccurred(errorMapper.map(failure)))
                         }
                     }
-                }
-                is MpvEngineEvent.Error -> {
-                    if (currentState != PlayerState.Error) {
-                        emit(PlayerEvent.StateChanged(currentState, PlayerState.Error))
-                        currentState = PlayerState.Error
-                    }
-                    emit(PlayerEvent.ErrorOccurred(errorMapper.map(event.failure)))
                 }
             }
-        }.collect { event -> emit(event) }
-    }.flowOn(eventDispatcher)
-
-    private fun PlayerEvent.applyTo(currentState: PlayerState): PlayerState = when (this) {
-        is PlayerEvent.StateChanged -> to
-        PlayerEvent.PlaybackCompleted -> PlayerState.Completed
-        is PlayerEvent.ErrorOccurred -> PlayerState.Error
-        else -> currentState
+            is MpvEngineEvent.Error -> {
+                val error = errorMapper.map(event.failure)
+                if (event.failure.operation.isActionLevel()) {
+                    // 动作级失败（file-loaded 时外挂字幕 / 待执行 seek / 初始选轨被拒）：视频仍在播放，不改公共状态。
+                    add(PlayerEvent.ActionFailed(error))
+                } else {
+                    moveTo(PlayerState.Error)
+                    add(PlayerEvent.ErrorOccurred(error))
+                }
+            }
+        }
     }
+}
+
+/**
+ * 动作级操作：失败只影响该动作本身，播放继续。与 [MpvMediaPlayer] 同步命令的局部失败同一集合；
+ * 装载、换源、播放控制、surface、初始化与释放仍为致命失败。
+ */
+internal fun MpvEngineOperation.isActionLevel(): Boolean = when (this) {
+    MpvEngineOperation.Seek,
+    MpvEngineOperation.SelectAudioTrack,
+    MpvEngineOperation.SelectSubtitleTrack,
+    MpvEngineOperation.SelectVideoTrack,
+    MpvEngineOperation.SetPlaybackSpeed,
+    MpvEngineOperation.ToggleStatsOverlay,
+    -> true
+    MpvEngineOperation.Initialize,
+    MpvEngineOperation.Load,
+    MpvEngineOperation.Play,
+    MpvEngineOperation.Pause,
+    MpvEngineOperation.Stop,
+    MpvEngineOperation.SelectSource,
+    MpvEngineOperation.BindSurface,
+    MpvEngineOperation.UnbindSurface,
+    MpvEngineOperation.Release,
+    -> false
 }

@@ -144,6 +144,9 @@ internal class EmbyHttpClient(
         // Factory failures previously escaped before execute's HTTP error mapping. Keep that
         // boundary while moving initialization to the first send; cancellation also propagates.
         val ktorClient = requestClient()
+        // 与 requestClient 同在 HTTP 错误映射之外：DeviceId 首次解析要读写本地设置，那里的失败是存储问题，
+        // 不能被下方 catch 包成「Emby 响应失败」。
+        val requestHeaders = EmbyHeaders.build(clientProfile, authContext)
         // 整个逻辑请求（含 Ktor 自动跟随的 307/308 重定向）包在一个 requestId 内：重定向是在同一次
         // execute 调用内跟随的，故这条链上所有 Ktor 日志回调天然共享同一 requestId，展示层据此把
         // 重定向跳转与最终响应聚成同一个「请求」子节点。
@@ -153,7 +156,7 @@ internal class EmbyHttpClient(
                 method = request.method
                 url(buildUrl(request))
                 headers {
-                    EmbyHeaders.build(clientProfile, authContext).forEach { (name, value) -> append(name, value) }
+                    requestHeaders.forEach { (name, value) -> append(name, value) }
                 }
                 configure()
             }
@@ -182,13 +185,14 @@ internal class EmbyHttpClient(
         parse: suspend (HttpResponse) -> Response,
     ): DatasourceResult<ServerDatedResponse<Response>> = withNewRequest {
         val ktorClient = requestClient()
+        val requestHeaders = EmbyHeaders.build(clientProfile, authContext)
         var responseStatus: HttpStatusCode? = null
         try {
             val response = ktorClient.request {
                 method = request.method
                 url(buildUrl(request))
                 headers {
-                    EmbyHeaders.build(clientProfile, authContext).forEach { (name, value) -> append(name, value) }
+                    requestHeaders.forEach { (name, value) -> append(name, value) }
                 }
             }
             responseStatus = response.status

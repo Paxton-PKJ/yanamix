@@ -196,7 +196,7 @@ class RealMediaUserDataUseCaseTest {
         if (writeSession) {
             settingsStore.writeString(
                 "emby.servers",
-                """{"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}""",
+                """{"servers":[{"id":"server-1","name":"server-1","type":"Emby","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}""",
             )
             tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
         }

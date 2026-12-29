@@ -71,6 +71,7 @@ class RealServerRepository(
     )
 
     private val sidebarStorageMutex = Mutex()
+    private val recordStore = ServerRecordStore(settingsStore, cpuDispatcher)
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = withStorageErrorMapping {
         sidebarStorageMutex.withLock {
@@ -181,6 +182,7 @@ class RealServerRepository(
         when (restored) {
             is DatasourceResult.Success -> {
                 val user = restored.value.user
+                var persisted = false
                 val result = sidebarStorageMutex.withLock {
                     val currentRecords = readRecords()
                     val currentRecord = currentRecords.find { it.id == serverId.value }
@@ -190,6 +192,18 @@ class RealServerRepository(
                     val currentSession = currentRecord.session
                         ?: return@withLock DomainResult.Success(null)
                     val pinnedIds = readSidebarPinnedIds(currentRecords)
+                    // 网络等待期间可能已有另一次登录（同一把锁）写入了新的 token 与 session。恢复结果只属于
+                    // 最初读到的那一份凭据：快照不一致就放弃写回，也不再触发会话钩子——新的登录已自行持久化并
+                    // 通知过；返回当前记录表达的登录身份（与 logout 的快照比对同一做法）。
+                    val currentToken = tokenStore.read(tokenKey(serverId))
+                    if (currentSession != session || currentToken != token) {
+                        return@withLock DomainResult.Success(
+                            currentRecord.toAuthenticatedUser(
+                                pinnedToSidebar = serverId.value in pinnedIds,
+                                token = currentToken,
+                            ),
+                        )
+                    }
                     val nextRecord = currentRecord.copy(
                         serverVersion = restored.value.serverInfo?.version
                             ?.trim()
@@ -204,11 +218,12 @@ class RealServerRepository(
                     writeRecords(currentRecords.map { item ->
                         if (item.id == serverId.value) nextRecord else item
                     })
+                    persisted = true
                     DomainResult.Success(
-                        nextRecord.toAuthenticatedUser(pinnedToSidebar = serverId.value in pinnedIds),
+                        nextRecord.toAuthenticatedUser(pinnedToSidebar = serverId.value in pinnedIds, token = token),
                     )
                 }
-                if (result is DomainResult.Success && result.value != null) {
+                if (persisted) {
                     // ── 最小不可取消区（ADR-0051 v1.2 §3.2 手段 2）──
                     // 会话已经持久化，这是不可逆的点；钩子负责「解除队列阻塞（数据库 + 内存 + 唤醒）」
                     // 与「启动成员同步」，是恢复本地一致性的必要后续。区间内没有网络请求，也不含登录
@@ -249,10 +264,11 @@ class RealServerRepository(
             is DomainResult.Failure -> return@withStorageErrorMapping result
         }
         val requestedName = request.serverName?.trim()?.takeIf { it.isNotBlank() }
-        val serverId = serverIdFromUrl(normalizedUrl)
+        // 认证请求只把 serverId 用作请求上下文；持久化前在存储锁内按当时的记录重新解析，以并发登录后的结果为准。
+        val requestServerId = sidebarStorageMutex.withLock { resolveServerId(readRecords(), normalizedUrl) }
         val auth = datasource.authenticate(
             me.paxton.yanamix.datasource.api.DatasourceAuthRequest(
-                serverId = serverId,
+                serverId = requestServerId,
                 serverUrl = normalizedUrl,
                 username = request.username,
                 password = request.password,
@@ -271,10 +287,13 @@ class RealServerRepository(
                 )
                 val fallbackName = request.username.trim().ifBlank { normalizedUrl }
                 val serverName = requestedName ?: serverInfo?.serverName ?: fallbackName
+                var serverId = requestServerId
                 val persisted = sidebarStorageMutex.withLock {
                     val existingRecords = readRecords()
+                    serverId = resolveServerId(existingRecords, normalizedUrl)
                     // 在写入本次登录记录之前完成旧数据迁移；这样新安装首次登录的服务器保持“默认不钉选”。
                     val pinnedIds = readSidebarPinnedIds(existingRecords)
+                    // previousRecord 必是同一地址的那台：resolveServerId 不会把别的地址的 ID 交给本次登录。
                     val previousRecord = existingRecords.find { it.id == serverId.value }
                     val previousCustomIcon = previousRecord?.customIcon
                     val previousCustomTags = previousRecord?.customTags.orEmpty()
@@ -345,24 +364,6 @@ class RealServerRepository(
             }
             is DatasourceResult.Failure -> null
         }
-    }
-
-    private suspend fun verifyAlternateLineSessions(
-        primarySession: DatasourceAuthSession,
-        alternateLines: List<ServerConnectionLine>,
-    ): DomainResult<Unit> {
-        alternateLines.forEach { line ->
-            val restore = datasource.restoreSession(
-                primarySession.copy(
-                    serverId = serverIdFromUrl(line.baseUrl),
-                    serverUrl = line.baseUrl,
-                ),
-            )
-            if (restore is DatasourceResult.Failure) {
-                return DomainResult.Failure(restore.error.toAlternateLineDomainError(line.name))
-            }
-        }
-        return DomainResult.Success(Unit)
     }
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
@@ -524,16 +525,13 @@ class RealServerRepository(
 
     override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> =
         withStorageErrorMapping {
-            println("DEBUG updateServerCustomIcon: serverId=${serverId.value}, icon=${icon?.let { "packId=${it.packId.value}, iconName=${it.iconName}, localFilePath=${it.localFilePath}" } ?: "null"}")
             sidebarStorageMutex.withLock {
                 val records = readRecords()
                 val record = records.find { it.id == serverId.value }
                     ?: return@withLock DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
-                println("DEBUG updateServerCustomIcon: 找到服务器记录，准备更新")
                 writeRecords(records.map { item ->
                     if (item.id == record.id) item.copy(customIcon = icon?.toRecord()) else item
                 })
-                println("DEBUG updateServerCustomIcon: 更新成功")
                 DomainResult.Success(Unit)
             }
         }
@@ -572,24 +570,27 @@ class RealServerRepository(
         }
     }
 
-    private suspend fun readRecords(): List<ServerRecordDto> {
-        val raw = settingsStore.readString(serversKey) ?: return emptyList()
-        return withContext(cpuDispatcher) {
-            json.decodeFromString(ServerRecordsDto.serializer(), raw).servers
-        }
+    /**
+     * 登录地址对应的服务器 ID。已有同一地址的记录（按 [serverIdFromUrl] 既有的大小写不敏感口径比较）时沿用
+     * 它的 ID；否则用 [serverIdFromUrl] 的结果，若该 ID 已被另一地址占用（只保留字母数字的旧规则会让
+     * `192.168.1.10:8096` 与 `192.168.11.0:8096` 撞在一起），追加 `-2`、`-3`… 直到未被占用。
+     * 已有 ID 不重算：它是缓存、待同步队列、选轨与 token 的键。
+     */
+    private fun resolveServerId(records: List<ServerRecordDto>, normalizedUrl: String): ServerId {
+        records.firstOrNull { it.baseUrl.equals(normalizedUrl, ignoreCase = true) }
+            ?.let { return ServerId(it.id) }
+        val base = serverIdFromUrl(normalizedUrl).value
+        val takenIds = records.mapTo(mutableSetOf()) { it.id }
+        if (base !in takenIds) return ServerId(base)
+        // 后缀序号只在已占用集合内递增，集合有限故必然终止；不是条数上限。
+        var suffix = 2
+        while ("$base-$suffix" in takenIds) suffix++
+        return ServerId("$base-$suffix")
     }
 
-    private suspend fun writeRecord(record: ServerRecordDto) {
-        val next = readRecords().filterNot { it.id == record.id } + record
-        writeRecords(next)
-    }
+    private suspend fun readRecords(): List<ServerRecordDto> = recordStore.read()
 
-    private suspend fun writeRecords(records: List<ServerRecordDto>) {
-        val raw = withContext(cpuDispatcher) {
-            json.encodeToString(ServerRecordsDto(records))
-        }
-        settingsStore.writeString(serversKey, raw)
-    }
+    private suspend fun writeRecords(records: List<ServerRecordDto>) = recordStore.write(records)
 
     private suspend fun persistLogin(
         serverId: ServerId,
@@ -634,7 +635,7 @@ class RealServerRepository(
             return storageFailure("Failed to store active Emby server.", error, rollback)
         }
 
-        return DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar)!!)
+        return DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar, token)!!)
     }
 
     private suspend fun rollbackLogoutStorage(
@@ -804,7 +805,6 @@ class RealServerRepository(
     }
 
     companion object {
-        private const val serversKey = "emby.servers"
         private const val lastActiveServerKey = "emby.lastActiveServer"
         private const val sidebarPinnedServersKey = "emby.sidebarPinnedServers"
         private const val NoActiveServerValue = ""
@@ -831,69 +831,37 @@ private data class SidebarPinnedServersDto(
     @SerialName("serverIds") val serverIds: List<String> = emptyList(),
 )
 
-@Serializable
-private data class ServerRecordsDto(
-    @SerialName("servers") val servers: List<ServerRecordDto> = emptyList(),
+private fun ServerRecordDto.toProfile(pinnedToSidebar: Boolean = false): ServerProfile = ServerProfile(
+    id = ServerId(id),
+    name = name,
+    baseUrl = baseUrl,
+    type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
+    serverVersion = serverVersion,
+    alternateLines = alternateLines.map { it.toDomain() },
+    customIcon = customIcon?.toDomain(),
+    customTags = customTags,
+    loggedIn = session != null,
+    pinnedToSidebar = pinnedToSidebar,
+    participatesInAggregation = participatesInAggregation,
 )
 
-@Serializable
-private data class ServerRecordDto(
-    @SerialName("id") val id: String,
-    @SerialName("name") val name: String,
-    @SerialName("baseUrl") val baseUrl: String,
-    @SerialName("type") val type: String,
-    @SerialName("serverVersion") val serverVersion: String? = null,
-    @SerialName("alternateLines") val alternateLines: List<ServerConnectionLineRecordDto> = emptyList(),
-    @SerialName("customIcon") val customIcon: ServerCustomIconRecordDto? = null,
-    @SerialName("customTags") val customTags: List<String> = emptyList(),
-    @SerialName("session") val session: SessionRecordDto? = null,
-    // 每服务器「参与聚合」标记（ADR-0042）。Json{encodeDefaults=false} + 默认值 false ⇒ 旧记录无此字段时
-    // 反序列化自动为 false，零迁移向后兼容。
-    @SerialName("participatesInAggregation") val participatesInAggregation: Boolean = false,
-    // v1.1 旧算法字段，仅供 v2.0 首次迁移还原旧版可见列表。迁移后写回默认值（encodeDefaults=false
-    // 会从 JSON 清除），登录／激活不再维护；保留反序列化字段是为了兼容已发布旧数据。
-    @SerialName("lastUsedAt") val lastUsedAt: Long? = null,
-    @SerialName("usageCount") val usageCount: Int = 0,
-) {
-    fun toProfile(pinnedToSidebar: Boolean = false): ServerProfile = ServerProfile(
-        id = ServerId(id),
-        name = name,
-        baseUrl = baseUrl,
-        type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
-        serverVersion = serverVersion,
-        alternateLines = alternateLines.map { it.toDomain() },
-        customIcon = customIcon?.toDomain(),
-        customTags = customTags,
-        loggedIn = session != null,
-        pinnedToSidebar = pinnedToSidebar,
-        participatesInAggregation = participatesInAggregation,
-    )
-
-    fun toAuthenticatedUser(pinnedToSidebar: Boolean = false): AuthenticatedUser? {
-        val activeSession = session ?: return null
-        return AuthenticatedUser(
-            server = toProfile(pinnedToSidebar = pinnedToSidebar),
-            profile = UserProfile(
-                id = UserId(activeSession.userId),
-                displayName = activeSession.userName,
-            ),
-            session = AuthSessionRef(activeSession.sessionId),
-        )
-    }
-}
-
-@Serializable
-private data class ServerCustomIconRecordDto(
-    @SerialName("packId") val packId: String,
-    @SerialName("iconName") val iconName: String,
-    @SerialName("localFilePath") val localFilePath: String,
-) {
-    fun toDomain(): ServerCustomIcon = ServerCustomIcon(
-        packId = IconPackId(packId),
-        iconName = iconName,
-        localFilePath = localFilePath,
+private fun ServerRecordDto.toAuthenticatedUser(pinnedToSidebar: Boolean = false, token: String? = null): AuthenticatedUser? {
+    val activeSession = session ?: return null
+    return AuthenticatedUser(
+        server = toProfile(pinnedToSidebar = pinnedToSidebar),
+        profile = UserProfile(
+            id = UserId(activeSession.userId),
+            displayName = activeSession.userName,
+        ),
+        session = activeSession.sessionIdExcluding(token)?.let(::AuthSessionRef),
     )
 }
+
+private fun ServerCustomIconRecordDto.toDomain(): ServerCustomIcon = ServerCustomIcon(
+    packId = IconPackId(packId),
+    iconName = iconName,
+    localFilePath = localFilePath,
+)
 
 private fun ServerCustomIcon.toRecord(): ServerCustomIconRecordDto = ServerCustomIconRecordDto(
     packId = packId.value,
@@ -901,75 +869,35 @@ private fun ServerCustomIcon.toRecord(): ServerCustomIconRecordDto = ServerCusto
     localFilePath = localFilePath,
 )
 
-@Serializable
-private data class ServerConnectionLineRecordDto(
-    @SerialName("name") val name: String,
-    @SerialName("baseUrl") val baseUrl: String,
-) {
-    fun toDomain(): ServerConnectionLine = ServerConnectionLine(
-        name = name,
-        baseUrl = baseUrl,
-    )
-}
+private fun ServerConnectionLineRecordDto.toDomain(): ServerConnectionLine = ServerConnectionLine(
+    name = name,
+    baseUrl = baseUrl,
+)
 
 private fun ServerConnectionLine.toRecord(): ServerConnectionLineRecordDto = ServerConnectionLineRecordDto(
     name = name,
     baseUrl = baseUrl,
 )
 
-@Serializable
-private data class SessionRecordDto(
-    @SerialName("sessionId") val sessionId: String,
-    @SerialName("userId") val userId: String,
-    @SerialName("userName") val userName: String,
-) {
-    fun toDatasourceSession(
-        serverId: ServerId,
-        serverUrl: String,
-        token: String,
-    ): DatasourceAuthSession = DatasourceAuthSession(
-        sessionId = sessionId,
-        serverId = serverId,
-        serverUrl = serverUrl,
-        user = DatasourceUser(
-            id = UserId(userId),
-            displayName = userName,
-        ),
-        authState = DatasourceAuthState.Authenticated,
-        accessToken = token,
-    )
-}
+private fun SessionRecordDto.toDatasourceSession(
+    serverId: ServerId,
+    serverUrl: String,
+    token: String,
+): DatasourceAuthSession = DatasourceAuthSession(
+    sessionId = sessionIdExcluding(token),
+    serverId = serverId,
+    serverUrl = serverUrl,
+    user = DatasourceUser(
+        id = UserId(userId),
+        displayName = userName,
+    ),
+    authState = DatasourceAuthState.Authenticated,
+    accessToken = token,
+)
 
 private fun DatasourceResult<Unit>.toDomainUnit(): DomainResult<Unit> = when (this) {
     is DatasourceResult.Success -> DomainResult.Success(Unit)
     is DatasourceResult.Failure -> DomainResult.Failure(error.toDomainError())
-}
-
-private fun DatasourceError.toAlternateLineDomainError(lineName: String): DomainError {
-    val prefix = "备选线路“$lineName”登录校验失败："
-    return when (val mapped = toDomainError()) {
-        is DomainError.ExternalFailure -> DomainError.ExternalFailure(
-            message = prefix + mapped.message,
-            cause = mapped.cause,
-        )
-        is DomainError.NetworkFailure -> DomainError.NetworkFailure(
-            message = prefix + mapped.message,
-            cause = mapped.cause,
-        )
-        is DomainError.ResponseFailure -> DomainError.ResponseFailure(
-            message = prefix + mapped.message,
-            statusCode = mapped.statusCode,
-        )
-        is DomainError.StorageFailure -> DomainError.StorageFailure(
-            message = prefix + mapped.message,
-            cause = mapped.cause,
-        )
-        is DomainError.Unauthorized -> DomainError.Unauthorized(prefix + mapped.message)
-        is DomainError.Unsupported -> DomainError.Unsupported(prefix + mapped.message)
-        is DomainError.Validation -> DomainError.Validation(prefix + mapped.message)
-        is DomainError.NotFound -> DomainError.NotFound(prefix + mapped.message)
-        else -> DomainError.ExternalFailure(prefix + mapped.message)
-    }
 }
 
 private fun Throwable.toStorageCause(): String {

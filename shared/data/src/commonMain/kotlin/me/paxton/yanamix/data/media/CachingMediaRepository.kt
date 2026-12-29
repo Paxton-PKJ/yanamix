@@ -4390,7 +4390,7 @@ class CachingMediaRepository internal constructor(
     )
 
     private data class SessionFingerprint(
-        val sessionId: String,
+        val sessionId: String?,
         val userId: String,
         val accessToken: String?,
         val serverUrl: String,
@@ -4535,8 +4535,6 @@ class CachingMediaRepository internal constructor(
         DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${serverId.value}"))
 
     private companion object {
-        const val serversKey = "emby.servers"
-
         // 缓存结果日志的 tag / component（component 固定此值，与 EmbyDatasource/EmbyPlaybackReporter 同范式）。
         const val cacheLogTag = "CachingMediaRepository"
 

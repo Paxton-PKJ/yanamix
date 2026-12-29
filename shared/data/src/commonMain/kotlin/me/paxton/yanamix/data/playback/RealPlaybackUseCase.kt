@@ -118,6 +118,7 @@ class RealPlaybackUseCase(
                     media = prepared.value.media,
                     session = prepared.value.ref,
                     resumePosition = prepared.value.resumePosition,
+                    replacedSessionStopFailure = prepared.value.replacedSessionStopFailure,
                 )
             )
             is DomainResult.Failure -> DomainResult.Failure(prepared.error)
@@ -343,7 +344,7 @@ class RealPlaybackUseCase(
 }
 
 private data class PlaybackCacheSessionFingerprint(
-    val sessionId: String,
+    val sessionId: String?,
     val serverUrl: String,
     val userId: UserId,
     val authState: me.paxton.yanamix.datasource.api.DatasourceAuthState,
