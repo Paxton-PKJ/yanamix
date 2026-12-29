@@ -1969,8 +1969,11 @@ class CachingMediaRepositoryTest {
             assertTrue(
                 failures.isEmpty(),
                 failures.joinToString { failure ->
-                    val error = failure.error
-                    if (error is DomainError.ExternalFailure) "${error.message} cause=${error.cause}" else error.message
+                    when (val error = failure.error) {
+                        is DomainError.StorageFailure -> "${error.message} cause=${error.cause}"
+                        is DomainError.ExternalFailure -> "${error.message} cause=${error.cause}"
+                        else -> error.message
+                    }
                 },
             )
             results.forEach { result -> assertEquals(expected, assertSuccess(result)) }
@@ -10383,15 +10386,14 @@ class CachingMediaRepositoryTest {
         // 或固定毫秒阈值证明并发。
         private val onRead: (Int) -> Unit = {},
     ) : () -> Long {
-        private var value = startNs
-        var reads = 0
-            private set
+        private val sequence = AtomicInteger()
+        val reads: Int get() = sequence.get()
 
         override fun invoke(): Long {
-            reads++
-            value += stepNs
-            onRead(reads)
-            return value
+            // 回调会放行另一个线程。先取得本次序号，不能在回调后读到对方推进的时间。
+            val index = sequence.incrementAndGet()
+            onRead(index)
+            return startNs + index * stepNs
         }
     }
 
