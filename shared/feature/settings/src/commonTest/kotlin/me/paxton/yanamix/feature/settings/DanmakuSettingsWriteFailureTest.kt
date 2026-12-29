@@ -1,0 +1,140 @@
+package me.paxton.yanamix.feature.settings
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.data.danmaku.BlocklistEntry
+import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
+import me.paxton.yanamix.data.danmaku.DanmakuFontStore
+import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
+import me.paxton.yanamix.data.danmaku.FakeDanmakuSettingsRepository
+import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DanmakuSettingsWriteFailureTest {
+    @Test
+    fun everySettingsWriteFailureReachesTheSharedLoggerAndPresentationCallback() = runTest {
+        val failure = IllegalStateException("disk denied")
+        val font = DanmakuFontEntry("font", "Font", "font.ttf")
+        val delegate = FakeDanmakuSettingsRepository(initialFonts = listOf(font))
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig = throw failure
+            override suspend fun updateSources(transform: (List<DanmakuSourceEntry>) -> List<DanmakuSourceEntry>): List<DanmakuSourceEntry> = throw failure
+            override suspend fun updateBlocklist(transform: (List<BlocklistEntry>) -> List<BlocklistEntry>): List<BlocklistEntry> = throw failure
+            override suspend fun updateFonts(transform: (List<DanmakuFontEntry>) -> List<DanmakuFontEntry>): List<DanmakuFontEntry> = throw failure
+        }
+        val reported = mutableListOf<Throwable>()
+        val logged = mutableListOf<Throwable?>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                assertEquals(LogLevel.Error, level)
+                assertEquals("DanmakuSettingsStateHolder", tag)
+                logged += cause
+            }
+        }
+        val tokenStore = object : TokenStore {
+            override suspend fun read(key: String): String? = null
+            override suspend fun write(key: String, value: String?) { throw failure }
+        }
+        val holder = holder(repository, this, SettingsWriteErrors(logger) { reported += it }, tokenStore)
+
+        holder.toggleEnabled(false)
+        holder.selectFont("font")
+        holder.addSource("Custom", "https://example.invalid")
+        holder.toggleSource(0, false)
+        holder.deleteSource(1)
+        holder.addBlocklistEntry("one", false)
+        holder.toggleBlocklistEntry("one", false)
+        holder.removeBlocklistEntry("one")
+        holder.deleteFont("font")
+        holder.saveDandanplayCredentials("app", "secret")
+        advanceUntilIdle()
+
+        assertEquals(List(10) { failure }, reported)
+        assertEquals(reported, logged)
+        assertFalse(holder.state.value.enabled, "失败后保留更新的乐观状态，并经统一出口提示")
+    }
+
+    @Test
+    fun queuedHolderOperationsPersistInOrderAndKeepNewPlayerFields() = runTest {
+        val delegate = FakeDanmakuSettingsRepository()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var updates = 0
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig {
+                updates++
+                if (updates == 1) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                return delegate.updateConfig(transform)
+            }
+        }
+        val holder = holder(repository, this)
+        holder.toggleEnabled(false)
+        entered.await()
+        holder.selectFont("new-font")
+        holder.toggleEnabled(true)
+        holder.toggleEnabled(false)
+        assertEquals(1, updates)
+        delegate.updateConfig { it.copy(opacity = 0.25f, speed = 2f) }
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        val persisted = delegate.getConfig()
+        assertFalse(persisted.enabled)
+        assertEquals("new-font", persisted.fontId)
+        assertEquals(0.25f, persisted.opacity)
+        assertEquals(2f, persisted.speed)
+    }
+
+    @Test
+    fun cancellationIsNotReportedAndDoesNotPreventLaterWrites() = runTest {
+        val delegate = FakeDanmakuSettingsRepository()
+        var cancelNext = true
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig {
+                if (cancelNext) {
+                    cancelNext = false
+                    throw CancellationException("cancelled")
+                }
+                return delegate.updateConfig(transform)
+            }
+        }
+        val reported = mutableListOf<Throwable>()
+        val holder = holder(repository, this, SettingsWriteErrors { reported += it })
+        holder.toggleEnabled(false)
+        holder.selectFont("later")
+        advanceUntilIdle()
+        assertTrue(reported.isEmpty())
+        assertEquals("later", delegate.getConfig().fontId)
+    }
+
+    private fun holder(
+        repository: DanmakuSettingsRepository,
+        scope: CoroutineScope,
+        errors: SettingsWriteErrors = SettingsWriteErrors(),
+        tokens: TokenStore = object : TokenStore {
+            override suspend fun read(key: String): String? = null
+            override suspend fun write(key: String, value: String?) = Unit
+        },
+    ) = DanmakuSettingsStateHolder(repository, object : DanmakuFontStore {
+        override suspend fun saveFont(fileName: String, bytes: ByteArray) = Unit
+        override suspend fun deleteFont(fileName: String) = Unit
+        override fun fontFile(fileName: String) = FileRef(fileName)
+    }, tokens, scope, errors)
+}

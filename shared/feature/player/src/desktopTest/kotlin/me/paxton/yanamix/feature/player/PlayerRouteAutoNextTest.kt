@@ -636,7 +636,8 @@ class PlayerRouteAutoNextTest {
             DomainResult.Success(0)
     }
 
-    private object NoopDanmakuSettingsRepository : DanmakuSettingsRepository {
+    private object NoopDanmakuSettingsRepository : DanmakuSettingsRepository by
+        me.paxton.yanamix.data.danmaku.FakeDanmakuSettingsRepository(initialConfig = DanmakuConfig(enabled = false)) {
         // 弹幕关闭：DanmakuHost 内有一个 `while (true) { withFrameNanos { … } }` 的常驻帧循环，会让 Compose
         // 测试永不 idle（waitForIdle 超时）。本测试只关心自动续播，故按 enabled=false 让弹幕内容为 null，
         // 不组合该 host（这是生产开关本就支持的状态，不是绕过被测行为）。

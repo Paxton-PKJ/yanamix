@@ -25,7 +25,8 @@ internal object DandanplayCompatibleCommentMapper {
         val playTimeMs = max(0L, (timeSeconds * 1000).toLong())
 
         return Danmaku(
-            id = "dandanplay-compatible-${comment.cid}",
+            // Opaque source namespace: distinguish equal comment IDs without exposing the address.
+            id = "dandanplay-compatible-${sourceIdentity(sourceAddress)}-${comment.cid}",
             providerId = DandanplayCompatibleProvider.PROVIDER_ID,
             playTimeMs = playTimeMs,
             color = color,

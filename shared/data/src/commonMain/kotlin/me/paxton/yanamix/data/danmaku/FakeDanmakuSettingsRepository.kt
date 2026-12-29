@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 
 class FakeDanmakuSettingsRepository(
@@ -25,10 +27,29 @@ class FakeDanmakuSettingsRepository(
     private val sourcesWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     private val blocklistWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     private val fontsWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    private val writes = Mutex()
+
+    override suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig = writes.withLock {
+        transform(config).also { writeConfig(it) }
+    }
+
+    override suspend fun updateSources(transform: (List<DanmakuSourceEntry>) -> List<DanmakuSourceEntry>): List<DanmakuSourceEntry> = writes.withLock {
+        transform(sources.toList()).also { writeSources(it) }
+    }
+
+    override suspend fun updateBlocklist(transform: (List<BlocklistEntry>) -> List<BlocklistEntry>): List<BlocklistEntry> = writes.withLock {
+        transform(blocklist.toList()).also { writeBlocklist(it) }
+    }
+
+    override suspend fun updateFonts(transform: (List<DanmakuFontEntry>) -> List<DanmakuFontEntry>): List<DanmakuFontEntry> = writes.withLock {
+        transform(fonts.toList()).also { writeFonts(it) }
+    }
 
     override suspend fun getConfig(): DanmakuConfig = config
 
-    override suspend fun setConfig(config: DanmakuConfig) {
+    override suspend fun setConfig(config: DanmakuConfig) = writes.withLock { writeConfig(config) }
+
+    private fun writeConfig(config: DanmakuConfig) {
         this.config = config
         configWrites.tryEmit(Unit)
     }
@@ -41,7 +62,9 @@ class FakeDanmakuSettingsRepository(
 
     override suspend fun getSources(): List<DanmakuSourceEntry> = sources.toList()
 
-    override suspend fun setSources(sources: List<DanmakuSourceEntry>) {
+    override suspend fun setSources(sources: List<DanmakuSourceEntry>) = writes.withLock { writeSources(sources) }
+
+    private fun writeSources(sources: List<DanmakuSourceEntry>) {
         this.sources = sources.toMutableList()
         sourcesWrites.tryEmit(Unit)
     }
@@ -59,7 +82,9 @@ class FakeDanmakuSettingsRepository(
 
     override suspend fun getBlocklist(): List<BlocklistEntry> = blocklist.toList()
 
-    override suspend fun setBlocklist(blocklist: List<BlocklistEntry>) {
+    override suspend fun setBlocklist(blocklist: List<BlocklistEntry>) = writes.withLock { writeBlocklist(blocklist) }
+
+    private fun writeBlocklist(blocklist: List<BlocklistEntry>) {
         this.blocklist = blocklist.toMutableList()
         blocklistWrites.tryEmit(Unit)
     }
@@ -72,7 +97,9 @@ class FakeDanmakuSettingsRepository(
 
     override suspend fun getFonts(): List<DanmakuFontEntry> = fonts.toList()
 
-    override suspend fun setFonts(fonts: List<DanmakuFontEntry>) {
+    override suspend fun setFonts(fonts: List<DanmakuFontEntry>) = writes.withLock { writeFonts(fonts) }
+
+    private fun writeFonts(fonts: List<DanmakuFontEntry>) {
         this.fonts = fonts.toMutableList()
         fontsWrites.tryEmit(Unit)
     }
@@ -87,7 +114,7 @@ class FakeDanmakuSettingsRepository(
         return bindings["$serverId.$mediaId"]
     }
 
-    override suspend fun setBinding(serverId: String, mediaId: String, episodeId: String) {
+    override suspend fun setBinding(serverId: String, mediaId: String, episodeId: String) = writes.withLock {
         bindings["$serverId.$mediaId"] = episodeId
     }
 }

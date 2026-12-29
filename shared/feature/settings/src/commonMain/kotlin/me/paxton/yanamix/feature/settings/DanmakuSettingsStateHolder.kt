@@ -1,12 +1,18 @@
 package me.paxton.yanamix.feature.settings
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
@@ -25,19 +31,34 @@ import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
  * 弹幕源管理、关键词黑名单、字体导入/选择/粗体（ADR-0035）与 dandanplay 凭证（ADR-0011 安全存储）。
  *
  * 沿用 [SettingsStateHolder] 的既有约定：[MutableStateFlow] 为唯一真源，改动即乐观更新 + 异步持久化；
- * init 里一次性读入已存状态。行为与拆分前完全等价（同一批 get/set + 乐观更新 + 写盘回滚 + read-merge-write）。
+ * init 里一次性读入已存状态。持久化按操作顺序串行执行，并在仓储内基于最新值增量修改。
  */
 class DanmakuSettingsStateHolder(
     private val danmakuSettingsRepository: DanmakuSettingsRepository,
     private val danmakuFontStore: DanmakuFontStore,
     private val tokenStore: TokenStore,
     private val scope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val _state = MutableStateFlow(DanmakuSettingsUiState())
     val state: StateFlow<DanmakuSettingsUiState> = _state.asStateFlow()
+    private val operations = Mutex()
+
+    private fun launchWrite(operation: String, write: suspend () -> Unit) = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        currentCoroutineContext().ensureActive()
+        operations.withLock {
+            try {
+                write()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                writeErrors.report("DanmakuSettingsStateHolder", operation, error)
+            }
+        }
+    }
 
     init {
-        scope.launch {
+        launchWrite("读取弹幕设置") {
             val sources = danmakuSettingsRepository.getSources()
             val blocklist = danmakuSettingsRepository.getBlocklist()
             val fonts = danmakuSettingsRepository.getFonts()
@@ -61,7 +82,7 @@ class DanmakuSettingsStateHolder(
     fun toggleEnabled(enabled: Boolean) {
         val current = _state.value
         _state.value = current.copy(enabled = enabled)
-        scope.launch { persistConfig { it.copy(enabled = enabled) } }
+        launchWrite("弹幕总开关") { persistConfig { it.copy(enabled = enabled) } }
     }
 
     fun toggleSource(index: Int, enabled: Boolean) {
@@ -70,7 +91,11 @@ class DanmakuSettingsStateHolder(
             if (sourceIndex == index) source.copy(enabled = enabled) else source
         }
         _state.value = current.copy(sources = updated)
-        scope.launch { danmakuSettingsRepository.setSources(updated) }
+        launchWrite("弹幕源开关") {
+            danmakuSettingsRepository.updateSources { sources ->
+                sources.mapIndexed { i, source -> if (i == index) source.copy(enabled = enabled) else source }
+            }
+        }
     }
 
     fun deleteSource(index: Int) {
@@ -79,7 +104,9 @@ class DanmakuSettingsStateHolder(
         if (target.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID) return
         val updated = current.sources.filterIndexed { sourceIndex, _ -> sourceIndex != index }
         _state.value = current.copy(sources = updated)
-        scope.launch { danmakuSettingsRepository.setSources(updated) }
+        launchWrite("删除弹幕源") {
+            danmakuSettingsRepository.updateSources { sources -> sources.filterIndexed { i, _ -> i != index } }
+        }
     }
 
     /**
@@ -89,14 +116,14 @@ class DanmakuSettingsStateHolder(
     fun addSource(name: String, address: String) {
         val current = _state.value
         val providerId = "dandanplay-compatible"
-        val updated = current.sources + DanmakuSourceEntry(
+        val entry = DanmakuSourceEntry(
             providerId = providerId,
             name = name,
             enabled = true,
             address = address,
         )
-        _state.value = current.copy(sources = updated)
-        scope.launch { danmakuSettingsRepository.setSources(updated) }
+        _state.value = current.copy(sources = current.sources + entry)
+        launchWrite("添加弹幕源") { danmakuSettingsRepository.updateSources { it + entry } }
     }
 
     /**
@@ -105,7 +132,7 @@ class DanmakuSettingsStateHolder(
     fun saveDandanplayCredentials(appId: String, appSecret: String) {
         val current = _state.value
         _state.value = current.copy(dandanplayAppId = appId, dandanplayAppSecret = appSecret)
-        scope.launch {
+        launchWrite("弹幕源凭证") {
             tokenStore.write(DANDANPLAY_TOKEN_KEY_APP_ID, appId.ifBlank { null })
             tokenStore.write(DANDANPLAY_TOKEN_KEY_APP_SECRET, appSecret.ifBlank { null })
         }
@@ -119,14 +146,20 @@ class DanmakuSettingsStateHolder(
         if (current.blocklist.any { it.pattern == pattern }) return
         val updated = current.blocklist + BlocklistEntry(pattern = pattern, isRegex = isRegex, enabled = true)
         _state.value = current.copy(blocklist = updated)
-        scope.launch { danmakuSettingsRepository.setBlocklist(updated) }
+        launchWrite("添加弹幕屏蔽词") {
+            danmakuSettingsRepository.updateBlocklist { entries ->
+                if (entries.any { it.pattern == pattern }) entries else entries + BlocklistEntry(pattern, isRegex)
+            }
+        }
     }
 
     fun removeBlocklistEntry(pattern: String) {
         val current = _state.value
         val updated = current.blocklist.filterNot { it.pattern == pattern }
         _state.value = current.copy(blocklist = updated)
-        scope.launch { danmakuSettingsRepository.setBlocklist(updated) }
+        launchWrite("删除弹幕屏蔽词") {
+            danmakuSettingsRepository.updateBlocklist { entries -> entries.filterNot { it.pattern == pattern } }
+        }
     }
 
     fun toggleBlocklistEntry(pattern: String, enabled: Boolean) {
@@ -135,7 +168,11 @@ class DanmakuSettingsStateHolder(
             if (entry.pattern == pattern) entry.copy(enabled = enabled) else entry
         }
         _state.value = current.copy(blocklist = updated)
-        scope.launch { danmakuSettingsRepository.setBlocklist(updated) }
+        launchWrite("弹幕屏蔽词开关") {
+            danmakuSettingsRepository.updateBlocklist { entries ->
+                entries.map { if (it.pattern == pattern) it.copy(enabled = enabled) else it }
+            }
+        }
     }
 
     // ---- 弹幕字体管理（ADR-0035）----
@@ -144,7 +181,7 @@ class DanmakuSettingsStateHolder(
     //
     // 注意：DanmakuConfig 同时承载字体与播放器面板 owns 的其它字段（opacity/speed/fontScale/…）。
     // 本 holder 仅追踪 fontId/bold，故写 config 时必须先读当前完整 config 再 merge 目标字段，否则会用
-    // 默认值覆盖用户在播放器面板里设的透明度/速度等（read-merge-write，非“防御性兜底”）。
+    // 默认值覆盖用户在播放器面板里设的透明度/速度等；合并由仓储的原子更新完成。
 
     /**
      * 导入一个用户选择的字体文件。校验扩展名为 .ttf/.otf，解析内部 family name 作显示名，生成随机 id，
@@ -179,25 +216,25 @@ class DanmakuSettingsStateHolder(
         val updated = current.fonts + entry
         // 先乐观更新列表 + 清错误，再异步写盘；写盘失败回滚并显式报错。
         _state.value = current.copy(fonts = updated, fontError = null)
-        scope.launch {
-            val writeOk = runCatching {
+        launchWrite("导入弹幕字体") {
+            try {
                 withContext(Dispatchers.IO) {
                     danmakuFontStore.saveFont(storedFileName, bytes)
                 }
-            }.isSuccess
-            if (!writeOk) {
-                // 写盘失败：回滚乐观更新，显式暴露错误（不吞为“成功无数据”）。
-                danmakuSettingsRepository.setFonts(current.fonts)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                // 文件未落盘时只移除本次乐观条目，不能把旧字体列表写回覆盖后续导入。
                 _state.value = _state.value.copy(
-                    fonts = current.fonts,
+                    fonts = _state.value.fonts.filterNot { it.id == id },
                     fontError = localizedAppText(
                         simplifiedChinese = "字体文件写入失败",
                         english = "Failed to write the font file.",
                     ),
                 )
-                return@launch
+                throw error
             }
-            danmakuSettingsRepository.setFonts(updated)
+            danmakuSettingsRepository.updateFonts { it + entry }
         }
     }
 
@@ -214,15 +251,13 @@ class DanmakuSettingsStateHolder(
             fontId = if (wasSelected) null else current.fontId,
             fontError = null,
         )
-        scope.launch {
-            danmakuSettingsRepository.setFonts(updatedFonts)
-            if (wasSelected) {
-                // 选中字体被删：清空 fontId 并持久化，避免 config 指向已不存在条目（read-merge-write）。
-                persistConfig { it.copy(fontId = null) }
-            }
+        launchWrite("删除弹幕字体") {
+            danmakuSettingsRepository.updateFonts { fonts -> fonts.filterNot { it.id == id } }
+            // 以最新配置判断选择：播放面板可能在本页初始化后切换字体，不能用本页旧快照清掉新选择。
+            persistConfig { if (it.fontId == id) it.copy(fontId = null) else it }
             // 删除字体文件本身；文件缺失视为已删（非错误）。
             withContext(Dispatchers.IO) {
-                runCatching { danmakuFontStore.deleteFont(target.fileName) }
+                danmakuFontStore.deleteFont(target.fileName)
             }
         }
     }
@@ -233,7 +268,7 @@ class DanmakuSettingsStateHolder(
     fun selectFont(id: String?) {
         val current = _state.value
         _state.value = current.copy(fontId = id)
-        scope.launch { persistConfig { it.copy(fontId = id) } }
+        launchWrite("选择弹幕字体") { persistConfig { it.copy(fontId = id) } }
     }
 
     /** 清除字体导入/删除的即时错误提示。 */
@@ -248,8 +283,7 @@ class DanmakuSettingsStateHolder(
      * 读当前完整 DanmakuConfig，套用 [transform] 后写回。保证只改目标字段，其余字段原样保留。
      */
     private suspend fun persistConfig(transform: (DanmakuConfig) -> DanmakuConfig) {
-        val cfg = danmakuSettingsRepository.getConfig()
-        danmakuSettingsRepository.setConfig(transform(cfg))
+        danmakuSettingsRepository.updateConfig(transform)
     }
 }
 
