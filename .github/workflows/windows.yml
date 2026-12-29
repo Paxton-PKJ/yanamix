@@ -47,6 +47,14 @@ jobs:
         shell: pwsh
         run: |
           $tasks = if ('${{ matrix.target }}' -eq 'desktop') {
+            # The real-window VBlank fixture requires a hardware display. Keep
+            # software/virtual adapters visible in the job log and JUnit report.
+            $displays = Get-CimInstance Win32_VideoController
+            $displays | Format-Table Name, AdapterCompatibility, CurrentRefreshRate | Out-Host
+            if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+                -not ($displays | Where-Object { $_.Name -notmatch 'Microsoft|Hyper-V' })) {
+              $env:YANAMIX_TEST_VIRTUAL_DISPLAY = 'true'
+            }
             # build-native.ps1 runs in Windows PowerShell 5.1. It must load its own
             # Microsoft.PowerShell.Utility, not the module inherited from pwsh 7.
             $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
