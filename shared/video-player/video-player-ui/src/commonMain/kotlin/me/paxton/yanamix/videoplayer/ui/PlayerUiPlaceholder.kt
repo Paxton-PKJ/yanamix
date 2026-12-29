@@ -200,6 +200,9 @@ fun VideoPlayerUi(
                 is PlayerEvent.SeekCompleted -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.PauseCheckpoint -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.ErrorOccurred -> playerError = event.error
+                // 后端异步发现的动作级失败（如 file-loaded 时外挂字幕被拒）：与同步命令失败同口径，进 overlay
+                // 的命令错误提示，不替换视频。
+                is PlayerEvent.ActionFailed -> commandError = event.error
                 PlayerEvent.PlaybackCompleted -> commandError = null
                 PlayerEvent.FirstFrameRendered -> hasRenderedFirstFrame = true
                 is PlayerEvent.StateChanged -> {

@@ -2,6 +2,7 @@ package me.paxton.yanamix.playback.session
 
 import kotlin.time.Duration
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -26,6 +27,11 @@ data class PreparedPlaybackSession(
     val ref: PlaybackSessionRef,
     val media: PlayerMedia,
     val resumePosition: PlaybackPosition? = null,
+    /**
+     * 本次 prepare 替换掉的旧会话 stop 上报失败的原因；null＝没有旧会话、旧会话未 started 或 stop 成功。
+     * 失败不阻断新会话（旧会话已丢弃），由调用方记录，见 docs/architecture/playback.md「单活跃会话」。
+     */
+    val replacedSessionStopFailure: DomainError? = null,
 )
 
 enum class PlaybackProgressReportReason {

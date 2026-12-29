@@ -2877,13 +2877,11 @@ private fun EpisodeDrawerPanel(
     val currentIndex = episodeContext.currentIndex
     // 按季分组成卡片：每个季一个 EpisodeSeason，季内含其各集。打开时定位到当前集所在卡片内的那一条。
     val seasons = remember(episodes) { buildEpisodeSeasons(episodes) }
-    val currentSeasonIndex = remember(seasons, currentIndex) {
-        seasons.indexOfFirst { season -> season.episodes.any { it.index == currentIndex } }
-    }
+    val scrollTarget = remember(episodes, currentIndex) { episodeDrawerScrollTarget(episodes, currentIndex) }
     val listState = rememberLazyListState()
     // 每次打开（seasons/currentIndex 稳定）定位到当前季卡片，让高亮项进入视野顶部附近。
-    LaunchedEffect(seasons, currentSeasonIndex) {
-        if (currentSeasonIndex >= 0) listState.scrollToItem(currentSeasonIndex)
+    LaunchedEffect(seasons, scrollTarget) {
+        if (scrollTarget != null) listState.scrollToItem(scrollTarget)
     }
 
     // 透明悬浮分组：不再画整块不透明 Surface。容器仅定宽 + 右贴边，背景完全透明，让半透季卡直接悬浮、
@@ -3089,6 +3087,19 @@ private fun Int.twoDigit(): String = if (this in 0..9) "0$this" else this.toStri
 // 季标题文案优先用 seasonName，缺失时用季号退化格式；季号也缺失时用通用「选集」占位（复用 strings.seasonFallback）。
 private data class EpisodeSeason(val title: String, val episodes: List<IndexedEpisode>)
 private data class IndexedEpisode(val episode: PlayerEpisode, val index: Int)
+
+/**
+ * 选集抽屉打开时滚动到的 LazyColumn 项索引：当前集所在季卡片。抽屉的第 0 项是剧名标题，季卡片从第 1 项起，
+ * 因此是「季序号 + 1」（原实现直接用季序号，定位差一项）。当前集不在列表中时为 null（不滚动）。
+ */
+internal fun episodeDrawerScrollTarget(episodes: List<PlayerEpisode>, currentIndex: Int): Int? {
+    val seasonIndex = buildEpisodeSeasons(episodes)
+        .indexOfFirst { season -> season.episodes.any { it.index == currentIndex } }
+    return if (seasonIndex >= 0) seasonIndex + EPISODE_DRAWER_HEADER_ITEM_COUNT else null
+}
+
+/** 抽屉 LazyColumn 中位于季卡片之前的项数（剧名标题一项）。 */
+private const val EPISODE_DRAWER_HEADER_ITEM_COUNT = 1
 
 private fun buildEpisodeSeasons(episodes: List<PlayerEpisode>): List<EpisodeSeason> {
     if (episodes.isEmpty()) return emptyList()

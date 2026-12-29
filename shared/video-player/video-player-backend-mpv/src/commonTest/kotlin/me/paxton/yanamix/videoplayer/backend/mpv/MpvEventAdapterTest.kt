@@ -11,8 +11,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.take
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -26,48 +24,50 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 class MpvEventAdapterTest {
+    /** 引擎事件的解释在注入的 dispatcher 上执行（不在 native 回调线程），经播放器唯一收集点发出。 */
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun engineEventsAreBridgedThroughInjectedDispatcher() = runTest {
         val upstream = MutableSharedFlow<MpvEngineEvent>()
-        val adapter = MpvEventAdapter(
+        val player = MpvMediaPlayer(
             engine = EventOnlyEngine(upstream),
+            capabilities = mpvPlayerCapabilities(windowsMpvRuntimeProfile()),
             eventDispatcher = StandardTestDispatcher(testScheduler),
         )
 
-        val event = async { adapter.events.first() }
+        val event = async { player.events.first() }
         advanceUntilIdle()
         upstream.emit(MpvEngineEvent.Player(PlayerEvent.PlaybackCompleted))
         advanceUntilIdle()
 
         assertEquals(PlayerEvent.PlaybackCompleted, event.await())
+        assertEquals(PlayerState.Completed, player.state.value)
     }
 
     @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun rawMpvEventsMapToPlayerEventsWithoutInferringPlayPauseFromBuffering() = runTest {
-        val upstream = MutableSharedFlow<MpvEngineEvent>()
-        val adapter = MpvEventAdapter(
-            engine = EventOnlyEngine(upstream),
-            eventDispatcher = StandardTestDispatcher(testScheduler),
-        )
+    fun rawMpvEventsMapToPlayerEventsWithoutInferringPlayPauseFromBuffering() {
+        val adapter = MpvEventAdapter()
         val tracks = PlayerTracks()
         val selected = SelectedTrackState(sourceId = "direct")
         val seekPosition = PlayerPosition(42.seconds, duration = 600.seconds)
         val completedPosition = PlayerPosition(600.seconds, duration = 600.seconds)
 
-        val events = async { adapter.events.take(10).toList() }
-        advanceUntilIdle()
-        upstream.emit(MpvEngineEvent.State(PlayerState.Playing))
-        upstream.emit(MpvEngineEvent.Position(PlayerPosition(10.seconds, duration = 600.seconds)))
-        upstream.emit(MpvEngineEvent.State(PlayerState.Paused))
-        upstream.emit(MpvEngineEvent.Buffering(PlayerBufferingState(isBuffering = true, cachedRanges = listOf(CachedRange(Duration.ZERO, 30.seconds)))))
-        upstream.emit(MpvEngineEvent.Tracks(tracks, selected))
-        upstream.emit(MpvEngineEvent.SeekCompleted(seekPosition))
-        upstream.emit(MpvEngineEvent.EndFile(MpvEndFileReason.Completed, completedPosition))
-        advanceUntilIdle()
+        // 按播放器的用法逐条映射：每条的输入状态是前一条映射后发布的状态。
+        var state = PlayerState.Idle
+        val mapped = listOf(
+            MpvEngineEvent.State(PlayerState.Playing),
+            MpvEngineEvent.Position(PlayerPosition(10.seconds, duration = 600.seconds)),
+            MpvEngineEvent.State(PlayerState.Paused),
+            MpvEngineEvent.Buffering(PlayerBufferingState(isBuffering = true, cachedRanges = listOf(CachedRange(Duration.ZERO, 30.seconds)))),
+            MpvEngineEvent.Tracks(tracks, selected),
+            MpvEngineEvent.SeekCompleted(seekPosition),
+            MpvEngineEvent.EndFile(MpvEndFileReason.Completed, completedPosition),
+        ).flatMap { engineEvent ->
+            adapter.map(engineEvent, state).onEach { event ->
+                if (event is PlayerEvent.StateChanged) state = event.to
+            }
+        }
 
-        val mapped = events.await()
         assertEquals(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Playing), mapped[0])
         assertIs<PlayerEvent.PositionChanged>(mapped[1])
         assertEquals(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused), mapped[2])
@@ -82,18 +82,8 @@ class MpvEventAdapterTest {
     }
 
     @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun rawMpvErrorMapsToPlayerErrorAndErrorState() = runTest {
-        val upstream = MutableSharedFlow<MpvEngineEvent>()
-        val adapter = MpvEventAdapter(
-            engine = EventOnlyEngine(upstream),
-            initialState = { PlayerState.Playing },
-            eventDispatcher = StandardTestDispatcher(testScheduler),
-        )
-
-        val events = async { adapter.events.take(2).toList() }
-        advanceUntilIdle()
-        upstream.emit(
+    fun rawMpvErrorMapsToPlayerErrorAndErrorState() {
+        val mapped = MpvEventAdapter().map(
             MpvEngineEvent.Error(
                 MpvEngineFailure(
                     operation = MpvEngineOperation.Load,
@@ -101,14 +91,41 @@ class MpvEventAdapterTest {
                     cause = "file not found",
                 ),
             ),
+            currentState = PlayerState.Playing,
         )
-        advanceUntilIdle()
 
-        val mapped = events.await()
         assertEquals(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Error), mapped[0])
         val error = assertIs<PlayerEvent.ErrorOccurred>(mapped[1]).error
         assertIs<PlayerError.MediaLoadFailed>(error)
         assertEquals("file not found", error.cause)
+    }
+
+    /** 动作级引擎错误（file-loaded 时的外挂字幕 / 待执行 seek / 初始选轨）只发 ActionFailed，不切状态。 */
+    @Test
+    fun actionLevelEngineErrorsMapToActionFailedWithoutStateChange() {
+        val actionOperations = listOf(
+            MpvEngineOperation.Seek,
+            MpvEngineOperation.SelectAudioTrack,
+            MpvEngineOperation.SelectSubtitleTrack,
+            MpvEngineOperation.SelectVideoTrack,
+            MpvEngineOperation.SetPlaybackSpeed,
+            MpvEngineOperation.ToggleStatsOverlay,
+        )
+        actionOperations.forEach { operation ->
+            val mapped = MpvEventAdapter().map(
+                MpvEngineEvent.Error(MpvEngineFailure(operation, "rejected")),
+                currentState = PlayerState.Playing,
+            )
+            assertIs<PlayerEvent.ActionFailed>(mapped.single(), "$operation 应为动作级失败")
+        }
+        MpvEngineOperation.entries.filterNot { it in actionOperations }.forEach { operation ->
+            val mapped = MpvEventAdapter().map(
+                MpvEngineEvent.Error(MpvEngineFailure(operation, "fatal")),
+                currentState = PlayerState.Playing,
+            )
+            assertEquals(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Error), mapped.first(), "$operation 仍为致命失败")
+            assertIs<PlayerEvent.ErrorOccurred>(mapped.last())
+        }
     }
 
     @Test

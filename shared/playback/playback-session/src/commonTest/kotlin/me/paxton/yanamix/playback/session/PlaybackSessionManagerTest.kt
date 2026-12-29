@@ -283,6 +283,54 @@ class PlaybackSessionManagerTest {
         assertEquals(MediaId("media-1"), reporter.stops.single().mediaId)
     }
 
+    /**
+     * 替换会话时旧会话 stop 一直失败（如 token 已撤销）：新 prepare 不得被它阻断。修复前 manager 只在 stop
+     * 成功时清空旧会话，失败直接返回，于是此后每次 prepare 都重试同一个必败的 stop，单例进程内永远无法再播放。
+     */
+    @Test
+    fun stopFailureWhileReplacingDoesNotBlockLaterSessions() {
+        val reporter = FakePlaybackReporter(
+            stopResult = DatasourceResult.Failure(DatasourceError.InvalidSession("token revoked")),
+        )
+        val manager = manager()
+        val first = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
+
+        val second = runSuspend { manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)) }
+        val third = runSuspend { manager.prepare(request(ref = mediaRef("media-3"), reporter = reporter)) }
+
+        val secondSession = assertIs<DomainResult.Success<PreparedPlaybackSession>>(
+            second,
+            "stop 失败不得阻断替换后的 prepare",
+        ).value
+        val thirdSession = assertIs<DomainResult.Success<PreparedPlaybackSession>>(
+            third,
+            "之后的 prepare 也不得被旧会话卡住",
+        ).value
+        assertEquals(listOf(MediaId("media-1")), reporter.stops.map { it.mediaId }, "旧会话只尝试 stop 一次")
+        // 失败不静默：替换时的 stop 失败随新会话交回调用方；第三次替换的是未 started 的第二个会话，无失败。
+        assertIs<PlaybackError.AuthenticationExpired>(secondSession.replacedSessionStopFailure)
+        assertEquals(null, thirdSession.replacedSessionStopFailure)
+    }
+
+    /** 显式 close 失败仍保留会话：下一次替换会再尝试一次 stop（失败后才丢弃），不在 close 处静默丢上报。 */
+    @Test
+    fun failedCloseKeepsSessionSoTheNextReplacementRetriesStopOnce() {
+        val reporter = FakePlaybackReporter(
+            stopResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("offline", cause = "offline")),
+        )
+        val manager = manager()
+        val first = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
+
+        assertIs<DomainResult.Failure>(runSuspend { manager.close(first) })
+        reporter.stopResult = DatasourceResult.Success(Unit)
+        val next = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)) })
+
+        assertEquals(2, reporter.stops.size, "close 失败后下一次替换再 stop 一次")
+        assertEquals(null, next.replacedSessionStopFailure)
+    }
+
     @Test
     fun newPrepareClosesPreviousUnstartedSessionWithoutStop() {
         val reporter = FakePlaybackReporter()

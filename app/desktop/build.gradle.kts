@@ -84,13 +84,18 @@ val desktopCacheDir = localProperties.getProperty("yanamix.desktop.cacheDir")
     }
 
 tasks.withType<JavaExec>().configureEach {
-    dependsOn(unpackWindowsLibmpv)
-    jvmArgs("-Dyanamix.mpv.windows.dll=${windowsLibmpvBinDir.file("libmpv-2.dll").asFile.absolutePath}")
-    desktopCacheDir?.let { jvmArgs("-Dyanamix.desktop.cacheDir=$it") }
-    // 播放器后端切换透传：`gradlew :app:desktop:run -Pyanamix.player.backend=mpv` 切回旧 --wid 后端；
-    // 缺省走 main.kt 的默认（mediamp）。providers.gradleProperty 为配置缓存友好写法（属性值
-    // 变化会正确失效缓存），argument provider 在执行期求值。
     val backendProperty = providers.gradleProperty("yanamix.player.backend")
+    // 经典 Windows --wid 后端准备退役。显式选择 MediaMP 的开发进程只使用其 Maven runtime，
+    // 不把另一套 libmpv/FFmpeg 放到 DLL 搜索路径。未指定时仍需尊重应用内持久化的后端选择。
+    if (!backendProperty.orNull?.trim().equals("mediamp", ignoreCase = true)) {
+        dependsOn(unpackWindowsLibmpv)
+        jvmArgs("-Dyanamix.mpv.windows.dll=${windowsLibmpvBinDir.file("libmpv-2.dll").asFile.absolutePath}")
+        environment(
+            "PATH",
+            windowsLibmpvBinDir.asFile.absolutePath + System.getProperty("path.separator") + System.getenv("PATH").orEmpty(),
+        )
+    }
+    desktopCacheDir?.let { jvmArgs("-Dyanamix.desktop.cacheDir=$it") }
     val gcCandidateMode = providers.gradleProperty("yanamix.experiment.explicitGcMode")
     val captureProfile = providers.gradleProperty("yanamix.diagnostics.captureProfile")
     val unifiedCaptureDir = providers.gradleProperty("yanamix.diagnostics.captureDir")
@@ -188,10 +193,6 @@ tasks.withType<JavaExec>().configureEach {
             systemProperty(name, value)
         }
     }
-    environment(
-        "PATH",
-        windowsLibmpvBinDir.asFile.absolutePath + System.getProperty("path.separator") + System.getenv("PATH").orEmpty(),
-    )
 }
 
 // 图形测试的 Skiko 渲染后端选择：Gradle daemon 的 -D 与环境变量**不会**自动进入 Test worker，这里显式

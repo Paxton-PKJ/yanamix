@@ -155,15 +155,22 @@ private fun List<PlayerAudioTrack>.orderAudioTracks(
     capabilities: PlayerCapabilities,
 ): List<PlayerAudioTrack> {
     if (!capabilities.supportsMultipleAudioTracks) return this
-    return sortedWith(compareBy<PlayerAudioTrack> { !it.language.matchesLanguagePreference(preference.preferredAudioLanguage) })
+    return sortedWith(compareBy<PlayerAudioTrack> { it.language.preferenceSortKey(preference.preferredAudioLanguage) })
 }
+
+// 稳定排序键：命中的按接近程度（languagePreferenceRank）在前，不命中的排最后；同键保持原轨道顺序。
+private fun String?.preferenceSortKey(preferred: String?): Int = languagePreferenceRank(preferred) ?: Int.MAX_VALUE
+
+private fun <T> List<T>.bestLanguageMatch(preferred: String?, language: (T) -> String?): T? =
+    filter { language(it).languagePreferenceRank(preferred) != null }
+        .minByOrNull { language(it).preferenceSortKey(preferred) }
 
 private fun List<PlayerSubtitleTrack>.orderSubtitleTracks(
     preference: PlaybackPreference,
     capabilities: PlayerCapabilities,
 ): List<PlayerSubtitleTrack> {
     if (!capabilities.supportsMultipleSubtitleTracks) return this
-    val ordered = sortedWith(compareBy<PlayerSubtitleTrack> { !it.language.matchesLanguagePreference(preference.preferredSubtitleLanguage) })
+    val ordered = sortedWith(compareBy<PlayerSubtitleTrack> { it.language.preferenceSortKey(preference.preferredSubtitleLanguage) })
     return if (capabilities.supportsExternalSubtitles) {
         ordered
     } else {
@@ -190,7 +197,7 @@ private fun PlayerTracks.selectedTrackState(
     }
     // Language preferences can miss a media source; the datasource default flag is the explicit fallback signal.
     val audioTrackId = if (capabilities.supportsMultipleAudioTracks) {
-        audio.firstOrNull { it.language.matchesLanguagePreference(preference.preferredAudioLanguage) }?.id
+        audio.bestLanguageMatch(preference.preferredAudioLanguage) { it.language }?.id
             ?: audio.firstOrNull { it.isDefault }?.id
     } else {
         null
@@ -201,7 +208,7 @@ private fun PlayerTracks.selectedTrackState(
         } else {
             subtitles.filterNot { it.isExternal }
         }
-        selectableSubtitles.firstOrNull { it.language.matchesLanguagePreference(preference.preferredSubtitleLanguage) }?.id
+        selectableSubtitles.bestLanguageMatch(preference.preferredSubtitleLanguage) { it.language }?.id
             ?: selectableSubtitles.firstOrNull { it.isDefault }?.id
     } else {
         null
