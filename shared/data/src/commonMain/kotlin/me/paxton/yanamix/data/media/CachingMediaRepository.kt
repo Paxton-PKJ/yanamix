@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -335,24 +334,17 @@ class CachingMediaRepository internal constructor(
                 query.cachePolicy != CachePolicy.CacheOnly ->
                     logCacheResult("获取题材列表", query.serverId, LogContext.CACHE_RESULT_MISS)
             }
-            val revalidation = MutableStateFlow<GenreRevalidation>(when {
-                query.cachePolicy == CachePolicy.CacheOnly && initialRead !is CacheRead.Hit ->
-                    GenreRevalidation.CacheOnlyMiss
-                intent != null -> GenreRevalidation.Running
-                else -> GenreRevalidation.Idle
-            })
-            val currentSnapshot = MutableStateFlow(initialRead)
-
+            val observation = CacheObservation(
+                initial = initialRead,
+                refreshing = intent != null,
+                cacheOnly = query.cachePolicy == CachePolicy.CacheOnly,
+                readBack = { cacheSnapshots.readCachedGenres(snapshot.scope, query, cacheKey) },
+            )
             launch(start = CoroutineStart.UNDISPATCHED) {
-                snapshots.collect { read ->
-                    currentSnapshot.value = read
-                }
+                snapshots.collect { read -> observation.onRead(read) }
             }
-
             launch(start = CoroutineStart.UNDISPATCHED) {
-                combine(currentSnapshot, revalidation) { read, state ->
-                    read.toGenreResource(state)
-                }.distinctUntilChanged().collect { send(it) }
+                observation.resources().collect { send(it) }
             }
 
             // trace 显式传播：`launch` 的接收者是**这个 channelFlow 的 ProducerScope**，而 withNewTrace 的
@@ -400,23 +392,15 @@ class CachingMediaRepository internal constructor(
                     logBackgroundRefreshResult("获取题材列表", result)
                 }
                 when (result) {
-                    is DomainResult.Success -> {
-                        val reread = cacheSnapshots.readCachedGenres(snapshot.scope, query, cacheKey)
-                        logPostRefreshReadNotHit("获取题材列表", reread)
-                        currentSnapshot.value = reread
-                        revalidation.value = when (reread) {
-                            is CacheRead.Hit -> GenreRevalidation.Idle
-                            CacheRead.Miss -> GenreRevalidation.Failed(
-                                DomainError.NotFound("Cache refresh completed but the genre snapshot was not found."),
-                            )
-                            is CacheRead.Corrupt -> GenreRevalidation.Failed(
-                                DomainError.Validation("Cache refresh completed but the genre snapshot could not be read back."),
-                            )
+                    is DomainResult.Success -> observation.onSuccess { read ->
+                        logPostRefreshReadNotHit("获取题材列表", read)
+                        when (read) {
+                            is CacheRead.Hit -> null
+                            CacheRead.Miss -> DomainError.NotFound("Cache refresh completed but the genre snapshot was not found.")
+                            is CacheRead.Corrupt -> DomainError.Validation("Cache refresh completed but the genre snapshot could not be read back.")
                         }
                     }
-                    is DomainResult.Failure -> {
-                        revalidation.value = GenreRevalidation.Failed(result.error)
-                    }
+                    is DomainResult.Failure -> observation.onFailure(result.error)
                 }
             }
         }
@@ -615,27 +599,23 @@ class CachingMediaRepository internal constructor(
                             cachePolicy != CachePolicy.CacheOnly ->
                                 logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS)
                         }
-                        val revalidation = MutableStateFlow<CacheRevalidation>(when {
-                            cachePolicy == CachePolicy.CacheOnly && initialRead !is CacheRead.Hit ->
-                                CacheRevalidation.CacheOnlyMiss
-                            intent != null -> CacheRevalidation.Running
-                            else -> CacheRevalidation.Idle
-                        })
-                        val currentSnapshot = MutableStateFlow(initialRead)
-
+                        val observation = CacheObservation(
+                            initial = initialRead,
+                            refreshing = intent != null,
+                            cacheOnly = cachePolicy == CachePolicy.CacheOnly,
+                            readBack = { readCached(snapshot.scope, key) },
+                        )
                         launch(start = CoroutineStart.UNDISPATCHED) {
-                            snapshots.collect { read -> currentSnapshot.value = read }
+                            snapshots.collect { read ->
+                                if (sqlCacheLifecycle.isCurrentReadGeneration(snapshot.scope, generation)) {
+                                    observation.onRead(read)
+                                }
+                            }
                         }
                         launch(start = CoroutineStart.UNDISPATCHED) {
-                            combine(currentSnapshot, revalidation) { read, state ->
-                                // SQL listeners can run before flatMapLatest processes the clear.
-                                // Never turn an obsolete generation's Miss + Idle into a Resource.
-                                if (sqlCacheLifecycle.isCurrentReadGeneration(snapshot.scope, generation)) {
-                                    read.toCachedResource(state)
-                                } else {
-                                    null
-                                }
-                            }.filterNotNull().distinctUntilChanged().collect { send(it) }
+                            observation.resources {
+                                sqlCacheLifecycle.isCurrentReadGeneration(snapshot.scope, generation)
+                            }.collect { send(it) }
                         }
 
                         // trace 显式传播：同 observeGenres——不要依赖上下文链上恰好带着 trace 元素，
@@ -678,21 +658,15 @@ class CachingMediaRepository internal constructor(
                                 logBackgroundRefreshResult(operation, result)
                             }
                             when (result) {
-                                is DomainResult.Success -> {
-                                    val reread = readCached(snapshot.scope, key)
-                                    logPostRefreshReadNotHit(operation, reread)
-                                    currentSnapshot.value = reread
-                                    revalidation.value = when (reread) {
-                                        is CacheRead.Hit -> CacheRevalidation.Idle
-                                        CacheRead.Miss -> CacheRevalidation.Failed(
-                                            DomainError.NotFound("Cache refresh completed but the cached snapshot was not found."),
-                                        )
-                                        is CacheRead.Corrupt -> CacheRevalidation.Failed(
-                                            DomainError.Validation("Cache refresh completed but the cached snapshot could not be read back."),
-                                        )
+                                is DomainResult.Success -> observation.onSuccess { read ->
+                                    logPostRefreshReadNotHit(operation, read)
+                                    when (read) {
+                                        is CacheRead.Hit -> null
+                                        CacheRead.Miss -> DomainError.NotFound("Cache refresh completed but the cached snapshot was not found.")
+                                        is CacheRead.Corrupt -> DomainError.Validation("Cache refresh completed but the cached snapshot could not be read back.")
                                     }
                                 }
-                                is DomainResult.Failure -> revalidation.value = CacheRevalidation.Failed(result.error)
+                                is DomainResult.Failure -> observation.onFailure(result.error)
                             }
                         }
                     }
@@ -1520,75 +1494,6 @@ class CachingMediaRepository internal constructor(
         }
     }
 
-    private fun CacheRead<List<Genre>>.toGenreResource(
-        revalidation: GenreRevalidation,
-    ): Resource<List<Genre>> = when (this) {
-        is CacheRead.Hit -> Resource(
-            value = value,
-            origin = Resource.Origin.Cache,
-            lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(lastLoadedAtEpochMs),
-            isRevalidating = revalidation is GenreRevalidation.Running,
-            lastFailure = (revalidation as? GenreRevalidation.Failed)?.error,
-        )
-        CacheRead.Miss -> Resource(
-            value = null,
-            origin = Resource.Origin.None,
-            lastLoadedAt = null,
-            isRevalidating = revalidation is GenreRevalidation.Running,
-            lastFailure = when (revalidation) {
-                GenreRevalidation.CacheOnlyMiss -> DomainError.NotFound("Not found")
-                is GenreRevalidation.Failed -> revalidation.error
-                GenreRevalidation.Idle, GenreRevalidation.Running -> null
-            },
-        )
-        is CacheRead.Corrupt -> Resource(
-            value = null,
-            origin = Resource.Origin.None,
-            lastLoadedAt = null,
-            isRevalidating = revalidation is GenreRevalidation.Running,
-            lastFailure = when (revalidation) {
-                GenreRevalidation.CacheOnlyMiss -> DomainError.NotFound("Not found")
-                is GenreRevalidation.Failed -> revalidation.error
-                GenreRevalidation.Running -> null
-                GenreRevalidation.Idle -> DomainError.Validation(reason)
-            },
-        )
-    }
-
-    private fun <T> CacheRead<T>.toCachedResource(
-        revalidation: CacheRevalidation,
-    ): Resource<T> = when (this) {
-        is CacheRead.Hit -> Resource(
-            value = value,
-            origin = Resource.Origin.Cache,
-            lastLoadedAt = Instant.fromEpochMilliseconds(lastLoadedAtEpochMs),
-            isRevalidating = revalidation is CacheRevalidation.Running,
-            lastFailure = (revalidation as? CacheRevalidation.Failed)?.error,
-        )
-        CacheRead.Miss -> Resource(
-            value = null,
-            origin = Resource.Origin.None,
-            lastLoadedAt = null,
-            isRevalidating = revalidation is CacheRevalidation.Running,
-            lastFailure = when (revalidation) {
-                CacheRevalidation.CacheOnlyMiss -> DomainError.NotFound("Not found")
-                is CacheRevalidation.Failed -> revalidation.error
-                CacheRevalidation.Idle, CacheRevalidation.Running -> null
-            },
-        )
-        is CacheRead.Corrupt -> Resource(
-            value = null,
-            origin = Resource.Origin.None,
-            lastLoadedAt = null,
-            isRevalidating = revalidation is CacheRevalidation.Running,
-            lastFailure = when (revalidation) {
-                CacheRevalidation.CacheOnlyMiss -> DomainError.NotFound("Not found")
-                is CacheRevalidation.Failed -> revalidation.error
-                CacheRevalidation.Running -> null
-                CacheRevalidation.Idle -> DomainError.Validation(reason)
-            },
-        )
-    }
 
     private fun <T> CacheRead<T>.toRealtimeResource(
         revalidation: RealtimeRevalidation<T>,
@@ -1810,18 +1715,5 @@ class CachingMediaRepository internal constructor(
         val cacheCommitted: Boolean,
     )
 
-    private sealed interface GenreRevalidation {
-        data object Idle : GenreRevalidation
-        data object Running : GenreRevalidation
-        data object CacheOnlyMiss : GenreRevalidation
-        data class Failed(val error: DomainError) : GenreRevalidation
-    }
-
-    private sealed interface CacheRevalidation {
-        data object Idle : CacheRevalidation
-        data object Running : CacheRevalidation
-        data object CacheOnlyMiss : CacheRevalidation
-        data class Failed(val error: DomainError) : CacheRevalidation
-    }
 
 }

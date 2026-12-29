@@ -76,6 +76,7 @@ import me.paxton.yanamix.data.cache.MembershipSyncWatermark
 import me.paxton.yanamix.data.cache.MediaSyncWatermark
 import me.paxton.yanamix.data.cache.SelectEffectiveByMediaIds
 import me.paxton.yanamix.data.cache.SerializedWriteSqliteDriver
+import me.paxton.yanamix.data.cache.createDesktopCacheDriver
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.readMediaSummaries
@@ -1931,6 +1932,9 @@ class CachingMediaRepositoryTest {
 
     @Test
     fun concurrentDifferentBrowseIdentitiesDoNotFailStorageWrites() = runTest {
+        // 两个线程共用内存 JDBC 连接会触发表锁。这里要覆盖实际桌面驱动的事务与读回交错。
+        val directory = createTempDirectory("concurrent-browse").toFile()
+        val driver = createDesktopCacheDriver(directory.absolutePath, RecordingAppLogger())
         val executor = Executors.newFixedThreadPool(2) { runnable ->
             Thread(runnable, "yanamix-storage-concurrency")
         }
@@ -1954,6 +1958,7 @@ class CachingMediaRepositoryTest {
                 datasource = datasource,
                 withSession = true,
                 storageContext = executor.asCoroutineDispatcher(),
+                initializedDriver = driver,
             )
             val firstQuery = MediaQuery(
                 serverId = serverId,
@@ -1969,6 +1974,7 @@ class CachingMediaRepositoryTest {
             release.complete(Unit)
 
             val results = listOf(first.await(), second.await())
+            assertEquals(2, enteredCount.get())
             val failures = results.filterIsInstance<DomainResult.Failure>()
             assertTrue(
                 failures.isEmpty(),
@@ -1983,6 +1989,8 @@ class CachingMediaRepositoryTest {
             results.forEach { result -> assertEquals(expected, assertSuccess(result)) }
         } finally {
             executor.shutdown()
+            driver.close()
+            directory.deleteRecursively()
         }
     }
 
@@ -3326,7 +3334,7 @@ class CachingMediaRepositoryTest {
         val statements = SqlStatementRecorder()
         val fixture = fixture(datasource = datasource, withSession = true, statementRecorder = statements)
         try {
-            val connection = fixture.driver.getConnection()
+            val connection = assertIs<JdbcSqliteDriver>(fixture.driver).getConnection()
             val variableLimit = connection.createStatement().use { statement ->
                 statement.executeQuery("PRAGMA compile_options").use { rows ->
                     buildList {
@@ -9765,9 +9773,9 @@ class CachingMediaRepositoryTest {
         monotonicClock: () -> Long = ::currentMonotonicNanos,
         // CT.1：协调器可由用例持有，才能在飞请求期间作废 generation（生产由 DataModule 接线）。
         inFlightCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
+        initializedDriver: SqlDriver? = null,
     ): Fixture {
-        val driver = driverFactory()
-        YanamixCache.Schema.create(driver)
+        val driver = initializedDriver ?: driverFactory().also { YanamixCache.Schema.create(it) }
         // 缓存与共享根清理组件共用同一个（被记录器包装后的）driver：绕过包装器会让 GC SQL
         // 在记录器与断言之外执行。无记录器时直接用 driver，沿用原有约定，不是 GC 降级。
         val cacheDriver = statementRecorder?.wrap(driver) ?: driver
@@ -10039,7 +10047,7 @@ class CachingMediaRepositoryTest {
     /**
      * CT.1：以**生产桌面驱动**承载仓储，并经其既有 `connect` 接缝注入测试侧 JDBC 代理。
      *
-     * 为什么不能只用既有 `fixture`：`fixture` 固定造 `JdbcSqliteDriver`，而工单要求 BEGIN / COMMIT 失败
+     * 为什么不能只用默认 `fixture`：默认创建 `JdbcSqliteDriver`，而工单要求 BEGIN / COMMIT 失败
      * 必须发生在**真实的** `BEGIN IMMEDIATE TRANSACTION` / `END TRANSACTION` 语句上，而不是某个测试
      * 替身的行为里。代理只拦 `prepareStatement`，其余调用原样转发给真连接；生产代码一行不改。
      */
@@ -13803,7 +13811,7 @@ class CachingMediaRepositoryTest {
 
     private fun assertFailure(result: DomainResult<*>): DomainError = assertIs<DomainResult.Failure>(result).error
 
-    private fun JdbcSqliteDriver.singleLong(sql: String): Long? = executeQuery(
+    private fun SqlDriver.singleLong(sql: String): Long? = executeQuery(
         identifier = null,
         sql = sql,
         mapper = { cursor ->
@@ -13814,7 +13822,7 @@ class CachingMediaRepositoryTest {
         binders = null,
     ).value
 
-    private fun JdbcSqliteDriver.singleString(sql: String): String? = executeQuery(
+    private fun SqlDriver.singleString(sql: String): String? = executeQuery(
         identifier = null,
         sql = sql,
         mapper = { cursor ->
@@ -13831,7 +13839,7 @@ class CachingMediaRepositoryTest {
         // 与 cache 共用同一个（可能被 statementRecorder 包装过的）driver 构造（CT.5d）。
         val sharedScopeMediaGc: SharedScopeMediaGc,
         // 直接持有 driver：损坏快照测试需要绕过 SQLDelight 类型化 API 写入非法枚举值。
-        val driver: JdbcSqliteDriver,
+        val driver: SqlDriver,
         val datasource: MediaDatasource,
         val pendingOperationStore: PendingOperationStore,
         val settingsStore: SettingsStore,
