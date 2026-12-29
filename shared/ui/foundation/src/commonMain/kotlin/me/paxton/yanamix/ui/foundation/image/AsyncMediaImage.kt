@@ -15,7 +15,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -104,15 +103,16 @@ fun AsyncMediaImage(
         identityRevision = identityRevision,
         cache = sourceResolutionCache,
     )
-    val sourceResolution by produceState<ImageSourceResolution?>(
-        initialResolution,
-        url,
-        publicContentKey,
-        identityRevision,
-        sourceResolutionCache,
-    ) {
-        if (value != null) return@produceState
-        value = resolveImageSource(
+    // 来源状态按输入键持有：url / publicContentKey / identityRevision / cache 任一原位变化都换一份新状态，
+    // 以同步可得的初值（公开内容或缓存命中）起步，否则回到占位并重新解析。
+    // 不能用 produceState(initial, keys) { if (value != null) return }：它的状态对象只在首次组合时创建，
+    // key 只重启生产协程，首次得到 Ready 后换 url 或换用户，协程看到旧值即返回，请求继续打向旧来源。
+    val sourceResolutionState = remember(url, publicContentKey, identityRevision, sourceResolutionCache) {
+        mutableStateOf<ImageSourceResolution?>(initialResolution)
+    }
+    LaunchedEffect(sourceResolutionState) {
+        if (sourceResolutionState.value != null) return@LaunchedEffect
+        sourceResolutionState.value = resolveImageSource(
             url = url,
             publicContentKey = publicContentKey,
             identityRevision = identityRevision,
@@ -120,6 +120,7 @@ fun AsyncMediaImage(
             resolver = sourceResolver,
         )
     }
+    val sourceResolution by sourceResolutionState
 
     val ready = when (val resolution = sourceResolution) {
         null -> {

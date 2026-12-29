@@ -12,6 +12,7 @@ import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 class PlayerEngineSettingsStateHolder(
     private val repository: PlayerEngineSettingsRepository,
     private val scope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val _settings = MutableStateFlow(PlayerEngineSettings())
     val settings: StateFlow<PlayerEngineSettings> = _settings.asStateFlow()
@@ -27,6 +28,8 @@ class PlayerEngineSettingsStateHolder(
     private fun update(transform: (PlayerEngineSettings) -> PlayerEngineSettings) {
         val next = transform(_settings.value)
         _settings.value = next
-        scope.launch { repository.setSettings(next) }
+        scope.launchSettingsWrite(writeErrors, "PlayerEngineSettingsStateHolder", "setSettings") {
+            repository.setSettings(next)
+        }
     }
 }

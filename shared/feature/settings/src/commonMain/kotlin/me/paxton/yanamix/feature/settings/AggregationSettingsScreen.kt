@@ -27,7 +27,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,10 +50,13 @@ import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
+import me.paxton.yanamix.ui.foundation.component.moved
+import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -75,21 +77,19 @@ fun AggregationSettingsScreen(
     val strings = remember { aggregationSettingsStrings() }
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
-    var orderedCriteria by remember { mutableStateOf(state.preferences.detailedOrder.orEmpty()) }
+    // 拖拽草稿：正常结束且顺序变化才提交，取消恢复（见 ReorderableDraft）。writeError 变化也重新对齐，
+    // 使写入失败后回到已持久化的顺序。
+    val draft = rememberReorderableDraft(state.preferences.detailedOrder.orEmpty(), state.writeError)
+    val orderedCriteria = draft.items
     var editingCriterion by remember { mutableStateOf<CrossServerComparisonCriterion?>(null) }
     val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
-        val fromCriterion = orderedCriteria.firstOrNull { criterionKey(it) == from.key } ?: return@rememberReorderableLazyListState
-        val toCriterion = orderedCriteria.firstOrNull { criterionKey(it) == to.key } ?: return@rememberReorderableLazyListState
-        val fromIndex = orderedCriteria.indexOf(fromCriterion)
-        val toIndex = orderedCriteria.indexOf(toCriterion)
-        orderedCriteria = orderedCriteria.moved(fromIndex, toIndex)
+        val current = draft.items
+        val fromIndex = current.indexOfFirst { criterionKey(it) == from.key }
+        val toIndex = current.indexOfFirst { criterionKey(it) == to.key }
+        if (fromIndex < 0 || toIndex < 0) return@rememberReorderableLazyListState
+        draft.move(fromIndex, toIndex)
     }
-
-    LaunchedEffect(state.preferences.detailedOrder, state.writeError) {
-        if (!reorderableState.isAnyItemDragging) {
-            orderedCriteria = state.preferences.detailedOrder.orEmpty()
-        }
-    }
+    val dragGestureDetector = remember(draft) { draft.wrapDetector(DragGestureDetector.Press) }
 
     fun moveCriterionWithViewportAnchor(criterion: CrossServerComparisonCriterion, direction: Int) {
         if (!state.strategyControlsEnabled) return
@@ -115,8 +115,8 @@ fun AggregationSettingsScreen(
 
         // Update the local list immediately so the button path follows the same visual
         // state transition as drag sorting. The state-holder callback persists the same
-        // order; LaunchedEffect above will reconcile it after the write completes.
-        orderedCriteria = nextOrder
+        // order; the draft's source sync above will reconcile it after the write completes.
+        draft.items = nextOrder
         onMoveCriterion(criterion, direction)
 
     }
@@ -244,8 +244,12 @@ fun AggregationSettingsScreen(
                 ReorderableItem(reorderableState, key = criterionKey(criterion)) { isDragging ->
                     val dragModifier = if (state.strategyControlsEnabled) {
                         Modifier.draggableHandle(
-                            onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                            onDragStopped = { onDetailedOrderChanged(orderedCriteria) },
+                            onDragStarted = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draft.onDragStarted()
+                            },
+                            onDragStopped = { draft.onDragStopped(onDetailedOrderChanged) },
+                            dragGestureDetector = dragGestureDetector,
                         )
                     } else {
                         Modifier
@@ -436,10 +440,6 @@ private fun OrderSummaryTag(
 }
 
 private fun criterionKey(criterion: CrossServerComparisonCriterion): String = "criterion-${criterion.name}"
-
-private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> = toMutableList().apply {
-    add(toIndex, removeAt(fromIndex))
-}
 
 internal fun calculateDetailedCriteriaAnchorRequest(
     previousOrder: List<CrossServerComparisonCriterion>,

@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.logviewer
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -119,6 +120,10 @@ class MpvLogViewerStateHolder(
 
     private var filter = MpvLogFilter()
 
+    // 写回代次（最新的赢），与应用日志侧同一机制：每次输入一个字符都会触发一次 applyFilter，读取跑在
+    // workDispatcher 上，完成顺序可能颠倒；只有代次仍是最新的读取结果才写回。
+    private var readGeneration = 0L
+
     init {
         scope.launch { load() }
         scope.launch {
@@ -157,21 +162,29 @@ class MpvLogViewerStateHolder(
     }
 
     suspend fun load() {
+        val generation = ++readGeneration
         _state.value = MpvLogViewerUiState.Loading
         try {
-            _state.value = readContent(filter)
+            val content = readContent(filter)
+            if (generation == readGeneration) _state.value = content
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _state.value = MpvLogViewerUiState.Error(e.message ?: "Unknown error")
+            if (generation == readGeneration) _state.value = MpvLogViewerUiState.Error(e.message ?: "Unknown error")
         }
     }
 
     /** 静默刷新：沿用当前筛选重读，不切 Loading 态、失败保留现有内容（与应用日志侧同口径）。 */
     suspend fun refreshSilently() {
         if (_state.value !is MpvLogViewerUiState.Content) return
+        val generation = ++readGeneration
         try {
             val fresh = readContent(filter)
+            if (generation != readGeneration) return
             if (_state.value !is MpvLogViewerUiState.Content) return
             _state.value = fresh
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // 静默失败：保留当前内容，等下一轮或用户手动操作。
         }
@@ -179,13 +192,18 @@ class MpvLogViewerStateHolder(
 
     suspend fun applyFilter(next: MpvLogFilter) {
         filter = next
+        val generation = ++readGeneration
         try {
             val fresh = readContent(next)
+            // 期间又改了筛选或清空：本次结果已过期，丢弃（最新的赢）。
+            if (generation != readGeneration) return
             // 期间状态可能已被清空等操作改成非 Content；与应用日志侧同口径，过期结果丢弃即可。
             if (_state.value !is MpvLogViewerUiState.Content && _state.value !is MpvLogViewerUiState.Loading) return
             _state.value = fresh
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _state.value = MpvLogViewerUiState.Error(e.message ?: "Unknown error")
+            if (generation == readGeneration) _state.value = MpvLogViewerUiState.Error(e.message ?: "Unknown error")
         }
     }
 
@@ -203,9 +221,13 @@ class MpvLogViewerStateHolder(
     suspend fun clearModuleSelection() = applyFilter(filter.copy(modules = emptySet()))
 
     suspend fun clearLogs() {
+        val generation = ++readGeneration
         try {
             store.clear()
-            _state.value = readContent(filter)
+            val content = readContent(filter)
+            if (generation == readGeneration) _state.value = content
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             _state.value = MpvLogViewerUiState.Error("Failed to clear mpv logs: ${e.message}")
         }

@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 
 val LocalWindowSizeClass = compositionLocalOf { WindowSizeClass.Compact }
@@ -32,8 +34,12 @@ fun AdaptiveScaffold(
     adaptiveLayoutSize: AdaptiveLayoutSize = AdaptiveLayoutSize.from(inputMode, uiFormFactor),
     content: @Composable () -> Unit,
 ) {
+    // 上一次提交的宽度档位，供迟滞判定（WindowSizeClass.next）。普通字段而非快照状态：它只在组合提交后
+    // 记录、在下一次测量时读取，读写都不应触发重组。
+    val lastWindowSizeClass = remember { WindowSizeClassMemory() }
     BoxWithConstraints(modifier = modifier) {
-        val windowSizeClass = WindowSizeClass.fromWidth(maxWidth)
+        val windowSizeClass = WindowSizeClass.next(maxWidth, lastWindowSizeClass.value)
+        SideEffect { lastWindowSizeClass.value = windowSizeClass }
         val layoutProfile = LayoutProfile.fromWindowSizeClass(windowSizeClass)
         val orientationUi = OrientationUi.fromWindowSizeClass(windowSizeClass)
 
@@ -49,4 +55,8 @@ fun AdaptiveScaffold(
             content()
         }
     }
+}
+
+private class WindowSizeClassMemory {
+    var value: WindowSizeClass? = null
 }

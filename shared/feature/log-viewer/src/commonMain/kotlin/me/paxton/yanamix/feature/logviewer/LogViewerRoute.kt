@@ -32,6 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 /**
@@ -87,7 +89,6 @@ private fun AppLogViewerBody(
     LogViewerScreen(
         state = state,
         onFilterLevelSelected = { level -> scope.launch { holder.filterByLevel(level) } },
-        onClearLogs = { scope.launch { holder.clearLogs() } },
         trailingActions = trailingActions,
     )
 }
@@ -139,6 +140,9 @@ private val LogViewerSource.label: String
 /**
  * 顶栏操作。四个控件按当前源分发到对应 Holder（由调用方绑定），故切换源后暂停/清空作用的都是当前视图。
  *
+ * 清空不可撤销：点清空按钮先弹确认对话框，确认后才调用 [onClearLogs]。对话框与按钮放在一起，
+ * 使主窗口页面与独立日志窗口两个入口都经过同一次确认。
+ *
  * @param showLevelFilter 是否显示等级筛选下拉。mpv 源传 false——它的等级筛选与模块筛选同为页内 chip
  * （mpv 只有 5 档实际会到达，一行放得下，比"点开下拉再选"少一次交互），顶栏再放一个下拉会出现两个
  * 语义相同、值却各自独立的入口。
@@ -156,6 +160,7 @@ fun LogViewerTrailingActions(
     showLevelFilter: Boolean = true,
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
+    var showClearDialog by remember { mutableStateOf(false) }
 
     Row {
         // 弹出独立窗口：置于首位，与「暂停 / 筛选 / 清空」这些页内操作区分开。
@@ -235,11 +240,31 @@ fun LogViewerTrailingActions(
         }
 
         // 清空按钮
-        IconButton(onClick = onClearLogs) {
+        IconButton(onClick = { showClearDialog = true }) {
             Icon(
                 imageVector = Icons.Default.Delete,
                 contentDescription = "清空日志",
             )
+        }
+    }
+
+    if (showClearDialog) {
+        YanamixDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = "清空日志",
+            confirmButton = {
+                YanamixDialogActions(
+                    primaryText = "确认清空",
+                    onPrimaryClick = {
+                        showClearDialog = false
+                        onClearLogs()
+                    },
+                    dismissText = "取消",
+                    onDismissClick = { showClearDialog = false },
+                )
+            },
+        ) {
+            Text("确定要清空所有日志吗？此操作不可撤销。")
         }
     }
 }

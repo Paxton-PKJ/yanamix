@@ -144,6 +144,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
+import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.math.roundToInt
@@ -408,7 +409,8 @@ fun YanamixNavigationScaffold(
     var displayedSidebarServers by remember { mutableStateOf(sidebarServers) }
     var sidebarSorting by remember { mutableStateOf(false) }
     var sidebarDragInProgress by remember { mutableStateOf(false) }
-    var sidebarDragStartOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 拖拽起点的完整快照：取消时据此恢复本地顺序（来源可能尚未回流按钮换位，不能用来源恢复）。
+    var sidebarDragStart by remember { mutableStateOf<List<YanamixNavigationServerItem>>(emptyList()) }
     var submittedSidebarOrder by remember { mutableStateOf(sidebarServers.map { it.id }) }
     var handledSortingExitSignal by remember { mutableStateOf(sidebarSortingExitSignal) }
     var previousNavigationLayout by remember { mutableStateOf(layout) }
@@ -758,12 +760,13 @@ fun YanamixNavigationScaffold(
                     onSidebarServerMoveCommitted = { submitDisplayedSidebarOrder() },
                     onSidebarDragStarted = {
                         sidebarDragInProgress = true
-                        sidebarDragStartOrder = displayedSidebarServers.map { it.id }
+                        sidebarDragStart = displayedSidebarServers
                     },
+                    onSidebarDragCancelled = { displayedSidebarServers = sidebarDragStart },
                     onSidebarDragStopped = {
                         sidebarDragInProgress = false
                         setSidebarSorting(true)
-                        if (displayedSidebarServers.map { it.id } != sidebarDragStartOrder) {
+                        if (displayedSidebarServers.map { it.id } != sidebarDragStart.map { it.id }) {
                             submitDisplayedSidebarOrder()
                         }
                     },
@@ -861,12 +864,13 @@ fun YanamixNavigationScaffold(
                         onSidebarServerMoveCommitted = { submitDisplayedSidebarOrder() },
                         onSidebarDragStarted = {
                             sidebarDragInProgress = true
-                            sidebarDragStartOrder = displayedSidebarServers.map { it.id }
+                            sidebarDragStart = displayedSidebarServers
                         },
+                        onSidebarDragCancelled = { displayedSidebarServers = sidebarDragStart },
                         onSidebarDragStopped = {
                             sidebarDragInProgress = false
                             setSidebarSorting(true)
-                            if (displayedSidebarServers.map { it.id } != sidebarDragStartOrder) {
+                            if (displayedSidebarServers.map { it.id } != sidebarDragStart.map { it.id }) {
                                 submitDisplayedSidebarOrder()
                             }
                         },
@@ -1296,6 +1300,7 @@ private fun SideNavigation(
     onSidebarServerMoved: (Int, Int) -> Unit = { _, _ -> },
     onSidebarServerMoveCommitted: () -> Unit = {},
     onSidebarDragStarted: () -> Unit = {},
+    onSidebarDragCancelled: () -> Unit = {},
     onSidebarDragStopped: () -> Unit = {},
 ) {
     val targetWidth = if (expanded) SideNavigationExpandedWidth else SideNavigationCollapsedWidth
@@ -1457,6 +1462,7 @@ private fun SideNavigation(
                         onServerMoved = onSidebarServerMoved,
                         onServerMoveCommitted = onSidebarServerMoveCommitted,
                         onDragStarted = onSidebarDragStarted,
+                        onDragCancelled = onSidebarDragCancelled,
                         onDragStopped = onSidebarDragStopped,
                     )
                 },
@@ -1722,6 +1728,8 @@ private fun ColumnScope.PlacedNavigationItems(
 /**
  * 侧边栏显式钉选服务器区：列表成员与顺序由调用方控制，拖拽只在本地即时换位，结束时提交一次。
  * 长按未移动也会收到 onDragStopped，从而进入排序态；叉是服务器主 Surface 的兄弟节点，不属于拖拽区域。
+ * 手势取消时先调用 [onDragCancelled]（调用方据此恢复拖拽起点顺序），库随后同步调用 onDragStopped，
+ * 届时顺序未变，不会提交（reorderable 在结束与取消时都调用 onDragStopped，见 ReorderableDraft）。
  */
 @Composable
 private fun SidebarServersSection(
@@ -1740,6 +1748,7 @@ private fun SidebarServersSection(
     onServerMoved: (Int, Int) -> Unit,
     onServerMoveCommitted: () -> Unit,
     onDragStarted: () -> Unit,
+    onDragCancelled: () -> Unit,
     onDragStopped: () -> Unit,
 ) {
     val workObserver = LocalNavigationWorkObserver.current.takeIf { servers.isNotEmpty() }
@@ -1753,6 +1762,13 @@ private fun SidebarServersSection(
     val lazyListState = rememberLazyListState()
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
         onServerMoved(from.index, to.index)
+    }
+    val latestOnDragCancelled by rememberUpdatedState(onDragCancelled)
+    val dragGestureDetector = remember {
+        cancelAwareDragGestureDetector(DragGestureDetector.LongPress) { onCancel ->
+            latestOnDragCancelled()
+            onCancel()
+        }
     }
     if (listStateStart != null) workObserver.span(NavigationWorkStage.SidebarListState, "setup", listStateStart, workObserver.nowNanos())
     val sortingRotation = if (sorting) {
@@ -1846,12 +1862,15 @@ private fun SidebarServersSection(
                                 strings = strings,
                                 onClick = { onServerSelected(server.id) },
                                 onRemove = { onServerRemoved(server.id) },
-                                dragModifier = Modifier.longPressDraggableHandle(
+                                // 与 longPressDraggableHandle 手势等价（库内即 draggableHandle + LongPress 检测器），
+                                // 换用可传检测器的重载以区分取消。
+                                dragModifier = Modifier.draggableHandle(
                                     onDragStarted = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onDragStarted()
                                     },
                                     onDragStopped = onDragStopped,
+                                    dragGestureDetector = dragGestureDetector,
                                 ),
                                 accessibilityActions = accessibilityActions,
                             )
@@ -2033,12 +2052,6 @@ private fun sidebarServerStrings(): SidebarServerStrings = SidebarServerStrings(
     moveDown = localizedAppText("下移", "Move down"),
     removeFromSidebar = localizedAppText("从侧边栏移除", "Remove from sidebar"),
 )
-
-private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> =
-    toMutableList().apply {
-        val item = removeAt(fromIndex)
-        add(toIndex, item)
-    }
 
 
 @Composable

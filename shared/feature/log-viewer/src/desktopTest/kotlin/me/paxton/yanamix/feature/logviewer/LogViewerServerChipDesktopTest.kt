@@ -52,7 +52,6 @@ class LogViewerServerChipDesktopTest {
                             filterLevel = null,
                         ),
                         onFilterLevelSelected = {},
-                        onClearLogs = {},
                         trailingActions = {},
                     )
                 }

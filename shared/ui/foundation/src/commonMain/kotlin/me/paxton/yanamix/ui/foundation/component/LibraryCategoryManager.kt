@@ -22,12 +22,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -44,6 +41,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import kotlinx.coroutines.launch
+import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -85,21 +83,15 @@ fun LibraryCategoryManager(
     val strings = libraryCategoryManagerStrings()
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    var orderedItems by remember { mutableStateOf(items) }
+    // 拖拽草稿：拖拽中只改本地顺序；正常结束且顺序变化才上报一次，取消恢复（见 ReorderableDraft）。
+    // 非拖拽时外部数据（新增/剔除分类、勾选变化）为准，拖拽中不覆盖，避免持久化回流打断拖拽。
+    val draft = rememberReorderableDraft(items, orderKey = { it.library.id })
+    val orderedItems = draft.items
     val lazyListState = rememberLazyListState()
-    // 库在拖拽跨越元素时回调 (from, to)：仅更新本地临时顺序保证视觉跟手，
-    // 真正的持久化在拖拽结束（onDragStopped）时统一上报一次，避免拖拽途中反复写库。
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        orderedItems = orderedItems.moved(from.index, to.index)
+        draft.move(from.index, to.index)
     }
-
-    // 非拖拽状态下，外部数据（新增/剔除分类、勾选变化）为准；拖拽中不覆盖本地临时顺序，
-    // 避免持久化回流的 items 打断正在进行的拖拽。isAnyItemDragging 由库维护。
-    LaunchedEffect(items) {
-        if (!reorderableState.isAnyItemDragging) {
-            orderedItems = items
-        }
-    }
+    val dragGestureDetector = remember(draft) { draft.wrapDetector(DragGestureDetector.Press) }
 
     /**
      * 通过按钮把某个分类上移 / 下移一位（TV 与无障碍场景无法拖拽时的替代排序手段）。
@@ -112,8 +104,8 @@ fun LibraryCategoryManager(
         if (fromIndex < 0) return
         val toIndex = fromIndex + direction
         if (toIndex < 0 || toIndex > orderedItems.lastIndex) return
-        orderedItems = orderedItems.moved(fromIndex, toIndex)
-        onOrderChanged(orderedItems.map { it.library.id })
+        draft.move(fromIndex, toIndex)
+        onOrderChanged(draft.items.map { it.library.id })
         // LazyList 按「视口顶部项的 key」锚定滚动位置：当本次换位触及 index 0 时，
         // 原首项的 key 移到 index 1，LazyList 为保持该 key 留在原位会把首个可见项索引改为 1，
         // 导致新首项被挤出视口上边缘。此处在触及首项时显式把视口归位到 index 0 抵消该 remap。
@@ -146,8 +138,14 @@ fun LibraryCategoryManager(
                     onMoveDown = { moveCategory(libraryId, +1) },
                     // draggableHandle 是 ReorderableItem 内容作用域的成员扩展，只能在此处构造。
                     dragHandleModifier = Modifier.draggableHandle(
-                        onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                        onDragStopped = { onOrderChanged(orderedItems.map { it.library.id }) },
+                        onDragStarted = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            draft.onDragStarted()
+                        },
+                        onDragStopped = {
+                            draft.onDragStopped { committed -> onOrderChanged(committed.map { it.library.id }) }
+                        },
+                        dragGestureDetector = dragGestureDetector,
                     ),
                 )
             }
@@ -241,12 +239,6 @@ private fun LibraryCategoryManagerRow(
         }
     }
 }
-
-private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> =
-    toMutableList().apply {
-        val item = removeAt(fromIndex)
-        add(toIndex, item)
-    }
 
 private data class LibraryCategoryManagerStrings(
     val dragHandle: String,

@@ -16,6 +16,7 @@ import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 class PlayerInteractionSettingsStateHolder(
     private val repository: PlayerInteractionSettingsRepository,
     private val scope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val _config = MutableStateFlow(PlayerInteractionConfig())
     val config: StateFlow<PlayerInteractionConfig> = _config.asStateFlow()
@@ -27,6 +28,8 @@ class PlayerInteractionSettingsStateHolder(
     /** 乐观更新内存态并异步持久化整份配置（与 SettingsStateHolder 的 read-modify-write 同构）。 */
     fun set(config: PlayerInteractionConfig) {
         _config.value = config
-        scope.launch { repository.setConfig(config) }
+        scope.launchSettingsWrite(writeErrors, "PlayerInteractionSettingsStateHolder", "setConfig") {
+            repository.setConfig(config)
+        }
     }
 }

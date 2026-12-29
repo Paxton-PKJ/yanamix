@@ -51,7 +51,6 @@ class LogViewerOriginChipDesktopTest {
                             filterLevel = null,
                         ),
                         onFilterLevelSelected = {},
-                        onClearLogs = {},
                         trailingActions = {},
                     )
                 }

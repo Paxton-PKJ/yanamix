@@ -25,6 +25,7 @@ class PlayerCacheSettingsStateHolder(
     private val repository: PlayerCacheSettingsRepository,
     val options: PlayerCacheOptions,
     private val scope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
     private val _config = MutableStateFlow(options.defaults)
     val config: StateFlow<PlayerCacheConfig> = _config.asStateFlow()
@@ -51,6 +52,8 @@ class PlayerCacheSettingsStateHolder(
     private fun update(transform: (PlayerCacheConfig) -> PlayerCacheConfig) {
         val next = transform(_config.value)
         _config.value = next
-        scope.launch { repository.setConfig(next) }
+        scope.launchSettingsWrite(writeErrors, "PlayerCacheSettingsStateHolder", "setConfig") {
+            repository.setConfig(next)
+        }
     }
 }

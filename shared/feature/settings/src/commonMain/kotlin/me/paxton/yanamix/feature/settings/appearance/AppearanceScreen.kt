@@ -40,10 +40,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,9 +94,15 @@ fun AppearanceScreen(
     onLibraryDynamicChanged: (Boolean) -> Unit,
     onDetailDynamicChanged: (Boolean) -> Unit,
     onFrostedPageBackgroundChanged: (Boolean) -> Unit,
+    // 毛玻璃三项滑块的拖动 / 输入回调：只用于预览，不要求持久化（每帧都会回调）。
     onFrostedContentScrimChanged: (Float) -> Unit,
     onFrostedSidebarScrimChanged: (Float) -> Unit,
     onFrostedBlurChanged: (Float) -> Unit,
+    /**
+     * 毛玻璃交互结束（松手、输入框失焦、退出预览或离开页面）：调用方此时持久化预览过的值，每次交互只写一次。
+     * 对应 YanamixSliderRow KDoc「onValueChangeFinished 时持久化，避免拖动过程高频写盘」。
+     */
+    onFrostedInteractionFinished: () -> Unit = {},
     /**
      * 预览态回调：拖动毛玻璃滑块时置 true。app-shell 据此把「最近一张毛玻璃背景图」喂给真正的导航壳背景层，
      * 让整窗（含侧边栏）呈现与详情页完全一致的毛玻璃预览；松手置 false 复原。见 [AppearanceRoute]。
@@ -117,6 +125,15 @@ fun AppearanceScreen(
     val previewing = activeSlider != null
     // 预览态上报 app-shell（驱动真实导航壳背景层）。仅在 previewing 跨越边界时触发。
     LaunchedEffect(previewing) { onFrostedPreviewActiveChange(previewing) }
+    // 预览态结束即一次交互结束：松手、输入框失焦、返回 / Esc 退出预览都经过这里，统一在此持久化。
+    // 页面在交互中途离开（未经过 previewing=false）时由 onDispose 兜住，不丢最后的值。
+    val latestInteractionFinished by rememberUpdatedState(onFrostedInteractionFinished)
+    var wasPreviewing by remember { mutableStateOf(false) }
+    LaunchedEffect(previewing) {
+        if (wasPreviewing && !previewing) latestInteractionFinished()
+        wasPreviewing = previewing
+    }
+    DisposableEffect(Unit) { onDispose { latestInteractionFinished() } }
 
     // 退出预览：清拖动 + 清焦点（并让数值框失焦）。供返回 / Esc / 点击空白区调用。
     val focusManager = LocalFocusManager.current

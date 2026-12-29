@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.logviewer
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -54,6 +55,11 @@ class LogViewerStateHolder(
     // "是否为当前路由"这一权威信号门控订阅，避免离开日志页后仍在后台读库刷新。
     // 独立日志窗口自建 Holder（窗口开启即置可见），故此信号不需要多订阅者计数。
     private val _visible = MutableStateFlow(false)
+
+    // 写回代次（最新的赢）：加载、筛选、静默刷新、清空在开始时各领一个新代次，读取结果只在代次仍是
+    // 最新时写回。读取跑在 workDispatcher 上，两次快速切换筛选的完成顺序可能颠倒，不判代次时旧读取
+    // 晚到会把新筛选的节点盖掉，筛选值与节点从此不一致。代次只在调用方线程上读写，无需同步。
+    private var readGeneration = 0L
 
     init {
         // 首次加载：Holder 创建时加载一次初始日志，后续通过实时订阅或手动操作更新。
@@ -111,11 +117,15 @@ class LogViewerStateHolder(
     }
 
     suspend fun load() {
+        val generation = ++readGeneration
         _state.value = LogViewerUiState.Loading
         try {
-            _state.value = readContent(filterLevel = null)
+            val content = readContent(filterLevel = null)
+            if (generation == readGeneration) _state.value = content
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
+            if (generation == readGeneration) _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
         }
     }
 
@@ -127,11 +137,15 @@ class LogViewerStateHolder(
      */
     suspend fun refreshSilently() {
         val current = _state.value as? LogViewerUiState.Content ?: return
+        val generation = ++readGeneration
         try {
             val fresh = readContent(filterLevel = current.filterLevel)
-            // 再次确认仍为 Content（期间用户可能切了筛选/清空）：以最新 Content 为基准写回。
+            // 期间若切了筛选 / 清空，本次结果按旧筛选读出，已过期，丢弃。
+            if (generation != readGeneration) return
             val latest = _state.value as? LogViewerUiState.Content ?: return
             _state.value = latest.copy(nodes = fresh.nodes, totalCount = fresh.totalCount)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // 静默失败：保留当前内容不变，等待下一轮或用户手动操作。
         }
@@ -160,18 +174,23 @@ class LogViewerStateHolder(
 
     suspend fun filterByLevel(level: LogLevel?) {
         val currentState = _state.value as? LogViewerUiState.Content ?: return
+        val generation = ++readGeneration
         _state.value = currentState.copy(filterLevel = level)
 
         try {
             val fresh = readContent(filterLevel = level)
+            // 期间又切了筛选或清空：本次结果已过期，丢弃（最新的赢）。
+            if (generation != readGeneration) return
             // 用 `as?` 而非 `as`：readContent 会挂起（切到 workDispatcher），期间状态可能已被清空
             // 等操作改成非 Content。硬转会抛 ClassCastException，被下面的 catch 变成一个把
             // 「class ...Loading cannot be cast to ...Content」摊给用户的错误页——那不是错误，
             // 只是本次筛选结果已过期，丢弃即可（与 refreshSilently 同口径）。
             val latest = _state.value as? LogViewerUiState.Content ?: return
             _state.value = latest.copy(nodes = fresh.nodes)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
+            if (generation == readGeneration) _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
         }
     }
 
@@ -183,6 +202,8 @@ class LogViewerStateHolder(
      * 重建换一个必然为空的结果。沿用当前筛选值，与刷新路径口径一致。
      */
     suspend fun clearLogs() {
+        // 领新代次：清空前已在途的读取带着旧日志，晚到也不得把清空结果盖回去。
+        ++readGeneration
         try {
             logStorage.clearAllLogs()
             val filterLevel = (_state.value as? LogViewerUiState.Content)?.filterLevel
@@ -191,6 +212,8 @@ class LogViewerStateHolder(
                 totalCount = 0L,
                 filterLevel = filterLevel,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             _state.value = LogViewerUiState.Error("Failed to clear logs: ${e.message}")
         }

@@ -199,6 +199,20 @@ class SettingsRepository(
         _frostedBackdropBlurDp.value = clamped
     }
 
+    // 毛玻璃三项的拖动预览：只更新 flow（导航壳背景层即时跟随），不写盘；松手时由对应 setter 持久化。
+    // 拖动滑块每帧都会回调，若每次都写，桌面端每次都要整文件重写 settings.properties。
+    fun previewFrostedContentScrimAlpha(alpha: Float) {
+        _frostedContentScrimAlpha.value = alpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
+    }
+
+    fun previewFrostedSidebarScrimAlpha(alpha: Float) {
+        _frostedSidebarScrimAlpha.value = alpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
+    }
+
+    fun previewFrostedBackdropBlurDp(dp: Float) {
+        _frostedBackdropBlurDp.value = dp.coerceIn(FrostedBackdropBlurMin, FrostedBackdropBlurMax)
+    }
+
     // 读取并钳制毛玻璃遮罩强度：无键 / 非法值时回退默认（非静默兜底——缺省即首次使用，无既有用户选择）。
     private suspend fun readScrimAlpha(key: String, default: Float): Float {
         val raw = store.readString(key) ?: return default

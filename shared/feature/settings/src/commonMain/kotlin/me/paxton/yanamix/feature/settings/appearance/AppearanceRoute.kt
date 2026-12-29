@@ -31,9 +31,10 @@ fun AppearanceRoute(
         onLibraryDynamicChanged = holder::setLibraryDynamicThemeEnabled,
         onDetailDynamicChanged = holder::setDetailDynamicThemeEnabled,
         onFrostedPageBackgroundChanged = holder::setFrostedPageBackgroundEnabled,
-        onFrostedContentScrimChanged = holder::setFrostedContentScrimAlpha,
-        onFrostedSidebarScrimChanged = holder::setFrostedSidebarScrimAlpha,
-        onFrostedBlurChanged = holder::setFrostedBackdropBlurDp,
+        onFrostedContentScrimChanged = holder::previewFrostedContentScrimAlpha,
+        onFrostedSidebarScrimChanged = holder::previewFrostedSidebarScrimAlpha,
+        onFrostedBlurChanged = holder::previewFrostedBackdropBlurDp,
+        onFrostedInteractionFinished = holder::commitFrostedPreviews,
         onFrostedPreviewActiveChange = onFrostedPreviewActiveChange,
         exitPreviewSignal = exitPreviewSignal,
     )
