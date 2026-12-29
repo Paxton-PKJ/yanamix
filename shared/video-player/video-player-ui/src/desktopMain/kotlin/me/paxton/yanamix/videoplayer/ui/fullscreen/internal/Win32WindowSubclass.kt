@@ -7,23 +7,8 @@ import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
 import me.paxton.yanamix.videoplayer.ui.platform.Gdi32Ext
 import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
+import me.paxton.yanamix.videoplayer.ui.platform.WindowPos
 import me.paxton.yanamix.videoplayer.ui.platform.WindowProc
-
-@Structure.FieldOrder("hwnd", "hwndInsertAfter", "x", "y", "cx", "cy", "flags")
-internal class WINDOWPOS() : Structure() {
-    @JvmField var hwnd: WinDef.HWND? = null
-    @JvmField var hwndInsertAfter: WinDef.HWND? = null
-    @JvmField var x: Int = 0
-    @JvmField var y: Int = 0
-    @JvmField var cx: Int = 0
-    @JvmField var cy: Int = 0
-    @JvmField var flags: Int = 0
-
-    constructor(pointer: Pointer) : this() {
-        useMemory(pointer)
-        read()
-    }
-}
 
 @Structure.FieldOrder(
     "ptReservedX", "ptReservedY",
@@ -123,7 +108,7 @@ internal class FullscreenCanvasSubclass(
                         // to the original proc (so WM_SIZE still fires for mpv) instead of consuming.
                         // The AWT peer re-issues SetWindowPos with the canvas's embedded bounds after
                         // SetParent(null); pinning to the monitor rect keeps the canvas fullscreen.
-                        val wp = WINDOWPOS(Pointer(lParam.toLong()))
+                        val wp = WindowPos(Pointer(lParam.toLong())).apply { read() }
                         wp.x = monitorLeft
                         wp.y = monitorTop
                         wp.cx = monitorWidth
@@ -132,7 +117,7 @@ internal class FullscreenCanvasSubclass(
                         wp.write()
                         // fall through to CallWindowProcA below
                     } else {
-                        val wp = WINDOWPOS(Pointer(lParam.toLong()))
+                        val wp = WindowPos(Pointer(lParam.toLong())).apply { read() }
                         wp.flags = wp.flags or User32Ext.SWP_NOMOVE or User32Ext.SWP_NOSIZE
                         wp.write()
                         // fall through to CallWindowProcA below
@@ -206,12 +191,12 @@ internal class FullscreenOverlaySubclass(
                         val result = User32Ext.INSTANCE.CallWindowProcA(
                             originalProc, hWnd, uMsg, wParam, lParam,
                         )
-                        val wp = WINDOWPOS(Pointer(lParam.toLong()))
+                        val wp = WindowPos(Pointer(lParam.toLong())).apply { read() }
                         wp.flags = wp.flags and (User32Ext.SWP_NOSIZE or User32Ext.SWP_NOMOVE).inv()
                         wp.write()
                         return result
                     } else {
-                        val wp = WINDOWPOS(Pointer(lParam.toLong()))
+                        val wp = WindowPos(Pointer(lParam.toLong())).apply { read() }
                         wp.flags = wp.flags or User32Ext.SWP_NOMOVE or User32Ext.SWP_NOSIZE
                         wp.write()
                     }
