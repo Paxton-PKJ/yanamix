@@ -65,8 +65,9 @@ import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
-import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
+import me.paxton.yanamix.data.retry.PartitionRetryTracker
+import me.paxton.yanamix.data.retry.retryContentLoad
+import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -133,9 +134,7 @@ class AggregateFavoritesStateHolder(
     private val dirtyTabs = mutableSetOf<FavoritesTab>()
     private var loadJob: Job? = null
     private var loadGeneration = 0L
-    private val partitionRetryJobs = mutableMapOf<PartitionRetryKey, Job>()
-    private var partitionRetrySequence = 0L
-    private val partitionRetryTokens = mutableMapOf<PartitionRetryKey, Long>()
+    private val partitionRetries = PartitionRetryTracker<PartitionRetryKey>()
 
     // 页级手动刷新 isRefreshing 的归属（ADR-0043）：它表示「用户那次刷新还没拿到答复」，与数据层
     // Resource.isRevalidating 是两个轴，不得合并（ADR-0066 §2）。
@@ -208,7 +207,7 @@ class AggregateFavoritesStateHolder(
         val current = _state.value.currentTabState as? AggregateFavoritesTabState.Content ?: return
         val generation = loadGeneration
         val key = PartitionRetryKey(tab, server.id.value)
-        val retryToken = beginPartitionRetry(key)
+        val retryToken = partitionRetries.begin(key)
         replacePartitionIfCurrent(
             generation = generation,
             tab = tab,
@@ -228,12 +227,12 @@ class AggregateFavoritesStateHolder(
                     CachePolicy.ForceRefresh,
                 )
             }
-            if (isCurrentPartitionRetry(key, retryToken)) {
+            if (partitionRetries.isCurrent(key, retryToken)) {
                 replacePartitionIfCurrent(generation, tab, result)
             }
-            finishPartitionRetry(key, retryToken)
+            partitionRetries.finish(key, retryToken)
         }
-        partitionRetryJobs[key] = job
+        partitionRetries.attach(key, job)
         job.start()
     }
 
@@ -359,7 +358,7 @@ class AggregateFavoritesStateHolder(
     ): Boolean {
         if (!partition.hasRetryableContentFailure()) return false
         if (resource.isRevalidating) return false
-        if (partitionRetryTokens.containsKey(PartitionRetryKey(tab, server.id.value))) return false
+        if (partitionRetries.contains(PartitionRetryKey(tab, server.id.value))) return false
         return resource.value == null || cachePolicy == CachePolicy.ForceRefresh
     }
 
@@ -402,7 +401,7 @@ class AggregateFavoritesStateHolder(
         server: ServerProfile,
     ) {
         val key = PartitionRetryKey(tab, server.id.value)
-        val retryToken = beginPartitionRetry(key)
+        val retryToken = partitionRetries.begin(key)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val result = retryContentLoad(
                 initialFailureCount = 1,
@@ -416,12 +415,12 @@ class AggregateFavoritesStateHolder(
                     CachePolicy.ForceRefresh,
                 )
             }
-            if (isCurrentPartitionRetry(key, retryToken)) {
+            if (partitionRetries.isCurrent(key, retryToken)) {
                 replacePartitionIfCurrent(generation, tab, result)
             }
-            finishPartitionRetry(key, retryToken)
+            partitionRetries.finish(key, retryToken)
         }
-        partitionRetryJobs[key] = job
+        partitionRetries.attach(key, job)
         job.start()
     }
 
@@ -445,29 +444,11 @@ class AggregateFavoritesStateHolder(
         loadGeneration++
         loadJob?.cancel()
         loadJob = null
-        partitionRetryJobs.values.forEach(Job::cancel)
-        partitionRetryJobs.clear()
-        partitionRetryTokens.clear()
+        partitionRetries.cancelAll()
         // 新意图会重建全部订阅，旧代号的重新校验记账一并作废，否则上一次的残留会让刷新指示器不落。
         revalidatingServers.clear()
         userRefreshActive = false
         return loadGeneration
-    }
-
-    private fun beginPartitionRetry(key: PartitionRetryKey): Long {
-        partitionRetryJobs.remove(key)?.cancel()
-        val token = ++partitionRetrySequence
-        partitionRetryTokens[key] = token
-        return token
-    }
-
-    private fun isCurrentPartitionRetry(key: PartitionRetryKey, token: Long): Boolean =
-        partitionRetryTokens[key] == token
-
-    private fun finishPartitionRetry(key: PartitionRetryKey, token: Long) {
-        if (partitionRetryTokens[key] != token) return
-        partitionRetryTokens.remove(key)
-        partitionRetryJobs.remove(key)
     }
 
     private fun ServerPartitioned<SearchResult>.toTabState(): AggregateFavoritesTabState =

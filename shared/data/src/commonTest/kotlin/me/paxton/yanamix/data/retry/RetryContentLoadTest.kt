@@ -1,15 +1,20 @@
-package me.paxton.yanamix.ui.foundation.retry
+package me.paxton.yanamix.data.retry
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.retry.RetrySpec
+import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.domain.server.ServerProfile
 
 class RetryContentLoadTest {
@@ -90,6 +95,45 @@ class RetryContentLoadTest {
             (1 until RetrySpec.maxRetries).map(RetrySpec::delayFor),
             delays,
         )
+    }
+
+    @Test
+    fun automaticRetryCountsTheInitialFanOutFailureInTheBudget() = runTest {
+        val delays = mutableListOf<Duration>()
+        var calls = 0
+
+        val result = retryContentLoad(
+            initialFailureCount = 1,
+            isRetryableFailure = { true },
+            delay = { delays += it },
+        ) {
+            calls++
+            "failure-$calls"
+        }
+
+        assertEquals(RetrySpec.maxRetries - 1, calls)
+        assertEquals("failure-$calls", result)
+        assertEquals((1 until RetrySpec.maxRetries).map(RetrySpec::delayFor), delays)
+    }
+
+    @Test
+    fun cancellationDuringBackoffPropagatesWithoutStartingTheNextRead() = runTest {
+        val cancellation = CancellationException("superseded")
+        var calls = 0
+
+        val thrown = assertFailsWith<CancellationException> {
+            retryContentLoad(
+                initialFailureCount = 1,
+                isRetryableFailure = { true },
+                delay = { throw cancellation },
+            ) {
+                calls++
+                "failure"
+            }
+        }
+
+        assertSame(cancellation, thrown)
+        assertEquals(0, calls)
     }
 
     @Test

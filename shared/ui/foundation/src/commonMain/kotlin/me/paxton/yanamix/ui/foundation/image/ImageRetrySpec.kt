@@ -1,7 +1,7 @@
 package me.paxton.yanamix.ui.foundation.image
 
 import kotlin.time.Duration
-import me.paxton.yanamix.ui.foundation.retry.RetrySpec
+import me.paxton.yanamix.domain.retry.RetrySpec
 
 /**
  * 图片加载失败退避重试参数集中常量。

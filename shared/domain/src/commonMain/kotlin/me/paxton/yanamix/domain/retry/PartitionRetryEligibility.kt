@@ -1,4 +1,4 @@
-package me.paxton.yanamix.ui.foundation.retry
+package me.paxton.yanamix.domain.retry
 
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition

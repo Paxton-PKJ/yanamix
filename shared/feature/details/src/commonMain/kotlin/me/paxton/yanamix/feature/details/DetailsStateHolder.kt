@@ -45,9 +45,10 @@ import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
-import me.paxton.yanamix.ui.foundation.retry.RetrySpec
-import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
-import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
+import me.paxton.yanamix.data.retry.PartitionRetryTracker
+import me.paxton.yanamix.data.retry.retryContentLoad
+import me.paxton.yanamix.domain.retry.RetrySpec
+import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 class DetailsStateHolder(
@@ -110,9 +111,7 @@ class DetailsStateHolder(
      * 聚合总开关关掉时清零：关掉再打开属于新的一轮，不应凭上一轮的点击自动扇出。
      */
     private var crossServerLookupRequested: Boolean = false
-    private val crossServerPartitionRetryJobs = mutableMapOf<String, Job>()
-    private var crossServerPartitionRetrySequence = 0L
-    private val crossServerPartitionRetryTokens = mutableMapOf<String, Long>()
+    private val crossServerPartitionRetries = PartitionRetryTracker<String>()
 
     private var aggregationActive = aggregationEnabledState?.value ?: aggregationEnabled
 
@@ -305,9 +304,7 @@ class DetailsStateHolder(
             if (!enabled) {
                 crossServerMatchesJob?.cancel()
                 crossServerEpisodeEvaluationJob?.cancel()
-                crossServerPartitionRetryJobs.values.forEach(Job::cancel)
-                crossServerPartitionRetryJobs.clear()
-                crossServerPartitionRetryTokens.clear()
+                crossServerPartitionRetries.cancelAll()
                 crossServerMatchesGeneration++
                 _state.value = current.copy(crossServer = CrossServerMatchState.Hidden)
             } else {
@@ -362,7 +359,7 @@ class DetailsStateHolder(
         val partition = ready.partitioned.partitions.firstOrNull { it.server.id == server.id } ?: return
         val generation = crossServerMatchesGeneration
         val key = server.id.value
-        val retryToken = beginCrossServerPartitionRetry(key)
+        val retryToken = crossServerPartitionRetries.begin(key)
         replaceCrossServerPartitionIfCurrent(
             generation = generation,
             detail = current.detail,
@@ -376,12 +373,12 @@ class DetailsStateHolder(
             ) {
                 useCase.findSameMediaPartition(current.detail, server)
             }
-            if (isCurrentCrossServerPartitionRetry(key, retryToken)) {
+            if (crossServerPartitionRetries.isCurrent(key, retryToken)) {
                 replaceCrossServerPartitionIfCurrent(generation, current.detail, result)
             }
-            finishCrossServerPartitionRetry(key, retryToken)
+            crossServerPartitionRetries.finish(key, retryToken)
         }
-        crossServerPartitionRetryJobs[key] = job
+        crossServerPartitionRetries.attach(key, job)
         job.start()
     }
 
@@ -918,9 +915,7 @@ class DetailsStateHolder(
     private fun resolveCrossServerMatches() {
         val useCase = findSameMediaAcrossServersUseCase ?: return
         crossServerMatchesJob?.cancel()
-        crossServerPartitionRetryJobs.values.forEach(Job::cancel)
-        crossServerPartitionRetryJobs.clear()
-        crossServerPartitionRetryTokens.clear()
+        crossServerPartitionRetries.cancelAll()
         val generation = ++crossServerMatchesGeneration
         crossServerMatchesJob = scope.launch {
             useCase.findSameMedia(currentDetail = (_state.value as? DetailsUiState.Content)?.detail ?: return@launch)
@@ -982,7 +977,7 @@ class DetailsStateHolder(
         server: me.paxton.yanamix.domain.server.ServerProfile,
     ) {
         val key = server.id.value
-        val retryToken = beginCrossServerPartitionRetry(key)
+        val retryToken = crossServerPartitionRetries.begin(key)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val useCase = findSameMediaAcrossServersUseCase ?: return@launch
             val result = retryContentLoad(
@@ -991,12 +986,12 @@ class DetailsStateHolder(
             ) {
                 useCase.findSameMediaPartition(detail, server)
             }
-            if (isCurrentCrossServerPartitionRetry(key, retryToken)) {
+            if (crossServerPartitionRetries.isCurrent(key, retryToken)) {
                 replaceCrossServerPartitionIfCurrent(generation, detail, result)
             }
-            finishCrossServerPartitionRetry(key, retryToken)
+            crossServerPartitionRetries.finish(key, retryToken)
         }
-        crossServerPartitionRetryJobs[key] = job
+        crossServerPartitionRetries.attach(key, job)
         job.start()
     }
 
@@ -1027,22 +1022,6 @@ class DetailsStateHolder(
 
     private fun isCurrentCrossServerRequest(generation: Long): Boolean =
         aggregationActive && generation == crossServerMatchesGeneration
-
-    private fun beginCrossServerPartitionRetry(key: String): Long {
-        crossServerPartitionRetryJobs.remove(key)?.cancel()
-        val token = ++crossServerPartitionRetrySequence
-        crossServerPartitionRetryTokens[key] = token
-        return token
-    }
-
-    private fun isCurrentCrossServerPartitionRetry(key: String, token: Long): Boolean =
-        crossServerPartitionRetryTokens[key] == token
-
-    private fun finishCrossServerPartitionRetry(key: String, token: Long) {
-        if (crossServerPartitionRetryTokens[key] != token) return
-        crossServerPartitionRetryTokens.remove(key)
-        crossServerPartitionRetryJobs.remove(key)
-    }
 
 
     /**
