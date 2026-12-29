@@ -1,0 +1,113 @@
+name: Package (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: all, windows-portable, windows-msi, android-mobile or android-tv
+        type: string
+        default: all
+      variant:
+        description: debug or release; official packages require release
+        type: string
+        default: debug
+      official:
+        description: Prepare unsigned release inputs for the separate signing workflow
+        type: boolean
+        default: false
+    outputs:
+      artifact-pattern:
+        description: Each matching artifact contains one payload, SHA256SUMS.txt and build-info.json
+        value: package-*-${{ github.run_attempt }}
+
+# No secrets, signing credentials or repository write permissions enter packaging.
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: windows-2025
+    outputs:
+      targets: ${{ steps.select.outputs.targets }}
+    steps:
+      - id: select
+        shell: pwsh
+        env:
+          TARGET: ${{ inputs.target }}
+          VARIANT: ${{ inputs.variant }}
+          OFFICIAL: ${{ inputs.official }}
+        run: |
+          $targets = @('windows-portable', 'windows-msi', 'android-mobile', 'android-tv')
+          if ($env:TARGET -ne 'all' -and $env:TARGET -notin $targets) { throw 'Unsupported target' }
+          if ($env:VARIANT -notin @('debug', 'release')) { throw 'Unsupported variant' }
+          if ($env:OFFICIAL -eq 'true' -and $env:VARIANT -ne 'release') { throw 'Official packaging requires release' }
+          $selected = if ($env:TARGET -eq 'all') { $targets } else { @($env:TARGET) }
+          "targets=$(ConvertTo-Json -InputObject @($selected) -Compress)" >> $env:GITHUB_OUTPUT
+
+  package:
+    needs: select
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.select.outputs.targets) }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PACKAGE_TARGET: ${{ matrix.target }}
+      PACKAGE_VARIANT: ${{ inputs.variant }}
+      PACKAGE_OFFICIAL: ${{ inputs.official }}
+      WINDOWS_DISTRIBUTION_APPROVED: ${{ vars.WINDOWS_DISTRIBUTION_APPROVED }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+      - name: Test package inspection helpers
+        run: |
+          python -m unittest discover -s tools/ci -p test_package_artifacts.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the selected distribution
+        run: |
+          $task = switch ($env:PACKAGE_TARGET) {
+            'windows-portable' { ':app:desktop:createDistributable' }
+            'windows-msi' { ':app:desktop:packageMsi' }
+            'android-mobile' { ':app:android-mobile:assemble' + (Get-Culture).TextInfo.ToTitleCase($env:PACKAGE_VARIANT) }
+            'android-tv' { ':app:android-tv:assemble' + (Get-Culture).TextInfo.ToTitleCase($env:PACKAGE_VARIANT) }
+            default { throw 'Unsupported target' }
+          }
+          $env:PSModulePath = $env:YANAMIX_PS5_MODULE_PATH
+          .\gradlew.bat $task --console=plain --stacktrace
+          $gradleExit = $LASTEXITCODE
+          "GRADLE_EXIT=$gradleExit"
+          if ($gradleExit -ne 0) { exit $gradleExit }
+      - name: Inspect MSI identity and administrative image
+        if: matrix.target == 'windows-msi'
+        run: |
+          .\tools\ci\package_msi.ps1
+      - name: Validate actual contents and prepare unsigned signing inputs
+        run: |
+          $arguments = @('tools/ci/package_artifacts.py', '--target', $env:PACKAGE_TARGET,
+            '--variant', $env:PACKAGE_VARIANT, '--sha', $env:GITHUB_SHA,
+            '--run-id', $env:GITHUB_RUN_ID, '--run-attempt', $env:GITHUB_RUN_ATTEMPT)
+          if ($env:PACKAGE_OFFICIAL -eq 'true') { $arguments += '--official' }
+          python @arguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check Windows distribution approval before any upload
+        if: github.event_name != 'pull_request' && startsWith(matrix.target, 'windows-')
+        run: |
+          if ($env:WINDOWS_DISTRIBUTION_APPROVED -eq 'true') {
+            'Windows distribution upload enabled by repository variable WINDOWS_DISTRIBUTION_APPROVED=true.' >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            'Windows package was built and inspected. Upload is disabled: WINDOWS_DISTRIBUTION_APPROVED is not true. No distribution permission is inferred.' >> $env:GITHUB_STEP_SUMMARY
+          }
+      # Public Actions artifacts are downloadable. This gate also applies to official callers.
+      - name: Upload validated unsigned package
+        if: github.event_name != 'pull_request' && (!startsWith(matrix.target, 'windows-') || vars.WINDOWS_DISTRIBUTION_APPROVED == 'true')
+        uses: actions/upload-artifact@v6
+        with:
+          name: package-${{ matrix.target }}-${{ github.run_attempt }}
+          path: build/ci-packages/${{ matrix.target }}/*
+          if-no-files-found: error
+          compression-level: 0

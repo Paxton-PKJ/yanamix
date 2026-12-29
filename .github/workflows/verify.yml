@@ -1,0 +1,35 @@
+name: Verification
+
+on:
+  pull_request:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('verify-pr-{0}', github.event.pull_request.number) || format('verify-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    uses: ./.github/workflows/_verify.yml
+    with:
+      docs_only: true
+
+  # Keep one stable required-check name for every PR, including prose-only PRs.
+  verify:
+    name: verify
+    if: always()
+    needs: checks
+    runs-on: windows-2025
+    permissions: {}
+    steps:
+      - shell: pwsh
+        env:
+          RESULT: ${{ needs.checks.result }}
+        run: |
+          if ($env:RESULT -ne 'success') { throw "Required verification result: $env:RESULT" }

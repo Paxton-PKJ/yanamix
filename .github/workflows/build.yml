@@ -1,0 +1,41 @@
+name: Build packages
+
+on:
+  # Exercise the actual Windows and Android distribution tasks when packaging
+  # logic changes. PR jobs inspect the payloads in place and never upload them.
+  pull_request:
+    paths:
+      - '.github/workflows/build.yml'
+      - '.github/workflows/_package.yml'
+      - 'tools/ci/package_*'
+  workflow_dispatch:
+    # GitHub's native branch/tag selector supplies the ref. No second ref input.
+    inputs:
+      target:
+        description: Distribution to build and inspect (Windows upload requires repository approval)
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-portable
+          - windows-msi
+          - android-mobile
+          - android-tv
+      variant:
+        description: Android build variant (Windows uses the standard Compose distribution tasks)
+        type: choice
+        default: debug
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/_package.yml
+    with:
+      target: ${{ github.event_name == 'pull_request' && 'all' || inputs.target }}
+      variant: ${{ github.event_name == 'pull_request' && 'release' || inputs.variant }}
+      official: false

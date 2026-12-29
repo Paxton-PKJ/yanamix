@@ -23,6 +23,7 @@ node_modules/
 .codex
 .github/*
 !.github/workflows/
+!.github/actions/
 .agents
 .trellis
 docs/external

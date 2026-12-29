@@ -1,0 +1,84 @@
+name: Targeted diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      module:
+        description: Allowed module (class-to-task allowlist is in tools/ci/diagnostics_tests.py)
+        type: choice
+        default: ':shared:video-player:video-player-api'
+        options:
+          - ':shared:video-player:video-player-api'
+          - ':shared:video-player:video-player-ui'
+          - ':shared:video-player:video-player-backend-mediamp'
+          - ':shared:data'
+          - ':shared:ui:foundation'
+          - ':shared:danmaku:danmaku-ui'
+          - ':app:desktop'
+      class:
+        description: Exact fully-qualified allowed test class; GPU/playback/device tests are excluded
+        type: string
+        required: true
+        default: me.paxton.yanamix.videoplayer.api.PlayerEngineSettingsTest
+      method:
+        description: Optional exact JVM method identifier; leave empty for the whole selected class
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostics:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+      - name: Test diagnostic selection and evidence checks
+        run: |
+          python -m unittest discover -s tools/ci -p test_diagnostics_tests.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Resolve an exact allowed test selection
+        id: plan
+        env:
+          DIAGNOSTICS_MODULE: ${{ inputs.module }}
+          DIAGNOSTICS_CLASS: ${{ inputs.class }}
+          DIAGNOSTICS_METHOD: ${{ inputs.method }}
+        run: |
+          python tools/ci/diagnostics_tests.py plan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Execute the selected Gradle test task
+        id: gradle
+        run: |
+          $plan = Get-Content -LiteralPath build/ci-diagnostics/plan.json -Raw | ConvertFrom-Json
+          $gradleArguments = @($plan.gradle_arguments | ForEach-Object { [string]$_ })
+          "GRADLE_SELECTION=$($plan.task) --tests $($plan.filter)" | Tee-Object -FilePath gradle.log
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:PSModulePath = $env:YANAMIX_PS5_MODULE_PATH
+          .\gradlew.bat @gradleArguments 2>&1 | Tee-Object -FilePath gradle.log -Append
+          $gradleExit = $LASTEXITCODE
+          "GRADLE_EXIT=$gradleExit" | Tee-Object -FilePath gradle.log -Append
+          exit $gradleExit
+      - name: Verify executed task and exact fresh JUnit identities
+        if: always() && steps.plan.outcome == 'success'
+        run: |
+          python tools/ci/diagnostics_tests.py collect
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve selection, logs and actual test evidence
+        if: always() && steps.plan.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: diagnostics-${{ github.run_attempt }}
+          path: |
+            gradle.log
+            build/ci-diagnostics/*
+            **/build/test-results/**/TEST-*.xml
+            shared/danmaku/danmaku-ui/build/diagnostics/class-preparation/**
+            app/desktop/build/gc-policy-tests/**
+          if-no-files-found: error
