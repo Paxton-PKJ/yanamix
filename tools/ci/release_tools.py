@@ -172,6 +172,9 @@ def extract_portable(archive: Path, destination: Path) -> None:
     names = set()
     with zipfile.ZipFile(archive) as source:
         for entry in source.infolist():
+            # ZipInfo.filename on Windows has already converted backslashes to
+            # slashes. Check the central directory name before any normalization.
+            require(entry.orig_filename == entry.filename, "noncanonical portable archive name")
             path = PurePosixPath(entry.filename)
             mode = entry.external_attr >> 16
             require(not path.is_absolute() and ".." not in path.parts and "\\" not in entry.filename,

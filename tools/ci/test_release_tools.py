@@ -140,7 +140,13 @@ class PackageInputTest(unittest.TestCase):
                 archive = self.root / "bad.zip"
                 with zipfile.ZipFile(archive, "w") as output:
                     for name in entries:
-                        output.writestr(name, b"input")
+                        entry = zipfile.ZipInfo(name)
+                        # Preserve the literal test case even on Windows, where
+                        # ZipInfo.__init__ normalizes native separators.
+                        entry.filename = name
+                        output.writestr(entry, b"input")
+                with zipfile.ZipFile(archive) as source:
+                    self.assertEqual(tuple(i.orig_filename for i in source.infolist()), entries)
                 with self.assertRaises(ValueError):
                     release.extract_portable(archive, self.root / "extract")
 
