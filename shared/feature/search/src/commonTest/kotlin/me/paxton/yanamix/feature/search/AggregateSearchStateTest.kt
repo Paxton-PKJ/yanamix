@@ -130,6 +130,44 @@ class AggregateSearchStateTest {
     }
 
     @Test
+    fun partitionRetryRetainsResultsUntilSuccessAndANewSearchStartsFresh() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val original = partitioned()
+        val useCase = MutableAggregateContentUseCase(original, progressive = true)
+        val holder = AggregateSearchStateHolder(useCase, scope)
+        holder.updateQuery("series")
+        holder.search()
+        useCase.completePartition(serverA.id)
+        useCase.completePartition(serverB.id)
+        scope.advanceUntilIdle()
+        fun content() = assertIs<AggregateSearchUiState.Content>(holder.state.value)
+        val a = original.partitions[0]
+        val b = original.partitions[1]
+        val failed = PartitionStatus.Degraded(DomainError.ExternalFailure("server unavailable"))
+        useCase.result = ServerPartitioned(listOf(a.copy(status = failed, items = emptyList()), b))
+
+        holder.retryPartition(serverA)
+        assertEquals(listOf(a.copy(status = PartitionStatus.Loading), b), content().partitions)
+        scope.advanceUntilIdle()
+        assertEquals(listOf(a.copy(status = failed), b), content().partitions)
+
+        val replacement = a.copy(items = listOf(mediaResult(serverA.id, "a2", "New result")))
+        useCase.result = ServerPartitioned(listOf(replacement, b))
+        holder.retryPartition(serverA)
+        scope.advanceUntilIdle()
+        assertEquals(listOf(replacement, b), content().partitions)
+
+        useCase.result = ServerPartitioned(listOf(a.copy(status = failed, items = emptyList())))
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(listOf(replacement.copy(status = failed)), content().partitions)
+        holder.updateQuery("different")
+        holder.search()
+        scope.advanceUntilIdle()
+        assertEquals(useCase.result.partitions, content().partitions)
+    }
+
+    @Test
     fun forceRefreshFromErrorStateFallsBackToFullLoad() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
