@@ -82,7 +82,7 @@ jobs:
           $gradleExit = $LASTEXITCODE
           "GRADLE_EXIT=$gradleExit"
           if ($gradleExit -ne 0) { exit $gradleExit }
-      - name: Inspect MSI identity and administrative image
+      - name: Inspect MSI identity and embedded cabinets
         if: matrix.target == 'windows-msi'
         run: |
           .\tools\ci\package_msi.ps1
