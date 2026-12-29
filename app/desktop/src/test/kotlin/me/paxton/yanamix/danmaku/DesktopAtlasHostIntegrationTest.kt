@@ -40,6 +40,10 @@ import kotlin.test.assertTrue
 class DesktopAtlasHostIntegrationTest {
     @Test(timeout = 300_000) // Existing controlled-graphics termination budget.
     fun ordinaryHostUsesAtlasAcrossGenerationsResizeAndClose() = runBlocking {
+        org.junit.Assume.assumeFalse(
+            "The Windows runner has no hardware display for Direct3D and monitor VBlank",
+            System.getenv("YANAMIX_TEST_VIRTUAL_DISPLAY") == "true",
+        )
         check(System.getProperty("os.name").startsWith("Windows") && !GraphicsEnvironment.isHeadless())
         assertNull(System.getProperty("yanamix.experiment.danmakuTextRenderer"), "This fixture verifies ordinary startup without a renderer override")
         val frames = Channel<DanmakuTextRendererFrame>(Channel.CONFLATED)
