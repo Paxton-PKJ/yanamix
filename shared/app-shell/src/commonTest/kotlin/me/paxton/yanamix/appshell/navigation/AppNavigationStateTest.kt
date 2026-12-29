@@ -378,7 +378,7 @@ class AppNavigationStateTest {
         assertTrue(lowerScope.isActive)
         nav.goBack()
         assertSame(lower, nav.currentEntry.value)
-        assertSame(lowerScope, nav.entryHolder(lower) { error("Lower visit must survive") })
+        assertSame(lowerScope, nav.entryHolder<CoroutineScope>(lower) { error("Lower visit must survive") })
     }
 
     @Test
@@ -395,7 +395,7 @@ class AppNavigationStateTest {
         val incomingScope = nav.entryHolder(incoming) { it }
         assertNotSame(departingScope, incomingScope)
         // NavDisplay can still compose the departing visit while the new visit is entering.
-        assertSame(departingScope, nav.entryHolder(departing) { error("Exit holder must be retained") })
+        assertSame(departingScope, nav.entryHolder<CoroutineScope>(departing) { error("Exit holder must be retained") })
         runCurrent()
         advanceTimeBy(400)
         runCurrent()

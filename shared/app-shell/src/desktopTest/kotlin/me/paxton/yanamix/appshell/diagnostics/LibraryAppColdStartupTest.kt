@@ -12,6 +12,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasClickAction
@@ -87,6 +88,14 @@ class LibraryAppColdStartupTest {
 
     internal fun runNavigationStartup(blocked: Boolean) = runApplicationStartup(false, blocked)
 
+    private fun runStartupComposeUiTest(verifyRootLifecycle: Boolean, block: suspend DesktopComposeUiTest.() -> Unit) {
+        if (verifyRootLifecycle) {
+            runControlledGraphicsReplay(width = 1100, height = 760, block = block)
+        } else {
+            runDesktopComposeUiTest(width = 1100, height = 760) { block() }
+        }
+    }
+
     private fun runApplicationStartup(verifyRootLifecycle: Boolean, navigationScenario: Boolean? = null) = withStartupRecording {
         val maxima = mutableListOf<Double>()
         val visibleMaxima = mutableListOf<Double>()
@@ -95,7 +104,7 @@ class LibraryAppColdStartupTest {
         println("[startup-cold-fixture] case=$fixtureCase")
         var exportFailure: Throwable? = null
         try { repeat(if (verifyRootLifecycle || navigationScenario != null) 1 else 2) { pass ->
-            runDesktopComposeUiTest(width = 1100, height = 760) {
+            runStartupComposeUiTest(verifyRootLifecycle) {
                 val fixture = LibraryInteractionFixture(distinctImages = fixtureCase == "multi-image")
                 fixture.releaseInitialData()
                 val mediaRepository = if (fixtureCase == "no-images") {

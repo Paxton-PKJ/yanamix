@@ -21,12 +21,30 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.di.FakeAppFileSystem
+import me.paxton.yanamix.appshell.di.FakeAppLogger
+import me.paxton.yanamix.appshell.di.FakeNetworkMonitor
+import me.paxton.yanamix.appshell.di.FakePlatformServices
+import me.paxton.yanamix.appshell.di.FakeSecureStorage
+import me.paxton.yanamix.appshell.di.FakeSettingsStore
+import me.paxton.yanamix.appshell.di.FakeSystemLanguageProvider
+import me.paxton.yanamix.appshell.di.FakeTokenStore
 import me.paxton.yanamix.appshell.diagnostics.LibraryInteractionFixture
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
+import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.appearance.FixedSystemAppearanceProvider
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
+import me.paxton.yanamix.platform.api.network.NetworkMonitor
+import me.paxton.yanamix.platform.api.storage.SecureStorage
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
@@ -50,9 +68,31 @@ class AppLifetimeTest {
     private class EagerResource(var closed: Int = 0) : ResourceAlias
 
     @Test
+    fun fakePlatformResolvesOptionalConstructorDefaultsWithoutStringBinding() {
+        val application = createYanamixApplication(platformModule = platformFakeModule)
+        try {
+            val koin = application.koin
+            val platform = koin.get<PlatformServices>()
+            assertEquals("en", platform.systemLanguageProvider.currentLanguageTag())
+            assertSame(platform.systemLanguageProvider, koin.get<SystemLanguageProvider>())
+            assertSame(platform.tokenStore, koin.get<TokenStore>())
+            assertSame(platform.settingsStore, koin.get<SettingsStore>())
+            assertSame(platform.secureStorage, koin.get<SecureStorage>())
+            assertSame(platform.systemAppearanceProvider, koin.get<SystemAppearanceProvider>())
+            assertSame(platform.networkMonitor, koin.get<NetworkMonitor>())
+            assertSame(platform.fileSystem, koin.get<AppFileSystem>())
+            assertSame(platform.logger, koin.get<AppLogger>())
+            assertSame(platform.crashReporter, koin.get<CrashReporter>())
+        } finally {
+            application.close()
+        }
+    }
+
+    @Test
     fun fullAppParameterChangeRetainsRealSynchronizerSettingsAndDriver() = runDesktopComposeUiTest {
         val directory = Files.createTempDirectory("app-container-lifetime-")
         val created = IntArray(5)
+        val platformCreations = AtomicInteger()
         val revision = mutableStateOf(0)
         var observedRevision = -1
         var currentKoin: Koin? = null
@@ -71,20 +111,42 @@ class AppLifetimeTest {
                 }
             }
         }
+        val fileSystem = object : AppFileSystem by FakeAppFileSystem() {
+            override val directories = AppDirectories(
+                cache = FileRef(directory.resolve("cache").toString()),
+                database = FileRef(directory.resolve("database").toString()),
+                settings = FileRef(directory.resolve("settings").toString()),
+                downloads = FileRef(directory.resolve("downloads").toString()),
+                fonts = FileRef(directory.resolve("fonts").toString()),
+                logs = FileRef(directory.resolve("logs").toString()),
+            )
+        }
+        // Match production's eager PlatformServices root and interface aliases. A module that
+        // includes platformFakeModule would load its AppFileSystem after this test's override.
         val platform = module {
-            includes(platformFakeModule)
-            single<AppFileSystem> {
-                object : AppFileSystem by FakeAppFileSystem() {
-                    override val directories = AppDirectories(
-                        cache = FileRef(directory.resolve("cache").toString()),
-                        database = FileRef(directory.resolve("database").toString()),
-                        settings = FileRef(directory.resolve("settings").toString()),
-                        downloads = FileRef(directory.resolve("downloads").toString()),
-                        fonts = FileRef(directory.resolve("fonts").toString()),
-                        logs = FileRef(directory.resolve("logs").toString()),
-                    )
-                }
+            single<PlatformServices>(createdAtStart = true) {
+                platformCreations.incrementAndGet()
+                FakePlatformServices(
+                    tokenStore = FakeTokenStore(),
+                    secureStorage = FakeSecureStorage(),
+                    settingsStore = FakeSettingsStore(),
+                    systemLanguageProvider = FakeSystemLanguageProvider(),
+                    systemAppearanceProvider = FixedSystemAppearanceProvider(),
+                    networkMonitor = FakeNetworkMonitor(),
+                    fileSystem = fileSystem,
+                    logger = FakeAppLogger(),
+                    crashReporter = NoopCrashReporter,
+                )
             }
+            single<TokenStore> { get<PlatformServices>().tokenStore }
+            single<SecureStorage> { get<PlatformServices>().secureStorage }
+            single<SettingsStore> { get<PlatformServices>().settingsStore }
+            single<SystemLanguageProvider> { get<PlatformServices>().systemLanguageProvider }
+            single<SystemAppearanceProvider> { get<PlatformServices>().systemAppearanceProvider }
+            single<NetworkMonitor> { get<PlatformServices>().networkMonitor }
+            single<AppFileSystem> { get<PlatformServices>().fileSystem }
+            single<AppLogger> { get<PlatformServices>().logger }
+            single<CrashReporter> { get<PlatformServices>().crashReporter }
         }
         val datasourceModule = module { single { datasource } binds arrayOf(datasourceType.kotlin) }
         fun backend() = module {
@@ -117,6 +179,8 @@ class AppLifetimeTest {
             val synchronizer = original.get<PendingOperationSynchronizer>()
             val settings = original.get<SettingsRepository>()
             val driver = original.get<SqlDriver>()
+            assertSame(fileSystem, original.get<PlatformServices>().fileSystem)
+            assertSame(fileSystem, original.get<AppFileSystem>())
             runOnUiThread { revision.value++ }
             waitUntil { observedRevision == 1 }
             assertSame(original, currentKoin)
@@ -124,6 +188,7 @@ class AppLifetimeTest {
             assertSame(settings, currentKoin!!.get<SettingsRepository>())
             assertSame(driver, currentKoin!!.get<SqlDriver>())
             assertEquals(listOf(1, 1, 1, 1, 1), created.toList())
+            assertEquals(1, platformCreations.get())
             assertEquals(0, datasourceRequests.get())
         } finally {
             runOnUiThread { scene.setContent {} }

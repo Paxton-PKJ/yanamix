@@ -115,7 +115,8 @@ class FakePlatformServices(
 val platformFakeModule = module {
     singleOf(::FakeTokenStore) bind TokenStore::class
     singleOf(::FakeSettingsStore) bind SettingsStore::class
-    singleOf(::FakeSystemLanguageProvider) bind SystemLanguageProvider::class
+    // Constructor DSL resolves even optional arguments from Koin; use the fake's default tag here.
+    single { FakeSystemLanguageProvider() } bind SystemLanguageProvider::class
     single { FixedSystemAppearanceProvider() } bind SystemAppearanceProvider::class
     singleOf(::FakeSecureStorage) bind SecureStorage::class
     singleOf(::FakeNetworkMonitor) bind NetworkMonitor::class
