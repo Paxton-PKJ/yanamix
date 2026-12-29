@@ -279,7 +279,7 @@ val dataRealServerModule get() = module {
             // 生产值 Dispatchers.IO（ADR-0051）
             storageContext = Dispatchers.IO,
         )
-    }.onClose { it?.close() } binds arrayOf(MediaRepository::class, CachedMediaSummarySource::class)
+    } binds arrayOf(MediaRepository::class, CachedMediaSummarySource::class)
     single {
         RealMediaUserDataUseCase(
             settingsStore = get<SettingsStore>(),
