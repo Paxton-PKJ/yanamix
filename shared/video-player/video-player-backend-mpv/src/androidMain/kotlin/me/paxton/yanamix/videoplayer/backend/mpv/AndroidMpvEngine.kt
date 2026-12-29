@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -20,9 +21,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.videoplayer.api.AndroidPlayerSurface
 import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
+import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
@@ -55,12 +59,21 @@ internal class AndroidMpvEngine(
     private var eventJob: Job? = null
     private var activeSurfaceHandle: PlayerSurfaceHandle? = null
     private var activeSurfaceRef: Long = 0L
+    private var activeSurface: AndroidPlayerSurface? = null
+    private var output: AndroidMpvSurfaceOutput? = null
+    private var surfaceGeneration = 0L
+    private val videoOptions = mutableMapOf<String, String>()
     private var pendingLoad: MpvLoadRequest? = null
     private var pendingSeek: MpvSeekRequest? = null
     private var pendingExternalSubtitles: List<MpvExternalSubtitle> = emptyList()
     private var currentLoad: MpvLoadRequest? = null
     private var desiredPaused: Boolean = true
+    private var firstFrameRendered = false
     private var fileLoaded: Boolean = false
+        set(value) {
+            field = value
+            if (!value) firstFrameRendered = false
+        }
     private var statsOverlayVisible: Boolean = false
     private var lastPositionSeconds: Double = 0.0
     private var lastDurationSeconds: Double? = null
@@ -101,6 +114,7 @@ internal class AndroidMpvEngine(
         nativeApi = api
         handle = createdHandle
         for ((name, value) in androidMpvInitialOptions()) {
+            if (name == "vo" || name == "force-window") videoOptions[name] = value
             val result = setOptionStringLocked(MpvEngineOperation.Initialize, name, value)
             if (result is MpvEngineResult.Failure) {
                 destroyFailedInitializationLocked(api, createdHandle)
@@ -108,6 +122,7 @@ internal class AndroidMpvEngine(
             }
         }
         for (option in extractMpvOptionsForBackend(engineSettings.mpvOptionsText)) {
+            if (option.name in videoOptions) videoOptions[option.name] = option.value
             val result = setOptionStringLocked(MpvEngineOperation.Initialize, option.name, option.value)
             if (result is MpvEngineResult.Failure) {
                 destroyFailedInitializationLocked(api, createdHandle)
@@ -226,6 +241,12 @@ internal class AndroidMpvEngine(
             val api = nativeApi ?: return@withLock notInitialized(MpvEngineOperation.BindSurface)
             val currentHandle = handle.takeIf { it != 0L }
                 ?: return@withLock notInitialized(MpvEngineOperation.BindSurface)
+            if (!surface.surface.isValid) {
+                return@withLock failure(MpvEngineOperation.BindSurface, "Android surface is no longer valid.")
+            }
+            val detached = detachSurfaceLocked()
+            if (detached is MpvEngineResult.Failure) return@withLock detached
+            val reattaching = coreInitialized
             request.preferredSize?.let { size ->
                 val sizeResult = setOptionStringLocked(
                     operation = MpvEngineOperation.BindSurface,
@@ -246,7 +267,6 @@ internal class AndroidMpvEngine(
             if (surfaceRef < 0) {
                 return@withLock nativeFailure(MpvEngineOperation.BindSurface, "set option wid", surfaceRef.toInt())
             }
-            val previousSurfaceRef = activeSurfaceRef
             activeSurfaceRef = surfaceRef
             val coreResult = initializeCoreLocked()
             if (coreResult is MpvEngineResult.Failure) {
@@ -255,25 +275,57 @@ internal class AndroidMpvEngine(
                 activeSurfaceHandle = null
                 return@withLock coreResult
             }
-            if (previousSurfaceRef != 0L) {
-                api.deleteSurfaceRef(previousSurfaceRef)
+            val binding = AndroidMpvSurfaceOutput { name, value ->
+                setPropertyStringLocked(MpvEngineOperation.UnbindSurface, name, value)
             }
-            val handle = PlayerSurfaceHandle("android-surface:$surfaceRef")
+            output = binding
+            activeSurface = surface
+            // JNI may reuse an address. A late disposal must never detach the next Surface.
+            val handle = PlayerSurfaceHandle("android-surface:${++surfaceGeneration}")
             activeSurfaceHandle = handle
+            if (reattaching) {
+                for (name in listOf("vo", "force-window")) {
+                    val restored = setPropertyStringLocked(MpvEngineOperation.BindSurface, name, videoOptions.getValue(name))
+                    if (restored is MpvEngineResult.Failure) return@withLock abortBindLocked(restored)
+                }
+            }
+            val registered = surface.setDetachListener {
+                val result = binding.detach()
+                if (result is MpvEngineResult.Failure) {
+                    PlayerError.BackendFailure(result.failure.message, result.failure.cause)
+                } else null
+            }
+            if (!registered) {
+                return@withLock abortBindLocked(failure(MpvEngineOperation.BindSurface, "Android surface was destroyed during binding."))
+            }
             pendingLoad?.let { load ->
                 val loadResult = executeLoadLocked(load)
-                if (loadResult is MpvEngineResult.Failure) return@withLock loadResult
+                if (loadResult is MpvEngineResult.Failure) return@withLock abortBindLocked(loadResult)
             }
             MpvEngineResult.Success(handle)
         }
 
     override suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit> = mutex.withLock {
-        if (activeSurfaceHandle == handle) {
-            nativeApi?.deleteSurfaceRef(activeSurfaceRef)
-            activeSurfaceRef = 0L
-            activeSurfaceHandle = null
-        }
-        success()
+        if (activeSurfaceHandle == handle) detachSurfaceLocked() else success()
+    }
+
+    private fun abortBindLocked(error: MpvEngineResult.Failure): MpvEngineResult.Failure {
+        val detached = detachSurfaceLocked()
+        return if (detached is MpvEngineResult.Failure) detached else error
+    }
+
+    private fun detachSurfaceLocked(): MpvEngineResult<Unit> {
+        val binding = output ?: return success()
+        val result = binding.detach()
+        // A failed detach leaves mpv owning wid. Keep the reference until retry or destruction.
+        if (result is MpvEngineResult.Failure) return result
+        activeSurface?.setDetachListener(null)
+        activeSurface = null
+        output = null
+        nativeApi?.deleteSurfaceRef(activeSurfaceRef)
+        activeSurfaceRef = 0L
+        activeSurfaceHandle = null
+        return success()
     }
 
     override suspend fun release(): MpvEngineResult<Unit> {
@@ -282,6 +334,10 @@ internal class AndroidMpvEngine(
             val currentHandle = handle
             val currentSurfaceRef = activeSurfaceRef
             val currentEventJob = eventJob
+            activeSurface?.setDetachListener(null)
+            activeSurface = null
+            output?.retireForDestruction()
+            output = null
             nativeApi = null
             handle = 0L
             coreInitialized = false
@@ -299,25 +355,26 @@ internal class AndroidMpvEngine(
             }
             AndroidReleasePlan(api, currentHandle, currentSurfaceRef, currentEventJob)
         }
-        releasePlan.eventJob?.cancelAndJoin()
-        releasePlan.api?.let { api ->
+        return withContext(NonCancellable) {
             try {
-                if (releasePlan.surfaceRef != 0L) {
-                    api.deleteSurfaceRef(releasePlan.surfaceRef)
+                releasePlan.eventJob?.cancelAndJoin()
+                releasePlan.api?.let { api ->
+                    if (releasePlan.handle != 0L) api.terminateDestroy(releasePlan.handle)
+                    if (releasePlan.surfaceRef != 0L) api.deleteSurfaceRef(releasePlan.surfaceRef)
                 }
-                if (releasePlan.handle != 0L) {
-                    api.terminateDestroy(releasePlan.handle)
-                }
+                success()
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: RuntimeException) {
-                return failure(
+                failure(
                     operation = MpvEngineOperation.Release,
                     message = "Failed to release Android libmpv runtime.",
                     cause = error.message,
                 )
+            } finally {
+                scope.cancel()
             }
         }
-        scope.cancel()
-        return success()
     }
 
     private suspend fun consumeEvents(api: AndroidMpvNativeApi, currentHandle: Long) {
@@ -356,7 +413,14 @@ internal class AndroidMpvEngine(
         when (event.eventId) {
             AndroidMpvConstants.EventNone -> Unit
             AndroidMpvConstants.EventShutdown -> add(MpvEngineEvent.State(PlayerState.Stopped))
-            AndroidMpvConstants.EventStartFile -> add(MpvEngineEvent.State(PlayerState.Loading))
+            AndroidMpvConstants.EventStartFile -> {
+                fileLoaded = false
+                lastPositionSeconds = 0.0
+                lastDurationSeconds = null
+                lastBufferingActive = false
+                lastCacheSpeedBytesPerSec = null
+                add(MpvEngineEvent.State(PlayerState.Loading))
+            }
             AndroidMpvConstants.EventFileLoaded -> {
                 fileLoaded = true
                 pendingLoad = null
@@ -385,9 +449,16 @@ internal class AndroidMpvEngine(
             AndroidMpvConstants.EventVideoReconfig -> Unit
             AndroidMpvConstants.EventSeek -> add(MpvEngineEvent.State(PlayerState.Buffering))
             AndroidMpvConstants.EventPlaybackRestart -> {
+                if (!fileLoaded) return@buildList
                 pendingSeek?.let { seek ->
                     pendingSeek = null
                     add(MpvEngineEvent.SeekCompleted(positionFromSeconds(seek.position.position.inWholeMilliseconds / 1000.0)))
+                }
+                // The first playback-restart after file-loaded is mpv's first-frame signal.
+                // A later seek or end of buffering must not restart the overlay clock.
+                if (!firstFrameRendered) {
+                    firstFrameRendered = true
+                    add(MpvEngineEvent.Player(PlayerEvent.FirstFrameRendered))
                 }
                 add(MpvEngineEvent.State(if (desiredPaused) PlayerState.Paused else PlayerState.Playing))
             }
@@ -407,6 +478,19 @@ internal class AndroidMpvEngine(
 
     private fun propertyEvent(event: AndroidMpvNativeEvent): MpvEngineEvent? {
         if (event.dataType != AndroidMpvConstants.DataProperty) return null
+        val observed = androidMpvObservedProperties.firstOrNull { it.name == event.propertyName } ?: return null
+        if (event.propertyFormat == AndroidMpvConstants.FormatNone) {
+            // No payload is different from a valid zero or false. Clear only nullable fields.
+            when (event.propertyName) {
+                "duration" -> lastDurationSeconds = null
+                "cache-speed" -> {
+                    lastCacheSpeedBytesPerSec = null
+                    return bufferingEvent()
+                }
+            }
+            return null
+        }
+        if (event.propertyFormat != observed.format) return null
         return when (event.propertyName) {
             "time-pos" -> {
                 lastPositionSeconds = event.doubleValue
@@ -426,28 +510,13 @@ internal class AndroidMpvEngine(
             }
             "paused-for-cache" -> {
                 lastBufferingActive = event.booleanValue
-                MpvEngineEvent.Buffering(
-                    PlayerBufferingState(
-                        isBuffering = event.booleanValue,
-                        cachedRanges = readCachedRanges(),
-                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
-                    ),
-                )
+                bufferingEvent()
             }
             "cache-speed" -> {
                 // mpv reports cache-speed as int64 bytes/sec; keep the latest so the next
                 // buffering state carries the current download rate for the overlay indicator.
                 lastCacheSpeedBytesPerSec = event.longValue
-                MpvEngineEvent.Buffering(
-                    PlayerBufferingState(
-                        isBuffering = lastBufferingActive,
-                        // 缓存区间随 cache-speed 的每秒一次通知一并刷新：seekable-ranges 是 NODE
-                        // 属性，只能整体读取解析（子路径不可读、无法 observe），借这个既有的秒级
-                        // 心跳采样即可，无需为它再开一条轮询。
-                        cachedRanges = readCachedRanges(),
-                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
-                    ),
-                )
+                bufferingEvent()
             }
             "speed" -> {
                 val rate = event.doubleValue
@@ -461,6 +530,15 @@ internal class AndroidMpvEngine(
             else -> null
         }
     }
+
+    // Refresh the NODE ranges on the existing cache-speed and buffering notifications.
+    private fun bufferingEvent() = MpvEngineEvent.Buffering(
+        PlayerBufferingState(
+            isBuffering = lastBufferingActive,
+            cachedRanges = readCachedRanges(),
+            downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+        ),
+    )
 
     /**
      * 本地可直接 Seek 的缓存区间，用于进度条的缓存段。取 mpv `demuxer-cache-state` 的

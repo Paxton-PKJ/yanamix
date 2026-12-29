@@ -1,6 +1,5 @@
 package me.paxton.yanamix.ui.foundation.image
 
-import android.graphics.Bitmap
 import coil3.BitmapImage
 import coil3.Image
 import kotlinx.coroutines.Dispatchers
@@ -16,17 +15,10 @@ import kotlinx.coroutines.withContext
  */
 actual object HeroImageLuminanceAnalyzer {
 
-    private const val MaxSampleDimension = 256
-
     actual suspend fun analyzeTopRegion(image: Image, topFraction: Float): Float? =
         withContext(Dispatchers.Default) {
             val bitmap = (image as? BitmapImage)?.bitmap ?: return@withContext null
-            val scaled = downscale(bitmap)
-
-            val topHeight = (scaled.height * topFraction.coerceIn(0f, 1f)).toInt().coerceAtLeast(1)
-            val width = scaled.width
-            val pixels = IntArray(width * topHeight)
-            scaled.getPixels(pixels, 0, width, 0, 0, width, topHeight)
+            val pixels = bitmap.samplePixels(topFraction) ?: return@withContext null
 
             if (pixels.isEmpty()) return@withContext null
 
@@ -41,13 +33,4 @@ actual object HeroImageLuminanceAnalyzer {
 
             (totalLuminance / pixels.size).toFloat()
         }
-
-    private fun downscale(source: Bitmap): Bitmap {
-        val longest = maxOf(source.width, source.height)
-        if (longest <= MaxSampleDimension) return source
-        val ratio = MaxSampleDimension.toFloat() / longest
-        val width = (source.width * ratio).toInt().coerceAtLeast(1)
-        val height = (source.height * ratio).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(source, width, height, true)
-    }
 }

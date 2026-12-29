@@ -141,7 +141,7 @@ jobject property_event(JNIEnv* env, mpv_event* event) {
         event->reply_userdata,
         kDataProperty,
         property->name,
-        property->format,
+        property->data == nullptr ? MPV_FORMAT_NONE : property->format,
         string_value,
         double_value,
         long_value,

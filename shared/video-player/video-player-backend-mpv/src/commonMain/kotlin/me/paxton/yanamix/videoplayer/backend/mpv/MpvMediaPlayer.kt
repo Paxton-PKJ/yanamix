@@ -319,8 +319,8 @@ internal class MpvMediaPlayer(
             is MpvEngineResult.Success -> {
                 if (activeSurfaceHandle == handle) {
                     activeSurfaceHandle = null
+                    emit(PlayerEvent.SurfaceChanged(null))
                 }
-                emit(PlayerEvent.SurfaceChanged(null))
                 PlayerResult.Success(Unit)
             }
             is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))

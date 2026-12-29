@@ -7,6 +7,7 @@ import coil3.BitmapImage
 import coil3.Image
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.ui.foundation.image.withReadablePixels
 
 /**
  * Android 封面取色 actual：用 `androidx.palette` 从封面 Bitmap 提取主导色（ADR-0031 §4.2）。
@@ -35,10 +36,7 @@ actual object CoverColorExtractor {
     actual suspend fun extract(image: Image): Color? = withContext(Dispatchers.Default) {
         val bitmap = (image as? BitmapImage)?.bitmap ?: return@withContext null
         // 硬件位图不可读像素/不可绘制，必须先 copy 回软件位图；非硬件位图直接用。见类文档。
-        val readable = bitmap.toSoftwareForPixelAccess() ?: return@withContext null
-        val palette = Palette.from(readable).generate()
-        // 仅回收本函数为读像素而新建的软件副本；原始位图归 Coil 缓存管理，不能回收。
-        if (readable !== bitmap) readable.recycle()
+        val palette = bitmap.withReadablePixels { Palette.from(it).generate() } ?: return@withContext null
         val swatch = palette.vibrantSwatch
             ?: palette.dominantSwatch
             ?: palette.darkVibrantSwatch
@@ -47,15 +45,4 @@ actual object CoverColorExtractor {
             ?: return@withContext null
         Color(swatch.rgb)
     }
-
-    /**
-     * 若位图是 CPU 不可读的 [Bitmap.Config.HARDWARE]，复制为 [Bitmap.Config.ARGB_8888] 软件位图返回；
-     * 否则原样返回（已可读）。`copy` 从 HARDWARE 读回失败时返回 `null`（其文档化行为）。
-     */
-    private fun Bitmap.toSoftwareForPixelAccess(): Bitmap? =
-        if (config == Bitmap.Config.HARDWARE) {
-            copy(Bitmap.Config.ARGB_8888, false)
-        } else {
-            this
-        }
 }
