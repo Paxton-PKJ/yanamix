@@ -1,0 +1,48 @@
+import groovy.json.JsonOutput
+import org.gradle.api.artifacts.ProjectDependency
+
+// Capture evaluated Gradle values, including defaults supplied by convention plugins.
+// This audit reads declarations only. It does not resolve artifacts or build packages.
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    if (root.name != 'Yanamix') return
+
+    def model = new TreeMap()
+    root.subprojects.each { project ->
+        def row = [:]
+        if (project.plugins.hasPlugin('com.android.kotlin.multiplatform.library')) {
+            def android = project.extensions.getByName('kotlin').targets.getByName('android')
+            row.android = [namespace: android.namespace, compileSdk: android.compileSdk, minSdk: android.minSdk]
+        } else if (project.plugins.hasPlugin('com.android.application')) {
+            def android = project.extensions.getByName('android')
+            def defaults = android.defaultConfig
+            row.android = [
+                namespace: android.namespace, compileSdk: android.compileSdk, minSdk: defaults.minSdk,
+                targetSdk: defaults.targetSdk, applicationId: defaults.applicationId,
+                versionName: defaults.versionName, versionCode: defaults.versionCode,
+            ]
+        } else if (project.path == ':app:desktop') {
+            row.packageVersion = project.extensions.getByName('compose').desktop.application.nativeDistributions.packageVersion
+        } else {
+            return
+        }
+        def dependencies = new TreeMap()
+        project.configurations.matching {
+            it.name ==~ /(?i).*(implementation|api|compileonly|runtimeonly)/
+        }.each { configuration ->
+            def entries = configuration.dependencies.collect { dependency ->
+                dependency instanceof ProjectDependency
+                    ? dependency.path
+                    : [dependency.group, dependency.name, dependency.version].join(':')
+            }.toSorted()
+            if (!entries.empty) dependencies[configuration.name] = entries
+        }
+        row.dependencies = dependencies
+        model[project.path] = row
+    }
+    if (model.isEmpty()) throw new GradleException('No project modules discovered')
+    def output = root.layout.buildDirectory.file('reports/build-model.json').get().asFile
+    output.parentFile.mkdirs()
+    output.setText(JsonOutput.prettyPrint(JsonOutput.toJson(model)) + '\n', 'UTF-8')
+    println "Recorded ${model.size()} modules in ${output.name}"
+}
