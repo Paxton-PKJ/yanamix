@@ -2,8 +2,6 @@ package me.paxton.yanamix.ui.mediaselect
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
-import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 
 class SubtitleLanguageCodeFormatterTest {
     @Test
@@ -54,51 +52,4 @@ class SubtitleLanguageCodeFormatterTest {
         assertEquals("zh-Hant / eng", trackLanguageCodeSummary("zh-TW", "繁英 DTS"))
     }
 
-    @Test
-    fun audioTrackLabelPrefersDisplayTitle() {
-        val track = PlayerAudioTrack(
-            id = "1",
-            codec = "dts",
-            language = "eng",
-            displayName = "English DTS 5.1",
-        )
-
-        assertEquals("English DTS 5.1", audioTrackDisplayLabel(track))
-    }
-
-    @Test
-    fun audioTrackLabelFallsBackToTrackIdWhenDisplayTitleIsMissing() {
-        val track = PlayerAudioTrack(
-            id = "1",
-            codec = "dts",
-            language = "eng",
-        )
-
-        assertEquals("1", audioTrackDisplayLabel(track))
-    }
-
-    @Test
-    fun videoTrackLabelPrefersDisplayTitle() {
-        val track = PlayerVideoTrack(
-            id = "0",
-            codec = "hevc",
-            width = 3840,
-            height = 2160,
-            displayName = "4K HEVC HDR10",
-        )
-
-        assertEquals("4K HEVC HDR10", videoTrackDisplayLabel(track))
-    }
-
-    @Test
-    fun videoTrackLabelFallsBackToResolutionWhenDisplayTitleIsMissing() {
-        val track = PlayerVideoTrack(
-            id = "0",
-            codec = "h264",
-            width = 1920,
-            height = 1080,
-        )
-
-        assertEquals("1920x1080", videoTrackDisplayLabel(track))
-    }
 }

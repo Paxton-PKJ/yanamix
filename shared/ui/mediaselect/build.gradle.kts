@@ -6,8 +6,7 @@ plugins {
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            // api：PlayerMediaSource 等类型出现在本模块的公开签名上（versionTitle/versionTags、
-            // MediaSelectSheet 参数），消费方需要能解析这些类型。
+            // versionTitle、versionTags 和 versionDisplayNames 的公开签名使用 MediaSourceInfo。
             api(projects.shared.videoPlayer.videoPlayerApi)
             implementation(projects.shared.ui.foundation)
             implementation(libs.compose.runtime)
