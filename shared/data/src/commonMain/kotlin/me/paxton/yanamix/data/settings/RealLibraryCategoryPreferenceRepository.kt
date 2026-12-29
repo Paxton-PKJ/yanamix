@@ -3,7 +3,7 @@ package me.paxton.yanamix.data.settings
 import me.paxton.yanamix.data.mapStorageErrors
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
@@ -77,10 +77,7 @@ class RealLibraryCategoryPreferenceRepository(
         )
 
     private companion object {
-        val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
-        }
+        val json = DataJson.preferencesWithDefaults
     }
 }
 

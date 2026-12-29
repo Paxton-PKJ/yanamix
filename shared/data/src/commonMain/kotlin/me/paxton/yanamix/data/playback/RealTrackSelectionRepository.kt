@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.data.server.ServerRecordStore
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
@@ -97,10 +97,7 @@ class RealTrackSelectionRepository(
     )
 
     private companion object {
-        val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = false
-        }
+        val json = DataJson.preferences
     }
 }
 

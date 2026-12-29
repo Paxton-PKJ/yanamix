@@ -8,7 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -21,10 +21,7 @@ class RealDanmakuSettingsRepository(
     private val logger: AppLogger? = null,
 ) : DanmakuSettingsRepository {
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = false
-    }
+    private val json = DataJson.preferences
 
     // 版本信号保留最新写入，不依赖有限事件缓冲。每个观察者串行读取：慢的初始读取不能迟到覆盖新值，
     // 读取期间发生多次写入时，完成当前读取后至少再读一次最新版本。

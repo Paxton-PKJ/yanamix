@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.data.cache.CachedPlaybackTracksPayload
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
@@ -46,7 +47,7 @@ class PlaybackTracksCacheStore(
     private val cache: YanamixCache,
     private val clock: () -> Long = { currentEpochMs() },
     private val logger: AppLogger? = null,
-    private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = false },
+    private val json: Json = DataJson.snapshot,
     /**
      * 写入事务所在的调度器。默认 [EmptyCoroutineContext] 与「本参数不存在」等价（既有测试零行为变化），
      * 生产值 `Dispatchers.IO` 由 `DataModule` 显式传入，并由 `DataModuleTest` 钉住。
