@@ -42,7 +42,7 @@ import me.paxton.yanamix.domain.id.ServerId
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class AppNavigationEntryDesktopTest {
     private val details = AppRoute.Details(MediaRef(serverId, MediaId("media-a")))
-    private val person = AppRoute.PersonDetails(PersonRef(serverId, PersonId("person-a")))
+    private val person = AppRoute.PersonDetails(PersonRef(serverId, PersonId("person-a"), "Person A"))
 
     @Test
     fun repeatedDetailsVisitsRestoreTheirOwnUiAndKeepLowerHolderAliveAfterPop() = runComposeUiTest {
@@ -140,6 +140,7 @@ class AppNavigationEntryDesktopTest {
 
             // Like App.kt, dispose the whole tab NavDisplay, retaining it in a tab state slot.
             runOnIdle { nav.navigateTo(AppRoute.Settings) }
+            mainClock.advanceTimeByFrame()
             waitForIdle()
             assertFalse(fresh in composed)
             runOnIdle { nav.navigateTo(AppRoute.Library) }

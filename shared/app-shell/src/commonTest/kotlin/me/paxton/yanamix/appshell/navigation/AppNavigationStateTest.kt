@@ -361,7 +361,7 @@ class AppNavigationStateTest {
         nav.navigateTo(details())
         val lower = nav.backStackFor(NavTab.Library).last()
         val lowerScope = nav.entryHolder(lower) { it }
-        nav.navigateTo(AppRoute.PersonDetails(PersonRef(ServerId("server-1"), PersonId("person-1"))))
+        nav.navigateTo(AppRoute.PersonDetails(PersonRef(ServerId("server-1"), PersonId("person-1"), "Person One")))
         nav.navigateTo(details())
         val upper = nav.backStackFor(NavTab.Library).last()
         val upperScope = nav.entryHolder(upper) { it }
@@ -515,8 +515,8 @@ class AppNavigationStateTest {
         val second = nav.backStackFor(NavTab.Library).last()
         val adaptedFirst = appNavigationEntry(first, provider)
         val adaptedSecond = appNavigationEntry(second, provider)
-        assertSame(first, adaptedFirst.key)
-        assertSame(second, adaptedSecond.key)
+        assertEquals(first.contentKey, adaptedFirst.contentKey)
+        assertEquals(second.contentKey, adaptedSecond.contentKey)
         assertTrue(adaptedFirst.contentKey is String)
         assertTrue(adaptedFirst.contentKey != adaptedSecond.contentKey)
     }
