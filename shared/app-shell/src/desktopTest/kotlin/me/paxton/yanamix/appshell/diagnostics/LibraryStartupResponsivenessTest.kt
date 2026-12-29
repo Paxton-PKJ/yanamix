@@ -72,12 +72,23 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration.Companion.minutes
 
 /** Agent-run production UI replay. Test scene is not a native app window or GPU-present measurement. */
 @OptIn(ExperimentalTestApi::class, androidx.compose.ui.InternalComposeUiApi::class)
 class LibraryStartupResponsivenessTest {
+    // Compose 1.12 v2 wraps the entire replay in a second runTest with a one-minute
+    // default, independent of the inner testTimeout. The hosted replay reached its
+    // final interaction and cleanup at 64–73 s. Keep the existing five-minute
+    // controlled-graphics budget for this replay only, with the same v2 dispatcher.
+    private fun runFullReplay(block: suspend DesktopComposeUiTest.() -> Unit) =
+        kotlinx.coroutines.test.runTest(timeout = 5.minutes) {
+            val ui = DesktopComposeUiTest(width = 1100, height = 760, useStandardTestDispatcherForComposition = true)
+            ui.runTest { ui.block() }
+        }
+
     @Test
-    fun productionHolderPageReceivesPointerReplayAndRestoresAfterReentry() = runDesktopComposeUiTest(width = 1100, height = 760) {
+    fun productionHolderPageReceivesPointerReplayAndRestoresAfterReentry() = runFullReplay {
         withReplay { fixture, holder, trace, imageResults ->
             trace.record("first-pass", "begin")
             assertTrue(holder.state.value is LibraryUiState.Loading)

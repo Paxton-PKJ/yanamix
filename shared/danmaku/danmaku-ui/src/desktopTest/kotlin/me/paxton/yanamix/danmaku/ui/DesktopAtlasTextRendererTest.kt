@@ -34,6 +34,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import me.paxton.yanamix.danmaku.ui.atlas.CapturedGlyph
 import me.paxton.yanamix.danmaku.ui.atlas.DesktopAtlasTextRenderer
 import me.paxton.yanamix.danmaku.ui.atlas.GlyphAtlas
 import me.paxton.yanamix.danmaku.ui.atlas.GlyphRasterWorkspace
@@ -45,6 +46,7 @@ import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
 import java.nio.ByteOrder
 import kotlin.math.floor
@@ -331,22 +333,27 @@ class DesktopAtlasTextRendererTest {
         }
     }
 
+    // The original 介 fixture depended on a particular Windows fallback font underestimating
+    // its ink. Force this input through the existing measured-bounds overload instead. The H
+    // crossbar must touch the right edge, so only a real native readback can trigger growth.
+    private fun underreportedBounds(glyph: CapturedGlyph): Rect {
+        val full = glyph.font.getBounds(shortArrayOf(glyph.glyph), glyph.paint).single()
+        return Rect.makeLTRB(full.left, full.top, (full.left + full.right) / 2f, full.bottom)
+    }
+
     @Test(timeout = 300_000)
     fun nativeBoundsExpansionReusesCapacityForAnIdenticalGlyphAndPhase() {
-        // CJK corpus index16 Fill reached a native font-bounds mismatch at this glyph.
-        val text = TextMeasurer(createFontFamilyResolver(), Density(1f), LayoutDirection.Ltr).measure(
-            "介", TextStyle(fontSize = 24.sp, fontFamily = FontFamily.Default, color = Color.White, drawStyle = Fill),
-            softWrap = false, maxLines = 1, constraints = Constraints(maxWidth = Int.MAX_VALUE), skipCache = true,
-        )
+        val text = layout("H", Color.White, Fill)
         frame(ComposeDanmakuTextRenderer, text, Color.White, Fill)
         ParagraphCapture.capture(text).use { captured ->
             val glyph = captured.glyphs.single()
             val scale = 1440f / 1080f // Actual controlled Host canvas height / design height, density=1.
             GlyphRasterWorkspace().use { workspace ->
-                val first = workspace.rasterize(glyph, scale, scale, 0)
+                val bounds = underreportedBounds(glyph)
+                val first = workspace.rasterize(glyph, scale, scale, 0, bounds)
                 assertTrue(workspace.allocations > 1, "Fixture must reach actual native bounds expansion")
                 val allocations = workspace.allocations
-                val repeated = workspace.rasterize(glyph, scale, scale, 0)
+                val repeated = workspace.rasterize(glyph, scale, scale, 0, bounds)
                 assertEquals(allocations, workspace.allocations,
                     "Identical native glyph/scale/phase must reuse the already sufficient expanded workspace")
                 assertEquals(first.width, repeated.width); assertEquals(first.height, repeated.height)
@@ -368,25 +375,27 @@ class DesktopAtlasTextRendererTest {
 
     @Test(timeout = 300_000)
     fun reusedGlyphBoundsPreserveExpandedNativeMaskForEveryPhase() {
-        val text = TextMeasurer(createFontFamilyResolver(), Density(1f), LayoutDirection.Ltr).measure(
-            "介", TextStyle(fontSize = 24.sp, fontFamily = FontFamily.Default, color = Color.White, drawStyle = Fill),
-            softWrap = false, maxLines = 1, constraints = Constraints(maxWidth = Int.MAX_VALUE), skipCache = true,
-        )
+        val text = layout("H", Color.White, Fill)
         frame(ComposeDanmakuTextRenderer, text, Color.White, Fill)
         ParagraphCapture.capture(text).use { captured ->
             val glyph = captured.glyphs.single()
             val scale = 1440f / 1080f
             GlyphRasterWorkspace().use { workspace ->
-                var expandedAllocations = 0L
+                val expanded = workspace.rasterize(glyph, scale, scale, 0, underreportedBounds(glyph))
+                assertTrue(workspace.allocations > 1, "Fixture must reach the real native bounds mismatch")
+                val expandedAllocations = workspace.allocations
+                val initialBlobs = workspace.blobBuilds
+                val initialPaints = workspace.paintClones
                 workspace.forEachPhase(glyph, scale, scale) { phase, actual ->
                     if (phase == 0) {
-                        assertTrue(workspace.allocations > 1, "Fixture must reach the real native bounds mismatch")
-                        expandedAllocations = workspace.allocations
+                        assertContentEquals(expanded.bytes, actual.bytes)
+                        assertEquals(expanded.bearingX, actual.bearingX)
+                        assertEquals(expanded.bearingY, actual.bearingY)
                     }
                     assertEquals(expandedAllocations, workspace.allocations)
                     assertEquals(1L, workspace.boundsQueries, "All phases must reuse the one measured glyph bound")
-                    assertEquals(1L, workspace.blobBuilds)
-                    assertEquals(1L, workspace.paintClones)
+                    assertEquals(initialBlobs + 1L, workspace.blobBuilds)
+                    assertEquals(initialPaints + 1L, workspace.paintClones)
                     GlyphRasterWorkspace().use { scalar ->
                         val expected = scalar.rasterize(glyph, scale, scale, phase)
                         assertEquals(expected.width, actual.width); assertEquals(expected.height, actual.height)

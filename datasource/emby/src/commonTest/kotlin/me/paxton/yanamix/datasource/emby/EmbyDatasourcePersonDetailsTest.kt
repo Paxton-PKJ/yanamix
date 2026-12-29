@@ -13,6 +13,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
@@ -38,9 +40,10 @@ class EmbyDatasourcePersonDetailsTest {
 
     @Test
     fun personDetailsMapsOverviewProviderIdsImageAndWorks() = runTest {
-        val requestedUrls = mutableListOf<String>()
+        // The person and works requests are issued concurrently on the mock engine.
+        val requestedUrls = MutableStateFlow(emptyList<String>())
         val datasource = datasourceWith { url ->
-            requestedUrls += url
+            requestedUrls.update { it + url }
             when {
                 url.contains("/Persons/Actor%20One") || url.contains("/Persons/Actor One") -> personResponse
                 url.contains("/Users/user-1/Items?") -> worksResponse
@@ -62,8 +65,9 @@ class EmbyDatasourcePersonDetailsTest {
         assertEquals(listOf("Series B"), detail.series.map { it.title })
         assertEquals(MediaType.Series, detail.series.single().type)
         // 人物详情请求携带 UserId；作品请求携带 PersonIds 与 IncludeItemTypes。
-        assertTrue(requestedUrls.any { it.contains("/Persons/") && it.contains("UserId=user-1") })
-        assertTrue(requestedUrls.any { it.contains("PersonIds=person-1") && it.contains("IncludeItemTypes=Movie%2CSeries") })
+        val urls = requestedUrls.value
+        assertTrue(urls.any { it.contains("/Persons/") && it.contains("UserId=user-1") }, urls.toString())
+        assertTrue(urls.any { it.contains("PersonIds=person-1") && it.contains("IncludeItemTypes=Movie%2CSeries") }, urls.toString())
     }
 
     @Test
