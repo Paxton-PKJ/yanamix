@@ -174,17 +174,17 @@ internal class OverlayComposeSizeBridge private constructor(
             probeSession: PlayerOverlayProbeSession?,
         ): OverlayComposeSizeBridge? {
             val resolved = runCatching {
-                val composePanel = overlayFrame.javaClass.field("composePanel").get(overlayFrame)
-                val composeContainer = composePanel.javaClass.field("_composeContainer").get(composePanel)
-                val mediator = composeContainer.javaClass.field("mediator").get(composeContainer)
-                val sceneDelegate = mediator.javaClass.field("scene\$delegate").get(mediator) as Lazy<*>
+                val composePanel = overlayFrame.javaClass.overlayBridgeField("composePanel").get(overlayFrame)
+                val composeContainer = composePanel.javaClass.overlayBridgeField("_composeContainer").get(composePanel)
+                val mediator = composeContainer.javaClass.overlayBridgeField("mediator").get(composeContainer)
+                val sceneDelegate = mediator.javaClass.overlayBridgeField("scene\$delegate").get(mediator) as Lazy<*>
                 val scene = sceneDelegate.value ?: error("Compose scene delegate returned null")
-                val getSceneSizeMethod = scene.javaClass.declaredMethod("getSize-bOM6tXw")
+                val getSceneSizeMethod = scene.javaClass.overlayBridgeMethod("getSize-bOM6tXw")
                 val intSizeClass = getSceneSizeMethod.returnType
-                val setSceneSizeMethod = scene.javaClass.declaredMethod("setSize-fhxjrPA", intSizeClass)
-                val intSizePackedValueMethod = intSizeClass.declaredMethod("getPackedValue")
-                val intSizeWidthMethod = intSizeClass.declaredMethod("getWidth-impl", java.lang.Long.TYPE)
-                val intSizeHeightMethod = intSizeClass.declaredMethod("getHeight-impl", java.lang.Long.TYPE)
+                val setSceneSizeMethod = scene.javaClass.overlayBridgeMethod("setSize-fhxjrPA", intSizeClass)
+                val intSizePackedValueMethod = intSizeClass.overlayBridgeMethod("getPackedValue")
+                val intSizeWidthMethod = intSizeClass.overlayBridgeMethod("getWidth-impl", java.lang.Long.TYPE)
+                val intSizeHeightMethod = intSizeClass.overlayBridgeMethod("getHeight-impl", java.lang.Long.TYPE)
                 BridgeResolved(
                     composePanel = composePanel,
                     composeContainer = composeContainer,

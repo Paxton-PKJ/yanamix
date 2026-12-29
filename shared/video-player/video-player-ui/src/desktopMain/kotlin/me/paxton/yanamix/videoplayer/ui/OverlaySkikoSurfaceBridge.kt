@@ -168,14 +168,14 @@ internal class OverlaySkikoSurfaceBridge private constructor(
             if (!SURFACE_ENABLED) return null
 
             val resolved = runCatching {
-                val composePanel = overlayFrame.javaClass.field("composePanel").get(overlayFrame)
-                val composeContainer = composePanel.javaClass.field("_composeContainer").get(composePanel)
-                val mediator = composeContainer.javaClass.field("mediator").get(composeContainer)
-                val contentComponent = mediator.javaClass.field("contentComponent\$receiver").get(mediator)
-                val clipComponents = contentComponent.javaClass.field("clipComponents\$receiver").get(contentComponent)
-                val redrawerManager = clipComponents.javaClass.field("redrawerManager").get(clipComponents)
-                val redrawer = redrawerManager.javaClass.field("redrawer").get(redrawerManager)
-                val changeSizeMethod = redrawer.javaClass.declaredMethod(
+                val composePanel = overlayFrame.javaClass.overlayBridgeField("composePanel").get(overlayFrame)
+                val composeContainer = composePanel.javaClass.overlayBridgeField("_composeContainer").get(composePanel)
+                val mediator = composeContainer.javaClass.overlayBridgeField("mediator").get(composeContainer)
+                val contentComponent = mediator.javaClass.overlayBridgeField("contentComponent\$receiver").get(mediator)
+                val clipComponents = contentComponent.javaClass.overlayBridgeField("clipComponents\$receiver").get(contentComponent)
+                val redrawerManager = clipComponents.javaClass.overlayBridgeField("redrawerManager").get(clipComponents)
+                val redrawer = redrawerManager.javaClass.overlayBridgeField("redrawer").get(redrawerManager)
+                val changeSizeMethod = redrawer.javaClass.overlayBridgeMethod(
                     "changeSize",
                     java.lang.Integer.TYPE,
                     java.lang.Integer.TYPE,

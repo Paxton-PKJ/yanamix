@@ -18,7 +18,7 @@ internal data class ProbeDimension(
     )
 }
 
-internal fun Class<*>.field(name: String): java.lang.reflect.Field {
+internal fun Class<*>.overlayBridgeField(name: String): java.lang.reflect.Field {
     var current: Class<*>? = this
     while (current != null) {
         try {
@@ -30,7 +30,7 @@ internal fun Class<*>.field(name: String): java.lang.reflect.Field {
     error("Field $name not found in ${this.name}")
 }
 
-internal fun Class<*>.declaredMethod(name: String, vararg parameterTypes: Class<*>): Method =
+internal fun Class<*>.overlayBridgeMethod(name: String, vararg parameterTypes: Class<*>): Method =
     getDeclaredMethod(name, *parameterTypes).apply { isAccessible = true }
 
 internal fun logOverlayBridgeError(message: String, cause: Throwable?) {

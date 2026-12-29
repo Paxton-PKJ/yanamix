@@ -164,20 +164,20 @@ internal class OverlayFlushDispatcherBridge private constructor(
             if (!FLUSH_ENABLED) return null
 
             val resolved = runCatching {
-                val composePanel = overlayFrame.javaClass.field("composePanel").get(overlayFrame)
-                val composeContainer = composePanel.javaClass.field("_composeContainer").get(composePanel)
-                val mediator = composeContainer.javaClass.field("mediator").get(composeContainer)
-                val sceneDelegate = mediator.javaClass.field("scene\$delegate").get(mediator) as Lazy<*>
+                val composePanel = overlayFrame.javaClass.overlayBridgeField("composePanel").get(overlayFrame)
+                val composeContainer = composePanel.javaClass.overlayBridgeField("_composeContainer").get(composePanel)
+                val mediator = composeContainer.javaClass.overlayBridgeField("mediator").get(composeContainer)
+                val sceneDelegate = mediator.javaClass.overlayBridgeField("scene\$delegate").get(mediator) as Lazy<*>
                 val scene = sceneDelegate.value ?: error("Compose scene delegate returned null")
-                val composeSceneRecomposer = scene.javaClass.field("recomposer").get(scene)
+                val composeSceneRecomposer = scene.javaClass.overlayBridgeField("recomposer").get(scene)
                     ?: error("Compose scene recomposer wrapper is null")
                 val sceneRecomposer = compositionParentRecomposer(scene)
                     ?: composeSceneRecomposerActualRecomposer(composeSceneRecomposer)
                     ?: error("Overlay scene androidx.compose.runtime.Recomposer not found")
                 val flushDispatcher = sceneRecomposer.flushDispatcher()
                     ?: error("FlushCoroutineDispatcher not found in scene recomposer effectCoroutineContext")
-                val flushMethod = flushDispatcher.javaClass.declaredMethod("flush")
-                val immediateTasksField = flushDispatcher.javaClass.field("immediateTasks")
+                val flushMethod = flushDispatcher.javaClass.overlayBridgeMethod("flush")
+                val immediateTasksField = flushDispatcher.javaClass.overlayBridgeField("immediateTasks")
                 val relatedRecomposers = relatedOverlayRecomposers(scene, composeSceneRecomposer, sceneRecomposer)
                 FlushResolved(
                     scene = scene,
@@ -287,9 +287,9 @@ internal class OverlayFlushDispatcherBridge private constructor(
 
         private fun compositionParentRecomposer(scene: Any): Any? =
             runCatching {
-                val composition = scene.javaClass.field("composition").get(scene)
-                val observerHolder = composition.javaClass.field("observerHolder").get(composition)
-                observerHolder.javaClass.field("parent").get(observerHolder)
+                val composition = scene.javaClass.overlayBridgeField("composition").get(scene)
+                val observerHolder = composition.javaClass.overlayBridgeField("observerHolder").get(composition)
+                observerHolder.javaClass.overlayBridgeField("parent").get(observerHolder)
             }.getOrNull()
 
         private fun composeSceneRecomposerActualRecomposer(composeSceneRecomposer: Any): Any? =
@@ -374,7 +374,7 @@ private data class ProbeQueueSize(
 
 private fun Any.flushDispatcher(): Any? {
     val context = runCatching {
-        javaClass.field("effectCoroutineContext").get(this) as? CoroutineContext
+        javaClass.overlayBridgeField("effectCoroutineContext").get(this) as? CoroutineContext
     }.getOrNull() ?: return null
     var dispatcher: Any? = null
     context.fold(Unit) { _, element ->
