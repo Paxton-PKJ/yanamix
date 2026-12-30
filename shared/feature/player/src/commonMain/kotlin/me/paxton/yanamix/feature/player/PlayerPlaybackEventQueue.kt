@@ -60,7 +60,8 @@ internal class PlayerPlaybackEventQueue(
     private var pendingUserTrackSelection: PlayerEvent.TracksChanged? = null
     private var lastCompletedUserTrackSelection: PlayerEvent.TracksChanged? = null
     private var pendingUserTrackCount: Int = 0
-    private var pendingPlayingCount: Int = 0
+    private var pendingRedundantPlayingCount: Int = 0
+    private var hasPlayingInCurrentPendingSegment: Boolean = false
     private var pendingSupersededPositionCount: Int = 0
     private var nextCompactionThreshold: Int = compactionWatermark
     private var compactionCount: Int = 0
@@ -174,7 +175,8 @@ internal class PlayerPlaybackEventQueue(
             closed = true
             pending.clear()
             pendingUserTrackCount = 0
-            pendingPlayingCount = 0
+            pendingRedundantPlayingCount = 0
+            hasPlayingInCurrentPendingSegment = false
             pendingSupersededPositionCount = 0
             nextCompactionThreshold = compactionWatermark
             overloaded = false
@@ -302,11 +304,12 @@ internal class PlayerPlaybackEventQueue(
                 latestPosition = snapshot.latestPosition
             }
             val snapshotTrack = snapshot.latestUserTrackSelection
-            if (
-                snapshotTrack != null &&
-                lastCompletedUserTrackSelection != snapshotTrack
-            ) {
-                pendingUserTrackSelection = snapshotTrack
+            if (snapshotTrack != null) {
+                pendingUserTrackSelection = if (lastCompletedUserTrackSelection?.selected == snapshotTrack.selected) {
+                    null
+                } else {
+                    snapshotTrack
+                }
             }
             true
         }
@@ -317,12 +320,16 @@ internal class PlayerPlaybackEventQueue(
         if (next is PlayerEvent.TracksChanged && next.origin == TrackChangeOrigin.User) {
             pendingUserTrackCount = (pendingUserTrackCount - 1).coerceAtLeast(0)
         } else if (next is PlayerEvent.StateChanged && next.to == PlayerState.Playing) {
-            pendingPlayingCount = (pendingPlayingCount - 1).coerceAtLeast(0)
+            pendingRedundantPlayingCount = (pendingRedundantPlayingCount - 1).coerceAtLeast(0)
         } else if (next is PlayerEvent.PositionChanged) {
             val following = pending.firstOrNull()
             if (following is PlayerEvent.SeekCompleted || following is PlayerEvent.PauseCheckpoint) {
                 pendingSupersededPositionCount = (pendingSupersededPositionCount - 1).coerceAtLeast(0)
             }
+        }
+        if (pending.isEmpty()) {
+            hasPlayingInCurrentPendingSegment = false
+            pendingRedundantPlayingCount = 0
         }
         if (pending.size <= compactionWatermark) {
             overloaded = false
@@ -349,7 +356,7 @@ internal class PlayerPlaybackEventQueue(
     private fun hasCompactableEntriesLocked(): Boolean =
         pendingSupersededPositionCount > 0 ||
             pendingUserTrackCount > 1 ||
-            pendingPlayingCount > 2
+            pendingRedundantPlayingCount > 0
 
     private fun enqueueBridgeEventLocked(event: PlayerEvent) {
         val tail = pending.lastOrNull()
@@ -368,6 +375,9 @@ internal class PlayerPlaybackEventQueue(
                 (event is PlayerEvent.SeekCompleted || event is PlayerEvent.PauseCheckpoint) -> {
                 // 达到水位后，紧跟周期 PositionChanged 的显式位置检查点直接 O(1) 原地覆盖，避免额外全队列扫描。
                 pending[pending.lastIndex] = event
+                if (event.closesPlayingInterval()) {
+                    hasPlayingInCurrentPendingSegment = false
+                }
             }
             else -> {
                 if (
@@ -379,7 +389,13 @@ internal class PlayerPlaybackEventQueue(
                 if (event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User) {
                     pendingUserTrackCount++
                 } else if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
-                    pendingPlayingCount++
+                    if (hasPlayingInCurrentPendingSegment) {
+                        pendingRedundantPlayingCount++
+                    } else {
+                        hasPlayingInCurrentPendingSegment = true
+                    }
+                } else if (event.closesPlayingInterval()) {
+                    hasPlayingInCurrentPendingSegment = false
                 }
                 pending.addLast(event)
             }
@@ -390,12 +406,15 @@ internal class PlayerPlaybackEventQueue(
      * 无损语义压缩（仅在超过几何退避阈值 [nextCompactionThreshold] 且存在可压缩条目时触发，调用方持有 [lock]）：
      * - 折叠紧邻在显式位置检查点（[PlayerEvent.SeekCompleted]、[PlayerEvent.PauseCheckpoint]）
      *   或后续 [PlayerEvent.PositionChanged] 之前的中间周期 `PositionChanged`（保留紧邻
-     *   `Paused`/`Stopped`/`PlaybackCompleted` 之前及队列末尾的 `PositionChanged`，保证 `currentPosition` 准确）；
+     *   `Paused`/`Stopped`/`PlaybackCompleted` 与有效恢复 `Playing` 之前及队列末尾的 `PositionChanged`，
+     *   保证 `currentPosition` 准确）；
      * - 折叠队列中已被更新选择覆盖的旧 `TracksChanged(User)`（`TrackSelectionRepository.set` 为整条覆盖写）；
-     * - 折叠同会话内冗余的重复 `StateChanged(to = Playing)`（保留首个与末尾各最多 1 条）。
+     * - 区分连续/同播放区间内的冗余 `StateChanged(to = Playing)` 与真正暂停后恢复的 `Playing`：
+     *   仅折叠同一连续播放区间内（未跨过 `Paused`/`PauseCheckpoint`/`Stopped`/`PlaybackCompleted`）的冗余 `Playing`，
+     *   绝不跨过独立 `Paused` 折叠后续恢复 `Playing` 及其关联位置，保证首次 `reportStarted` 失败后的有效重试不丢失。
      * - **绝不丢弃**任何独立的 `SeekCompleted`、`PauseCheckpoint`、`Paused`、`Stopped` 或 `PlaybackCompleted`。
-     * - 对纯不可压缩的关键检查点序列，由 O(1) 可压缩计数门控直接跳过（0 次扫描）；对混合负载按几何退避
-     *   提高下次扫描阈值（`max(compactionWatermark, pending.size * 2)`），避免 O(N²) 退化。
+     * - 对纯不可压缩的关键检查点序列（含纯暂停/恢复周期），由 O(1) 可压缩计数门控直接跳过（0 次扫描）；
+     *   对混合负载按几何退避提高下次扫描阈值，避免 O(N²) 退化。
      */
     private fun compactPendingLocked() {
         val size = pending.size
@@ -406,9 +425,8 @@ internal class PlayerPlaybackEventQueue(
 
         var lastUserTrackIndex = -1
         var userTrackCount = 0
-        var firstPlayingIndex = -1
-        var lastPlayingIndex = -1
-        var playingCount = 0
+        var hasRedundantPlaying = false
+        var seenPlayingInInterval = false
         var hasSupersededPosition = false
         for (i in 0 until size) {
             val item = pending[i]
@@ -428,32 +446,38 @@ internal class PlayerPlaybackEventQueue(
                     userTrackCount++
                 }
                 item is PlayerEvent.StateChanged && item.to == PlayerState.Playing -> {
-                    if (firstPlayingIndex == -1) firstPlayingIndex = i
-                    lastPlayingIndex = i
-                    playingCount++
+                    if (seenPlayingInInterval) {
+                        hasRedundantPlaying = true
+                    } else {
+                        seenPlayingInInterval = true
+                    }
+                }
+                item.closesPlayingInterval() -> {
+                    seenPlayingInInterval = false
                 }
             }
         }
 
-        if (!hasSupersededPosition && userTrackCount <= 1 && playingCount <= 2) {
+        if (!hasSupersededPosition && userTrackCount <= 1 && !hasRedundantPlaying) {
             pendingSupersededPositionCount = 0
             pendingUserTrackCount = userTrackCount
-            pendingPlayingCount = playingCount
+            pendingRedundantPlayingCount = 0
+            hasPlayingInCurrentPendingSegment = seenPlayingInInterval
             nextCompactionThreshold = nextThresholdFor(size)
             return
         }
 
         val compacted = ArrayDeque<PlayerEvent>(size)
         var newUserTrackCount = 0
-        var newPlayingCount = 0
+        var seenPlayingInCompactedInterval = false
         for (i in 0 until size) {
             val item = pending[i]
             val keep = when {
                 item is PlayerEvent.PositionChanged -> {
                     val next = if (i + 1 < size) pending[i + 1] else null
                     // 仅当下一条事件自带显式位置（SeekCompleted / PauseCheckpoint / PositionChanged）时，
-                    // 该中间周期快照已被严格覆盖，可无损折叠；若下一条是 Paused / Stopped / Completed 等
-                    // 依赖 currentPosition 的事件，或位于队尾，必须保留。
+                    // 该中间周期快照已被严格覆盖，可无损折叠；若下一条是 Paused / Stopped / Completed /
+                    // 有效恢复 Playing 等依赖 currentPosition 的事件，或位于队尾，必须保留。
                     next !is PlayerEvent.SeekCompleted &&
                         next !is PlayerEvent.PauseCheckpoint &&
                         next !is PlayerEvent.PositionChanged
@@ -462,7 +486,16 @@ internal class PlayerPlaybackEventQueue(
                     i == lastUserTrackIndex
                 }
                 item is PlayerEvent.StateChanged && item.to == PlayerState.Playing -> {
-                    i == firstPlayingIndex || i == lastPlayingIndex
+                    if (!seenPlayingInCompactedInterval) {
+                        seenPlayingInCompactedInterval = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                item.closesPlayingInterval() -> {
+                    seenPlayingInCompactedInterval = false
+                    true
                 }
                 else -> true
             }
@@ -480,8 +513,6 @@ internal class PlayerPlaybackEventQueue(
                 }
                 if (item is PlayerEvent.TracksChanged && item.origin == TrackChangeOrigin.User) {
                     newUserTrackCount++
-                } else if (item is PlayerEvent.StateChanged && item.to == PlayerState.Playing) {
-                    newPlayingCount++
                 }
             }
         }
@@ -493,8 +524,17 @@ internal class PlayerPlaybackEventQueue(
         }
         pendingSupersededPositionCount = 0
         pendingUserTrackCount = newUserTrackCount
-        pendingPlayingCount = newPlayingCount
+        pendingRedundantPlayingCount = 0
+        hasPlayingInCurrentPendingSegment = seenPlayingInCompactedInterval
         nextCompactionThreshold = nextThresholdFor(pending.size)
+    }
+
+    private fun PlayerEvent.closesPlayingInterval(): Boolean = when (this) {
+        is PlayerEvent.StateChanged -> to == PlayerState.Paused || to == PlayerState.Stopped
+        is PlayerEvent.PauseCheckpoint,
+        PlayerEvent.PlaybackCompleted,
+        -> true
+        else -> false
     }
 
     private fun nextThresholdFor(currentSize: Int): Int = if (currentSize >= compactionWatermark) {

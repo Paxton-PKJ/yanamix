@@ -7,7 +7,10 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -448,5 +451,150 @@ class DesktopMediampEventBusTest {
         val pauses = received.filterIsInstance<PlayerEvent.PauseCheckpoint>().map { it.position.position }
         assertEquals((1..20).map { (it * 10 + 5).seconds }, seeks, "所有独立 SeekCompleted 必须按序无损送达")
         assertEquals((1..20).map { (it * 10 + 7).seconds }, pauses, "所有独立 PauseCheckpoint 必须按序无损送达")
+    }
+
+    @Test
+    fun unconfinedSynchronousUnsubscribeDuringEmitDoesNotThrowOrDropEventsForOtherSubscribers() = runTest {
+        val bus = DesktopMediampEventBus()
+        bus.beginSession()
+
+        val otherReceived = mutableListOf<PlayerEvent>()
+        val thirdReceived = mutableListOf<PlayerEvent>()
+
+        val firstDeferred = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.first()
+        }
+        val otherCollector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { otherReceived.add(it) }
+        }
+        val thirdCollector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { thirdReceived.add(it) }
+        }
+
+        val event1 = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
+        val event2 = PlayerEvent.PositionChanged(PlayerPosition(12.seconds))
+        bus.emit(event1)
+        bus.emit(event2)
+
+        assertEquals(event1, firstDeferred.await(), "first() 应收到首条事件并正常完成")
+        assertEquals(
+            listOf(event1, event2),
+            otherReceived,
+            "同步退订不得抛 ConcurrentModificationException，其余订阅者必须按序恰好收到一次",
+        )
+        assertEquals(
+            listOf(event1, event2),
+            thirdReceived,
+            "所有剩余订阅者都必须按序恰好收到一次",
+        )
+
+        otherCollector.cancel()
+        thirdCollector.cancel()
+    }
+
+    @Test
+    fun unconfinedReentrantEmitAndSelfUnsubscribePreservesExactOnceCausalOrderForRemainingSubscribers() = runTest {
+        val bus = DesktopMediampEventBus()
+        bus.beginSession()
+
+        val event1 = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
+        val reentrantEvent = PlayerEvent.PositionChanged(PlayerPosition(5.seconds))
+        val event3 = PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)
+
+        val remainingReceived = mutableListOf<PlayerEvent>()
+        var reentered = false
+
+        val firstReentering = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.first { event ->
+                if (!reentered) {
+                    reentered = true
+                    bus.emit(reentrantEvent)
+                }
+                true
+            }
+        }
+        val remainingCollector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { remainingReceived.add(it) }
+        }
+
+        bus.emit(event1)
+        bus.emit(event3)
+
+        assertEquals(event1, firstReentering.await())
+        assertTrue(reentered)
+        assertEquals(
+            listOf(event1, reentrantEvent, event3),
+            remainingReceived,
+            "回调内重入 emit 且自退订时，其他订阅者必须按因果序恰好各收到一次",
+        )
+
+        remainingCollector.cancel()
+    }
+
+    @Test
+    fun unconfinedSynchronousUnsubscribeDuringBeginSessionWakeupDoesNotDropSurfaceForOtherSubscribers() = runTest {
+        val bus = DesktopMediampEventBus()
+        val surface = PlayerSurfaceHandle("surface-wakeup")
+        val firstGate = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        val otherReceived = mutableListOf<PlayerEvent>()
+
+        // 先让两位订阅者停在各自的首条事件后，通过 beginSession() 触发保留 SurfaceChanged 的重置唤醒。
+        val firstCollector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { event ->
+                if (event is PlayerEvent.StateChanged && event.to == PlayerState.Loading) {
+                    firstGate.await()
+                }
+            }
+        }
+        val secondCollector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { event ->
+                otherReceived.add(event)
+                if (event is PlayerEvent.StateChanged && event.to == PlayerState.Loading) {
+                    secondGate.await()
+                }
+            }
+        }
+
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading))
+        bus.emit(PlayerEvent.SurfaceChanged(surface))
+
+        // 让第一位订阅者先放行并在收到 SurfaceChanged 时自退订，测试 beginSession 锁外唤醒安全。
+        firstCollector.cancel()
+        val firstOnce = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.first { it is PlayerEvent.SurfaceChanged }
+        }
+        // 新订阅者已立即从 replay 消费完 SurfaceChanged 并退订；现在在两订阅者都挂起于 awaitSignal 时触发 beginSession 唤醒。
+        assertEquals(PlayerEvent.SurfaceChanged(surface), firstOnce.await())
+
+        secondGate.complete(Unit)
+        otherReceived.clear()
+
+        val waitingFirst = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.first { it is PlayerEvent.StateChanged && it.to == PlayerState.Playing }
+        }
+        // 挂起一个滞后队列：含 SurfaceChanged，同时挂载另一个等待 beginSession 的 Unconfined 订阅者。
+        val pauseGate = CompletableDeferred<Unit>()
+        val pausingSub = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { event ->
+                if (event is PlayerEvent.PositionChanged) {
+                    pauseGate.await()
+                }
+            }
+        }
+        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(1.seconds)))
+        bus.emit(PlayerEvent.SurfaceChanged(surface))
+
+        // 触发 beginSession()：含 SurfaceChanged 的订阅队列会重置并安排唤醒，绝不在持有锁且遍历 subscribers 时唤醒。
+        bus.beginSession()
+        val nextPlaying = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
+        bus.emit(nextPlaying)
+
+        assertEquals(nextPlaying, waitingFirst.await())
+        assertTrue(otherReceived.contains(nextPlaying))
+
+        pauseGate.complete(Unit)
+        pausingSub.cancel()
+        secondCollector.cancel()
     }
 }

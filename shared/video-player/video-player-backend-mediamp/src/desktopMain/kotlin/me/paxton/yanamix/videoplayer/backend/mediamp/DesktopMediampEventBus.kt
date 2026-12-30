@@ -76,24 +76,35 @@ internal class DesktopMediampEventBus(
 
     fun emit(event: PlayerEvent) {
         var overloadSizeToReport: Int? = null
+        val subscribersToWake: List<Subscriber>
         synchronized(lock) {
             recordSessionEventLocked(event)
             appendReplayLocked(event)
-            for (subscriber in subscribers) {
-                subscriber.enqueueLocked(event)
-                val pendingSize = subscriber.sizeLocked()
-                if (pendingSize > overloadWatermark) {
-                    if (!subscriber.overloaded) {
-                        subscriber.overloaded = true
-                        overloadCount++
-                        overloadSizeToReport = maxOf(overloadSizeToReport ?: 0, pendingSize)
+            if (subscribers.isEmpty()) {
+                subscribersToWake = emptyList()
+            } else {
+                val wakeList = ArrayList<Subscriber>(subscribers.size)
+                for (subscriber in subscribers) {
+                    subscriber.enqueueLocked(event)
+                    wakeList.add(subscriber)
+                    val pendingSize = subscriber.sizeLocked()
+                    if (pendingSize > overloadWatermark) {
+                        if (!subscriber.overloaded) {
+                            subscriber.overloaded = true
+                            overloadCount++
+                            overloadSizeToReport = maxOf(overloadSizeToReport ?: 0, pendingSize)
+                        }
+                    } else {
+                        subscriber.overloaded = false
                     }
-                } else {
-                    subscriber.overloaded = false
                 }
+                subscribersToWake = wakeList
             }
         }
         overloadSizeToReport?.let { size -> onOverload?.invoke(size) }
+        for (subscriber in subscribersToWake) {
+            subscriber.signalWakeup()
+        }
     }
 
     /**
@@ -108,23 +119,38 @@ internal class DesktopMediampEventBus(
      * 与**所有已有订阅者队列**中的旧会话事件（仅保留播放器生命周期级的最新 [PlayerEvent.SurfaceChanged]），
      * 防止暂停中的长生命周期订阅者在恢复消费后将旧集的 `Loading`/`Playing`/位置/seek/终态泄露给新集。
      */
-    fun beginSession(): PlayerSessionSnapshot = synchronized(lock) {
-        val outgoing = snapshotLocked()
-        sessionEpoch += 1L
-        sessionPlayingObserved = false
-        sessionLatestPosition = null
-        sessionLatestUserTrackSelection = null
-        sessionTerminalEvent = null
+    fun beginSession(): PlayerSessionSnapshot {
+        val outgoing: PlayerSessionSnapshot
+        val subscribersToWake: List<Subscriber>
+        synchronized(lock) {
+            outgoing = snapshotLocked()
+            sessionEpoch += 1L
+            sessionPlayingObserved = false
+            sessionLatestPosition = null
+            sessionLatestUserTrackSelection = null
+            sessionTerminalEvent = null
 
-        val latestSurface = replay.lastOrNull { it is PlayerEvent.SurfaceChanged }
-        replay.clear()
-        if (latestSurface != null && replayCapacity > 0) {
-            replay.addLast(latestSurface)
+            val latestSurface = replay.lastOrNull { it is PlayerEvent.SurfaceChanged }
+            replay.clear()
+            if (latestSurface != null && replayCapacity > 0) {
+                replay.addLast(latestSurface)
+            }
+            if (subscribers.isEmpty()) {
+                subscribersToWake = emptyList()
+            } else {
+                val wakeList = ArrayList<Subscriber>(subscribers.size)
+                for (subscriber in subscribers) {
+                    if (subscriber.resetForNewSessionLocked()) {
+                        wakeList.add(subscriber)
+                    }
+                }
+                subscribersToWake = wakeList
+            }
         }
-        for (subscriber in subscribers) {
-            subscriber.resetForNewSessionLocked()
+        for (subscriber in subscribersToWake) {
+            subscriber.signalWakeup()
         }
-        outgoing
+        return outgoing
     }
 
     internal fun maxPendingQueueSizeForTest(): Int = synchronized(lock) {
@@ -207,7 +233,6 @@ internal class DesktopMediampEventBus(
 
         fun enqueueLocked(event: PlayerEvent) {
             queue.enqueueCoalesced(event)
-            wakeup.trySend(Unit)
         }
 
         fun pollLocked(): PlayerEvent? {
@@ -218,14 +243,20 @@ internal class DesktopMediampEventBus(
             return next
         }
 
-        fun resetForNewSessionLocked() {
+        fun resetForNewSessionLocked(): Boolean {
             val latestSurface = queue.lastOrNull { it is PlayerEvent.SurfaceChanged }
             queue.clear()
             overloaded = false
-            if (latestSurface != null) {
+            return if (latestSurface != null) {
                 queue.addLast(latestSurface)
-                wakeup.trySend(Unit)
+                true
+            } else {
+                false
             }
+        }
+
+        fun signalWakeup() {
+            wakeup.trySend(Unit)
         }
 
         fun sizeLocked(): Int = queue.size
