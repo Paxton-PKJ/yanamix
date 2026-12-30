@@ -568,8 +568,9 @@ internal data class SubscriberOverloadSignal(
  *   - Preserves **100%** of irreplaceable critical events and checkpoints in exact causal order:
  *     every [PlayerEvent.SeekCompleted], [PlayerEvent.PauseCheckpoint],
  *     `StateChanged(* -> Paused)` (with its causal preceding `PositionChanged`, even if
- *     `BufferingChanged` or other telemetry occurred in between), `StateChanged(Paused -> Playing)`
- *     / initial `Playing` / `Loading`, terminal `StateChanged` and [PlayerEvent.PlaybackCompleted]
+ *     `BufferingChanged` or other telemetry occurred in between), every playback-interval entry/resume
+ *     `StateChanged(* -> Playing)` (including `Paused -> Buffering -> Playing`, `Loading -> Playing`,
+ *     and `Paused -> Playing`), `Loading`, terminal `StateChanged` and [PlayerEvent.PlaybackCompleted]
  *     (with their causal preceding `PositionChanged`), [PlayerEvent.ErrorOccurred],
  *     [PlayerEvent.ActionFailed], `TracksChanged(User)`, [PlayerEvent.SourceChanged],
  *     [PlayerEvent.FirstFrameRendered], and [PlayerEvent.SurfaceChanged].
@@ -577,7 +578,8 @@ internal data class SubscriberOverloadSignal(
  *     [SubscriberEventQueue.compact] collapses **only** overwritable non-checkpoint telemetry
  *     (superseded intermediate `PositionChanged` not needed by any `Paused`/terminal/completion
  *     transition, intermediate `BufferingChanged`, intermediate `SpeedChanged`, intermediate
- *     `TracksChanged(System)`, and `Playing <-> Buffering` network jitter after first `Playing`).
+ *     `TracksChanged(System)`, and pure `Playing <-> Buffering` network jitter within an active
+ *     playing interval).
  *   - **Explicit non-dropping overload handling**: If a stalled consumer accumulates irreplaceable
  *     checkpoints past [subscriberCompactionWatermark], compaction backs off geometrically
  *     (`nextCompactionThreshold = max(baseWatermark, size * 2)`) for amortized O(1) append (never
@@ -664,12 +666,12 @@ internal class AndroidMediampEventDispatcher(
      * Returns `true` if accepted, or `false` if dropped because the session was superseded/ended.
      */
     fun emitForSession(sessionEpoch: Long, event: PlayerEvent): Boolean {
-        val overloadSignal = synchronized(lock) {
+        val plan = synchronized(lock) {
             if (activeSessionEpoch != sessionEpoch) return false
             currentSnapshot = updateSessionSnapshot(currentSnapshot, event)
             dispatchLocked(event)
         }
-        overloadSignal?.let { onOverload?.invoke(it) }
+        finishDispatch(plan)
         return true
     }
 
@@ -679,14 +681,14 @@ internal class AndroidMediampEventDispatcher(
      * still active or is the most recently ended session before a newer [beginSession] starts.
      */
     fun emitTerminalForSession(sessionEpoch: Long, event: PlayerEvent): Boolean {
-        val overloadSignal = synchronized(lock) {
+        val plan = synchronized(lock) {
             val isActive = activeSessionEpoch == sessionEpoch
             val isJustEnded = activeSessionEpoch == null && lastEndedSessionEpoch == sessionEpoch
             if (!isActive && !isJustEnded) return false
             currentSnapshot = updateSessionSnapshot(currentSnapshot, event)
             dispatchLocked(event)
         }
-        overloadSignal?.let { onOverload?.invoke(it) }
+        finishDispatch(plan)
         return true
     }
 
@@ -695,13 +697,13 @@ internal class AndroidMediampEventDispatcher(
      * outside an active session. Never suspends and never drops critical events.
      */
     fun emitLifecycle(event: PlayerEvent) {
-        val overloadSignal = synchronized(lock) {
+        val plan = synchronized(lock) {
             if (activeSessionEpoch == null) {
                 currentSnapshot = updateSessionSnapshot(currentSnapshot, event)
             }
             dispatchLocked(event)
         }
-        overloadSignal?.let { onOverload?.invoke(it) }
+        finishDispatch(plan)
     }
 
     fun currentSessionSnapshot(): PlayerSessionSnapshot = synchronized(lock) {
@@ -767,18 +769,36 @@ internal class AndroidMediampEventDispatcher(
         -> current
     }
 
-    private fun dispatchLocked(event: PlayerEvent): SubscriberOverloadSignal? {
+    private data class DispatchPlan(
+        val signals: List<Channel<Unit>>,
+        val overloadSignal: SubscriberOverloadSignal?,
+    )
+
+    private fun dispatchLocked(event: PlayerEvent): DispatchPlan {
         replay.record(event)
         var maxOverload: SubscriberOverloadSignal? = null
         val epoch = currentSnapshot.sessionEpoch.takeIf { it > 0L }
-        for (subscriber in subscribers) {
-            val signal = subscriber.queue.enqueue(event, epoch)
-            if (signal != null && (maxOverload == null || signal.pendingSize > maxOverload.pendingSize)) {
-                maxOverload = signal
+        val signals = if (subscribers.isEmpty()) {
+            emptyList()
+        } else {
+            ArrayList<Channel<Unit>>(subscribers.size).also { list ->
+                for (subscriber in subscribers) {
+                    val signal = subscriber.queue.enqueue(event, epoch)
+                    if (signal != null && (maxOverload == null || signal.pendingSize > maxOverload.pendingSize)) {
+                        maxOverload = signal
+                    }
+                    list.add(subscriber.signal)
+                }
             }
-            subscriber.signal.trySend(Unit)
         }
-        return maxOverload
+        return DispatchPlan(signals = signals, overloadSignal = maxOverload)
+    }
+
+    private fun finishDispatch(plan: DispatchPlan) {
+        for (i in 0 until plan.signals.size) {
+            plan.signals[i].trySend(Unit)
+        }
+        plan.overloadSignal?.let { onOverload?.invoke(it) }
     }
 
     private fun subscribe(): Subscriber = synchronized(lock) {
@@ -800,8 +820,8 @@ internal class AndroidMediampEventDispatcher(
         synchronized(lock) {
             subscribers.remove(subscriber)
             subscriber.queue.clear()
-            subscriber.signal.close()
         }
+        subscriber.signal.close()
     }
 
     private class Subscriber(
@@ -1065,7 +1085,8 @@ internal class AndroidMediampEventDispatcher(
 
         private fun compact(sessionEpoch: Long?): SubscriberOverloadSignal? {
             val keep = BooleanArray(items.size)
-            var firstPlayingSeen = false
+            var anyStateSeen = false
+            var playingIntervalActive = false
             var lastNonTerminalStateIndex = -1
             var lastPositionIndex = -1
             var lastPositionSinceAnchor = -1
@@ -1110,29 +1131,43 @@ internal class AndroidMediampEventDispatcher(
                     is PlayerEvent.ActionFailed,
                     -> keep[i] = true
                     is PlayerEvent.StateChanged -> {
+                        if (!anyStateSeen) {
+                            anyStateSeen = true
+                            if (event.from == PlayerState.Playing) {
+                                playingIntervalActive = true
+                            }
+                        }
                         if (event.to.isTerminalState()) {
                             keep[i] = true
+                            playingIntervalActive = false
                             if (lastPositionSinceAnchor >= 0) {
                                 keep[lastPositionSinceAnchor] = true
                             }
                         } else {
                             lastNonTerminalStateIndex = i
-                            when {
-                                event.to == PlayerState.Paused -> {
+                            when (event.to) {
+                                PlayerState.Paused -> {
                                     keep[i] = true
+                                    playingIntervalActive = false
                                     if (lastPositionSinceAnchor >= 0) {
                                         keep[lastPositionSinceAnchor] = true
                                     }
                                 }
-                                event.to == PlayerState.Loading -> keep[i] = true
-                                event.to == PlayerState.Playing -> {
-                                    if (!firstPlayingSeen || event.from != PlayerState.Buffering) {
-                                        firstPlayingSeen = true
+                                PlayerState.Loading -> {
+                                    keep[i] = true
+                                    playingIntervalActive = false
+                                }
+                                PlayerState.Idle -> {
+                                    playingIntervalActive = false
+                                }
+                                PlayerState.Playing -> {
+                                    if (!playingIntervalActive || event.from != PlayerState.Buffering) {
+                                        playingIntervalActive = true
                                         keep[i] = true
                                     }
                                 }
-                                // Playing <-> Buffering oscillation is overwritable telemetry;
-                                // the latest non-terminal state is preserved below.
+                                // Pure Playing <-> Buffering oscillation within the same playing interval
+                                // is overwritable telemetry; the latest non-terminal state is preserved below.
                                 else -> Unit
                             }
                         }

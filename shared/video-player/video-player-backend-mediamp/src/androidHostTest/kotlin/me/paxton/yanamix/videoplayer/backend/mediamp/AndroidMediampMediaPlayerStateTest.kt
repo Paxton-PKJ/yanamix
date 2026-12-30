@@ -9,10 +9,15 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
@@ -1518,5 +1523,237 @@ class AndroidMediampMediaPlayerStateTest {
         testScheduler.advanceUntilIdle()
         assertEquals(0, dispatcher.maxSubscriberQueueSize())
         assertFalse(dispatcher.hasOverloadedSubscriber())
+    }
+
+    @Test
+    fun unconfinedSubscriberSynchronousUnsubscribeDoesNotThrowOrDropSubsequentSubscriberEvents() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        dispatcher.beginSession(1L)
+
+        val other = mutableListOf<PlayerEvent>()
+        val firstEvent = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.first()
+        }
+        val otherCollector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { other.add(it) }
+        }
+
+        val playingEvent = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
+        assertTrue(dispatcher.emitForSession(1L, playingEvent))
+
+        assertEquals(playingEvent, firstEvent.await())
+        assertEquals<List<PlayerEvent>>(listOf(playingEvent), other)
+
+        val positionEvent = PlayerEvent.PositionChanged(PlayerPosition(1.seconds))
+        assertTrue(dispatcher.emitForSession(1L, positionEvent))
+        assertEquals<List<PlayerEvent>>(listOf(playingEvent, positionEvent), other)
+
+        otherCollector.cancel()
+    }
+
+    @Test
+    fun unconfinedSubscriberReentrantEmitAndUnsubscribePreservesExactlyOnceCausalOrder() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        dispatcher.beginSession(1L)
+
+        val event1 = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
+        val event2 = PlayerEvent.SeekCompleted(PlayerPosition(10.seconds))
+        val event3 = PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)
+
+        val remainingA = mutableListOf<PlayerEvent>()
+        val remainingB = mutableListOf<PlayerEvent>()
+
+        val firstAndReentrant = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events
+                .onEach { received ->
+                    if (received == event1) {
+                        assertTrue(dispatcher.emitForSession(1L, event2))
+                        assertTrue(dispatcher.emitForSession(1L, event3))
+                    }
+                }
+                .first()
+        }
+        val collectorA = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { remainingA.add(it) }
+        }
+        val collectorB = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { remainingB.add(it) }
+        }
+
+        assertTrue(dispatcher.emitForSession(1L, event1))
+
+        assertEquals(event1, firstAndReentrant.await())
+        assertEquals(listOf(event1, event2, event3), remainingA)
+        assertEquals(listOf(event1, event2, event3), remainingB)
+
+        val event4 = PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Playing)
+        assertTrue(dispatcher.emitForSession(1L, event4))
+        assertEquals(listOf(event1, event2, event3, event4), remainingA)
+        assertEquals(listOf(event1, event2, event3, event4), remainingB)
+
+        collectorA.cancel()
+        collectorB.cancel()
+    }
+
+    @Test
+    fun pausedToBufferingToPlayingResumePreservesEveryPauseResumeAndPositionAcrossCompaction() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        dispatcher.beginSession(1L)
+
+        val gate = CompletableDeferred<Unit>()
+        val firstReceived = CompletableDeferred<Unit>()
+        val collected = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                collected += event
+                if (collected.size == 1) {
+                    firstReceived.complete(Unit)
+                    gate.await()
+                }
+            }
+        }
+
+        assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        firstReceived.await()
+
+        val expectedPausePositions = mutableListOf<PlayerPosition>()
+        val expectedPauseResumeSequence = mutableListOf<PlayerState>()
+        for (i in 1..40) {
+            val pos = PlayerPosition(i.seconds)
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.PositionChanged(pos)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Buffering)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
+            expectedPausePositions += pos
+            expectedPauseResumeSequence += PlayerState.Paused
+            expectedPauseResumeSequence += PlayerState.Playing
+        }
+
+        assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected compaction to trigger")
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        var currentPosition: PlayerPosition? = null
+        val consumedPausePositions = mutableListOf<PlayerPosition?>()
+        val consumedPauseResumeSequence = mutableListOf<PlayerState>()
+        for (event in collected.drop(1)) {
+            when (event) {
+                is PlayerEvent.PositionChanged -> currentPosition = event.position
+                is PlayerEvent.StateChanged -> when (event.to) {
+                    PlayerState.Paused -> {
+                        consumedPausePositions += currentPosition
+                        consumedPauseResumeSequence += PlayerState.Paused
+                    }
+                    PlayerState.Playing -> {
+                        consumedPauseResumeSequence += PlayerState.Playing
+                    }
+                    else -> Unit
+                }
+                else -> Unit
+            }
+        }
+
+        assertEquals(40, consumedPauseResumeSequence.count { it == PlayerState.Paused })
+        assertEquals(40, consumedPauseResumeSequence.count { it == PlayerState.Playing })
+        assertEquals(expectedPauseResumeSequence, consumedPauseResumeSequence)
+        assertEquals<List<PlayerPosition?>>(expectedPausePositions, consumedPausePositions)
+    }
+
+    @Test
+    fun purePlayingBufferingJitterStillCompactsWithinSinglePlaybackInterval() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        dispatcher.beginSession(1L)
+
+        val gate = CompletableDeferred<Unit>()
+        val firstReceived = CompletableDeferred<Unit>()
+        val collected = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                collected += event
+                if (collected.size == 1) {
+                    firstReceived.complete(Unit)
+                    gate.await()
+                }
+            }
+        }
+
+        assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        firstReceived.await()
+
+        // Pure Playing <-> Buffering jitter within the same playing interval must still compact tightly.
+        for (i in 1..200) {
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Buffering)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
+        }
+        assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected jitter compaction to trigger")
+        assertTrue(
+            dispatcher.maxSubscriberQueueSize() <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            "Pure Playing <-> Buffering jitter was not compacted: size=${dispatcher.maxSubscriberQueueSize()}",
+        )
+
+        // Mixed: real pause -> buffering -> playing resume followed by intra-interval Playing <-> Buffering jitter.
+        val expectedPausePositions = mutableListOf<PlayerPosition>()
+        for (round in 1..10) {
+            val pos = PlayerPosition((round * 5).seconds)
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.PositionChanged(pos)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Buffering)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
+            expectedPausePositions += pos
+            repeat(20) {
+                assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Buffering)))
+                assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
+            }
+        }
+
+        assertTrue(
+            dispatcher.maxSubscriberQueueSize() <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            "Mixed pause/resume + jitter backlog exceeded watermark: ${dispatcher.maxSubscriberQueueSize()}",
+        )
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        // The 10 real pauses and 10 real resumes must be preserved in alternating order without keeping all 210+ Playing transitions.
+        var currentPosition: PlayerPosition? = null
+        val consumedPausePositions = mutableListOf<PlayerPosition?>()
+        val pauseResumeAfterFirst = mutableListOf<PlayerState>()
+        var seenFirstPause = false
+        for (event in collected.drop(1)) {
+            when (event) {
+                is PlayerEvent.PositionChanged -> currentPosition = event.position
+                is PlayerEvent.StateChanged -> when (event.to) {
+                    PlayerState.Paused -> {
+                        seenFirstPause = true
+                        consumedPausePositions += currentPosition
+                        pauseResumeAfterFirst += PlayerState.Paused
+                    }
+                    PlayerState.Playing -> if (seenFirstPause) {
+                        pauseResumeAfterFirst += PlayerState.Playing
+                    }
+                    else -> Unit
+                }
+                else -> Unit
+            }
+        }
+        assertEquals<List<PlayerPosition?>>(expectedPausePositions, consumedPausePositions)
+        assertEquals(10, pauseResumeAfterFirst.count { it == PlayerState.Paused })
+        val playingCount = pauseResumeAfterFirst.count { it == PlayerState.Playing }
+        assertTrue(
+            playingCount in 10..40,
+            "Expected 10 real resumes with intra-interval jitter compacted (out of 210 emitted), got $playingCount",
+        )
+        // Verify no consecutive Paused transitions occurred.
+        for (idx in 1 until pauseResumeAfterFirst.size) {
+            assertFalse(
+                pauseResumeAfterFirst[idx - 1] == PlayerState.Paused && pauseResumeAfterFirst[idx] == PlayerState.Paused,
+                "Found consecutive Paused without intervening Playing resume at index $idx: $pauseResumeAfterFirst",
+            )
+        }
     }
 }
