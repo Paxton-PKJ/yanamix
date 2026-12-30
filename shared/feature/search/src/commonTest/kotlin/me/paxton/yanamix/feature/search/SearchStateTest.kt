@@ -10,6 +10,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -46,6 +47,7 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.SessionIdentity
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1262,6 +1264,212 @@ class SearchStateTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun reviewForceRefreshEndsRefreshingWithoutUncaughtExceptionWhenSessionIdentityThrows() = runTest {
+        val uncaught = mutableListOf<Throwable>()
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, error -> uncaught += error }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher + handler)
+        val delegate = MutableSearchRepository()
+        var failMode: String? = null
+        val repo = object : MediaRepository by delegate {
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> = when (failMode) {
+                "throw" -> throw IllegalStateException("{\"secret\":\"raw-config-throw\"}")
+                "failure" -> DomainResult.Failure(
+                    DomainError.StorageFailure("raw storage detail {\"secret\":\"raw-config-fail\"}"),
+                )
+                else -> DomainResult.Success(SessionIdentity.Active("session-A"))
+            }
+        }
+
+        // 1. Initial suggestions load with StorageFailure ends in recoverable Error without leaking raw config.
+        failMode = "failure"
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, uncaught.size, "Initial suggestions session failure must not escape: $uncaught")
+        val initialSugErr = assertIs<SearchSuggestionUiState.Error>(holder.state.value.suggestions)
+        assertFalse("raw-config-fail" in initialSugErr.message, "Suggestions error must not leak raw config")
+
+        // Retry suggestions once storage recovers.
+        failMode = null
+        holder.retry()
+        testScheduler.advanceUntilIdle()
+        assertIs<SearchSuggestionUiState.Content>(holder.state.value.suggestions)
+
+        // 2. Normal search succeeds.
+        holder.updateQuery("Movie")
+        holder.search()
+        testScheduler.advanceUntilIdle()
+        assertIs<SearchUiState.Content>(holder.state.value)
+
+        // 3. Manual forceRefresh when currentSessionIdentity throws ends refreshing cleanly.
+        failMode = "throw"
+        holder.forceRefresh()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, uncaught.size, "Session identity failure must not escape as uncaught exception: $uncaught")
+        val after = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(after.isRefreshing, "forceRefresh must end with isRefreshing=false when session identity fails")
+
+        // 4. Fresh search when currentSessionIdentity throws enters recoverable Error without leaking raw config.
+        holder.updateQuery("Other")
+        holder.search()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, uncaught.size)
+        val searchErr = assertIs<SearchUiState.Error>(holder.state.value)
+        assertFalse("raw-config-throw" in searchErr.message, "Error must not leak raw config: ${searchErr.message}")
+
+        // 5. Retryable once failure clears.
+        failMode = null
+        holder.retry()
+        testScheduler.advanceUntilIdle()
+        val recovered = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(recovered.isRefreshing)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun reviewSessionIdentityCancellationPropagatesAndOlderFailureDoesNotOverwriteSuccessor() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var callCount = 0
+        val delegate = MutableSearchRepository()
+        val repo = object : MediaRepository by delegate {
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+                DomainResult.Success(SessionIdentity.Active("session-A"))
+
+            override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> {
+                callCount++
+                if (query.keyword == "first") {
+                    firstEntered.complete(Unit)
+                    try {
+                        releaseFirst.await()
+                    } catch (_: kotlinx.coroutines.CancellationException) {
+                        // Simulate non-cancellable return after successor started
+                    }
+                    return DomainResult.Failure(DomainError.StorageFailure("late failure"))
+                }
+                if (query.keyword == "second") {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                }
+                return delegate.searchResults(query)
+            }
+        }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+
+        holder.updateQuery("first")
+        holder.search()
+        scope.testScheduler.runCurrent()
+        assertTrue(firstEntered.isCompleted)
+
+        holder.updateQuery("second")
+        holder.search()
+        scope.testScheduler.runCurrent()
+        assertTrue(secondEntered.isCompleted)
+
+        releaseFirst.complete(Unit)
+        scope.testScheduler.runCurrent()
+        assertIs<SearchUiState.Loading>(holder.state.value, "Older failed search must not overwrite successor Loading")
+
+        releaseSecond.complete(Unit)
+        scope.advanceUntilIdle()
+        assertIs<SearchUiState.Content>(holder.state.value)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun reviewAccountASuggestionsAreNotReusedByAccountBAfterSearchAndClearQuery() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        var activeAccount = "A"
+        val delegate = MutableSearchRepository()
+        val repo = object : MediaRepository by delegate {
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+                DomainResult.Success(SessionIdentity.Active("session-$activeAccount"))
+            override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+                DomainResult.Success(listOf(SearchSuggestion(text = "suggestion-$activeAccount")))
+            override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+                DomainResult.Success(
+                    listOf(
+                        SearchResult.Media(
+                            MediaItem(
+                                ref = MediaRef(serverId, MediaId("m-$activeAccount")),
+                                title = "result-$activeAccount",
+                                type = MediaType.Movie,
+                            ),
+                        ),
+                    ),
+                )
+        }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+        val initialIdle = assertIs<SearchUiState.Idle>(holder.state.value)
+        assertEquals(listOf("suggestion-A"), assertIs<SearchSuggestionUiState.Content>(initialIdle.suggestions).suggestions)
+
+        // Switch same server to B without A ever searching, and record EVERY emitted state after search starts.
+        activeAccount = "B"
+        val emittedAfterBSearch = mutableListOf<SearchUiState>()
+        holder.updateQuery("hello")
+        val collectJob = scope.backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            holder.state.collect { emittedAfterBSearch += it }
+        }
+        // Drop the pre-search Idle snapshot captured on subscription before B's search begins.
+        emittedAfterBSearch.clear()
+
+        holder.search()
+        scope.advanceUntilIdle()
+
+        val bContent = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(
+            bContent.suggestions is SearchSuggestionUiState.Content &&
+                (bContent.suggestions as SearchSuggestionUiState.Content).suggestions.contains("suggestion-A"),
+            "Account B's Content state must not carry Account A's suggestions",
+        )
+
+        // Clear query and inspect Idle BEFORE next dispatch!
+        holder.updateQuery("")
+        val idleBeforeDispatch = assertIs<SearchUiState.Idle>(holder.state.value)
+        assertFalse(
+            idleBeforeDispatch.suggestions is SearchSuggestionUiState.Content &&
+                (idleBeforeDispatch.suggestions as SearchSuggestionUiState.Content).suggestions.contains("suggestion-A"),
+            "Idle state immediately after updateQuery(\"\") must not contain Account A's suggestions: ${idleBeforeDispatch.suggestions}",
+        )
+        scope.advanceUntilIdle()
+
+        // Verify ZERO states emitted after switching to B ever contained suggestion-A.
+        assertTrue(emittedAfterBSearch.isNotEmpty())
+        emittedAfterBSearch.forEach { state ->
+            val sug = state.suggestions
+            assertFalse(
+                sug is SearchSuggestionUiState.Content && sug.suggestions.contains("suggestion-A"),
+                "No emitted state after Account B takes over may contain Account A's suggestions: $state",
+            )
+        }
+        val finalIdle = assertIs<SearchUiState.Idle>(holder.state.value)
+        assertEquals(listOf("suggestion-B"), assertIs<SearchSuggestionUiState.Content>(finalIdle.suggestions).suggestions)
+        collectJob.cancel()
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun supersededSearchDoesNotClearAccountBInFlightRefreshingAndSameAccountQueryReplacesSilently() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         var activeAccount = "A"
@@ -1271,7 +1479,8 @@ class SearchStateTest {
         val releaseBeta = CompletableDeferred<Unit>()
 
         val repo = object : MediaRepository {
-            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$activeAccount"
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+                DomainResult.Success(SessionIdentity.Active("session-$activeAccount"))
             override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = DomainResult.Success(emptyList())
             override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = DomainResult.Success(emptyList())
             override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = DomainResult.Success(emptyList())
@@ -1349,7 +1558,8 @@ class SearchStateTest {
         // Note: NO hidden libraries, and fake searchResults/searchSuggestions return DomainResult.Success
         // (not hardcoded isSuperseded). Protection comes from SearchStateHolder binding to currentSessionIdentity.
         val repo = object : MediaRepository {
-            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$activeAccount"
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+                DomainResult.Success(SessionIdentity.Active("session-$activeAccount"))
             override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = DomainResult.Success(emptyList())
             override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = DomainResult.Success(emptyList())
             override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = DomainResult.Success(emptyList())

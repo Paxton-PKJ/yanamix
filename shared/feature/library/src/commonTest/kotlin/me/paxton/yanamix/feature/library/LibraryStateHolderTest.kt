@@ -1061,7 +1061,8 @@ class LibraryStateHolderTest {
             sectionsByLibrary = mapOf(visibleLib.id to listOf(movie("m-succ", visibleLib.id.value))),
         )
         val repo = object : MediaRepository by base {
-            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$activeAccount"
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<me.paxton.yanamix.domain.repository.SessionIdentity> =
+                DomainResult.Success(me.paxton.yanamix.domain.repository.SessionIdentity.Active("session-$activeAccount"))
 
             override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
                 kotlinx.coroutines.flow.flowOf(
@@ -1144,7 +1145,8 @@ class LibraryStateHolderTest {
         val b2Entered = CompletableDeferred<Unit>()
         val releaseB2 = CompletableDeferred<Unit>()
         val repo2 = object : MediaRepository by base {
-            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$active2"
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<me.paxton.yanamix.domain.repository.SessionIdentity> =
+                DomainResult.Success(me.paxton.yanamix.domain.repository.SessionIdentity.Active("session-$active2"))
             override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
                 kotlinx.coroutines.flow.flowOf(
                     Resource(
@@ -1216,7 +1218,8 @@ class LibraryStateHolderTest {
             ),
         )
         val repo = object : MediaRepository by base {
-            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$activeAccount"
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<me.paxton.yanamix.domain.repository.SessionIdentity> =
+                DomainResult.Success(me.paxton.yanamix.domain.repository.SessionIdentity.Active("session-$activeAccount"))
 
             override suspend fun resolveItemLibraryIds(
                 serverId: ServerId,
@@ -1259,6 +1262,144 @@ class LibraryStateHolderTest {
             listOf("A" to setOf(MediaId("shared-series")), "B" to setOf(MediaId("shared-series"))),
             resolvedCalls,
         )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun reviewSessionIdentityFailureOnInitialLoadForceRefreshAndReactiveUpdateEndsCleanlyAndIsRetryable() = runTest {
+        val uncaught = mutableListOf<Throwable>()
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, error -> uncaught += error }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher + handler)
+        val visibleLib = lib("lib-visible", "电影")
+        val ep1 = episode("ep-1", seriesId = "series-1")
+        val epReactive = episode("ep-reactive", seriesId = "series-reactive")
+        val watchHistoryFlow = MutableStateFlow(
+            Resource(
+                value = listOf(ep1),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(1_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+        val base = FakeMediaRepository(
+            libraries = listOf(visibleLib),
+            watchHistory = listOf(ep1),
+            sectionsByLibrary = mapOf(visibleLib.id to listOf(movie("m-1", visibleLib.id.value))),
+        )
+        var failMode: String? = "failure"
+        val repo = object : MediaRepository by base {
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<me.paxton.yanamix.domain.repository.SessionIdentity> =
+                when (failMode) {
+                    "failure" -> DomainResult.Failure(
+                        me.paxton.yanamix.domain.error.DomainError.StorageFailure("raw {\"secret\":\"lib-raw-fail\"}"),
+                    )
+                    "throw" -> throw IllegalStateException("raw {\"secret\":\"lib-raw-throw\"}")
+                    else -> DomainResult.Success(
+                        me.paxton.yanamix.domain.repository.SessionIdentity.Active("session-A"),
+                    )
+                }
+
+            override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> = watchHistoryFlow
+        }
+
+        // 1. Initial load fails cleanly without uncaught exception or raw config leak.
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, uncaught.size, "Initial load session failure must not escape: $uncaught")
+        val initialError = assertIs<LibraryUiState.Error>(holder.state.value)
+        assertFalse("lib-raw-fail" in initialError.message, "Initial error must not leak raw config")
+
+        // 2. Retry succeeds once storage recovers.
+        failMode = null
+        holder.retry()
+        testScheduler.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        // 3. Reactive update while session identity throws must not crash or commit unverified data.
+        failMode = "throw"
+        watchHistoryFlow.value = Resource(
+            value = listOf(epReactive),
+            origin = Resource.Origin.Cache,
+            lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(2_000L),
+            isRevalidating = false,
+            lastFailure = null,
+        )
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, uncaught.size, "Reactive subscription session failure must not escape: $uncaught")
+        val afterReactive = assertIs<LibraryUiState.Partial>(holder.state.value)
+        assertEquals(listOf(ep1.ref.mediaId), afterReactive.watchHistoryItems.map { it.ref.mediaId })
+        assertTrue(afterReactive.errors.isNotEmpty())
+        assertTrue(afterReactive.errors.none { "lib-raw-throw" in it.message })
+
+        // 4. Manual forceRefresh when session identity throws must end isRefreshing=false, not leak raw config, and stay retryable.
+        holder.forceRefresh()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, uncaught.size, "forceRefresh session failure must not escape: $uncaught")
+        val afterRefresh = assertIs<LibraryUiState.Partial>(holder.state.value)
+        assertFalse(afterRefresh.isRefreshing, "forceRefresh must end with isRefreshing=false on session failure")
+        assertTrue(afterRefresh.errors.isNotEmpty())
+        assertTrue(afterRefresh.errors.none { "lib-raw-throw" in it.message })
+
+        // 5. Retryable once storage recovers.
+        failMode = null
+        holder.forceRefresh()
+        testScheduler.advanceUntilIdle()
+        val recovered = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertFalse(recovered.isRefreshing)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun reviewOlderSessionIdentityFailureDoesNotOverwriteNewerSuccessor() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val visibleLib = lib("lib-visible", "电影")
+        val ep1 = episode("ep-1", seriesId = "series-1")
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var loadAttempt = 0
+        val base = FakeMediaRepository(
+            libraries = listOf(visibleLib),
+            watchHistory = listOf(ep1),
+            sectionsByLibrary = mapOf(visibleLib.id to listOf(movie("m-1", visibleLib.id.value))),
+        )
+        val repo = object : MediaRepository by base {
+            override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<me.paxton.yanamix.domain.repository.SessionIdentity> {
+                val attempt = ++loadAttempt
+                if (attempt == 1) {
+                    firstEntered.complete(Unit)
+                    try {
+                        releaseFirst.await()
+                    } catch (_: kotlinx.coroutines.CancellationException) {
+                        // Simulate non-cancellable late failure return after successor started
+                    }
+                    return DomainResult.Failure(me.paxton.yanamix.domain.error.DomainError.StorageFailure("late failure"))
+                }
+                if (attempt == 2) {
+                    secondEntered.complete(Unit)
+                    releaseSecond.await()
+                }
+                return DomainResult.Success(me.paxton.yanamix.domain.repository.SessionIdentity.Active("session-A"))
+            }
+        }
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.testScheduler.runCurrent()
+        assertTrue(firstEntered.isCompleted)
+
+        holder.forceRefresh()
+        scope.testScheduler.runCurrent()
+        assertTrue(secondEntered.isCompleted)
+
+        releaseFirst.complete(Unit)
+        scope.testScheduler.runCurrent()
+        assertIs<LibraryUiState.Loading>(holder.state.value, "Older failed load must not overwrite successor Loading")
+
+        releaseSecond.complete(Unit)
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
     }
 
     @Test

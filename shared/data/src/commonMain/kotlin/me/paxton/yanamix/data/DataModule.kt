@@ -180,6 +180,7 @@ val dataRealServerModule get() = module {
             invalidateServerCache = get<SqlCacheLifecycle>()::invalidateServer,
             invalidateInFlightCache = { serverId ->
                 get<CacheInFlightCoordinator>().invalidateServer(serverId.value)
+                get<CachingMediaRepository>().onSessionChanged(serverId)
             },
             // 经同步器丢弃：同一入口删除 SQL 行并清除内存阻塞集，避免删除后角标仍停在 Blocked（分支 2 第 4 项）。
             discardPendingOperations = { serverId ->
@@ -189,6 +190,9 @@ val dataRealServerModule get() = module {
             onSessionUpdated = { serverId ->
                 get<PendingOperationSynchronizer>().onSessionUpdated(serverId)
                 get<CachingMediaRepository>().onSessionUpdated(serverId)
+            },
+            onSessionIdentityChanged = { serverId ->
+                get<CachingMediaRepository>().onSessionChanged(serverId)
             },
         )
     } bind ServerRepository::class

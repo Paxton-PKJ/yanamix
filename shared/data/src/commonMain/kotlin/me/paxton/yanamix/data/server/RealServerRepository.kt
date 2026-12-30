@@ -49,6 +49,7 @@ class RealServerRepository(
     private val discardPendingOperations: suspend (ServerId) -> Unit = {},
     private val cpuDispatcher: CoroutineDispatcher,
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
+    private val onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
     // Keep the original function-last signature for positional and trailing-lambda callers.
     constructor(
@@ -68,6 +69,7 @@ class RealServerRepository(
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = Dispatchers.Default,
         onSessionUpdated = onSessionUpdated,
+        onSessionIdentityChanged = {},
     )
 
     private val sidebarStorageMutex = Mutex()
@@ -183,6 +185,7 @@ class RealServerRepository(
             is DatasourceResult.Success -> {
                 val user = restored.value.user
                 var persisted = false
+                var sessionIdentityChanged = false
                 val result = sidebarStorageMutex.withLock {
                     val currentRecords = readRecords()
                     val currentRecord = currentRecords.find { it.id == serverId.value }
@@ -215,6 +218,8 @@ class RealServerRepository(
                             userName = user.displayName,
                         ),
                     )
+                    sessionIdentityChanged = currentSession.userId != user.id.value ||
+                        currentSession.sessionIdExcluding(token) != restored.value.sessionId
                     writeRecords(currentRecords.map { item ->
                         if (item.id == serverId.value) nextRecord else item
                     })
@@ -229,7 +234,10 @@ class RealServerRepository(
                     // 与「启动成员同步」，是恢复本地一致性的必要后续。区间内没有网络请求，也不含登录
                     // 流程；唯一可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句
                     // （PendingOperationStore.drainBucket 的锁段），故等待不是无限期的。
-                    withContext(NonCancellable) { onSessionUpdated(serverId) }
+                    withContext(NonCancellable) {
+                        if (sessionIdentityChanged) onSessionIdentityChanged(serverId)
+                        onSessionUpdated(serverId)
+                    }
                     // 已经被取消的旧恢复流程拿不到 Success，也就不会把旧结果写回 activeServerUserId、
                     // aggregateUserIds 这类共享状态。
                     currentCoroutineContext().ensureActive()
@@ -333,7 +341,10 @@ class RealServerRepository(
                 if (persisted is DomainResult.Success) {
                     // ── 最小不可取消区（同 currentUser）──：登录结果已持久化，钩子是恢复本地一致性的
                     // 必要后续；区间内没有网络请求、也没有整个登录流程。
-                    withContext(NonCancellable) { onSessionUpdated(serverId) }
+                    withContext(NonCancellable) {
+                        onSessionIdentityChanged(serverId)
+                        onSessionUpdated(serverId)
+                    }
                     currentCoroutineContext().ensureActive()
                 }
                 persisted
@@ -384,7 +395,8 @@ class RealServerRepository(
         // logout 保留磁盘缓存，但旧会话发起的在途请求不得在本地登录态清除后继续写入或广播。
         invalidateInFlightCache(serverId)
 
-        sidebarStorageMutex.withLock {
+        var clearedLocalSession = false
+        val logoutResult = sidebarStorageMutex.withLock {
             val currentRecords = readRecords()
             val currentRecord = currentRecords.find { it.id == serverId.value }
                 ?: return@withLock DomainResult.Success(Unit)
@@ -404,6 +416,7 @@ class RealServerRepository(
                 writeRecords(currentRecords.map { item ->
                     if (item.id == serverId.value) currentRecord.copy(session = null) else item
                 })
+                clearedLocalSession = true
             } catch (error: Throwable) {
                 // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败都必须恢复二者，
                 // 否则会留下“记录仍显示已登录但凭据已丢失”的半提交状态。该回滚只进入失败路径。
@@ -418,6 +431,10 @@ class RealServerRepository(
             }
             DomainResult.Success(Unit)
         }
+        if (clearedLocalSession) {
+            withContext(NonCancellable) { onSessionIdentityChanged(serverId) }
+        }
+        logoutResult
     }
 
     override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
@@ -493,6 +510,7 @@ class RealServerRepository(
                 } else {
                     null
                 }
+                onSessionIdentityChanged(serverId)
                 DomainResult.Success(Unit)
             }
         }

@@ -14557,28 +14557,239 @@ class CachingMediaRepositoryTest {
     @Test
     fun currentSessionIdentityIsOpaqueMonotonicAndDoesNotExposeCredentials() = runTest {
         val fixture = fixture(withSession = true)
-        val idA1 = assertNotNull(fixture.repository.currentSessionIdentity(serverId))
-        val idA2 = assertNotNull(fixture.repository.currentSessionIdentity(serverId))
+        val idA1 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        val idA2 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
         assertEquals(idA1, idA2, "Session identity must remain stable within the same session")
         assertFalse("token-1" in idA1, "Session identity must not expose access tokens")
         assertFalse("user-1" in idA1, "Session identity must not expose raw user IDs")
         assertFalse("Demo" in idA1, "Session identity must not expose user names")
 
         writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
-        val idB = assertNotNull(fixture.repository.currentSessionIdentity(serverId))
+        val idB = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
         assertNotEquals(idA1, idB, "Session identity must change on same-server account switch A -> B")
         assertFalse("token-1" in idB)
         assertFalse("user-2" in idB)
 
         // Switching back B -> A must produce a fresh identity (monotonic, never collides with old A).
         writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
-        val idA3 = assertNotNull(fixture.repository.currentSessionIdentity(serverId))
+        val idA3 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
         assertNotEquals(idB, idA3)
         assertNotEquals(idA1, idA3, "Session identity must not collide when switching back A -> B -> A")
 
-        // Logged out returns null.
+        // Logged out returns explicit LoggedOut (distinct from read failure / unsupported).
         fixture.tokenStore.write(RealServerRepository.tokenKey(serverId), null)
-        assertNull(fixture.repository.currentSessionIdentity(serverId))
+        val loggedOut = assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+            fixture.repository.currentSessionIdentity(serverId),
+        ).value
+        assertEquals(me.paxton.yanamix.domain.repository.SessionIdentity.LoggedOut, loggedOut)
+    }
+
+    @Test
+    fun reviewLateSessionIdentityReadMustNotOverwriteNewerAccountIdentity() = runTest {
+        val gateEntered = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        var armNextRead = false
+        val delayedSettings = object : MemorySettingsStore() {
+            override suspend fun readString(key: String): String? {
+                val value = super.readString(key)
+                if (armNextRead && key == "emby.servers") {
+                    armNextRead = false
+                    gateEntered.complete(Unit)
+                    releaseGate.await()
+                }
+                return value
+            }
+        }
+        val fixture = fixture(withSession = true, settingsStore = delayedSettings)
+        val initialA = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+
+        armNextRead = true
+        val lateReadA = async { fixture.repository.currentSessionIdentity(serverId) }
+        gateEntered.await()
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        val idB1 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(initialA, idB1)
+
+        releaseGate.complete(Unit)
+        lateReadA.await()
+
+        val idB2 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertEquals(idB1, idB2, "Late read of A must not overwrite B's active session identity")
+    }
+
+    @Test
+    fun reviewLogoutRevokesPreviousSessionIdentityWhenSameFingerprintRestored() = runTest {
+        val fixture = fixture(withSession = true)
+        val idA1 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+
+        fixture.tokenStore.write(RealServerRepository.tokenKey(serverId), null)
+        val loggedOut = assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+            fixture.repository.currentSessionIdentity(serverId),
+        ).value
+        assertEquals(me.paxton.yanamix.domain.repository.SessionIdentity.LoggedOut, loggedOut)
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        val idA2 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(idA1, idA2, "Restoring the same fingerprint after logout must produce a fresh identity")
+
+        // Verify SessionDigest never exposes raw credentials in toString().
+        val digestString = SessionFingerprint(
+            sessionId = "sess-1",
+            userId = "user-1",
+            accessToken = "secret-token-xyz",
+            serverUrl = "https://emby.example.com",
+            authState = me.paxton.yanamix.datasource.api.DatasourceAuthState.Authenticated,
+        ).toDigest().toString()
+        assertFalse("secret-token-xyz" in digestString, "SessionDigest must not expose raw accessToken")
+        assertFalse("user-1" in digestString, "SessionDigest must not expose raw userId")
+    }
+
+    @Test
+    fun reviewCorruptedServersJsonDoesNotEscapeCurrentSessionIdentity() = runTest {
+        val fixture = fixture(withSession = true)
+        val rawSecretPayload = "{\"secret_token\":\"raw-config-leak-999\""
+        fixture.settingsStore.writeString("emby.servers", rawSecretPayload)
+        val result = fixture.repository.currentSessionIdentity(serverId)
+        val failure = assertIs<DomainResult.Failure>(result)
+        val storageError = assertIs<DomainError.StorageFailure>(failure.error)
+        assertFalse(
+            "raw-config-leak-999" in storageError.message,
+            "Error message must not leak raw emby.servers JSON: ${storageError.message}",
+        )
+        assertFalse(
+            storageError.cause?.contains("raw-config-leak-999") == true,
+            "Error cause must not leak raw emby.servers JSON: ${storageError.cause}",
+        )
+    }
+
+    @Test
+    fun reviewSessionChangeHookHandlesABASwitchWithoutInterveningQueryAndDeleteRevocation() = runTest {
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            refreshScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        val serverRepository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = fixture.settingsStore,
+            tokenStore = fixture.tokenStore,
+            invalidateServerCache = {},
+            invalidateInFlightCache = { id -> fixture.repository.onSessionChanged(id) },
+            cpuDispatcher = Dispatchers.Default,
+            onSessionUpdated = { id -> fixture.repository.onSessionUpdated(id) },
+            onSessionIdentityChanged = { id -> fixture.repository.onSessionChanged(id) },
+        )
+
+        val observedGenerations = mutableListOf<Long>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeSessionGeneration(serverId).collect { observedGenerations += it }
+        }
+
+        val idA1 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        // Repeated reads of the same session must not bump generation.
+        val genAfterRead1 = observedGenerations.last()
+        fixture.repository.currentSessionIdentity(serverId)
+        assertEquals(genAfterRead1, observedGenerations.last())
+
+        // Cold-start currentUser with unchanged session must NOT revoke active identity or bump generation.
+        val restored = serverRepository.currentUser(serverId)
+        assertIs<DomainResult.Success<*>>(restored)
+        val idAUnchanged = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertEquals(idA1, idAUnchanged, "Unchanged currentUser restore must keep existing session identity")
+        assertEquals(genAfterRead1, observedGenerations.last())
+
+        // Real session transition A -> B -> A WITHOUT any page querying currentSessionIdentity during B!
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        fixture.repository.onSessionChanged(serverId)
+        val genAfterB = observedGenerations.last()
+        assertTrue(genAfterB > genAfterRead1, "Switching to B must advance session generation")
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        fixture.repository.onSessionChanged(serverId)
+        val genAfterA2 = observedGenerations.last()
+        assertTrue(genAfterA2 > genAfterB, "Switching back to A must advance session generation")
+
+        val idA2 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(idA1, idA2, "A -> B -> A without intervening B query must produce a fresh identity")
+
+        // RealServerRepository.logout must revoke identity and bump generation.
+        serverRepository.logout(serverId)
+        assertTrue(observedGenerations.last() > genAfterA2, "logout must advance session generation")
+        assertEquals(
+            me.paxton.yanamix.domain.repository.SessionIdentity.LoggedOut,
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        )
+
+        // Restore and deleteServer must also revoke identity and bump generation.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        val idA3 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(idA2, idA3)
+        val genBeforeDelete = observedGenerations.last()
+        serverRepository.deleteServer(serverId)
+        assertTrue(observedGenerations.last() > genBeforeDelete, "deleteServer must advance session generation")
+        assertEquals(
+            me.paxton.yanamix.domain.repository.SessionIdentity.LoggedOut,
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        )
+        collectJob.cancel()
     }
 
     @Test

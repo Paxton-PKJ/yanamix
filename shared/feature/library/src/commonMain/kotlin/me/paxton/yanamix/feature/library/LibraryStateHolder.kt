@@ -3,6 +3,7 @@ package me.paxton.yanamix.feature.library
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
@@ -33,6 +34,7 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
+import me.paxton.yanamix.domain.repository.SessionIdentity
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
@@ -160,14 +162,53 @@ class LibraryStateHolder(
         diagnostics?.marker(phase)
     }
 
-    private suspend fun isSessionSuperseded(originSession: String?): Boolean {
-        if (originSession == null) return false
-        return mediaRepo.currentSessionIdentity(serverId) != originSession
+    private sealed interface SessionIdentityRead {
+        data class Active(val value: String) : SessionIdentityRead
+        data object LoggedOut : SessionIdentityRead
+        data object Unsupported : SessionIdentityRead
+        data class Failed(val message: String) : SessionIdentityRead
+    }
+
+    private sealed interface SessionCheckResult {
+        data object Valid : SessionCheckResult
+        data object Superseded : SessionCheckResult
+        data class Failed(val message: String) : SessionCheckResult
+    }
+
+    private suspend fun readSessionIdentity(): SessionIdentityRead = try {
+        when (val result = mediaRepo.currentSessionIdentity(serverId)) {
+            is DomainResult.Success -> when (val identity = result.value) {
+                is SessionIdentity.Active -> SessionIdentityRead.Active(identity.value)
+                SessionIdentity.LoggedOut -> SessionIdentityRead.LoggedOut
+            }
+            is DomainResult.Failure -> when (result.error) {
+                is DomainError.Unsupported -> SessionIdentityRead.Unsupported
+                else -> SessionIdentityRead.Failed(sessionIdentityReadFailedMessage())
+            }
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Throwable) {
+        SessionIdentityRead.Failed(sessionIdentityReadFailedMessage())
+    }
+
+    private suspend fun checkSession(originSession: SessionIdentityRead): SessionCheckResult {
+        if (originSession is SessionIdentityRead.Unsupported) return SessionCheckResult.Valid
+        return when (val current = readSessionIdentity()) {
+            is SessionIdentityRead.Failed -> SessionCheckResult.Failed(current.message)
+            is SessionIdentityRead.Unsupported -> SessionCheckResult.Valid
+            else -> if (current == originSession) SessionCheckResult.Valid else SessionCheckResult.Superseded
+        }
     }
 
     private fun sessionChangedMessage(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "会话已切换，请重试。"
         else -> "Session changed. Please try again."
+    }
+
+    private fun sessionIdentityReadFailedMessage(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "读取当前会话失败，请重试。"
+        else -> "Failed to read current session. Please try again."
     }
 
     private fun clearInMemorySessionState() {
@@ -261,16 +302,38 @@ class LibraryStateHolder(
         // 只有已进入 Content 态才做局部重读；Loading/Error/Empty 态由既有 load/retry 负责，不在此干预。
         val current = _state.value
         if (current !is LibraryUiState.Content && current !is LibraryUiState.Partial) return
-        val originSession = activeSessionIdentity ?: mediaRepo.currentSessionIdentity(serverId)
+        val originSession = activeSessionIdentity?.let { SessionIdentityRead.Active(it) } ?: readSessionIdentity()
         if (generation != loadGeneration || reloadGen != watchHistoryReloadGeneration) return
+        when (originSession) {
+            is SessionIdentityRead.Failed -> {
+                setWatchHistoryReloadFailure(generation, reloadGen, originSession.message)
+                return
+            }
+            SessionIdentityRead.LoggedOut -> {
+                handleCurrentGenerationSuperseded(generation)
+                return
+            }
+            else -> Unit
+        }
         // ForceRefresh 而非 Default：ADR-0052 把 watchHistory 变成「缓存 + TTL=0」端点后，Default 会
         // **先返回本地快照**。而本路径的前提是「已知别处改过观看状态」，要的就是服务器真值——
         // 若拿缓存就清脏（`dirtyWatchHistory = false`），脏标记的契约「只有成功取得真值才清」就破了。
         val result = awaitObserved(mediaRepo.observeWatchHistory(watchHistoryQuery(CachePolicy.ForceRefresh)))
         if (generation != loadGeneration || reloadGen != watchHistoryReloadGeneration) return
-        if (result.failure?.isSuperseded == true || isSessionSuperseded(originSession)) {
+        if (result.failure?.isSuperseded == true) {
             handleCurrentGenerationSuperseded(generation)
             return
+        }
+        when (val check = checkSession(originSession)) {
+            SessionCheckResult.Valid -> Unit
+            SessionCheckResult.Superseded -> {
+                handleCurrentGenerationSuperseded(generation)
+                return
+            }
+            is SessionCheckResult.Failed -> {
+                setWatchHistoryReloadFailure(generation, reloadGen, check.message)
+                return
+            }
         }
         when {
             result.failure == null && result.value != null -> {
@@ -291,9 +354,16 @@ class LibraryStateHolder(
                 // 期间被 forceRefresh/retry 或更新的 reloadWatchHistory 接管：主加载/新重读会带回真值并自行提交，
                 // 本次不提交也不清脏——脏位由那条路径下次可见时再处理，不静默清脏（ADR-0041）。
                 if (generation != loadGeneration || reloadGen != watchHistoryReloadGeneration) return
-                if (isSessionSuperseded(originSession)) {
-                    handleCurrentGenerationSuperseded(generation)
-                    return
+                when (val check = checkSession(originSession)) {
+                    SessionCheckResult.Valid -> Unit
+                    SessionCheckResult.Superseded -> {
+                        handleCurrentGenerationSuperseded(generation)
+                        return
+                    }
+                    is SessionCheckResult.Failed -> {
+                        setWatchHistoryReloadFailure(generation, reloadGen, check.message)
+                        return
+                    }
                 }
                 val latestState = _state.value
                 if (latestState !is LibraryUiState.Content && latestState !is LibraryUiState.Partial) return
@@ -370,6 +440,29 @@ class LibraryStateHolder(
         }
     }
 
+    private fun setWatchHistoryReloadFailure(generation: Long, reloadGen: Long, message: String) {
+        if (generation != loadGeneration || reloadGen != watchHistoryReloadGeneration) return
+        val latestState = _state.value
+        if (latestState !is LibraryUiState.Content && latestState !is LibraryUiState.Partial) return
+        val failure = LibraryLoadFailure(
+            source = LibraryLoadFailureSource.WatchHistory,
+            message = message,
+        )
+        _state.value = when (latestState) {
+            is LibraryUiState.Content -> LibraryUiState.Partial(
+                latestItems = latestState.latestItems,
+                watchHistoryItems = latestState.watchHistoryItems,
+                sections = latestState.sections,
+                errors = listOf(failure),
+                isRefreshing = latestState.isRefreshing,
+            )
+            is LibraryUiState.Partial -> latestState.copy(
+                errors = latestState.errors
+                    .filterNot { it.source == LibraryLoadFailureSource.WatchHistory } + failure,
+            )
+        }
+    }
+
     fun retry() {
         forceRefresh()
     }
@@ -441,9 +534,46 @@ class LibraryStateHolder(
         // 仅当前代可提交。旧代被取代时无需在此清 isRefreshing——取代方 forceRefresh 已即刻重置该标志。
         fun isCurrent(): Boolean = generation == loadGeneration && session.job.isActive
         if (!isCurrent()) return
-        val requestSession = mediaRepo.currentSessionIdentity(serverId)
+        fun applyFailureState(
+            preserved: LibraryUiState?,
+            message: String,
+            failures: List<LibraryLoadFailure> = emptyList(),
+        ) {
+            if (!isCurrent()) return
+            val errors = failures.ifEmpty {
+                listOf(LibraryLoadFailure(source = LibraryLoadFailureSource.LibrarySection, message = message))
+            }
+            _state.value = when (preserved) {
+                is LibraryUiState.Content -> LibraryUiState.Partial(
+                    latestItems = preserved.latestItems,
+                    watchHistoryItems = preserved.watchHistoryItems,
+                    sections = preserved.sections,
+                    errors = errors,
+                    isRefreshing = false,
+                )
+                is LibraryUiState.Partial -> preserved.copy(errors = errors, isRefreshing = false)
+                else -> LibraryUiState.Error(message)
+            }
+        }
+        val requestSession = readSessionIdentity()
         if (!isCurrent()) return
-        val sessionSwitched = activeSessionIdentity != null && requestSession != activeSessionIdentity
+        when (requestSession) {
+            is SessionIdentityRead.Failed -> {
+                applyFailureState(preserveOnError, requestSession.message)
+                return
+            }
+            SessionIdentityRead.LoggedOut -> {
+                clearInMemorySessionState()
+                activeSessionIdentity = null
+                applyFailureState(null, sessionChangedMessage())
+                return
+            }
+            else -> Unit
+        }
+        val requestSessionId = (requestSession as? SessionIdentityRead.Active)?.value
+        val sessionSwitched = activeSessionIdentity != null &&
+            requestSessionId != null &&
+            requestSessionId != activeSessionIdentity
         val effectivePreserveOnError = if (sessionSwitched) {
             clearInMemorySessionState()
             activeSessionIdentity = null
@@ -493,8 +623,15 @@ class LibraryStateHolder(
                     },
                     LibraryWorkloadPhases.LibrariesInitial,
                 )
-                if (!isCurrent() || libsResult.failure?.isSuperseded == true || isSessionSuperseded(requestSession)) {
+                if (!isCurrent() || libsResult.failure?.isSuperseded == true) {
                     return@async LibraryLoadBranchResult.Superseded
+                }
+                when (val check = checkSession(requestSession)) {
+                    SessionCheckResult.Valid -> Unit
+                    SessionCheckResult.Superseded -> return@async LibraryLoadBranchResult.Superseded
+                    is SessionCheckResult.Failed -> return@async LibraryLoadBranchResult.Failure(
+                        DomainError.StorageFailure(check.message),
+                    )
                 }
                 val libraries = libsResult.value
                     ?: return@async LibraryLoadBranchResult.Failure(
@@ -502,8 +639,15 @@ class LibraryStateHolder(
                     )
 
                 val preferenceResult = categoryPreferenceRepo.get(serverId)
-                if (!isCurrent() || isSessionSuperseded(requestSession)) {
+                if (!isCurrent()) {
                     return@async LibraryLoadBranchResult.Superseded
+                }
+                when (val check = checkSession(requestSession)) {
+                    SessionCheckResult.Valid -> Unit
+                    SessionCheckResult.Superseded -> return@async LibraryLoadBranchResult.Superseded
+                    is SessionCheckResult.Failed -> return@async LibraryLoadBranchResult.Failure(
+                        DomainError.StorageFailure(check.message),
+                    )
                 }
                 // 读失败仍以空偏好展示（不阻断页面），但空偏好对任何非空库列表都判 changed：
                 // 只有读取成功的偏好才允许回写，否则一次读失败就会覆盖存储里的隐藏与排序。
@@ -529,10 +673,16 @@ class LibraryStateHolder(
                 }
                 if (
                     !isCurrent() ||
-                    isSessionSuperseded(requestSession) ||
                     sectionResults.any { (_, read) -> read.failure?.isSuperseded == true }
                 ) {
                     return@async LibraryLoadBranchResult.Superseded
+                }
+                when (val check = checkSession(requestSession)) {
+                    SessionCheckResult.Valid -> Unit
+                    SessionCheckResult.Superseded -> return@async LibraryLoadBranchResult.Superseded
+                    is SessionCheckResult.Failed -> return@async LibraryLoadBranchResult.Failure(
+                        DomainError.StorageFailure(check.message),
+                    )
                 }
                 LibraryLoadBranchResult.Loaded(
                     orderedLibraries = reconciled.orderedLibraries,
@@ -548,11 +698,21 @@ class LibraryStateHolder(
         if (!isCurrent()) return
         if (
             libraryBranchResult is LibraryLoadBranchResult.Superseded ||
-            watchHistoryResult.failure?.isSuperseded == true ||
-            isSessionSuperseded(requestSession)
+            watchHistoryResult.failure?.isSuperseded == true
         ) {
             handleCurrentGenerationSuperseded(generation, session)
             return
+        }
+        when (val check = checkSession(requestSession)) {
+            SessionCheckResult.Valid -> Unit
+            SessionCheckResult.Superseded -> {
+                handleCurrentGenerationSuperseded(generation, session)
+                return
+            }
+            is SessionCheckResult.Failed -> {
+                fail(check.message)
+                return
+            }
         }
 
         val librarySnapshot = when (libraryBranchResult) {
@@ -592,15 +752,29 @@ class LibraryStateHolder(
 
         // 对齐后若与存储不一致（剔除失效分类 / 落地新分类默认可见），回写清理后的偏好。
         if (librarySnapshot.preferenceChanged) {
-            if (isSessionSuperseded(requestSession)) {
-                handleCurrentGenerationSuperseded(generation, session)
-                return
+            when (val check = checkSession(requestSession)) {
+                SessionCheckResult.Valid -> Unit
+                SessionCheckResult.Superseded -> {
+                    handleCurrentGenerationSuperseded(generation, session)
+                    return
+                }
+                is SessionCheckResult.Failed -> {
+                    fail(check.message)
+                    return
+                }
             }
             categoryPreferenceRepo.set(serverId, librarySnapshot.preference)
             if (!isCurrent()) return
-            if (isSessionSuperseded(requestSession)) {
-                handleCurrentGenerationSuperseded(generation, session)
-                return
+            when (val check = checkSession(requestSession)) {
+                SessionCheckResult.Valid -> Unit
+                SessionCheckResult.Superseded -> {
+                    handleCurrentGenerationSuperseded(generation, session)
+                    return
+                }
+                is SessionCheckResult.Failed -> {
+                    fail(check.message)
+                    return
+                }
             }
         }
         // 全部顶层库 id（含隐藏），用于归属解析时判断条目自身 libraryId 是否可信（ADR-0035）。
@@ -673,14 +847,21 @@ class LibraryStateHolder(
         }
         // 归属解析含网络往返，是本次加载最后一个悬挂点：此后才写共享缓存并提交。
         if (!isCurrent()) return
-        if (isSessionSuperseded(requestSession)) {
-            handleCurrentGenerationSuperseded(generation, session)
-            return
+        when (val check = checkSession(requestSession)) {
+            SessionCheckResult.Valid -> Unit
+            SessionCheckResult.Superseded -> {
+                handleCurrentGenerationSuperseded(generation, session)
+                return
+            }
+            is SessionCheckResult.Failed -> {
+                fail(check.message)
+                return
+            }
         }
 
         // attribution 之后进入无挂起提交区：只有当前代能一次性替换分类快照、归属映射与内容快照，
         // 避免旧代在 attribution 挂起期间提前污染分类弹窗或后续本地重组输入。
-        activeSessionIdentity = requestSession
+        activeSessionIdentity = requestSessionId
         cachedLibraries = librarySnapshot.orderedLibraries
         cachedPreference = librarySnapshot.preference
         knownLibraryIds = resolvedKnownLibraryIds
@@ -758,10 +939,23 @@ class LibraryStateHolder(
         observedRevalidation: Boolean,
     ) {
         if (generation != loadGeneration) return
-        val originSession = activeSessionIdentity
-        if (resource.lastFailure?.isSuperseded == true || isSessionSuperseded(originSession)) {
+        val originSession = activeSessionIdentity?.let(SessionIdentityRead::Active) ?: SessionIdentityRead.Unsupported
+        if (resource.lastFailure?.isSuperseded == true) {
             handleCurrentGenerationSuperseded(generation)
             return
+        }
+        when (val check = checkSession(originSession)) {
+            SessionCheckResult.Valid -> Unit
+            SessionCheckResult.Superseded -> {
+                handleCurrentGenerationSuperseded(generation)
+                return
+            }
+            is SessionCheckResult.Failed -> {
+                if (generation == loadGeneration) {
+                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, check.message))
+                }
+                return
+            }
         }
         resource.value?.let { value ->
             val resolvedAttribution = when (
@@ -776,9 +970,16 @@ class LibraryStateHolder(
                 is AttributionResolution.Resolved -> attribution.entries
             }
             if (generation != loadGeneration || !currentCoroutineContext().isActive) return
-            if (isSessionSuperseded(originSession)) {
-                handleCurrentGenerationSuperseded(generation)
-                return
+            when (val check = checkSession(originSession)) {
+                SessionCheckResult.Valid -> Unit
+                SessionCheckResult.Superseded -> {
+                    handleCurrentGenerationSuperseded(generation)
+                    return
+                }
+                is SessionCheckResult.Failed -> {
+                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.WatchHistory, check.message))
+                    return
+                }
             }
             itemLibraryById.putAll(resolvedAttribution)
             allWatchHistory = value
@@ -802,10 +1003,23 @@ class LibraryStateHolder(
         observedRevalidation: Boolean,
     ) {
         if (generation != loadGeneration || !currentCoroutineContext().isActive) return
-        val originSession = activeSessionIdentity
-        if (resource.lastFailure?.isSuperseded == true || isSessionSuperseded(originSession)) {
+        val originSession = activeSessionIdentity?.let(SessionIdentityRead::Active) ?: SessionIdentityRead.Unsupported
+        if (resource.lastFailure?.isSuperseded == true) {
             handleCurrentGenerationSuperseded(generation, session)
             return
+        }
+        when (val check = checkSession(originSession)) {
+            SessionCheckResult.Valid -> Unit
+            SessionCheckResult.Superseded -> {
+                handleCurrentGenerationSuperseded(generation, session)
+                return
+            }
+            is SessionCheckResult.Failed -> {
+                if (generation == loadGeneration) {
+                    setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, check.message))
+                }
+                return
+            }
         }
         resource.lastFailure?.let { failure ->
             setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, failure.message))
@@ -816,9 +1030,16 @@ class LibraryStateHolder(
         }
         val preferenceResult = categoryPreferenceRepo.get(serverId)
         if (generation != loadGeneration || !currentCoroutineContext().isActive) return
-        if (isSessionSuperseded(originSession)) {
-            handleCurrentGenerationSuperseded(generation, session)
-            return
+        when (val check = checkSession(originSession)) {
+            SessionCheckResult.Valid -> Unit
+            SessionCheckResult.Superseded -> {
+                handleCurrentGenerationSuperseded(generation, session)
+                return
+            }
+            is SessionCheckResult.Failed -> {
+                setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, check.message))
+                return
+            }
         }
         val preference = when (preferenceResult) {
             is DomainResult.Success -> preferenceResult.value
@@ -830,9 +1051,16 @@ class LibraryStateHolder(
             categoryPreferenceRepo.set(serverId, reconciled.preference)
         }
         if (generation != loadGeneration || !currentCoroutineContext().isActive) return
-        if (isSessionSuperseded(originSession)) {
-            handleCurrentGenerationSuperseded(generation, session)
-            return
+        when (val check = checkSession(originSession)) {
+            SessionCheckResult.Valid -> Unit
+            SessionCheckResult.Superseded -> {
+                handleCurrentGenerationSuperseded(generation, session)
+                return
+            }
+            is SessionCheckResult.Failed -> {
+                setReactiveFailure(LibraryLoadFailure(LibraryLoadFailureSource.LibrarySection, check.message))
+                return
+            }
         }
         cachedLibraries = reconciled.orderedLibraries
         cachedPreference = reconciled.preference
@@ -890,12 +1118,33 @@ class LibraryStateHolder(
         observedRevalidation: Boolean,
     ) {
         if (generation != loadGeneration) return
-        val originSession = activeSessionIdentity
+        val originSession = activeSessionIdentity?.let(SessionIdentityRead::Active) ?: SessionIdentityRead.Unsupported
         val value = sectionResource.value
         val failure = sectionResource.lastFailure
-        if (failure?.isSuperseded == true || isSessionSuperseded(originSession)) {
+        if (failure?.isSuperseded == true) {
             handleCurrentGenerationSuperseded(generation)
             return
+        }
+        when (val check = checkSession(originSession)) {
+            SessionCheckResult.Valid -> Unit
+            SessionCheckResult.Superseded -> {
+                handleCurrentGenerationSuperseded(generation)
+                return
+            }
+            is SessionCheckResult.Failed -> {
+                if (generation == loadGeneration) {
+                    val libraryName = allSections.firstOrNull { it.library.id == libraryId }?.library?.name
+                    setReactiveFailure(
+                        LibraryLoadFailure(
+                            source = LibraryLoadFailureSource.LibrarySection,
+                            libraryName = libraryName,
+                            libraryId = libraryId,
+                            message = check.message,
+                        ),
+                    )
+                }
+                return
+            }
         }
         // 按稳定 LibraryId 读取当前展示元数据，复用的 producer 不得回退改名；已移除库不再提交。
         val currentLibrary = allSections.firstOrNull { it.library.id == libraryId }?.library ?: return

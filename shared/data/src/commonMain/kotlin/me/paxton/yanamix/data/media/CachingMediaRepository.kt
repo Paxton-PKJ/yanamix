@@ -38,6 +38,8 @@ import kotlin.time.Instant
 import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
 import me.paxton.yanamix.data.cache.CachedMediaItem
+import kotlinx.coroutines.flow.update
+import me.paxton.yanamix.domain.repository.SessionIdentity
 import me.paxton.yanamix.data.cache.CachedPersonList
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CacheScope
@@ -162,23 +164,90 @@ class CachingMediaRepository internal constructor(
 
     internal fun onSessionUpdated(serverId: ServerId) = membership.onSessionUpdated(serverId)
 
-    private val sessionIdentityMutex = Mutex()
-    private val sessionIdentityByServer = mutableMapOf<ServerId, Pair<SessionFingerprint, Long>>()
-    private var nextSessionIdentityGeneration: Long = 0L
+    private data class ServerSessionIdentityState(
+        var activeDigest: SessionDigest? = null,
+        var activeIdentity: String? = null,
+        var lastAppliedToken: Long = 0L,
+    )
 
-    override suspend fun currentSessionIdentity(serverId: ServerId): String? = withContext(storageContext) {
-        val fingerprint = readSession(serverId)?.fingerprint() ?: return@withContext null
+    private val sessionIdentityMutex = Mutex()
+    private val sessionIdentityByServer = mutableMapOf<ServerId, ServerSessionIdentityState>()
+    private var nextSessionIdentityGeneration: Long = 0L
+    private var nextSessionReadToken: Long = 0L
+    private val sessionGenerationsByServer = MutableStateFlow<Map<ServerId, Long>>(emptyMap())
+
+    /**
+     * 真实会话变更钩子（登录换号、登出、删除服务器、或恢复出不同用户/会话 ID）：
+     * 立即撤销该服务器旧会话身份并释放摘要，推进单调令牌阻止迟到读取回写，并广播代际递增。
+     */
+    internal suspend fun onSessionChanged(serverId: ServerId) {
         sessionIdentityMutex.withLock {
-            val existing = sessionIdentityByServer[serverId]
-            if (existing != null && existing.first == fingerprint) {
-                "session-${existing.second}"
-            } else {
-                val generation = ++nextSessionIdentityGeneration
-                sessionIdentityByServer[serverId] = fingerprint to generation
-                "session-$generation"
-            }
+            val token = ++nextSessionReadToken
+            val state = sessionIdentityByServer.getOrPut(serverId) { ServerSessionIdentityState() }
+            state.activeDigest = null
+            state.activeIdentity = null
+            state.lastAppliedToken = token
+        }
+        bumpSessionGeneration(serverId)
+    }
+
+    private fun bumpSessionGeneration(serverId: ServerId) {
+        sessionGenerationsByServer.update { current ->
+            current + (serverId to ((current[serverId] ?: 0L) + 1L))
         }
     }
+
+    override fun observeSessionGeneration(serverId: ServerId): Flow<Long> =
+        sessionGenerationsByServer.map { it[serverId] ?: 0L }.distinctUntilChanged()
+
+    override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+        withContext(storageContext) {
+            try {
+                val readToken = sessionIdentityMutex.withLock { ++nextSessionReadToken }
+                val digest = readSession(serverId)?.fingerprint()?.toDigest()
+                var generationChanged = false
+                val resolved = sessionIdentityMutex.withLock {
+                    val state = sessionIdentityByServer.getOrPut(serverId) { ServerSessionIdentityState() }
+                    if (readToken < state.lastAppliedToken) {
+                        return@withLock state.activeIdentity
+                            ?.let(SessionIdentity::Active)
+                            ?: SessionIdentity.LoggedOut
+                    }
+                    state.lastAppliedToken = readToken
+                    if (digest == null) {
+                        val hadActive = state.activeIdentity != null || state.activeDigest != null
+                        state.activeDigest = null
+                        state.activeIdentity = null
+                        if (hadActive) generationChanged = true
+                        SessionIdentity.LoggedOut
+                    } else if (state.activeDigest == digest && state.activeIdentity != null) {
+                        SessionIdentity.Active(state.activeIdentity!!)
+                    } else {
+                        val hadActive = state.activeIdentity != null
+                        val generation = ++nextSessionIdentityGeneration
+                        val identity = "session-$generation"
+                        state.activeDigest = digest
+                        state.activeIdentity = identity
+                        if (hadActive) generationChanged = true
+                        SessionIdentity.Active(identity)
+                    }
+                }
+                if (generationChanged) {
+                    bumpSessionGeneration(serverId)
+                }
+                DomainResult.Success(resolved)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                // 不透出 error.message：JsonDecodingException 等异常消息可能包含 emby.servers 原始配置。
+                DomainResult.Failure(
+                    DomainError.StorageFailure(
+                        message = "Failed to read session identity.",
+                        cause = error::class.simpleName,
+                    ),
+                )
+            }
+        }
 
     internal fun materializeEpisodeSummaryFromCachedSeries(scope: CacheScope, mediaId: MediaId): Boolean =
         writes.materializeEpisodeSummaryFromCachedSeries(scope, mediaId)

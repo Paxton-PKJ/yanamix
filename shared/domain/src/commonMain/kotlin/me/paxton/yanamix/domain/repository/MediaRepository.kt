@@ -1,6 +1,7 @@
 package me.paxton.yanamix.domain.repository
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.DomainError
@@ -147,12 +148,31 @@ interface MediaRepository {
     }
 
     /**
-     * 返回指定服务器当前活跃会话的不透明身份标识（不含凭据/token），用于在跨多次仓储调用的
+     * 返回指定服务器当前活跃会话的不透明身份（不含凭据/token），用于在跨多次仓储调用的
      * 复合批次（如搜索结果 → 归属解析 → 筛选项加载，或媒体库加载）中校验整批请求归属同一会话。
      *
-     * 默认返回 `null`（表示该仓储未提供会话身份校验，消费端退回既有基于 `DomainError.isSuperseded` 的判断）。
+     * 明确区分四种状态：
+     * - `Success(SessionIdentity.Active(...))`：存在活跃会话；
+     * - `Success(SessionIdentity.LoggedOut)`：已登出 / 无活跃会话；
+     * - `Failure(DomainError.Unsupported)`：该仓储未提供会话身份校验（默认实现，便于测试桩沿用）；
+     * - `Failure(DomainError.StorageFailure / 其它)`：本地会话存储读取失败，调用方必须显式结束当前请求并允许重试。
      */
-    suspend fun currentSessionIdentity(serverId: ServerId): String? = null
+    suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+        DomainResult.Failure(DomainError.Unsupported("Session identity is not supported by this repository."))
+
+    /**
+     * 观察指定服务器的真实会话变化信号（登录换号、登出、删除服务器等）。
+     * 每次发射携带单调递增的会话代际号，不含凭据；默认返回 `emptyFlow()`（不触发壳层重建）。
+     */
+    fun observeSessionGeneration(serverId: ServerId): Flow<Long> = emptyFlow()
+}
+
+/**
+ * 某台服务器当前会话的不透明身份（不含凭据/token/原始用户 ID）。
+ */
+sealed interface SessionIdentity {
+    data class Active(val value: String) : SessionIdentity
+    data object LoggedOut : SessionIdentity
 }
 
 private fun <T> unsupportedResourceFlow(message: String): Flow<Resource<T>> =
