@@ -19,6 +19,9 @@ data class DanmakuSettingsUiState(
     val fontId: String? = null,
     // 导入字体时的即时反馈：null=无操作，非空=上一次导入/删除的错误提示。
     val fontError: UiText? = null,
+    // 初始读取持久化设置失败时的显式提示：非空表示当前仅展示占位状态，原始存储未改动。
+    val loadError: String? = null,
+    val loadErrorText: UiText? = null,
     val dandanplayAppId: String = "",
     val dandanplayAppSecret: String = "",
 )

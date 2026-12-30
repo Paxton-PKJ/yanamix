@@ -881,6 +881,170 @@ class FavoritesStateTest {
         }
     }
 
+    @Test
+    fun hiddenCategoryFilterUsesSingleBatchAttributionCallAndFailsClosed() = runTest {
+        val libVisible = LibraryId("lib-visible")
+        val libHidden = LibraryId("lib-hidden")
+        val subFolder = LibraryId("subfolder-1")
+        val libraries = listOf(
+            LibrarySummary(libVisible, serverId, "Movies", setOf(MediaType.Movie, MediaType.Series)),
+            LibrarySummary(libHidden, serverId, "Anime", setOf(MediaType.Movie, MediaType.Series)),
+        )
+        val items = listOf(
+            SearchResult.Media(MediaItem(MediaRef(serverId, MediaId("m-direct-visible")), "Direct Visible", MediaType.Movie, libraryId = libVisible)),
+            SearchResult.Media(MediaItem(MediaRef(serverId, MediaId("m-sub-visible")), "Sub Visible", MediaType.Movie, libraryId = subFolder)),
+            SearchResult.Media(MediaItem(MediaRef(serverId, MediaId("m-sub-hidden")), "Sub Hidden", MediaType.Movie, libraryId = subFolder)),
+            SearchResult.Media(
+                MediaItem(
+                    ref = MediaRef(serverId, MediaId("ep-vis-1")),
+                    title = "Ep Vis 1",
+                    type = MediaType.Episode,
+                    libraryId = libVisible, // Episode must still resolve via seriesRef
+                    seriesRef = MediaRef(serverId, MediaId("series-vis")),
+                ),
+            ),
+            SearchResult.Media(
+                MediaItem(
+                    ref = MediaRef(serverId, MediaId("ep-vis-2")),
+                    title = "Ep Vis 2",
+                    type = MediaType.Episode,
+                    libraryId = subFolder,
+                    seriesRef = MediaRef(serverId, MediaId("series-vis")),
+                ),
+            ),
+            SearchResult.Media(
+                MediaItem(
+                    ref = MediaRef(serverId, MediaId("ep-hid")),
+                    title = "Ep Hid",
+                    type = MediaType.Episode,
+                    libraryId = libVisible,
+                    seriesRef = MediaRef(serverId, MediaId("series-hid")),
+                ),
+            ),
+            SearchResult.Media(MediaItem(MediaRef(serverId, MediaId("m-null")), "Unresolvable", MediaType.Movie, libraryId = null)),
+            SearchResult.Person(PersonSearchItem(PersonRef(serverId, PersonId("p1"), "Actor"), "Actor")),
+        )
+        val pref = LibraryCategoryPreference(
+            entries = listOf(
+                LibraryCategoryVisibility(libVisible, visible = true),
+                LibraryCategoryVisibility(libHidden, visible = false),
+            ),
+        )
+
+        val repo = BatchFavoritesRepository(
+            results = items,
+            libraries = libraries,
+            attribution = mapOf(
+                MediaId("m-sub-visible") to DomainResult.Success(libVisible),
+                MediaId("m-sub-hidden") to DomainResult.Success(libHidden),
+                MediaId("series-vis") to DomainResult.Success(libVisible),
+                MediaId("series-hid") to DomainResult.Success(libHidden),
+                MediaId("m-null") to DomainResult.Success(null),
+            ),
+        )
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(pref),
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+        )
+        scope.advanceUntilIdle()
+
+        val content = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(
+            listOf("Direct Visible", "Sub Visible", "Ep Vis 1", "Ep Vis 2", "Unresolvable", "Actor"),
+            content.rawResults.map {
+                when (it) {
+                    is SearchResult.Media -> it.item.title
+                    is SearchResult.Person -> it.person.name
+                }
+            },
+        )
+        assertEquals(0, repo.singleResolveCalls, "Favorites must not call sequential resolveItemLibraryId")
+        assertEquals(
+            listOf(setOf(MediaId("m-sub-visible"), MediaId("m-sub-hidden"), MediaId("series-vis"), MediaId("series-hid"), MediaId("m-null"))),
+            repo.batchResolveCalls,
+        )
+
+        // Per-item attribution failure must fail-closed so hidden libraries never leak.
+        val failingItemRepo = BatchFavoritesRepository(
+            results = items,
+            libraries = libraries,
+            attribution = mapOf(
+                MediaId("m-sub-visible") to DomainResult.Success(libVisible),
+                MediaId("m-sub-hidden") to DomainResult.Failure(DomainError.ExternalFailure("item failed")),
+                MediaId("series-vis") to DomainResult.Success(libVisible),
+                MediaId("series-hid") to DomainResult.Success(libHidden),
+                MediaId("m-null") to DomainResult.Success(null),
+            ),
+        )
+        val failingScope = TestScope(StandardTestDispatcher(testScheduler))
+        val failingHolder = FavoritesStateHolder(
+            mediaRepo = failingItemRepo,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(pref),
+            serverId = serverId,
+            scope = failingScope,
+            dataChangeBus = TestDataChangeBus(),
+        )
+        failingScope.advanceUntilIdle()
+        val itemError = assertIs<FavoritesTabState.Error>(failingHolder.state.value.currentTabState)
+        assertEquals("item failed", itemError.message)
+        assertEquals(0, failingItemRepo.singleResolveCalls)
+        assertEquals(1, failingItemRepo.batchResolveCalls.size)
+
+        // Outer batch failure must also fail-closed.
+        val outerFailRepo = BatchFavoritesRepository(
+            results = items,
+            libraries = libraries,
+            outerFailure = DomainError.StorageFailure("storage down"),
+        )
+        val outerScope = TestScope(StandardTestDispatcher(testScheduler))
+        val outerHolder = FavoritesStateHolder(
+            mediaRepo = outerFailRepo,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(pref),
+            serverId = serverId,
+            scope = outerScope,
+            dataChangeBus = TestDataChangeBus(),
+        )
+        outerScope.advanceUntilIdle()
+        val outerError = assertIs<FavoritesTabState.Error>(outerHolder.state.value.currentTabState)
+        assertEquals("storage down", outerError.message)
+        assertEquals(0, outerFailRepo.singleResolveCalls)
+        assertEquals(1, outerFailRepo.batchResolveCalls.size)
+    }
+
+    private class BatchFavoritesRepository(
+        private val results: List<SearchResult>,
+        private val libraries: List<LibrarySummary>,
+        private val attribution: Map<MediaId, DomainResult<LibraryId?>> = emptyMap(),
+        private val outerFailure: DomainError? = null,
+    ) : StubMediaRepository() {
+        var singleResolveCalls = 0
+        val batchResolveCalls = mutableListOf<Set<MediaId>>()
+
+        override suspend fun loadFavorites(query: MediaQuery): DomainResult<List<SearchResult>> =
+            DomainResult.Success(results)
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+            DomainResult.Success(libraries)
+
+        override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> {
+            singleResolveCalls++
+            return attribution[ref.mediaId] ?: DomainResult.Success(null)
+        }
+
+        override suspend fun resolveItemLibraryIds(
+            serverId: ServerId,
+            itemIds: Set<MediaId>,
+        ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+            batchResolveCalls += itemIds.toSet()
+            outerFailure?.let { return DomainResult.Failure(it) }
+            return DomainResult.Success(itemIds.associateWith { attribution[it] ?: DomainResult.Success(null) })
+        }
+    }
+
     /**
      * P5p.7（缺陷 3）：按 CachePolicy 分流的库列表仓库。联网策略（Default/ForceRefresh）返回
      * NetworkFailure（模拟离线——库列表刷新必然失败），CacheOnly 返回传入结果（模拟登录时已

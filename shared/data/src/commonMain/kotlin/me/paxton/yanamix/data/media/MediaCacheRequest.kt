@@ -60,10 +60,10 @@ internal data class CachedGenreSnapshotRow(
     val imageKind: String?,
 )
 
-internal enum class CacheWriteOutcome {
-    Committed,
-    Rejected,
-    Failed,
+internal sealed interface CacheWriteOutcome {
+    data class Committed(val committedAtEpochMs: Long) : CacheWriteOutcome
+    data object Rejected : CacheWriteOutcome
+    data object Failed : CacheWriteOutcome
 }
 
 internal enum class DerivedListKind {

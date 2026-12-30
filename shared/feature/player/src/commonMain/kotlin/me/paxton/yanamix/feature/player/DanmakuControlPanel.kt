@@ -59,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -84,6 +85,7 @@ import me.paxton.yanamix.ui.strings.common_add
 import me.paxton.yanamix.ui.strings.common_cancel
 import me.paxton.yanamix.ui.strings.common_close
 import me.paxton.yanamix.ui.strings.common_search
+import me.paxton.yanamix.ui.strings.danmaku_reload
 import me.paxton.yanamix.ui.strings.player_danmaku_add_filter
 import me.paxton.yanamix.ui.strings.player_danmaku_bold
 import me.paxton.yanamix.ui.strings.player_danmaku_count_badge
@@ -198,6 +200,21 @@ internal fun DanmakuControlPanel(
                 color = Color.White,
                 modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 2.dp),
             )
+        }
+
+        state.settingsLoadError?.let { errorMessage ->
+            GroupCard(index = 1) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                YanamixTextButton(
+                    text = stringResource(Res.string.danmaku_reload),
+                    onClick = state::requestSettingsReload,
+                )
+            }
         }
 
         // 弹幕总开关（第一张卡）
@@ -919,7 +936,20 @@ private fun ManualSelectionSection(
 
     // 按源分 Tab 展示搜索结果（ADR-0032）。每个 DanmakuSourceSearchResult 一个 Tab。
     val results = state.manualSearchResults
+    val searchError = state.manualSearchError
     when {
+        // 首次搜索失败（尚无结果且不在加载中）：显式展示失败提示，避免回落到「输入番名开始搜索」空占位。
+        results.isEmpty() && !state.manualSearchLoading && searchError != null -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp)
+                    .padding(vertical = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                ManualSelectionHint(text = searchError, isError = true)
+            }
+        }
         // 空态（含首次搜索加载中）：统一为一个与占位等高的稳定容器。旧条件 `isEmpty && !loading`
         // 在「首次点击搜索、results 仍空但 loading=true」时两分支均不命中 → 占位消失 → 居中弹窗
         // 高度从 120dp 塌到 ~0、等结果来了再撑开，视觉「收缩」。此处始终渲染等高容器，按 loading
@@ -928,6 +958,10 @@ private fun ManualSelectionSection(
             ManualSelectionEmptyState(loading = state.manualSearchLoading)
         }
         results.isNotEmpty() -> {
+            // 有历史结果时再次搜索失败：在旧结果上方显式提示，避免用户误以为搜索成功或未触发。
+            if (searchError != null) {
+                ManualSelectionHint(text = searchError, isError = true)
+            }
             var selectedTab by remember(results) { mutableStateOf(0) }
             val tabCount = results.size
             val safeIndex = selectedTab.coerceIn(0, tabCount - 1)
@@ -942,6 +976,7 @@ private fun ManualSelectionSection(
                             Text(
                                 text = if (count > 0) "${sourceResult.sourceName} ($count)" else sourceResult.sourceName,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         },
                     )

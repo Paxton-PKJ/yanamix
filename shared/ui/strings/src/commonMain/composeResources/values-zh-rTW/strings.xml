@@ -924,4 +924,20 @@
     <plurals name="sync_center_retained_in_flight">
         <item quantity="other">%1$d 項%2$s，不會被清除</item>
     </plurals>
+    <string name="error_icon_pack_changed_during_caching">圖示包在快取期間已更新，請重試。</string>
+    <string name="error_icon_pack_changed_during_update">圖示包在更新期間已變更，請重試。</string>
+    <string name="danmaku_settings_load_error">彈幕設定讀取失敗，目前僅顯示預設佔位，原始設定未更動</string>
+    <string name="danmaku_reload">重新載入</string>
+    <string name="danmaku_manual_search_error_storage">彈幕來源設定讀取失敗，原始設定未更動，請檢查或修復彈幕設定後重試</string>
+    <string name="danmaku_manual_search_error_network">網路異常，彈幕搜尋失敗，請稍後重試</string>
+    <string name="danmaku_manual_search_error_response_status">彈幕來源回應異常（HTTP %1$d），請稍後重試</string>
+    <string name="danmaku_manual_search_error_response">彈幕來源回應異常，請稍後重試</string>
+    <string name="danmaku_manual_search_error_auth">彈幕來源驗證失敗，請檢查彈幕來源憑證</string>
+    <string name="danmaku_manual_search_error_not_found">找不到可用的彈幕來源</string>
+    <string name="danmaku_manual_search_error_unsupported">目前的彈幕搜尋請求不受支援</string>
+    <string name="danmaku_manual_search_error_generic">彈幕搜尋失敗，請檢查彈幕來源設定或稍後重試</string>
+    <string name="player_android_missing_video_surface">Android MediaMP 視訊輸出需要注入 videoSurface。</string>
+    <string name="error_session_changed">工作階段已切換，請重試。</string>
+    <string name="error_session_changed_refresh">工作階段已切換，請重新整理重試。</string>
+    <string name="error_session_identity_read_failed">讀取目前工作階段失敗，請重試。</string>
 </resources>

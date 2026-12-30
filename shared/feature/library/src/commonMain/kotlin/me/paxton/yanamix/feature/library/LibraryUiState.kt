@@ -3,6 +3,7 @@ package me.paxton.yanamix.feature.library
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.ui.strings.UiText
 
 /**
  * 分区加载状态（ADR-0062）：与 [LibrarySection.items] **正交**的一根轴，与
@@ -76,5 +77,8 @@ sealed interface LibraryUiState {
         val isRefreshing: Boolean = false,
     ) : LibraryUiState
     data object Empty : LibraryUiState
-    data class Error(val message: String) : LibraryUiState
+    data class Error(
+        val message: String,
+        val messageText: UiText? = null,
+    ) : LibraryUiState
 }

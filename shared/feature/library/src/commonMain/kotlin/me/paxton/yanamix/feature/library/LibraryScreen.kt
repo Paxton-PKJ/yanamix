@@ -180,6 +180,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
+import me.paxton.yanamix.ui.strings.asString
 import kotlin.time.Duration.Companion.milliseconds
 
 // 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
@@ -290,7 +291,7 @@ fun LibraryScreen(
                     message = stringResource(Res.string.library_loading),
                     visibilityDelay = PageEntryLoadingIndicatorDelay,
                 )
-                is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+                is LibraryUiState.Error -> ErrorState(message = state.messageText?.asString() ?: state.message, onRetry = onRetry)
                 is LibraryUiState.Empty -> EmptyState(message = stringResource(Res.string.library_empty))
                 // Content / Partial 已由上面的单点分支处理，不会走到这里。
                 is LibraryUiState.Content, is LibraryUiState.Partial -> Unit
@@ -786,7 +787,7 @@ private fun LibraryContent(
  * 胶囊整体单一背景 + 圆角裁剪，两分区各自持有点击响应，互不干扰。
  */
 @Composable
-private fun ServerBadge(
+internal fun ServerBadge(
     server: ServerProfile,
     isRefreshing: Boolean,
     onManageClick: () -> Unit,
@@ -814,7 +815,7 @@ private fun ServerBadge(
         // - 毛玻璃：底色淡出为透明 + 叠 background 磨砂遮罩，与侧边栏同一玻璃质感、随进出毛玻璃同拍缓动。
         // 动态取色时基色随主题染色、随明暗自适应；四种开关组合下都与侧边栏保持一致，不各自漂移。
         modifier = modifier
-            .widthIn(max = 280.dp)
+            .widthIn(max = if (hasPartialFailure) 420.dp else 320.dp)
             .navigationOverlaySurface(shape = CircleShape),
     ) {
         // 左分区：logo + 服务器名，点击打开分类管理。weight(fill=false) 使其在触达胶囊上限时
@@ -822,7 +823,7 @@ private fun ServerBadge(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .weight(1f, fill = false)
+                .weight(if (hasPartialFailure) 1.2f else 1f, fill = false)
                 .clickable(
                     onClick = onManageClick,
                     onClickLabel = strings.openManager,
@@ -863,7 +864,9 @@ private fun ServerBadge(
                 color = MaterialTheme.colorScheme.error,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = spacingS),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(start = spacingS),
             )
         }
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。

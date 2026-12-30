@@ -933,4 +933,20 @@
         <item quantity="one">%1$d item %2$s, will not be cleared</item>
         <item quantity="other">%1$d items %2$s, will not be cleared</item>
     </plurals>
+    <string name="error_icon_pack_changed_during_caching">Icon pack changed while caching icons. Please try again.</string>
+    <string name="error_icon_pack_changed_during_update">Icon pack changed while updating. Please try again.</string>
+    <string name="danmaku_settings_load_error">Failed to load danmaku settings. Showing placeholders; stored data was not modified.</string>
+    <string name="danmaku_reload">Reload</string>
+    <string name="danmaku_manual_search_error_storage">Failed to read danmaku source settings. Stored data was not modified; check danmaku settings and retry.</string>
+    <string name="danmaku_manual_search_error_network">Network error while searching danmaku. Please try again.</string>
+    <string name="danmaku_manual_search_error_response_status">Danmaku source returned an error (HTTP %1$d). Please try again.</string>
+    <string name="danmaku_manual_search_error_response">Danmaku source returned an invalid response. Please try again.</string>
+    <string name="danmaku_manual_search_error_auth">Danmaku source authorization failed. Check your source credentials.</string>
+    <string name="danmaku_manual_search_error_not_found">No matching danmaku source was found.</string>
+    <string name="danmaku_manual_search_error_unsupported">This danmaku search request is not supported.</string>
+    <string name="danmaku_manual_search_error_generic">Danmaku search failed. Check your danmaku sources or try again later.</string>
+    <string name="player_android_missing_video_surface">Android MediaMP video output requires an injected videoSurface.</string>
+    <string name="error_session_changed">Session changed. Please try again.</string>
+    <string name="error_session_changed_refresh">Session changed. Please refresh to retry.</string>
+    <string name="error_session_identity_read_failed">Failed to read current session. Please try again.</string>
 </resources>

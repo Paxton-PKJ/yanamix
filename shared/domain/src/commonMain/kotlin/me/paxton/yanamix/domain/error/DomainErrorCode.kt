@@ -15,6 +15,8 @@ sealed interface DomainErrorCode {
     data object IconPackRequestFailed : DomainErrorCode
     data object IconPackDownloadFailed : DomainErrorCode
     data object IconPackLocalStorageFailed : DomainErrorCode
+    data object IconPackChangedDuringCaching : DomainErrorCode
+    data object IconPackChangedDuringUpdate : DomainErrorCode
     data object MembershipNonMediaItem : DomainErrorCode
     data object MembershipForeignRef : DomainErrorCode
     data object MembershipIncompleteEpisodeDetails : DomainErrorCode

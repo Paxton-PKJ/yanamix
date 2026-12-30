@@ -26,6 +26,8 @@ import me.paxton.yanamix.ui.strings.common_retry
 import me.paxton.yanamix.ui.strings.error_icon_pack_blank_icon_name
 import me.paxton.yanamix.ui.strings.error_icon_pack_blank_pack_name
 import me.paxton.yanamix.ui.strings.error_icon_pack_blank_source_url
+import me.paxton.yanamix.ui.strings.error_icon_pack_changed_during_caching
+import me.paxton.yanamix.ui.strings.error_icon_pack_changed_during_update
 import me.paxton.yanamix.ui.strings.error_icon_pack_download_failed
 import me.paxton.yanamix.ui.strings.error_icon_pack_json_parse_failed
 import me.paxton.yanamix.ui.strings.error_icon_pack_local_storage_failed
@@ -61,6 +63,8 @@ fun DomainError.toUiText(): UiText = when (val errorCode = code) {
     DomainErrorCode.IconPackRequestFailed -> UiText.Resource(Res.string.error_icon_pack_request_failed)
     DomainErrorCode.IconPackDownloadFailed -> UiText.Resource(Res.string.error_icon_pack_download_failed)
     DomainErrorCode.IconPackLocalStorageFailed -> UiText.Resource(Res.string.error_icon_pack_local_storage_failed)
+    DomainErrorCode.IconPackChangedDuringCaching -> UiText.Resource(Res.string.error_icon_pack_changed_during_caching)
+    DomainErrorCode.IconPackChangedDuringUpdate -> UiText.Resource(Res.string.error_icon_pack_changed_during_update)
     DomainErrorCode.MembershipNonMediaItem -> UiText.Resource(Res.string.error_membership_non_media_item)
     DomainErrorCode.MembershipForeignRef -> UiText.Resource(Res.string.error_membership_foreign_ref)
     DomainErrorCode.MembershipIncompleteEpisodeDetails -> UiText.Resource(

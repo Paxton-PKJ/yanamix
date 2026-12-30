@@ -8,6 +8,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -19,18 +23,24 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Instant
 import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
 import me.paxton.yanamix.data.cache.CachedMediaItem
+import kotlinx.coroutines.flow.update
+import me.paxton.yanamix.domain.repository.SessionIdentity
 import me.paxton.yanamix.data.cache.CachedPersonList
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CacheScope
@@ -50,6 +60,7 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.CachePolicy
@@ -128,7 +139,17 @@ class CachingMediaRepository internal constructor(
      * 的替身牵着走。做成可注入是为了让测试能用**可控**时间源造出确定的阶段时长，而不靠 sleep。
      */
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
+    /**
+     * 批量归属解析（[resolveItemLibraryIds]）未命中缓存时并发回源 `GET /Items/{Id}/Ancestors` 的并发上限。
+     * 必须设限：避免冷缓存 100+ 条目同时扇出压垮媒体服务端或耗尽连接池；做成可注入参数便于测试与调优。
+     */
+    private val attributionResolveConcurrency: Int = DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY,
 ) : MediaRepository, CachedMediaSummarySource {
+    init {
+        require(attributionResolveConcurrency > 0) {
+            "attributionResolveConcurrency must be positive, got $attributionResolveConcurrency"
+        }
+    }
     private val cache = sqlCacheLifecycle.sqlCache
     private val commits = MediaCacheCommitPipeline(inFlightCoordinator, monotonicClock, logger, ::readSession)
     private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
@@ -142,6 +163,91 @@ class CachingMediaRepository internal constructor(
         membership.synchronizeLibraryMembership(serverId)
 
     internal fun onSessionUpdated(serverId: ServerId) = membership.onSessionUpdated(serverId)
+
+    private data class ServerSessionIdentityState(
+        var activeDigest: SessionDigest? = null,
+        var activeIdentity: String? = null,
+        var lastAppliedToken: Long = 0L,
+    )
+
+    private val sessionIdentityMutex = Mutex()
+    private val sessionIdentityByServer = mutableMapOf<ServerId, ServerSessionIdentityState>()
+    private var nextSessionIdentityGeneration: Long = 0L
+    private var nextSessionReadToken: Long = 0L
+    private val sessionGenerationsByServer = MutableStateFlow<Map<ServerId, Long>>(emptyMap())
+
+    /**
+     * 真实会话变更钩子（登录换号、登出、删除服务器、或恢复出不同用户/会话 ID）：
+     * 立即撤销该服务器旧会话身份并释放摘要，推进单调令牌阻止迟到读取回写，并广播代际递增。
+     */
+    internal suspend fun onSessionChanged(serverId: ServerId) {
+        sessionIdentityMutex.withLock {
+            val token = ++nextSessionReadToken
+            val state = sessionIdentityByServer.getOrPut(serverId) { ServerSessionIdentityState() }
+            state.activeDigest = null
+            state.activeIdentity = null
+            state.lastAppliedToken = token
+        }
+        bumpSessionGeneration(serverId)
+    }
+
+    private fun bumpSessionGeneration(serverId: ServerId) {
+        sessionGenerationsByServer.update { current ->
+            current + (serverId to ((current[serverId] ?: 0L) + 1L))
+        }
+    }
+
+    override fun observeSessionGeneration(serverId: ServerId): Flow<Long> =
+        sessionGenerationsByServer.map { it[serverId] ?: 0L }.distinctUntilChanged()
+
+    override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+        withContext(storageContext) {
+            try {
+                val readToken = sessionIdentityMutex.withLock { ++nextSessionReadToken }
+                val digest = readSession(serverId)?.fingerprint()?.toDigest()
+                var generationChanged = false
+                val resolved = sessionIdentityMutex.withLock {
+                    val state = sessionIdentityByServer.getOrPut(serverId) { ServerSessionIdentityState() }
+                    if (readToken < state.lastAppliedToken) {
+                        return@withLock state.activeIdentity
+                            ?.let(SessionIdentity::Active)
+                            ?: SessionIdentity.LoggedOut
+                    }
+                    state.lastAppliedToken = readToken
+                    if (digest == null) {
+                        val hadActive = state.activeIdentity != null || state.activeDigest != null
+                        state.activeDigest = null
+                        state.activeIdentity = null
+                        if (hadActive) generationChanged = true
+                        SessionIdentity.LoggedOut
+                    } else if (state.activeDigest == digest && state.activeIdentity != null) {
+                        SessionIdentity.Active(state.activeIdentity!!)
+                    } else {
+                        val hadActive = state.activeIdentity != null
+                        val generation = ++nextSessionIdentityGeneration
+                        val identity = "session-$generation"
+                        state.activeDigest = digest
+                        state.activeIdentity = identity
+                        if (hadActive) generationChanged = true
+                        SessionIdentity.Active(identity)
+                    }
+                }
+                if (generationChanged) {
+                    bumpSessionGeneration(serverId)
+                }
+                DomainResult.Success(resolved)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                // 不透出 error.message：JsonDecodingException 等异常消息可能包含 emby.servers 原始配置。
+                DomainResult.Failure(
+                    DomainError.StorageFailure(
+                        message = "Failed to read session identity.",
+                        cause = error::class.simpleName,
+                    ),
+                )
+            }
+        }
 
     internal fun materializeEpisodeSummaryFromCachedSeries(scope: CacheScope, mediaId: MediaId): Boolean =
         writes.materializeEpisodeSummaryFromCachedSeries(scope, mediaId)
@@ -421,11 +527,36 @@ class CachingMediaRepository internal constructor(
     private fun <T> observeRealtimeResource(
         serverId: ServerId,
         observeCached: (CacheScope) -> Flow<CacheRead<T>>,
+        readCached: (CacheScope) -> CacheRead<T>,
         refresh: suspend (DatasourceAuthSession, CacheScope) -> RealtimeRefresh<T>,
+        applyEffectiveUserStates: (CacheScope, T) -> T = { _, value -> value },
+        observeEffectiveUserStates: (CacheScope, T) -> Flow<T> = { _, value -> flowOf(value) },
     ): Flow<Resource<T>> {
+        var boundUserId: UserId? = null
         val resources = channelFlow {
         withNewTrace {
-            val session = readSession(serverId)
+            val session = try {
+                readSession(serverId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                logger?.log(
+                    LogLevel.Warning,
+                    tag = cacheLogTag,
+                    message = "读取当前会话失败：${error::class.simpleName}",
+                    context = LogContext(domain = LogDomain.Library),
+                )
+                send(
+                    Resource(
+                        value = null,
+                        origin = Resource.Origin.None,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = sessionVerificationStorageFailure(),
+                    ),
+                )
+                return@withNewTrace
+            }
             if (session == null) {
                 send(
                     Resource(
@@ -441,57 +572,505 @@ class CachingMediaRepository internal constructor(
                 return@withNewTrace
             }
             val scope = CacheScope(serverId, session.user.id)
+            boundUserId = scope.userId
+            val readGeneration = sqlCacheLifecycle.observeReadGeneration(scope).first { !it.isClearing }
             val snapshots = observeCached(scope)
                 .shareIn(this@channelFlow, SharingStarted.Eagerly, replay = 1)
-            val currentSnapshot = MutableStateFlow(snapshots.first())
-            val revalidation = MutableStateFlow<RealtimeRevalidation<T>>(RealtimeRevalidation.Running)
+            val initialRead = snapshots.first()
+            var state = RealtimeState(
+                snapshot = initialRead,
+                retainedHit = initialRead as? CacheRead.Hit<T>,
+                revalidation = RealtimeRevalidation.Running,
+            )
+            val stateLock = Mutex()
+            var confirmedCommitEpochMs: Long? = null
+            var unpersistedFallback: UnpersistedFallback<T>? = null
+            var unpersistedUserStateJob: Job? = null
+            var accountInvalidated = false
+            var lastSent: Resource<T>? = null
+
+            suspend fun checkAccountOwnership(): AccountOwnership = try {
+                val active = readSession(serverId)
+                if (active != null && active.user.id == scope.userId) {
+                    AccountOwnership.SameAccount
+                } else {
+                    AccountOwnership.AccountChangedOrMissing
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                AccountOwnership.StorageError(error)
+            }
+
+            fun clearUnpersistedFallbackLocked() {
+                unpersistedFallback = null
+                unpersistedUserStateJob?.cancel()
+                unpersistedUserStateJob = null
+            }
+
+            suspend fun emitStateLocked(nextState: RealtimeState<T>) {
+                state = nextState
+                val resource = nextState.toResource()
+                if (resource != lastSent) {
+                    lastSent = resource
+                    send(resource)
+                }
+            }
+
+            suspend fun invalidateAccountLocked(
+                error: DomainError = DomainError.Unauthorized(
+                    "Active Emby session for server ${serverId.value} is no longer bound to this account.",
+                ),
+            ) {
+                accountInvalidated = true
+                confirmedCommitEpochMs = null
+                clearUnpersistedFallbackLocked()
+                emitStateLocked(
+                    RealtimeState(
+                        snapshot = CacheRead.Miss,
+                        retainedHit = null,
+                        revalidation = RealtimeRevalidation.Failed(error),
+                    ),
+                )
+            }
+
+            suspend fun emitSessionVerificationStorageFailureLocked(error: Throwable) {
+                logger?.log(
+                    LogLevel.Warning,
+                    tag = cacheLogTag,
+                    message = "校验当前会话归属失败：${error::class.simpleName}",
+                    context = LogContext(domain = LogDomain.Library),
+                )
+                confirmedCommitEpochMs = null
+                clearUnpersistedFallbackLocked()
+                emitStateLocked(
+                    RealtimeState(
+                        snapshot = CacheRead.Miss,
+                        retainedHit = null,
+                        revalidation = RealtimeRevalidation.Failed(sessionVerificationStorageFailure()),
+                    ),
+                )
+            }
+
+            stateLock.withLock {
+                when (val ownership = checkAccountOwnership()) {
+                    AccountOwnership.SameAccount -> emitStateLocked(state)
+                    AccountOwnership.AccountChangedOrMissing -> {
+                        invalidateAccountLocked()
+                        return@withNewTrace
+                    }
+                    is AccountOwnership.StorageError -> {
+                        emitSessionVerificationStorageFailureLocked(ownership.error)
+                    }
+                }
+            }
 
             launch(start = CoroutineStart.UNDISPATCHED) {
-                snapshots.collect { read -> currentSnapshot.value = read }
-            }
-            launch(start = CoroutineStart.UNDISPATCHED) {
-                combine(currentSnapshot, revalidation) { read, state ->
-                    read.toRealtimeResource(state)
-                }.distinctUntilChanged().collect { send(it) }
+                snapshots.collect { read ->
+                    stateLock.withLock {
+                        if (accountInvalidated) return@withLock
+                        when (val ownership = checkAccountOwnership()) {
+                            AccountOwnership.SameAccount -> Unit
+                            AccountOwnership.AccountChangedOrMissing -> {
+                                invalidateAccountLocked()
+                                return@withLock
+                            }
+                            is AccountOwnership.StorageError -> {
+                                emitSessionVerificationStorageFailureLocked(ownership.error)
+                                return@withLock
+                            }
+                        }
+                        val current = state
+                        val activeUnpersisted = unpersistedFallback
+                        val confirmed = confirmedCommitEpochMs
+                        val effectiveRead = when {
+                            activeUnpersisted != null -> when (read) {
+                                is CacheRead.Hit -> if (
+                                    activeUnpersisted.baselinePersistedEpochMs != null &&
+                                    read.lastLoadedAtEpochMs <= activeUnpersisted.baselinePersistedEpochMs
+                                ) {
+                                    val reoverlaid = try {
+                                        applyEffectiveUserStates(scope, activeUnpersisted.serverValue)
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Throwable) {
+                                        logger?.log(
+                                            LogLevel.Warning,
+                                            tag = cacheLogTag,
+                                            message = "详情缓存写失败后的后续用户态叠加读取失败：${error.message ?: error::class.simpleName}",
+                                            context = LogContext(domain = LogDomain.Library),
+                                        )
+                                        emitStateLocked(
+                                            current.copy(
+                                                revalidation = RealtimeRevalidation.Failed(
+                                                    DomainError.StorageFailure(
+                                                        "Failed to read effective user states after detail cache write failure.",
+                                                        error.message,
+                                                    ),
+                                                ),
+                                            ),
+                                        )
+                                        return@withLock
+                                    }
+                                    CacheRead.Hit(reoverlaid, activeUnpersisted.loadedAtEpochMs)
+                                } else {
+                                    clearUnpersistedFallbackLocked()
+                                    read
+                                }
+                                CacheRead.Miss, is CacheRead.Corrupt -> {
+                                    clearUnpersistedFallbackLocked()
+                                    read
+                                }
+                            }
+                            confirmed != null && (
+                                read !is CacheRead.Hit ||
+                                    read.lastLoadedAtEpochMs < confirmed ||
+                                    (read.lastLoadedAtEpochMs == confirmed && read != current.snapshot)
+                                ) -> {
+                                val verified = try {
+                                    readCached(scope)
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Throwable) {
+                                    logger?.log(
+                                        LogLevel.Warning,
+                                        tag = cacheLogTag,
+                                        message = "详情快照复核读取失败：${error.message ?: error::class.simpleName}",
+                                        context = LogContext(domain = LogDomain.Library),
+                                    )
+                                    emitStateLocked(
+                                        current.copy(
+                                            revalidation = RealtimeRevalidation.Failed(
+                                                DomainError.StorageFailure(
+                                                    "Detail cache verification failed after refresh.",
+                                                    error.message,
+                                                ),
+                                            ),
+                                        ),
+                                    )
+                                    return@withLock
+                                }
+                                if (verified is CacheRead.Hit && verified.lastLoadedAtEpochMs >= confirmed) {
+                                    if (verified.lastLoadedAtEpochMs > confirmed) {
+                                        confirmedCommitEpochMs = verified.lastLoadedAtEpochMs
+                                    }
+                                    verified
+                                } else {
+                                    confirmedCommitEpochMs = null
+                                    verified
+                                }
+                            }
+                            else -> {
+                                if (confirmed != null && read is CacheRead.Hit && read.lastLoadedAtEpochMs > confirmed) {
+                                    confirmedCommitEpochMs = read.lastLoadedAtEpochMs
+                                }
+                                read
+                            }
+                        }
+                        val nextRetainedHit = when (effectiveRead) {
+                            is CacheRead.Hit -> effectiveRead
+                            CacheRead.Miss, is CacheRead.Corrupt -> current.retainedHit
+                        }
+                        val nextRevalidation = when {
+                            current.revalidation is RealtimeRevalidation.Running -> current.revalidation
+                            effectiveRead is CacheRead.Miss -> RealtimeRevalidation.Failed(
+                                DomainError.NotFound("Cached detail snapshot was cleared or is no longer available."),
+                            )
+                            effectiveRead is CacheRead.Corrupt -> RealtimeRevalidation.Failed(
+                                DomainError.Validation(effectiveRead.reason),
+                            )
+                            current.revalidation is RealtimeRevalidation.Failed &&
+                                effectiveRead is CacheRead.Hit &&
+                                effectiveRead != current.snapshot -> RealtimeRevalidation.Idle
+                            else -> current.revalidation
+                        }
+                        emitStateLocked(
+                            RealtimeState(
+                                snapshot = effectiveRead,
+                                retainedHit = nextRetainedHit,
+                                revalidation = nextRevalidation,
+                            ),
+                        )
+                    }
+                }
             }
 
             val refreshed = refresh(session, scope)
             when (val result = refreshed.result) {
                 is DomainResult.Success -> {
-                    revalidation.value = RealtimeRevalidation.Succeeded(
-                        value = result.value,
-                        loadedAt = Instant.fromEpochMilliseconds(clock()),
-                    )
-                    // Give the server-origin terminal state its own observable turn before the committed
-                    // SQL snapshot takes over. This is scheduling, not a time threshold.
-                    yield()
-                    if (refreshed.cacheCommitted) {
-                        val committed = currentSnapshot.value.takeIf { read ->
-                            read is CacheRead.Hit && read.value == result.value
-                        } ?: snapshots.first { read ->
-                            read is CacheRead.Hit && read.value == result.value
-                        }
-                        currentSnapshot.value = committed
-                        revalidation.value = RealtimeRevalidation.Idle
-                    } else {
-                        val snapshotAtSuccess = currentSnapshot.value
-                        val cachedAtSuccess = (snapshotAtSuccess as? CacheRead.Hit)?.lastLoadedAtEpochMs
-                        launch {
-                            val next = snapshots.first { read ->
-                                read is CacheRead.Hit && read.lastLoadedAtEpochMs != cachedAtSuccess
+                    val committedAtEpochMs = refreshed.committedAtEpochMs
+                    if (committedAtEpochMs != null) {
+                        stateLock.withLock {
+                            if (accountInvalidated) return@withLock
+                            when (val ownership = checkAccountOwnership()) {
+                                AccountOwnership.SameAccount -> Unit
+                                AccountOwnership.AccountChangedOrMissing -> {
+                                    invalidateAccountLocked()
+                                    return@withLock
+                                }
+                                is AccountOwnership.StorageError -> {
+                                    emitSessionVerificationStorageFailureLocked(ownership.error)
+                                    return@withLock
+                                }
                             }
-                            currentSnapshot.value = next
-                            revalidation.value = RealtimeRevalidation.Idle
+                            if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                                emitStateLocked(
+                                    state.copy(
+                                        snapshot = CacheRead.Miss,
+                                        revalidation = RealtimeRevalidation.Failed(
+                                            DomainError.NotFound(
+                                                "Cache refresh completed but the cached snapshot was cleared.",
+                                            ),
+                                        ),
+                                    ),
+                                )
+                                return@withLock
+                            }
+                            val readBack = try {
+                                readCached(scope)
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Throwable) {
+                                logger?.log(
+                                    LogLevel.Warning,
+                                    tag = cacheLogTag,
+                                    message = "详情刷新提交后回读失败：${error.message ?: error::class.simpleName}",
+                                    context = LogContext(domain = LogDomain.Library),
+                                )
+                                emitStateLocked(
+                                    state.copy(
+                                        revalidation = RealtimeRevalidation.Failed(
+                                            DomainError.StorageFailure(
+                                                "Detail cache read-back failed after refresh.",
+                                                error.message,
+                                            ),
+                                        ),
+                                    ),
+                                )
+                                return@withLock
+                            }
+                            if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                                emitStateLocked(
+                                    state.copy(
+                                        snapshot = CacheRead.Miss,
+                                        revalidation = RealtimeRevalidation.Failed(
+                                            DomainError.NotFound(
+                                                "Cache refresh completed but the cached snapshot was cleared.",
+                                            ),
+                                        ),
+                                    ),
+                                )
+                                return@withLock
+                            }
+                            when (readBack) {
+                                is CacheRead.Hit -> if (readBack.lastLoadedAtEpochMs >= committedAtEpochMs) {
+                                    val currentHit = state.snapshot as? CacheRead.Hit<T>
+                                    val authoritativeHit = if (
+                                        currentHit != null &&
+                                        currentHit.lastLoadedAtEpochMs > readBack.lastLoadedAtEpochMs
+                                    ) {
+                                        currentHit
+                                    } else {
+                                        readBack
+                                    }
+                                    confirmedCommitEpochMs = authoritativeHit.lastLoadedAtEpochMs
+                                    emitStateLocked(
+                                        RealtimeState(
+                                            snapshot = authoritativeHit,
+                                            retainedHit = authoritativeHit,
+                                            revalidation = RealtimeRevalidation.Succeeded(
+                                                value = authoritativeHit.value,
+                                                loadedAt = Instant.fromEpochMilliseconds(authoritativeHit.lastLoadedAtEpochMs),
+                                            ),
+                                        ),
+                                    )
+                                    emitStateLocked(
+                                        state.copy(revalidation = RealtimeRevalidation.Idle),
+                                    )
+                                } else {
+                                    emitStateLocked(
+                                        state.copy(
+                                            revalidation = RealtimeRevalidation.Failed(
+                                                DomainError.NotFound(
+                                                    "Cache refresh completed but the committed snapshot was not found.",
+                                                ),
+                                            ),
+                                        ),
+                                    )
+                                }
+                                CacheRead.Miss -> emitStateLocked(
+                                    state.copy(
+                                        snapshot = CacheRead.Miss,
+                                        revalidation = RealtimeRevalidation.Failed(
+                                            DomainError.NotFound(
+                                                "Cache refresh completed but the cached snapshot was not found.",
+                                            ),
+                                        ),
+                                    ),
+                                )
+                                is CacheRead.Corrupt -> emitStateLocked(
+                                    state.copy(
+                                        snapshot = readBack,
+                                        revalidation = RealtimeRevalidation.Failed(
+                                            DomainError.Validation(readBack.reason),
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        stateLock.withLock {
+                            if (accountInvalidated) return@withLock
+                            when (val ownership = checkAccountOwnership()) {
+                                AccountOwnership.SameAccount -> Unit
+                                AccountOwnership.AccountChangedOrMissing -> {
+                                    invalidateAccountLocked()
+                                    return@withLock
+                                }
+                                is AccountOwnership.StorageError -> {
+                                    emitSessionVerificationStorageFailureLocked(ownership.error)
+                                    return@withLock
+                                }
+                            }
+                            val baselinePersistedEpochMs = (state.snapshot as? CacheRead.Hit<T>)?.lastLoadedAtEpochMs
+                            val overlaid = try {
+                                applyEffectiveUserStates(scope, result.value)
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Throwable) {
+                                logger?.log(
+                                    LogLevel.Warning,
+                                    tag = cacheLogTag,
+                                    message = "详情缓存写失败后的有效用户态叠加读取失败：${error.message ?: error::class.simpleName}",
+                                    context = LogContext(domain = LogDomain.Library),
+                                )
+                                emitStateLocked(
+                                    state.copy(
+                                        revalidation = RealtimeRevalidation.Failed(
+                                            DomainError.StorageFailure(
+                                                "Failed to read effective user states after detail cache write failure.",
+                                                error.message,
+                                            ),
+                                        ),
+                                    ),
+                                )
+                                return@withLock
+                            }
+                            val loadedAtEpochMs = clock()
+                            val fallback = UnpersistedFallback(
+                                serverValue = result.value,
+                                loadedAtEpochMs = loadedAtEpochMs,
+                                baselinePersistedEpochMs = baselinePersistedEpochMs,
+                            )
+                            clearUnpersistedFallbackLocked()
+                            unpersistedFallback = fallback
+                            val syntheticHit = CacheRead.Hit(overlaid, loadedAtEpochMs)
+                            emitStateLocked(
+                                RealtimeState(
+                                    snapshot = syntheticHit,
+                                    retainedHit = syntheticHit,
+                                    revalidation = RealtimeRevalidation.Succeeded(
+                                        value = overlaid,
+                                        loadedAt = Instant.fromEpochMilliseconds(loadedAtEpochMs),
+                                    ),
+                                ),
+                            )
+                            emitStateLocked(
+                                state.copy(revalidation = RealtimeRevalidation.Idle),
+                            )
+                            unpersistedUserStateJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                                try {
+                                    observeEffectiveUserStates(scope, fallback.serverValue).collect { overlaidValue ->
+                                        stateLock.withLock {
+                                            if (accountInvalidated || unpersistedFallback !== fallback) return@withLock
+                                            when (val ownership = checkAccountOwnership()) {
+                                                AccountOwnership.SameAccount -> {
+                                                    val updatedHit = CacheRead.Hit(overlaidValue, fallback.loadedAtEpochMs)
+                                                    val nextRevalidation = if (
+                                                        state.revalidation is RealtimeRevalidation.Failed &&
+                                                        updatedHit != state.snapshot
+                                                    ) {
+                                                        RealtimeRevalidation.Idle
+                                                    } else {
+                                                        state.revalidation
+                                                    }
+                                                    emitStateLocked(
+                                                        RealtimeState(
+                                                            snapshot = updatedHit,
+                                                            retainedHit = updatedHit,
+                                                            revalidation = nextRevalidation,
+                                                        ),
+                                                    )
+                                                }
+                                                AccountOwnership.AccountChangedOrMissing -> {
+                                                    invalidateAccountLocked()
+                                                }
+                                                is AccountOwnership.StorageError -> {
+                                                    emitSessionVerificationStorageFailureLocked(ownership.error)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Throwable) {
+                                    stateLock.withLock {
+                                        if (accountInvalidated || unpersistedFallback !== fallback) return@withLock
+                                        logger?.log(
+                                            LogLevel.Warning,
+                                            tag = cacheLogTag,
+                                            message = "未落库详情的有效用户态订阅读取失败：${error::class.simpleName}",
+                                            context = LogContext(domain = LogDomain.Library),
+                                        )
+                                        when (val ownership = checkAccountOwnership()) {
+                                            AccountOwnership.SameAccount -> emitStateLocked(
+                                                state.copy(
+                                                    revalidation = RealtimeRevalidation.Failed(
+                                                        DomainError.StorageFailure(
+                                                            "Failed to observe effective user states after detail cache write failure.",
+                                                            error.message,
+                                                        ),
+                                                    ),
+                                                ),
+                                            )
+                                            AccountOwnership.AccountChangedOrMissing -> invalidateAccountLocked()
+                                            is AccountOwnership.StorageError -> {
+                                                emitSessionVerificationStorageFailureLocked(ownership.error)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 is DomainResult.Failure -> {
-                    revalidation.value = RealtimeRevalidation.Failed(result.error)
+                    stateLock.withLock {
+                        if (accountInvalidated) return@withLock
+                        when (val ownership = checkAccountOwnership()) {
+                            AccountOwnership.SameAccount -> emitStateLocked(
+                                state.copy(
+                                    revalidation = RealtimeRevalidation.Failed(result.error),
+                                ),
+                            )
+                            AccountOwnership.AccountChangedOrMissing -> {
+                                invalidateAccountLocked(error = result.error)
+                            }
+                            is AccountOwnership.StorageError -> {
+                                emitSessionVerificationStorageFailureLocked(ownership.error)
+                            }
+                        }
+                    }
                 }
             }
         }
         }
-        return resources.retainResourceOnFailure().flowOn(storageContext)
+        return resources.retainResourceOnFailure(
+            canRetain = {
+                val expectedUserId = boundUserId ?: return@retainResourceOnFailure false
+                readSession(serverId)?.user?.id == expectedUserId
+            },
+        ).flowOn(storageContext)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -686,7 +1265,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.search(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.search(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search result was superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -708,7 +1292,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchResults(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchResults(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search results were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -742,7 +1331,12 @@ class CachingMediaRepository internal constructor(
      */
     override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchSuggestions(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchSuggestions(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search suggestions were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -750,7 +1344,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchFilterOptions(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchFilterOptions(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search filter options were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -771,7 +1370,10 @@ class CachingMediaRepository internal constructor(
     override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = observeRealtimeResource(
         serverId = ref.serverId,
         observeCached = { scope -> cacheSnapshots.observeCachedDetail(scope, ref) },
+        readCached = { scope -> cacheSnapshots.readCachedDetail(scope, ref) },
         refresh = { session, scope -> refreshDetail(session, scope, ref) },
+        applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
+        observeEffectiveUserStates = { scope, detail -> cacheSnapshots.observeEffectiveUserStates(scope, detail) },
     )
 
     private suspend fun refreshDetail(
@@ -782,20 +1384,26 @@ class CachingMediaRepository internal constructor(
         when (val result = datasource.details(session, ref)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
-                when (writes.writeCachedDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
-                    CacheWriteOutcome.Committed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = true)
-                    CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
+                when (val outcome = writes.writeCachedDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
+                    is CacheWriteOutcome.Committed -> RealtimeRefresh(
+                        result = DomainResult.Success(result.value),
+                        committedAtEpochMs = outcome.committedAtEpochMs,
+                    )
+                    CacheWriteOutcome.Failed -> RealtimeRefresh(
+                        result = DomainResult.Success(result.value),
+                        committedAtEpochMs = null,
+                    )
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
                         DomainResult.Failure(
-                            DomainError.ExternalFailure("Detail result was superseded before cache commit."),
+                            DomainError.ExternalFailure("Detail result was superseded before cache commit.", superseded = true),
                         ),
-                        cacheCommitted = false,
+                        committedAtEpochMs = null,
                     )
                 }
             }
             is DatasourceResult.Failure -> RealtimeRefresh(
-                DomainResult.Failure(result.error.toDomainError()),
-                cacheCommitted = false,
+                result = DomainResult.Failure(result.error.toDomainError()),
+                committedAtEpochMs = null,
             )
         }
 
@@ -903,7 +1511,10 @@ class CachingMediaRepository internal constructor(
     override fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> = observeRealtimeResource(
         serverId = ref.serverId,
         observeCached = { scope -> cacheSnapshots.observeCachedPersonDetail(scope, ref) },
+        readCached = { scope -> cacheSnapshots.readCachedPersonDetail(scope, ref) },
         refresh = { session, scope -> refreshPersonDetail(session, scope, ref) },
+        applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
+        observeEffectiveUserStates = { scope, detail -> cacheSnapshots.observeEffectiveUserStates(scope, detail) },
     )
 
     private suspend fun refreshPersonDetail(
@@ -914,20 +1525,26 @@ class CachingMediaRepository internal constructor(
         when (val result = datasource.personDetails(session, ref)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
-                when (writes.writeCachedPersonDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
-                    CacheWriteOutcome.Committed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = true)
-                    CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
+                when (val outcome = writes.writeCachedPersonDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
+                    is CacheWriteOutcome.Committed -> RealtimeRefresh(
+                        result = DomainResult.Success(result.value),
+                        committedAtEpochMs = outcome.committedAtEpochMs,
+                    )
+                    CacheWriteOutcome.Failed -> RealtimeRefresh(
+                        result = DomainResult.Success(result.value),
+                        committedAtEpochMs = null,
+                    )
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
                         DomainResult.Failure(
-                            DomainError.ExternalFailure("Person detail result was superseded before cache commit."),
+                            DomainError.ExternalFailure("Person detail result was superseded before cache commit.", superseded = true),
                         ),
-                        cacheCommitted = false,
+                        committedAtEpochMs = null,
                     )
                 }
             }
             is DatasourceResult.Failure -> RealtimeRefresh(
-                DomainResult.Failure(result.error.toDomainError()),
-                cacheCommitted = false,
+                result = DomainResult.Failure(result.error.toDomainError()),
+                committedAtEpochMs = null,
             )
         }
 
@@ -1018,33 +1635,65 @@ class CachingMediaRepository internal constructor(
             // 归因写入是成功 browse/resolve 后的可选缓存副作用。若调用期间 session 已被清除，
             // 必须跳过而不能写入无用户作用域的行，业务数据结果本身仍保持成功。
             val session = readSession(serverId) ?: return@withContext
-            val scope = CacheScope(serverId, session.user.id)
-            val now = clock()
-            // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
-            val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
-            try {
-                commits.runObservedCacheWriteLock(writeLock) {
-                    cache.transaction {
-                        entries.forEach { (itemId, libraryId) ->
-                            val existing = cache.itemLibraryAttributionQueries
-                                .selectByServerAndItem(scope.serverId.value, scope.userId.value, itemId.value)
-                                .executeAsOneOrNull()
-                            // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
-                            if (existing == libraryId.value) return@forEach
-                            cache.itemLibraryAttributionQueries.insertOrReplace(
-                                server_id = scope.serverId.value,
-                                user_id = scope.userId.value,
-                                item_id = itemId.value,
-                                library_id = libraryId.value,
-                                cached_at_epoch_ms = now,
-                            )
+            writeItemLibraryAttribution(
+                scope = CacheScope(serverId, session.user.id),
+                expectedFingerprint = session.fingerprint(),
+                entries = entries,
+            )
+        }
+    }
+
+    private fun supersededSessionFailure(message: String): DomainResult.Failure = DomainResult.Failure(
+        DomainError.ExternalFailure(message, superseded = true),
+    )
+
+    private fun supersededAttributionFailure(): DomainResult.Failure =
+        supersededSessionFailure("Item library attribution result was superseded before commit.")
+
+    private suspend fun writeItemLibraryAttribution(
+        scope: CacheScope,
+        expectedFingerprint: SessionFingerprint,
+        entries: Map<MediaId, LibraryId>,
+    ): Boolean {
+        if (entries.isEmpty()) return true
+        val now = clock()
+        // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
+        val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
+        var committed = false
+        try {
+            commits.runObservedCacheWriteLock(writeLock) {
+                // 持锁后再次校验当前活跃会话指纹，防止在等待写锁期间发生切号导致跨账号缓存污染。
+                if (readSession(scope.serverId)?.fingerprint() != expectedFingerprint) {
+                    return@runObservedCacheWriteLock
+                }
+                cache.transaction {
+                    // 分批查询已有归属以去重（每批 <= 500 避开 SQLite 999 参数上限），单次事务内完成写入。
+                    val existingByItemId = buildMap<String, String> {
+                        entries.keys.map { it.value }.chunked(ATTRIBUTION_QUERY_CHUNK_SIZE).forEach { chunk ->
+                            cache.itemLibraryAttributionQueries
+                                .selectLibraryIdByItemIds(scope.serverId.value, scope.userId.value, chunk)
+                                .executeAsList()
+                                .forEach { row -> put(row.item_id, row.library_id) }
                         }
                     }
+                    entries.forEach { (itemId, libraryId) ->
+                        // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
+                        if (existingByItemId[itemId.value] == libraryId.value) return@forEach
+                        cache.itemLibraryAttributionQueries.insertOrReplace(
+                            server_id = scope.serverId.value,
+                            user_id = scope.userId.value,
+                            item_id = itemId.value,
+                            library_id = libraryId.value,
+                            cached_at_epoch_ms = now,
+                        )
+                    }
                 }
-            } finally {
-                commits.emitCacheWriteLockAttempt(writeLock)
+                committed = true
             }
+        } finally {
+            commits.emitCacheWriteLockAttempt(writeLock)
         }
+        return committed
     }
 
     // 解析条目所属顶层库（ADR-0035）：先查本地归属缓存，未命中再走数据源祖先链兜底，兜底结果写回缓存。
@@ -1053,22 +1702,111 @@ class CachingMediaRepository internal constructor(
         val session = readSession(ref.serverId)
             ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         val scope = CacheScope(ref.serverId, session.user.id)
+        val expectedFingerprint = session.fingerprint()
         val cached = cache.itemLibraryAttributionQueries
             .selectByServerAndItem(scope.serverId.value, scope.userId.value, ref.mediaId.value)
             .executeAsOneOrNull()
         if (cached != null) {
             return@withStorageErrorMapping DomainResult.Success(LibraryId(cached))
         }
-        when (val result = datasource.resolveLibraryId(session, ref)) {
+        val result = datasource.resolveLibraryId(session, ref)
+        if (readSession(ref.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededAttributionFailure()
+        }
+        when (result) {
             is DatasourceResult.Success -> {
                 val libraryId = result.value
                 if (libraryId != null) {
-                    // 兜底解析成功即写回缓存，后续该条目稳态零请求。
-                    cacheItemLibraryAttribution(ref.serverId, mapOf(ref.mediaId to libraryId))
+                    // 兜底解析成功且活跃会话未切换时才写回缓存，避免跨账号污染，后续该条目稳态零请求。
+                    val committed = writeItemLibraryAttribution(scope, expectedFingerprint, mapOf(ref.mediaId to libraryId))
+                    if (!committed) {
+                        return@withStorageErrorMapping supersededAttributionFailure()
+                    }
                 }
                 DomainResult.Success(libraryId)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    // 批量解析条目所属顶层库（ADR-0035）：单次读会话 + 分块批量读本地归属缓存 + 仅对未命中条目做有界并发回源
+    // + 单次写锁事务落库。单条语义与 [resolveItemLibraryId] 完全等价。
+    override suspend fun resolveItemLibraryIds(
+        serverId: ServerId,
+        itemIds: Set<MediaId>,
+    ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+        if (itemIds.isEmpty()) return DomainResult.Success(emptyMap())
+        return withStorageErrorMapping(storageContext) {
+            val session = readSession(serverId)
+                ?: return@withStorageErrorMapping unauthorized(serverId)
+            val scope = CacheScope(serverId, session.user.id)
+            val expectedFingerprint = session.fingerprint()
+            val cachedById = LinkedHashMap<MediaId, LibraryId>()
+            // 按 500 分块：SQLite 旧版本（Android < 3.32）单条语句绑定参数上限为 999，
+            // 叠加 server_id/user_id 后 500 留足安全余量，且分块不截断、不改变语义。
+            itemIds.map { it.value }.chunked(ATTRIBUTION_QUERY_CHUNK_SIZE).forEach { chunk ->
+                cache.itemLibraryAttributionQueries
+                    .selectLibraryIdByItemIds(scope.serverId.value, scope.userId.value, chunk)
+                    .executeAsList()
+                    .forEach { row -> cachedById[MediaId(row.item_id)] = LibraryId(row.library_id) }
+            }
+
+            val missedIds = ArrayList<MediaId>()
+            for (itemId in itemIds) {
+                if (itemId !in cachedById) {
+                    missedIds += itemId
+                }
+            }
+
+            val resolvedById = HashMap<MediaId, DomainResult<LibraryId?>>(missedIds.size)
+            if (missedIds.isNotEmpty()) {
+                val semaphore = Semaphore(attributionResolveConcurrency)
+                val resolvedFromDatasource = coroutineScope {
+                    missedIds.map { itemId ->
+                        async {
+                            semaphore.withPermit {
+                                val ref = MediaRef(serverId, itemId)
+                                val resolved = when (val dsResult = datasource.resolveLibraryId(session, ref)) {
+                                    is DatasourceResult.Success -> DomainResult.Success(dsResult.value)
+                                    is DatasourceResult.Failure -> DomainResult.Failure(dsResult.error.toDomainError())
+                                }
+                                itemId to resolved
+                            }
+                        }
+                    }.awaitAll()
+                }
+                if (readSession(serverId)?.fingerprint() != expectedFingerprint) {
+                    return@withStorageErrorMapping supersededAttributionFailure()
+                }
+                val toCache = LinkedHashMap<MediaId, LibraryId>()
+                for ((itemId, resolved) in resolvedFromDatasource) {
+                    resolvedById[itemId] = resolved
+                    if (resolved is DomainResult.Success) {
+                        val libraryId = resolved.value
+                        if (libraryId != null) {
+                            toCache[itemId] = libraryId
+                        }
+                    }
+                }
+                if (toCache.isNotEmpty()) {
+                    val committed = writeItemLibraryAttribution(scope, expectedFingerprint, toCache)
+                    if (!committed) {
+                        return@withStorageErrorMapping supersededAttributionFailure()
+                    }
+                }
+            }
+
+            val results = LinkedHashMap<MediaId, DomainResult<LibraryId?>>(itemIds.size)
+            for (itemId in itemIds) {
+                val cached = cachedById[itemId]
+                results[itemId] = if (cached != null) {
+                    DomainResult.Success(cached)
+                } else {
+                    resolvedById.getValue(itemId)
+                }
+            }
+
+            DomainResult.Success(results)
         }
     }
 
@@ -1488,34 +2226,102 @@ class CachingMediaRepository internal constructor(
     }
 
 
-    private fun <T> CacheRead<T>.toRealtimeResource(
-        revalidation: RealtimeRevalidation<T>,
-    ): Resource<T> = when (revalidation) {
+    private fun <T> RealtimeState<T>.toResource(): Resource<T> = when (val state = revalidation) {
         is RealtimeRevalidation.Succeeded -> Resource(
-            value = revalidation.value,
+            value = state.value,
             origin = Resource.Origin.Server,
-            lastLoadedAt = revalidation.loadedAt,
+            lastLoadedAt = state.loadedAt,
             isRevalidating = false,
             lastFailure = null,
         )
-        RealtimeRevalidation.Idle,
-        RealtimeRevalidation.Running,
-        is RealtimeRevalidation.Failed,
-        -> when (this) {
+        RealtimeRevalidation.Running -> {
+            val hit = (snapshot as? CacheRead.Hit<T>) ?: retainedHit
+            if (hit != null) {
+                Resource(
+                    value = hit.value,
+                    origin = Resource.Origin.Cache,
+                    lastLoadedAt = Instant.fromEpochMilliseconds(hit.lastLoadedAtEpochMs),
+                    isRevalidating = true,
+                    lastFailure = null,
+                )
+            } else {
+                Resource(
+                    value = null,
+                    origin = Resource.Origin.None,
+                    lastLoadedAt = null,
+                    isRevalidating = true,
+                    lastFailure = null,
+                )
+            }
+        }
+        is RealtimeRevalidation.Failed -> {
+            val hit = (snapshot as? CacheRead.Hit<T>) ?: retainedHit
+            if (hit != null) {
+                Resource(
+                    value = hit.value,
+                    origin = Resource.Origin.Cache,
+                    lastLoadedAt = Instant.fromEpochMilliseconds(hit.lastLoadedAtEpochMs),
+                    isRevalidating = false,
+                    lastFailure = state.error,
+                )
+            } else {
+                Resource(
+                    value = null,
+                    origin = Resource.Origin.None,
+                    lastLoadedAt = null,
+                    isRevalidating = false,
+                    lastFailure = state.error,
+                )
+            }
+        }
+        RealtimeRevalidation.Idle -> when (val read = snapshot) {
             is CacheRead.Hit -> Resource(
-                value = value,
+                value = read.value,
                 origin = Resource.Origin.Cache,
-                lastLoadedAt = Instant.fromEpochMilliseconds(lastLoadedAtEpochMs),
-                isRevalidating = revalidation is RealtimeRevalidation.Running,
-                lastFailure = (revalidation as? RealtimeRevalidation.Failed)?.error,
+                lastLoadedAt = Instant.fromEpochMilliseconds(read.lastLoadedAtEpochMs),
+                isRevalidating = false,
+                lastFailure = null,
             )
-            CacheRead.Miss, is CacheRead.Corrupt -> Resource(
-                value = null,
-                origin = Resource.Origin.None,
-                lastLoadedAt = null,
-                isRevalidating = revalidation is RealtimeRevalidation.Running,
-                lastFailure = (revalidation as? RealtimeRevalidation.Failed)?.error,
-            )
+            CacheRead.Miss -> {
+                val hit = retainedHit
+                if (hit != null) {
+                    Resource(
+                        value = hit.value,
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = Instant.fromEpochMilliseconds(hit.lastLoadedAtEpochMs),
+                        isRevalidating = false,
+                        lastFailure = DomainError.NotFound("Cached detail snapshot is no longer available."),
+                    )
+                } else {
+                    Resource(
+                        value = null,
+                        origin = Resource.Origin.None,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = DomainError.NotFound("Cached detail snapshot is no longer available."),
+                    )
+                }
+            }
+            is CacheRead.Corrupt -> {
+                val hit = retainedHit
+                if (hit != null) {
+                    Resource(
+                        value = hit.value,
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = Instant.fromEpochMilliseconds(hit.lastLoadedAtEpochMs),
+                        isRevalidating = false,
+                        lastFailure = DomainError.Validation(read.reason),
+                    )
+                } else {
+                    Resource(
+                        value = null,
+                        origin = Resource.Origin.None,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = DomainError.Validation(read.reason),
+                    )
+                }
+            }
         }
     }
 
@@ -1543,7 +2349,9 @@ class CachingMediaRepository internal constructor(
         )
     }
 
-    private fun <T> Flow<Resource<T>>.retainResourceOnFailure(): Flow<Resource<T>> {
+    private fun <T> Flow<Resource<T>>.retainResourceOnFailure(
+        canRetain: suspend () -> Boolean = { true },
+    ): Flow<Resource<T>> {
         var lastResource: Resource<T>? = null
         return onEach { resource -> lastResource = resource }
             .catch { error ->
@@ -1552,8 +2360,16 @@ class CachingMediaRepository internal constructor(
                     "Media repository storage failure.",
                     error.message,
                 )
+                val retainable = try {
+                    canRetain()
+                } catch (checkError: CancellationException) {
+                    throw checkError
+                } catch (_: Throwable) {
+                    false
+                }
                 emit(
-                    lastResource?.copy(isRevalidating = false, lastFailure = failure)
+                    lastResource?.takeIf { retainable && it.value != null }
+                        ?.copy(isRevalidating = false, lastFailure = failure)
                         ?: Resource(
                             value = null,
                             origin = Resource.Origin.None,
@@ -1696,6 +2512,12 @@ class CachingMediaRepository internal constructor(
         val generation: SqlCacheLifecycle.ReadGeneration,
     )
 
+    private data class RealtimeState<T>(
+        val snapshot: CacheRead<T>,
+        val retainedHit: CacheRead.Hit<T>?,
+        val revalidation: RealtimeRevalidation<T>,
+    )
+
     private sealed interface RealtimeRevalidation<out T> {
         data object Idle : RealtimeRevalidation<Nothing>
         data object Running : RealtimeRevalidation<Nothing>
@@ -1705,8 +2527,28 @@ class CachingMediaRepository internal constructor(
 
     private data class RealtimeRefresh<T>(
         val result: DomainResult<T>,
-        val cacheCommitted: Boolean,
+        val committedAtEpochMs: Long? = null,
     )
 
+    private data class UnpersistedFallback<T>(
+        val serverValue: T,
+        val loadedAtEpochMs: Long,
+        val baselinePersistedEpochMs: Long?,
+    )
 
+    private sealed interface AccountOwnership {
+        data object SameAccount : AccountOwnership
+        data object AccountChangedOrMissing : AccountOwnership
+        data class StorageError(val error: Throwable) : AccountOwnership
+    }
+
+    private fun sessionVerificationStorageFailure(): DomainError.StorageFailure =
+        DomainError.StorageFailure("Failed to verify active session from local storage.")
+
+    companion object {
+        // 单条 selectLibraryIdByItemIds 语句的 item_id 分块上限（远低于 SQLite 999 参数上限）。
+        internal const val ATTRIBUTION_QUERY_CHUNK_SIZE = 500
+        // 冷缓存归属回源的默认并发上限（6~8 区间，避免压垮媒体服务器连接池）。
+        internal const val DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY = 8
+    }
 }

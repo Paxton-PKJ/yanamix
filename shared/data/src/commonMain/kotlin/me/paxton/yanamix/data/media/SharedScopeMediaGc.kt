@@ -3,6 +3,8 @@ package me.paxton.yanamix.data.media
 import app.cash.sqldelight.TransacterImpl
 import app.cash.sqldelight.db.SqlDriver
 import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.MediaSummaryBatchSize
 
 /**
  * 三张媒体材料表共享一次保护根集合。调用方必须已经持有目标写入的外层事务。
@@ -12,7 +14,7 @@ import me.paxton.yanamix.data.cache.CacheScope
 internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
     fun deleteUnreferencedMediaRows(
         scope: CacheScope,
-        detailProtectedMediaIds: List<String>,
+        detailProtectedMediaIds: List<String> = emptyList(),
         timing: CacheCommitTiming? = null,
     ) {
         check(driver.currentTransaction() != null) {
@@ -21,10 +23,21 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
         val serverId = scope.serverId.value
         val userId = scope.userId.value
         execute(CREATE_ROOTS)
-        execute(FILL_DATABASE_ROOTS, serverId, userId, serverId, userId, serverId, userId)
-        for (mediaId in detailProtectedMediaIds) {
-            // 只对已存在的相同media_id不插入；不使用通用OR IGNORE吞其他约束错误。
-            execute(FILL_DETAIL_ROOT, mediaId, mediaId)
+        executeFillDatabaseRoots(serverId, userId, CachedMediaDetailPayload.VERSION)
+        if (detailProtectedMediaIds.isNotEmpty()) {
+            // 仅保留给单元测试显式传入额外保护根时的按批兜底（每批不超过 MediaSummaryBatchSize = 900），
+            // 生产路径已通过 FILL_DATABASE_ROOTS 直接在 SQLite 内 UNION CachedMediaDetailRef。
+            // 只对已存在的相同 media_id 不插入；不使用通用 OR IGNORE 吞其他约束错误。
+            detailProtectedMediaIds.distinct().chunked(MediaSummaryBatchSize).forEach { batch ->
+                val placeholders = batch.joinToString(", ") { "(?)" }
+                val sql = "WITH incoming(media_id) AS (VALUES $placeholders) " +
+                    "INSERT INTO temp.YanamixScopeGcRoots(media_id) " +
+                    "SELECT media_id FROM incoming " +
+                    "WHERE NOT EXISTS (SELECT 1 FROM temp.YanamixScopeGcRoots WHERE media_id = incoming.media_id)"
+                driver.execute(identifier = null, sql = sql, parameters = batch.size) {
+                    batch.forEachIndexed { index, value -> bindString(index, value) }
+                }.value
+            }
         }
         timing.measureOrRun(CommitTimingPhase.GcContribution) {
             execute(DELETE_CONTRIBUTIONS, serverId, userId)
@@ -43,6 +56,20 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
             emit("CachedMediaItem")
             emit("CachedMediaUserState")
         }
+    }
+
+    private fun executeFillDatabaseRoots(serverId: String, userId: String, detailPayloadVersion: Long) {
+        driver.execute(identifier = null, sql = FILL_DATABASE_ROOTS, parameters = 9) {
+            bindString(0, serverId)
+            bindString(1, userId)
+            bindString(2, serverId)
+            bindString(3, userId)
+            bindString(4, serverId)
+            bindString(5, userId)
+            bindString(6, serverId)
+            bindString(7, userId)
+            bindLong(8, detailPayloadVersion)
+        }.value
     }
 
     private fun execute(sql: String, vararg values: String) {
@@ -65,8 +92,10 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
             UNION
             SELECT entity_id FROM PendingOperation
             WHERE server_id = ? AND user_id = ? AND state IN ('Pending', 'InFlight')
+            UNION
+            SELECT ref_media_id FROM CachedMediaDetailRef
+            WHERE server_id = ? AND user_id = ? AND payload_version = ?
         """.trimIndent()
-        const val FILL_DETAIL_ROOT = "INSERT INTO temp.YanamixScopeGcRoots(media_id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM temp.YanamixScopeGcRoots WHERE media_id = ?)"
         const val DELETE_CONTRIBUTIONS = "DELETE FROM CachedMediaItemContribution WHERE server_id = ? AND user_id = ? AND media_id NOT IN (SELECT media_id FROM temp.YanamixScopeGcRoots)"
         const val DELETE_ITEMS = "DELETE FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id NOT IN (SELECT media_id FROM temp.YanamixScopeGcRoots)"
         const val DELETE_USER_STATE = "DELETE FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id NOT IN (SELECT media_id FROM temp.YanamixScopeGcRoots)"

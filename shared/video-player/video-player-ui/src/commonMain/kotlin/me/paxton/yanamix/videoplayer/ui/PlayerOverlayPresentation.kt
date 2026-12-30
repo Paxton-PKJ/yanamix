@@ -36,6 +36,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.player_audio_track
+import me.paxton.yanamix.ui.strings.player_android_missing_video_surface
 import me.paxton.yanamix.ui.strings.player_brightness
 import me.paxton.yanamix.ui.strings.player_buffering
 import me.paxton.yanamix.ui.strings.player_decrease_speed
@@ -61,6 +62,7 @@ import me.paxton.yanamix.ui.strings.player_subtitles_off
 import me.paxton.yanamix.ui.strings.player_video_track
 import me.paxton.yanamix.ui.strings.player_volume
 import me.paxton.yanamix.ui.strings.player_watched_badge
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerState
@@ -335,6 +337,9 @@ internal fun playerOverlayStrings(): PlayerOverlayStrings {
         seasonFallback = { number -> seasonPattern.replace("%s", number.toString()) },
     )
 }
+
+internal suspend fun androidMissingVideoSurfaceErrorMessage(): String =
+    getString(Res.string.player_android_missing_video_surface)
 
 internal fun Duration.formatClock(): String {
     val totalSeconds = inWholeSeconds
