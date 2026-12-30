@@ -106,6 +106,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
@@ -14196,11 +14197,11 @@ class CachingMediaRepositoryTest {
         writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
         release.complete(Unit)
 
-        val result = assertSuccess(pending.await())
-        assertEquals(itemIds.size, result.size)
-        itemIds.forEach { id ->
-            assertEquals(DomainResult.Success(LibraryId("lib-user-1")), result[id])
-        }
+        val failure = assertIs<DomainResult.Failure>(pending.await())
+        assertIs<DomainError.ExternalFailure>(
+            failure.error,
+            "superseded in-flight user-1 attribution must be rejected instead of returning Success to the new session",
+        )
         assertEquals(List(itemIds.size) { userId }, seenSessions)
         assertEquals(
             0L,
@@ -14258,7 +14259,11 @@ class CachingMediaRepositoryTest {
         writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
         release.complete(Unit)
 
-        assertEquals(LibraryId("lib-user-1"), assertSuccess(pending.await()))
+        val failure = assertIs<DomainResult.Failure>(pending.await())
+        assertIs<DomainError.ExternalFailure>(
+            failure.error,
+            "superseded in-flight user-1 single attribution must be rejected instead of returning Success",
+        )
         assertEquals(
             0L,
             fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
@@ -14266,6 +14271,170 @@ class CachingMediaRepositoryTest {
         )
         assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
         assertTrue(writeLockRecords(logger).isEmpty(), "skipped write-back must not acquire cache write lock")
+    }
+
+    @Test
+    fun resolveItemLibraryIdsRejectsNullResultWhenAccountSwitchesInFlight() = runTest {
+        val logger = RecordingAppLogger()
+        val itemIds = linkedSetOf(MediaId("switch-null-1"), MediaId("switch-null-2"))
+        val enteredCount = AtomicInteger(0)
+        val allInFlight = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    if (enteredCount.incrementAndGet() == itemIds.size) {
+                        allInFlight.complete(Unit)
+                    }
+                    release.await()
+                    DatasourceResult.Success(null)
+                } else {
+                    DatasourceResult.Success(LibraryId("lib-user-2"))
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            logger = logger,
+        )
+
+        val pending = async { fixture.repository.resolveItemLibraryIds(serverId, itemIds) }
+        allInFlight.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(pending.await())
+        assertIs<DomainError.ExternalFailure>(
+            failure.error,
+            "superseded batch must still be rejected even when toCache is empty",
+        )
+        assertTrue(writeLockRecords(logger).isEmpty(), "superseded null batch must not acquire cache write lock")
+    }
+
+    @Test
+    fun resolveItemLibraryIdsPreservesInputOrderAcrossMixedWarmAndColdItems() = runTest {
+        val warmId = MediaId("order-warm-2")
+        val itemIds = linkedSetOf(
+            MediaId("order-cold-1"),
+            warmId,
+            MediaId("order-cold-3"),
+            MediaId("order-warm-4"),
+        )
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, ref ->
+                DatasourceResult.Success(LibraryId("lib-${ref.mediaId.value}"))
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+        fixture.repository.cacheItemLibraryAttribution(
+            serverId = serverId,
+            entries = mapOf(
+                warmId to LibraryId("lib-cached-2"),
+                MediaId("order-warm-4") to LibraryId("lib-cached-4"),
+            ),
+        )
+
+        val result = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, itemIds))
+        assertEquals(itemIds.toList(), result.keys.toList())
+        assertEquals(DomainResult.Success(LibraryId("lib-order-cold-1")), result[MediaId("order-cold-1")])
+        assertEquals(DomainResult.Success(LibraryId("lib-cached-2")), result[warmId])
+        assertEquals(DomainResult.Success(LibraryId("lib-order-cold-3")), result[MediaId("order-cold-3")])
+        assertEquals(DomainResult.Success(LibraryId("lib-cached-4")), result[MediaId("order-warm-4")])
+    }
+
+    @Test
+    fun aggregateFavoritesDoesNotUseAccountAAttributionAfterSameServerSwitchToAccountB() = runTest {
+        val visibleLibrary = LibrarySummary(id = LibraryId("lib-visible"), serverId = serverId, name = "Movies")
+        val hiddenLibrary = LibrarySummary(id = LibraryId("lib-hidden"), serverId = serverId, name = "Hidden")
+        val sharedMovie = mediaItem("shared-movie-1", "Shared Movie").copy(libraryId = null)
+        val attributionEntered = CompletableDeferred<Unit>()
+        val releaseAccountA = CompletableDeferred<Unit>()
+        val datasource = CountingMediaDatasource().apply {
+            libraryItems = listOf(visibleLibrary, hiddenLibrary)
+            favoriteResults = listOf(SearchResult.Media(sharedMovie))
+            resolveLibraryHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    attributionEntered.complete(Unit)
+                    releaseAccountA.await()
+                    DatasourceResult.Success(hiddenLibrary.id)
+                } else {
+                    DatasourceResult.Success(visibleLibrary.id)
+                }
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+        // Warm libraries cache for user-1 and user-2 (favorites filter reads libraries with CacheOnly).
+        assertSuccess(fixture.repository.libraries(LibraryQuery(serverId)))
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        assertSuccess(fixture.repository.libraries(LibraryQuery(serverId)))
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = userId.value)
+
+        val categoryPreferenceRepo = FakeLibraryCategoryPreferenceRepository()
+        categoryPreferenceRepo.set(
+            serverId,
+            LibraryCategoryPreference(
+                listOf(
+                    LibraryCategoryVisibility(visibleLibrary.id, visible = true),
+                    LibraryCategoryVisibility(hiddenLibrary.id, visible = false),
+                ),
+            ),
+        )
+        val serverProfile = ServerProfile(
+            id = serverId,
+            name = "Primary Server",
+            baseUrl = "https://example.invalid",
+            loggedIn = true,
+            participatesInAggregation = true,
+        )
+        val serverRepository = object : ServerRepository by FakeServerRepository() {
+            override suspend fun servers(): DomainResult<List<ServerProfile>> = DomainResult.Success(listOf(serverProfile))
+        }
+        val useCase = RealAggregateContentUseCase(
+            mediaRepository = fixture.repository,
+            serverRepository = serverRepository,
+            categoryPreferenceRepo = categoryPreferenceRepo,
+        )
+
+        val accountAPartition = async {
+            useCase.favoritesPartition(
+                server = serverProfile,
+                mediaTypes = setOf(MediaType.Movie),
+                favoritePeople = false,
+                cachePolicy = CachePolicy.ForceRefresh,
+            )
+        }
+        attributionEntered.await()
+
+        // Switch active account on the same server from A (user-1) to B (user-2) before resuming A.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        releaseAccountA.complete(Unit)
+
+        val supersededPartition = accountAPartition.await()
+        val degraded = assertIs<PartitionStatus.Degraded>(
+            supersededPartition.status,
+            "Account A's suspended attribution must fail closed instead of returning a hidden-filtered Success partition",
+        )
+        assertIs<DomainError.ExternalFailure>(degraded.error)
+        assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
+
+        // Account B's subsequent favorites load resolves B's own visible library attribution.
+        val accountBPartition = useCase.favoritesPartition(
+            server = serverProfile,
+            mediaTypes = setOf(MediaType.Movie),
+            favoritePeople = false,
+            cachePolicy = CachePolicy.ForceRefresh,
+        )
+        assertEquals(PartitionStatus.Success, accountBPartition.status)
+        assertEquals(listOf(SearchResult.Media(sharedMovie)), accountBPartition.items)
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-1'"),
+        )
     }
 
     @Test

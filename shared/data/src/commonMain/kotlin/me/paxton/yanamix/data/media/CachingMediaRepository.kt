@@ -1043,15 +1043,20 @@ class CachingMediaRepository internal constructor(
         }
     }
 
+    private fun supersededAttributionFailure(): DomainResult.Failure = DomainResult.Failure(
+        DomainError.ExternalFailure("Item library attribution result was superseded before commit."),
+    )
+
     private suspend fun writeItemLibraryAttribution(
         scope: CacheScope,
         expectedFingerprint: SessionFingerprint,
         entries: Map<MediaId, LibraryId>,
-    ) {
-        if (entries.isEmpty()) return
+    ): Boolean {
+        if (entries.isEmpty()) return true
         val now = clock()
         // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
         val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
+        var committed = false
         try {
             commits.runObservedCacheWriteLock(writeLock) {
                 // 持锁后再次校验当前活跃会话指纹，防止在等待写锁期间发生切号导致跨账号缓存污染。
@@ -1080,10 +1085,12 @@ class CachingMediaRepository internal constructor(
                         )
                     }
                 }
+                committed = true
             }
         } finally {
             commits.emitCacheWriteLockAttempt(writeLock)
         }
+        return committed
     }
 
     // 解析条目所属顶层库（ADR-0035）：先查本地归属缓存，未命中再走数据源祖先链兜底，兜底结果写回缓存。
@@ -1099,12 +1106,19 @@ class CachingMediaRepository internal constructor(
         if (cached != null) {
             return@withStorageErrorMapping DomainResult.Success(LibraryId(cached))
         }
-        when (val result = datasource.resolveLibraryId(session, ref)) {
+        val result = datasource.resolveLibraryId(session, ref)
+        if (readSession(ref.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededAttributionFailure()
+        }
+        when (result) {
             is DatasourceResult.Success -> {
                 val libraryId = result.value
-                if (libraryId != null && readSession(ref.serverId)?.fingerprint() == expectedFingerprint) {
+                if (libraryId != null) {
                     // 兜底解析成功且活跃会话未切换时才写回缓存，避免跨账号污染，后续该条目稳态零请求。
-                    writeItemLibraryAttribution(scope, expectedFingerprint, mapOf(ref.mediaId to libraryId))
+                    val committed = writeItemLibraryAttribution(scope, expectedFingerprint, mapOf(ref.mediaId to libraryId))
+                    if (!committed) {
+                        return@withStorageErrorMapping supersededAttributionFailure()
+                    }
                 }
                 DomainResult.Success(libraryId)
             }
@@ -1134,17 +1148,14 @@ class CachingMediaRepository internal constructor(
                     .forEach { row -> cachedById[MediaId(row.item_id)] = LibraryId(row.library_id) }
             }
 
-            val results = LinkedHashMap<MediaId, DomainResult<LibraryId?>>(itemIds.size)
             val missedIds = ArrayList<MediaId>()
             for (itemId in itemIds) {
-                val cached = cachedById[itemId]
-                if (cached != null) {
-                    results[itemId] = DomainResult.Success(cached)
-                } else {
+                if (itemId !in cachedById) {
                     missedIds += itemId
                 }
             }
 
+            val resolvedById = HashMap<MediaId, DomainResult<LibraryId?>>(missedIds.size)
             if (missedIds.isNotEmpty()) {
                 val semaphore = Semaphore(attributionResolveConcurrency)
                 val resolvedFromDatasource = coroutineScope {
@@ -1161,9 +1172,12 @@ class CachingMediaRepository internal constructor(
                         }
                     }.awaitAll()
                 }
+                if (readSession(serverId)?.fingerprint() != expectedFingerprint) {
+                    return@withStorageErrorMapping supersededAttributionFailure()
+                }
                 val toCache = LinkedHashMap<MediaId, LibraryId>()
                 for ((itemId, resolved) in resolvedFromDatasource) {
-                    results[itemId] = resolved
+                    resolvedById[itemId] = resolved
                     if (resolved is DomainResult.Success) {
                         val libraryId = resolved.value
                         if (libraryId != null) {
@@ -1171,8 +1185,21 @@ class CachingMediaRepository internal constructor(
                         }
                     }
                 }
-                if (toCache.isNotEmpty() && readSession(serverId)?.fingerprint() == expectedFingerprint) {
-                    writeItemLibraryAttribution(scope, expectedFingerprint, toCache)
+                if (toCache.isNotEmpty()) {
+                    val committed = writeItemLibraryAttribution(scope, expectedFingerprint, toCache)
+                    if (!committed) {
+                        return@withStorageErrorMapping supersededAttributionFailure()
+                    }
+                }
+            }
+
+            val results = LinkedHashMap<MediaId, DomainResult<LibraryId?>>(itemIds.size)
+            for (itemId in itemIds) {
+                val cached = cachedById[itemId]
+                results[itemId] = if (cached != null) {
+                    DomainResult.Success(cached)
+                } else {
+                    resolvedById.getValue(itemId)
                 }
             }
 
