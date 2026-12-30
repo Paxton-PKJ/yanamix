@@ -42,7 +42,7 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
@@ -649,10 +649,12 @@ private fun SearchResult.open(onMediaClick: (MediaRef) -> Unit, onPersonClick: (
 
 // endregion
 
-// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
+// region 文案（i18n：遵循 LocalAppDisplayLanguage，ADR-0042 / AGENTS.md）
 
-private fun aggregateSearchStrings(): AggregateSearchStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+@Composable
+private fun aggregateSearchStrings(): AggregateSearchStrings {
+    val language = LocalAppDisplayLanguage.current
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> AggregateSearchStrings(
             language = AppDisplayLanguage.SimplifiedChinese,
             idle = "输入关键词后跨已标记聚合的服务器搜索",
@@ -662,7 +664,7 @@ private fun aggregateSearchStrings(): AggregateSearchStrings =
             retry = "重试",
         )
         else -> AggregateSearchStrings(
-            language = AppLanguageSettings.lockedDisplayLanguage,
+            language = language,
             idle = "Enter a keyword to search across servers marked for aggregation",
             noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
@@ -670,6 +672,7 @@ private fun aggregateSearchStrings(): AggregateSearchStrings =
             retry = "Retry",
         )
     }
+}
 
 private data class AggregateSearchStrings(
     val language: AppDisplayLanguage,

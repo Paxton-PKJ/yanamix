@@ -143,7 +143,7 @@ private fun preloadDiskJournal(diskCache: DiskCache, logger: AppLogger?) {
         logger?.log(
             LogLevel.Debug,
             tag = imageRuntimeLogTag,
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
+            message = when (AppLanguageSettings.currentDisplayLanguage) {
                 AppDisplayLanguage.SimplifiedChinese -> "磁盘缓存 journal 已预读：${elapsedMs}ms，记账 $size 字节"
                 else -> "Disk cache journal preloaded: ${elapsedMs}ms, $size bytes accounted"
             },
@@ -156,7 +156,7 @@ private fun preloadDiskJournal(diskCache: DiskCache, logger: AppLogger?) {
         logger?.log(
             LogLevel.Warning,
             tag = imageRuntimeLogTag,
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
+            message = when (AppLanguageSettings.currentDisplayLanguage) {
                 AppDisplayLanguage.SimplifiedChinese -> "磁盘缓存 journal 预读失败，改由首次访问时初始化：$reason"
                 else -> "Disk cache journal preload failed; it will initialize on first access: $reason"
             },

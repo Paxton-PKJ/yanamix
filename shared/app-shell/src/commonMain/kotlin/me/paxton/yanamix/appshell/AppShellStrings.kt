@@ -8,57 +8,80 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
 
 /** 设置/子页 chrome 标题（与返回同行）；文案与各 Screen 原 headline 对齐。 */
-internal fun subPageTitleAppearance(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitleAppearance(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "外观"
     else -> "Appearance"
 }
 
-internal fun subPageTitleAggregation(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitleAggregation(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "聚合与优选"
     else -> "Aggregation & preference"
 }
 
-internal fun subPageTitleMediaLibrary(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitleMediaLibrary(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "媒体库"
     else -> "Media library"
 }
 
-internal fun subPageTitleDiagnostics(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitleDiagnostics(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "诊断信息"
     else -> "Diagnostics"
 }
 
-internal fun subPageTitlePlayerInteraction(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitlePlayerInteraction(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "交互与界面选项"
     else -> "Interaction & interface"
 }
 
-internal fun subPageTitlePlayer(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitlePlayer(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "播放器"
     else -> "Player"
 }
 
-internal fun subPageTitleDanmaku(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitleDanmaku(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "弹幕"
     else -> "Danmaku"
 }
 
-internal fun subPageTitleAbout(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitleAbout(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "关于"
     else -> "About"
 }
 
-internal fun subPageTitleOpenSourceLicenses(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitleOpenSourceLicenses(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "开源许可"
     else -> "Open source licenses"
 }
 
-private fun backLabelToAbout(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+private fun backLabelToAbout(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "返回关于"
     else -> "Back to About"
 }
 
-internal fun subPageTitleIconManagement(mode: IconManagementMode): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitleIconManagement(
+    mode: IconManagementMode,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> when (mode) {
         IconManagementMode.ManageOnly -> "图标管理"
         is IconManagementMode.PickForServer -> "选择服务器图标"
@@ -98,7 +121,9 @@ internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this)
     -> null
 }
 
-internal fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun appShellStrings(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): AppShellStrings = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> AppShellStrings(
         back = "返回",
         backToLibrary = "返回媒体库",

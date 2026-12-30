@@ -90,6 +90,7 @@ val dataRealServerModule get() = module {
         SettingsRepository(
             store = get<SettingsStore>(),
             scope = get<DataResources>().scope,
+            systemLanguageProvider = get<SystemLanguageProvider>(),
         )
     } onClose { it?.close() }
     // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取

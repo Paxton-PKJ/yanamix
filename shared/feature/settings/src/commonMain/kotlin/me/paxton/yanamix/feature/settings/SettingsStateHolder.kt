@@ -13,7 +13,7 @@ import me.paxton.yanamix.data.cache.CacheMaintenance
 import me.paxton.yanamix.data.cache.CacheSizeMeasurement
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.data.settings.SettingsRepository
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.settings.AppDisplayLanguageSelection
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class SettingsStateHolder(
@@ -36,7 +36,8 @@ class SettingsStateHolder(
             diagnosticsAvailable = true,
             aggregationEnabled = settingsRepository.aggregationEnabled.value,
             crossServerRecommendationPreferences = settingsRepository.crossServerRecommendationPreferences.value,
-            appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+            appDisplayLanguage = settingsRepository.resolvedDisplayLanguage.value,
+            appDisplayLanguageSelection = settingsRepository.appDisplayLanguageSelection.value,
             preferredAudioLanguage = null,
             preferredSubtitleLanguage = null,
         )
@@ -128,6 +129,29 @@ class SettingsStateHolder(
                 val current = _state.value as? SettingsUiState.Content ?: return@collect
                 _state.value = current.copy(crossServerRecommendationPreferences = preferences)
             }
+        }
+        scope.launch {
+            settingsRepository.appDisplayLanguageSelection.collect { selection ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(appDisplayLanguageSelection = selection)
+            }
+        }
+        scope.launch {
+            settingsRepository.resolvedDisplayLanguage.collect { language ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(appDisplayLanguage = language)
+            }
+        }
+    }
+
+    fun selectAppDisplayLanguage(selection: AppDisplayLanguageSelection) {
+        val current = _state.value as? SettingsUiState.Content ?: return
+        _state.value = current.copy(
+            appDisplayLanguageSelection = selection,
+            appDisplayLanguage = settingsRepository.resolveDisplayLanguage(selection),
+        )
+        scope.launchSettingsWrite(writeErrors, LogTag, "selectAppDisplayLanguage") {
+            settingsRepository.setAppDisplayLanguageSelection(selection)
         }
     }
 

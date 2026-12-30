@@ -10,6 +10,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import me.paxton.yanamix.data.serialization.DataJson
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppDisplayLanguageSelection
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
 import me.paxton.yanamix.domain.settings.CrossServerHdrType
@@ -20,6 +23,7 @@ import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import me.paxton.yanamix.data.ownedChildScope
 
 // 主题设置仓库（ADR-0031 v1.1 方案 A）：在 SettingsStore 之上维护 StateFlow 缓存供 UI/组合层订阅，
@@ -27,6 +31,7 @@ import me.paxton.yanamix.data.ownedChildScope
 class SettingsRepository(
     private val store: SettingsStore,
     scope: CoroutineScope,
+    private val systemLanguageProvider: SystemLanguageProvider? = null,
 ) {
     private val scope = scope.ownedChildScope()
 
@@ -83,6 +88,16 @@ class SettingsRepository(
     private val _mediaImageQuality = MutableStateFlow(MediaImageQuality.Default)
     val mediaImageQuality: StateFlow<MediaImageQuality> = _mediaImageQuality.asStateFlow()
 
+    // 应用展示语言偏好：默认跟随系统（SystemDefault），经 SystemLanguageProvider 解析为受支持的 AppDisplayLanguage。
+    private val _appDisplayLanguageSelection =
+        MutableStateFlow<AppDisplayLanguageSelection>(AppDisplayLanguageSelection.SystemDefault)
+    val appDisplayLanguageSelection: StateFlow<AppDisplayLanguageSelection> =
+        _appDisplayLanguageSelection.asStateFlow()
+
+    private val _resolvedDisplayLanguage =
+        MutableStateFlow(resolveDisplayLanguage(AppDisplayLanguageSelection.SystemDefault))
+    val resolvedDisplayLanguage: StateFlow<AppDisplayLanguage> = _resolvedDisplayLanguage.asStateFlow()
+
     private val writeMutex = Mutex()
 
     init {
@@ -107,6 +122,9 @@ class SettingsRepository(
         _aggregationEnabled.value = store.readBoolean(KeyAggregationEnabled) ?: false
         _crossServerRecommendationPreferences.value = readCrossServerRecommendationPreferences()
         _mediaImageQuality.value = readMediaImageQuality()
+        val displayLanguageSelection = readAppDisplayLanguageSelection()
+        _appDisplayLanguageSelection.value = displayLanguageSelection
+        _resolvedDisplayLanguage.value = resolveDisplayLanguage(displayLanguageSelection)
     }
 
     private suspend fun readThemeMode(): ThemeMode {
@@ -126,6 +144,35 @@ class SettingsRepository(
 
     private suspend fun readMediaImageQuality(): MediaImageQuality =
         MediaImageQuality.fromName(store.readString(KeyMediaImageQuality))
+
+    private suspend fun readAppDisplayLanguageSelection(): AppDisplayLanguageSelection =
+        AppDisplayLanguageSelection.fromStorageValue(store.readString(KeyAppDisplayLanguage))
+
+    fun resolveDisplayLanguage(selection: AppDisplayLanguageSelection): AppDisplayLanguage = when (selection) {
+        is AppDisplayLanguageSelection.Explicit -> selection.language
+        AppDisplayLanguageSelection.SystemDefault -> {
+            if (systemLanguageProvider == null) {
+                AppDisplayLanguage.SimplifiedChinese
+            } else {
+                AppDisplayLanguage.resolveFromLanguageTag(systemLanguageProvider.currentLanguageTag())
+            }
+        }
+    }
+
+    suspend fun setAppDisplayLanguageSelection(selection: AppDisplayLanguageSelection) = writeMutex.withLock {
+        store.writeString(KeyAppDisplayLanguage, selection.toStorageValue())
+        _appDisplayLanguageSelection.value = selection
+        val resolved = resolveDisplayLanguage(selection)
+        _resolvedDisplayLanguage.value = resolved
+        AppLanguageSettings.updateCurrentDisplayLanguage(resolved)
+    }
+
+    fun refreshSystemDisplayLanguage() {
+        val currentSelection = _appDisplayLanguageSelection.value
+        if (currentSelection is AppDisplayLanguageSelection.SystemDefault) {
+            _resolvedDisplayLanguage.value = resolveDisplayLanguage(currentSelection)
+        }
+    }
 
     // 一次性迁移：旧 dark_theme(Boolean) → theme_mode(String)。
     // 首次升级（theme_mode 不存在且 dark_theme 存在）：true→dark / false→light。
@@ -268,6 +315,7 @@ class SettingsRepository(
         const val KeyAggregationEnabled = "aggregation_enabled"
         const val KeyCrossServerRecommendationPreferences = "cross_server_recommendation_preferences"
         const val KeyMediaImageQuality = "media_image_quality"
+        const val KeyAppDisplayLanguage = "app_display_language"
         const val LegacyKeyDarkTheme = "dark_theme"
 
         // 毛玻璃遮罩不透明度默认值与既有呈现常量一致（内容区 0.52 较通透 / 侧边栏额外叠加 0.55 更厚）。

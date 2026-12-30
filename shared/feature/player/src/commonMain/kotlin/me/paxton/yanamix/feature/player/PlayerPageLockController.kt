@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
@@ -236,12 +237,14 @@ internal const val PlayerPageLockLogTag = "PlayerRoute"
 
 internal fun lockSuppressFailedText(): String =
     localizedAppText(
+        language = AppLanguageSettings.currentDisplayLanguage,
         simplifiedChinese = "无法锁定：统计信息无法隐藏",
         english = "Cannot lock: the stats overlay could not be hidden",
     )
 
 internal fun unlockRestoreFailedText(): String =
     localizedAppText(
+        language = AppLanguageSettings.currentDisplayLanguage,
         simplifiedChinese = "已解除锁定，但统计信息未能恢复",
         english = "Unlocked, but the stats overlay could not be restored",
     )

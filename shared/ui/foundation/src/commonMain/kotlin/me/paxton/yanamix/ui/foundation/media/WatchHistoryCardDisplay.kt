@@ -36,7 +36,7 @@ data class WatchHistoryNavigation(
 )
 
 fun MediaItem.toWatchHistoryCardDisplay(
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
 ): WatchHistoryCardDisplay {
     val playbackPosition = watchedState?.position
     val position = playbackPosition?.position
@@ -59,7 +59,7 @@ fun MediaItem.toWatchHistoryCardDisplay(
 }
 
 fun watchHistorySectionTitle(
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
 ): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "继续观看"
     AppDisplayLanguage.TraditionalChinese -> "繼續觀看"

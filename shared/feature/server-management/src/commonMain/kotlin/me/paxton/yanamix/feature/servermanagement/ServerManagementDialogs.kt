@@ -13,7 +13,7 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -96,8 +96,9 @@ private data class ServerCategoryManagerStrings(
     val close: String,
 )
 
+@Composable
 private fun serverCategoryManagerStrings(): ServerCategoryManagerStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+    when (LocalAppDisplayLanguage.current) {
         AppDisplayLanguage.SimplifiedChinese -> ServerCategoryManagerStrings(
             title = "媒体库管理",
             loading = "正在加载分类…",
@@ -168,8 +169,9 @@ private data class AggregationServerManagerStrings(
     val close: String,
 )
 
+@Composable
 private fun aggregationServerManagerStrings(): AggregationServerManagerStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+    when (LocalAppDisplayLanguage.current) {
         AppDisplayLanguage.SimplifiedChinese -> AggregationServerManagerStrings(
             title = "聚合服务器管理",
             empty = "暂无可管理的服务器",

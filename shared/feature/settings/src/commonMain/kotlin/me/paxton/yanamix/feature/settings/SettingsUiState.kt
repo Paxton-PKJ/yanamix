@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.settings
 
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppDisplayLanguageSelection
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
@@ -20,6 +21,8 @@ sealed interface SettingsUiState {
         val aggregationEnabled: Boolean,
         val crossServerRecommendationPreferences: CrossServerRecommendationPreferences,
         val appDisplayLanguage: AppDisplayLanguage,
+        val appDisplayLanguageSelection: AppDisplayLanguageSelection =
+            AppDisplayLanguageSelection.Explicit(appDisplayLanguage),
         val preferredAudioLanguage: String?,
         val preferredSubtitleLanguage: String?,
         val cacheSize: CacheSizeMeasurement = CacheSizeMeasurement.Empty,

@@ -32,6 +32,7 @@ import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -52,7 +53,8 @@ fun AboutScreen(
     info: AboutInfo,
     onNavigateToLicenses: () -> Unit,
 ) {
-    val strings = remember { aboutStrings() }
+    val displayLanguage = LocalAppDisplayLanguage.current
+    val strings = remember(displayLanguage) { aboutStrings(displayLanguage) }
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -224,7 +226,9 @@ internal data class AboutStrings(
     val licensesEntrySummary: String,
 )
 
-internal fun aboutStrings(): AboutStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun aboutStrings(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): AboutStrings = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> AboutStrings(
         appName = "Yanamix",
         tagline = "跨平台 Emby 媒体库客户端，支持手机、平板、TV 与桌面。",

@@ -45,6 +45,7 @@ class ServerManagementStateHolder(
     private val writeDisplayMode: suspend (ServerDisplayMode) -> Unit = {},
     // 卡片详情刷新失败的一次性提示：卡片保留旧值，失败只经此回调提示；app-shell 接到全局 snackbar。
     private val notifyCardRefreshFailed: suspend (ServerCardRefreshFailure) -> Unit = {},
+    private val displayLanguageProvider: () -> AppDisplayLanguage = { AppLanguageSettings.currentDisplayLanguage },
 ) {
     private val _state = MutableStateFlow<ServerManagementUiState>(ServerManagementUiState.Loading)
     val state: StateFlow<ServerManagementUiState> = _state.asStateFlow()
@@ -220,10 +221,10 @@ class ServerManagementStateHolder(
                     val latest = currentContent() ?: previous
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
-                        message = logoutFailedMessage(result.error),
+                        message = logoutFailedMessage(result.error, displayLanguageProvider()),
                     ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
-                        message = logoutFailedMessage(result.error),
+                        message = logoutFailedMessage(result.error, displayLanguageProvider()),
                     )
                 }
             }
@@ -263,7 +264,7 @@ class ServerManagementStateHolder(
                             if (profile.id == server.id) profile.copy(pinnedToSidebar = previousPinned) else profile
                         },
                         dialogMessage = ServerManagementDialogMessage(
-                            text = sidebarPinSaveFailedMessage(result.error),
+                            text = sidebarPinSaveFailedMessage(result.error, displayLanguageProvider()),
                             type = ServerManagementDialogMessageType.Error,
                         ),
                         sidebarPinUpdatesInProgress = latest.sidebarPinUpdatesInProgress - server.id,
@@ -310,7 +311,7 @@ class ServerManagementStateHolder(
                 _state.value = latest.copy(
                     usernameVisibility = ServerUsernameVisibilityState.Ready(rolledBackIds),
                     usernameVisibilityUpdatesInProgress = latest.usernameVisibilityUpdatesInProgress - serverId,
-                    message = usernameVisibilitySaveFailedMessage(error),
+                    message = usernameVisibilitySaveFailedMessage(error, displayLanguageProvider()),
                 )
             }
         }
@@ -354,7 +355,7 @@ class ServerManagementStateHolder(
                         null
                     } catch (error: Throwable) {
                         if (error is CancellationException) throw error
-                        serverCardCacheDeleteFailedMessage(error)
+                        serverCardCacheDeleteFailedMessage(error, displayLanguageProvider())
                     }
                     // 直接更新状态而不是走 load()→Loading→Content，
                     // 避免 Loading 闪烁中断 item 消失动画和网格重排动画。
@@ -421,7 +422,7 @@ class ServerManagementStateHolder(
                 _state.value = latest.copy(
                     lastPlayedVisibility = ServerLastPlayedVisibilityState.Ready(rolledBackIds),
                     lastPlayedVisibilityUpdatesInProgress = latest.lastPlayedVisibilityUpdatesInProgress - serverId,
-                    message = lastPlayedVisibilitySaveFailedMessage(error),
+                    message = lastPlayedVisibilitySaveFailedMessage(error, displayLanguageProvider()),
                 )
             }
         }
@@ -458,6 +459,7 @@ class ServerManagementStateHolder(
             _state.value = previous.copy(
                 message = serverOrderSaveFailedMessage(
                     DomainError.Validation("Server order does not match current servers."),
+                    displayLanguageProvider(),
                 ),
             )
             return
@@ -591,7 +593,7 @@ class ServerManagementStateHolder(
                     val rolledBackServers = latest.servers.map { server ->
                         if (server.id == serverId) server.copy(customTags = rollbackTags) else server
                     }
-                    val failureMessage = serverCustomTagsSaveFailedMessage(result.error)
+                    val failureMessage = serverCustomTagsSaveFailedMessage(result.error, displayLanguageProvider())
                     val latestEditor = latest.tagEditor
                     _state.value = if (latestEditor?.serverId == serverId) {
                         latest.copy(
@@ -789,14 +791,14 @@ class ServerManagementStateHolder(
         ServerUsernameVisibilityState.Ready(readUsernameVisibleServerIds())
     } catch (error: Throwable) {
         if (error is CancellationException) throw error
-        ServerUsernameVisibilityState.Failure(usernameVisibilityLoadFailedMessage(error))
+        ServerUsernameVisibilityState.Failure(usernameVisibilityLoadFailedMessage(error, displayLanguageProvider()))
     }
 
     private suspend fun readLastPlayedVisibilityState(): ServerLastPlayedVisibilityState = try {
         ServerLastPlayedVisibilityState.Ready(readLastPlayedVisibleServerIds())
     } catch (error: Throwable) {
         if (error is CancellationException) throw error
-        ServerLastPlayedVisibilityState.Failure(lastPlayedVisibilityLoadFailedMessage(error))
+        ServerLastPlayedVisibilityState.Failure(lastPlayedVisibilityLoadFailedMessage(error, displayLanguageProvider()))
     }
 
     /**
@@ -925,7 +927,7 @@ class ServerManagementStateHolder(
                 notifyCardRefreshFailed(
                     ServerCardRefreshFailure(
                         serverId = serverId,
-                        message = cardRefreshFailedMessage(server.name, failure.error),
+                        message = cardRefreshFailedMessage(server.name, failure.error, displayLanguageProvider()),
                     ),
                 )
             }
@@ -1020,7 +1022,7 @@ class ServerManagementStateHolder(
         error: DomainError,
     ) {
         val latest = currentContent() ?: return
-        val message = serverOrderSaveFailedMessage(error)
+        val message = serverOrderSaveFailedMessage(error, displayLanguageProvider())
         _state.value = if (latest.servers.map { it.id } == attemptedServerIds) {
             previous.copy(message = message)
         } else {
@@ -1042,11 +1044,14 @@ private fun DomainError.toDisplayMessage(): String = when (this) {
 
 private const val LocalLogoutSessionClearFailure = "Failed to clear local Emby session."
 
-private fun logoutFailedMessage(error: DomainError): String {
+private fun logoutFailedMessage(
+    error: DomainError,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String {
     if (error !is DomainError.ExternalFailure || error.message != LocalLogoutSessionClearFailure) {
         return error.toDisplayMessage()
     }
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> buildString {
             append("退出登录失败：无法清除本地 Emby 会话。")
             error.cause?.takeIf { it.isNotBlank() }?.let { cause ->
@@ -1063,65 +1068,93 @@ private fun String.toSimplifiedChineseLogoutStorageDiagnostic(): String =
         .replace("token rollback failed: ", "令牌回滚失败：")
         .replace("server rollback failed: ", "服务器记录回滚失败：")
 
-private fun serverOrderSaveFailedMessage(error: DomainError): String {
+private fun serverOrderSaveFailedMessage(
+    error: DomainError,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String {
     val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器顺序保存失败：$detail"
         else -> "Failed to save server order: $detail"
     }
 }
 
-private fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+private fun usernameVisibilityLoadFailedMessage(
+    error: Throwable,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String =
+    when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "读取“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
         else -> "Failed to read the show-username setting: ${error.message ?: error::class.simpleName}"
     }
 
-private fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+private fun usernameVisibilitySaveFailedMessage(
+    error: Throwable,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String =
+    when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "保存“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
         else -> "Failed to save the show-username setting: ${error.message ?: error::class.simpleName}"
     }
 
-private fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+private fun lastPlayedVisibilityLoadFailedMessage(
+    error: Throwable,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String =
+    when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "读取“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
         else -> "Failed to read the show-last-watched setting: ${error.message ?: error::class.simpleName}"
     }
 
-private fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+private fun lastPlayedVisibilitySaveFailedMessage(
+    error: Throwable,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String =
+    when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "保存“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
         else -> "Failed to save the show-last-watched setting: ${error.message ?: error::class.simpleName}"
     }
 
-private fun serverCustomTagsSaveFailedMessage(error: DomainError): String {
+private fun serverCustomTagsSaveFailedMessage(
+    error: DomainError,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String {
     val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器标签保存失败：$detail"
         else -> "Failed to save server tags: $detail"
     }
 }
 
-private fun cardRefreshFailedMessage(serverName: String, error: DomainError): String {
+private fun cardRefreshFailedMessage(
+    serverName: String,
+    error: DomainError,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String {
     val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "“$serverName”信息刷新失败：$detail"
         else -> "Failed to refresh \"$serverName\" info: $detail"
     }
 }
 
-private fun sidebarPinSaveFailedMessage(error: DomainError): String {
+private fun sidebarPinSaveFailedMessage(
+    error: DomainError,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String {
     val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "侧边栏钉选设置保存失败：$detail"
         else -> "Failed to save sidebar pin setting: $detail"
     }
 }
 
-private fun serverCardCacheDeleteFailedMessage(error: Throwable): String {
+private fun serverCardCacheDeleteFailedMessage(
+    error: Throwable,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String {
     val detail = error.message ?: error::class.simpleName.orEmpty()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器已删除，但本地服务器卡片缓存删除失败：$detail"
         else -> "The server was deleted, but its local card cache could not be removed: $detail"
     }

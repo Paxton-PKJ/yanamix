@@ -89,7 +89,7 @@ import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -1920,39 +1920,42 @@ private fun SearchUiState.withSuggestions(suggestions: SearchSuggestionUiState):
     is SearchUiState.Idle -> copy(suggestions = suggestions)
 }
 
-internal fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> SearchStrings(
-        language = AppDisplayLanguage.SimplifiedChinese,
-        title = "搜索",
-        keyword = "关键词",
-        loading = "正在搜索...",
-        loadingSuggestions = "正在加载搜索建议...",
-        idle = "输入关键词后搜索当前服务器",
-        filter = "筛选",
-        sort = "排序",
-        display = "展示样式",
-        confirm = "确认",
-        movies = "电影",
-        series = "剧集",
-        actors = "演员",
-        type = "类型",
-        tags = "标签",
-        years = "年份",
-        decades = "年代",
-        officialRating = "官方分级",
-        playbackStatus = "播放状态",
-        favoriteOnly = "收藏的",
-        resetDefaults = "恢复默认",
-        sortDirection = "排序方向",
-        filteredEmpty = "当前筛选条件下没有结果",
-        loadingFilterOptions = "正在加载筛选选项...",
-        actorResult = "演员",
-        empty = { query -> "没有找到与“$query”相关的内容" },
-        resultCount = { count -> "$count 个结果" },
-        episodeCount = { count -> "$count 集" },
-    )
-    else -> SearchStrings(
-        language = AppLanguageSettings.lockedDisplayLanguage,
+@Composable
+internal fun searchStrings(): SearchStrings {
+    val language = LocalAppDisplayLanguage.current
+    return when (language) {
+        AppDisplayLanguage.SimplifiedChinese -> SearchStrings(
+            language = AppDisplayLanguage.SimplifiedChinese,
+            title = "搜索",
+            keyword = "关键词",
+            loading = "正在搜索...",
+            loadingSuggestions = "正在加载搜索建议...",
+            idle = "输入关键词后搜索当前服务器",
+            filter = "筛选",
+            sort = "排序",
+            display = "展示样式",
+            confirm = "确认",
+            movies = "电影",
+            series = "剧集",
+            actors = "演员",
+            type = "类型",
+            tags = "标签",
+            years = "年份",
+            decades = "年代",
+            officialRating = "官方分级",
+            playbackStatus = "播放状态",
+            favoriteOnly = "收藏的",
+            resetDefaults = "恢复默认",
+            sortDirection = "排序方向",
+            filteredEmpty = "当前筛选条件下没有结果",
+            loadingFilterOptions = "正在加载筛选选项...",
+            actorResult = "演员",
+            empty = { query -> "没有找到与“$query”相关的内容" },
+            resultCount = { count -> "$count 个结果" },
+            episodeCount = { count -> "$count 集" },
+        )
+        else -> SearchStrings(
+            language = language,
         title = "Search",
         keyword = "Keyword",
         loading = "Searching...",
@@ -1981,6 +1984,7 @@ internal fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDi
         resultCount = { count -> "$count results" },
         episodeCount = { count -> "$count episodes" },
     )
+    }
 }
 
 internal data class SearchStrings(

@@ -47,6 +47,8 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
@@ -676,12 +678,18 @@ private fun PlayerScreenshotNotice(
 
 private val PlayerScreenshotNoticeMaxWidth = 480.dp
 
-internal fun playerLoadingMessage(): String = localizedAppText(
+internal fun playerLoadingMessage(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = localizedAppText(
+    language = language,
     simplifiedChinese = "正在加载播放器…",
     english = "Loading player…",
 )
 
-internal fun playerExitActionText(): String = localizedAppText(
+internal fun playerExitActionText(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = localizedAppText(
+    language = language,
     simplifiedChinese = "退出播放",
     english = "Exit player",
 )

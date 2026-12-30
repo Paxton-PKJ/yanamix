@@ -14,7 +14,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
  * 文件夹等无年份类型只显示类型标签（如「文件夹」）。
  */
 fun MediaItem.libraryMediaCardSubtitle(
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
 ): String {
     val typeName = type.toMediaCardTypeLabel(language)
     val yearLabel = productionYearRangeLabel(language)

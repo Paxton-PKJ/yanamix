@@ -232,7 +232,7 @@ private fun DomainError.toDisplayMessage(): String = when (this) {
 }
 
 private fun iconManagementStateStrings(): IconManagementStateStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+    when (AppLanguageSettings.currentDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> IconManagementStateStrings(
             imported = { packName -> "已导入图标包：$packName" },
             updated = { packName -> "已更新图标包：$packName" },

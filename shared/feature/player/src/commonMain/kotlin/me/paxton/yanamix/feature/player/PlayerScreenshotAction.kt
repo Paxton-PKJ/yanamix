@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
@@ -250,7 +251,11 @@ internal class PlayerScreenshotActionController(
  * （那会违反新增文本的双语言约定）；原始原因按类别记进日志便于排查。
  */
 private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): String? = when (this) {
-    PlayerScreenshotOutcome.Saved -> localizedAppText("截图已保存", "Screenshot saved")
+    PlayerScreenshotOutcome.Saved -> localizedAppText(
+        AppLanguageSettings.currentDisplayLanguage,
+        "截图已保存",
+        "Screenshot saved",
+    )
     PlayerScreenshotOutcome.Cancelled -> null
     is PlayerScreenshotOutcome.CaptureFailed -> {
         logger?.log(
@@ -266,19 +271,35 @@ private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): String? = when
             PlayerScreenshotLogTag,
             "截图保存失败: ${cause.logDescription()}",
         )
-        localizedAppText("截图保存失败", "Saving the screenshot failed")
+        localizedAppText(
+            AppLanguageSettings.currentDisplayLanguage,
+            "截图保存失败",
+            "Saving the screenshot failed",
+        )
     }
 }
 
 /** 捕获失败按错误类别映射到应用自定义的本地化文案；技术原因留在日志里。 */
 internal fun captureFailureText(error: PlayerError): String = when (error) {
-    is PlayerError.InvalidState -> localizedAppText("当前无法截图", "Screenshot is unavailable right now")
+    is PlayerError.InvalidState -> localizedAppText(
+        AppLanguageSettings.currentDisplayLanguage,
+        "当前无法截图",
+        "Screenshot is unavailable right now",
+    )
     is PlayerError.UnsupportedOperation ->
-        localizedAppText("当前播放器不支持截图", "This player does not support screenshots")
+        localizedAppText(
+            AppLanguageSettings.currentDisplayLanguage,
+            "当前播放器不支持截图",
+            "This player does not support screenshots",
+        )
     else -> screenshotFailureText()
 }
 
-private fun screenshotFailureText(): String = localizedAppText("截图失败", "Screenshot failed")
+private fun screenshotFailureText(): String = localizedAppText(
+    AppLanguageSettings.currentDisplayLanguage,
+    "截图失败",
+    "Screenshot failed",
+)
 
 /** 供日志使用的技术描述。只含错误类型与 message，不刻意带媒体 URI/token（这些字段本就不在其 message 中）。 */
 private fun Throwable.logDescription(): String =

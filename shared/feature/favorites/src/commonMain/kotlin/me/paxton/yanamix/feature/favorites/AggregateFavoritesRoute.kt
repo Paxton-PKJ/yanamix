@@ -51,7 +51,7 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
@@ -911,10 +911,12 @@ private fun MediaItem.seasonEpisodeMarker(): String? {
 
 // endregion
 
-// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
+// region 文案（i18n：遵循 LocalAppDisplayLanguage，ADR-0042 / AGENTS.md）
 
-private fun aggregateFavoritesStrings(): AggregateFavoritesStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+@Composable
+private fun aggregateFavoritesStrings(): AggregateFavoritesStrings {
+    val language = LocalAppDisplayLanguage.current
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> AggregateFavoritesStrings(
             language = AppDisplayLanguage.SimplifiedChinese,
             noParticipatingServers = "尚无服务器参与聚合。请在服务器管理页的「聚合服务器管理」中标记要参与聚合的服务器。",
@@ -923,13 +925,14 @@ private fun aggregateFavoritesStrings(): AggregateFavoritesStrings =
             retry = "重试",
         )
         else -> AggregateFavoritesStrings(
-            language = AppLanguageSettings.lockedDisplayLanguage,
+            language = language,
             noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
             partitionEmpty = "No favorites of this type on this server",
             retry = "Retry",
         )
     }
+}
 
 private data class AggregateFavoritesStrings(
     val language: AppDisplayLanguage,

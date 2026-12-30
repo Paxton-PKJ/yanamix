@@ -59,7 +59,6 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -224,7 +223,7 @@ private fun EpisodeDrawerPanel(
     val episodes = episodeContext.episodes
     val currentIndex = episodeContext.currentIndex
     // 按季分组成卡片：每个季一个 EpisodeSeason，季内含其各集。打开时定位到当前集所在卡片内的那一条。
-    val seasons = remember(episodes) { buildEpisodeSeasons(episodes) }
+    val seasons = remember(episodes, strings) { buildEpisodeSeasons(episodes, strings) }
     val scrollTarget = remember(episodes, currentIndex) { episodeDrawerScrollTarget(episodes, currentIndex) }
     val listState = rememberLazyListState()
     // 每次打开（seasons/currentIndex 稳定）定位到当前季卡片，让高亮项进入视野顶部附近。
@@ -449,19 +448,22 @@ internal fun episodeDrawerScrollTarget(episodes: List<PlayerEpisode>, currentInd
 /** 抽屉 LazyColumn 中位于季卡片之前的项数（剧名标题一项）。 */
 private const val EPISODE_DRAWER_HEADER_ITEM_COUNT = 1
 
-private fun buildEpisodeSeasons(episodes: List<PlayerEpisode>): List<EpisodeSeason> {
+private fun buildEpisodeSeasons(
+    episodes: List<PlayerEpisode>,
+    strings: PlayerOverlayStrings? = null,
+): List<EpisodeSeason> {
     if (episodes.isEmpty()) return emptyList()
     val seasons = mutableListOf<EpisodeSeason>()
     var current = mutableListOf<IndexedEpisode>()
     var lastSeason: Int? = null
-    var title = seasonHeaderTitle(episodes.first())
+    var title = seasonHeaderTitle(episodes.first(), strings)
     episodes.forEachIndexed { index, episode ->
         if (index == 0 || episode.seasonNumber != lastSeason) {
             if (current.isNotEmpty()) {
                 seasons += EpisodeSeason(title, current)
             }
             current = mutableListOf()
-            title = seasonHeaderTitle(episode)
+            title = seasonHeaderTitle(episode, strings)
             lastSeason = episode.seasonNumber
         }
         current += IndexedEpisode(episode, index)
@@ -470,13 +472,16 @@ private fun buildEpisodeSeasons(episodes: List<PlayerEpisode>): List<EpisodeSeas
     return seasons
 }
 
-private fun seasonHeaderTitle(episode: PlayerEpisode): String {
+private fun seasonHeaderTitle(
+    episode: PlayerEpisode,
+    strings: PlayerOverlayStrings? = null,
+): String {
     episode.seasonName?.let { return it }
     val number = episode.seasonNumber
     return if (number != null) {
-        localizedAppText(simplifiedChinese = "第 $number 季", english = "Season $number")
+        strings?.seasonFallback?.invoke(number) ?: "Season $number"
     } else {
-        localizedAppText(simplifiedChinese = "选集", english = "Episodes")
+        strings?.episodeList ?: "Episodes"
     }
 }
 

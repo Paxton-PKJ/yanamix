@@ -704,7 +704,7 @@ class PendingOperationStore(
         }
 
     private fun logMembershipSkip(kind: PendingOperationKind, reason: LocalMembershipAdmission?) {
-        val message = when (AppLanguageSettings.lockedDisplayLanguage) {
+        val message = when (AppLanguageSettings.currentDisplayLanguage) {
             AppDisplayLanguage.SimplifiedChinese -> "本地成员插入跳过：reason=${reason?.name ?: "Unknown"}; kind=${kind.name}"
             else -> "Local membership insertion skipped: reason=${reason?.name ?: "Unknown"}; kind=${kind.name}"
         }
@@ -726,7 +726,7 @@ class PendingOperationStore(
         admission: LocalMembershipAdmission?,
     ) {
         if (logger == null) return
-        val message = when (AppLanguageSettings.lockedDisplayLanguage) {
+        val message = when (AppLanguageSettings.currentDisplayLanguage) {
             AppDisplayLanguage.SimplifiedChinese ->
                 "本地操作已入队：kind=${record.kind.name}; entityId=${record.entityId}; coalesced=$coalesced; admission=${admission?.name ?: "Unknown"}"
             else ->
@@ -766,10 +766,10 @@ class PendingOperationStore(
      * 两端，换个词会让用户以为它们是两种操作。补发侧自己的编排 operation 是 `PendingOperationSynchronizer`
      * 的「同步收藏队列操作」等——那是**编排层**的业务目的，与本处（数据源层的动作名）分属两层，不冲突。
      *
-     * 文案经 [AppLanguageSettings.lockedDisplayLanguage] 分支提供（本文件既有范式）：简中分支逐字取
+     * 文案经 [AppLanguageSettings.currentDisplayLanguage] 分支提供（本文件既有范式）：简中分支逐字取
      * 数据源层既有字符串，其余语言为英文回退（数据源层暂只有简中，故英文侧无对应既有字符串可比对）。
      */
-    private fun PendingOperationKind.enqueueOperationLabel(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    private fun PendingOperationKind.enqueueOperationLabel(): String = when (AppLanguageSettings.currentDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> when (this) {
             PendingOperationKind.SetFavorite -> "设置收藏状态"
             PendingOperationKind.SetWatched -> "上报观看状态"

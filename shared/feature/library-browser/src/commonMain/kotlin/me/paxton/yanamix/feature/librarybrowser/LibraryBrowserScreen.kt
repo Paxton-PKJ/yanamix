@@ -65,7 +65,7 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.Tag
 import me.paxton.yanamix.domain.media.TagRef
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
@@ -924,7 +924,7 @@ private fun BrowserPosterCardSlot(content: @Composable () -> Unit) {
 
 @Composable
 private fun libraryBrowserStrings(): LibraryBrowserStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+    when (LocalAppDisplayLanguage.current) {
         AppDisplayLanguage.SimplifiedChinese -> LibraryBrowserStrings(
             loading = "正在加载媒体…",
             all = "全部",

@@ -559,7 +559,7 @@ class RealIconPackRepository(
         logger?.log(
             level = level,
             tag = "RealIconPackRepository",
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
+            message = when (AppLanguageSettings.currentDisplayLanguage) {
                 AppDisplayLanguage.SimplifiedChinese -> "图标包诊断：$event; $details"
                 else -> "Icon pack diagnostic: $event; $details"
             },
@@ -598,7 +598,7 @@ private fun normalizeGithubFileUrl(sourceUrl: String): String? {
     return "https://raw.githubusercontent.com/$owner/$repo/$branch/$filePath"
 }
 
-private fun iconPackRepositoryStrings(): IconPackRepositoryStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+private fun iconPackRepositoryStrings(): IconPackRepositoryStrings = when (AppLanguageSettings.currentDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> IconPackRepositoryStrings(
         blankSourceUrl = "图标包链接不能为空。",
         notFound = { packId -> "图标包未找到：$packId" },

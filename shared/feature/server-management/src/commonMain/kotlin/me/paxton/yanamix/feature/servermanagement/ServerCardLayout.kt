@@ -386,8 +386,10 @@ internal data class ServerCardStatusStrings(
     val alternateLines: (Int) -> String,
 )
 
-internal fun serverCardStatusStrings(): ServerCardStatusStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun serverCardStatusStrings(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): ServerCardStatusStrings =
+    when (language) {
         AppDisplayLanguage.SimplifiedChinese -> ServerCardStatusStrings(
             aggregation = "聚合",
             pinned = "钉住",

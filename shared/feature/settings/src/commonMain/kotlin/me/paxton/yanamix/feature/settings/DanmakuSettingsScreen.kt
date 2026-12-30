@@ -491,6 +491,15 @@ private fun AddDanmakuSourceDialog(
     var address by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
+    val nameRequiredError = localizedAppText(
+        simplifiedChinese = "名称不能为空",
+        english = "Name cannot be empty.",
+    )
+    val addressRequiredError = localizedAppText(
+        simplifiedChinese = "地址不能为空",
+        english = "Address cannot be empty.",
+    )
+
     YanamixDialog(
         title = localizedAppText(simplifiedChinese = "添加弹幕源", english = "Add danmaku source"),
         onDismissRequest = onDismiss,
@@ -499,14 +508,8 @@ private fun AddDanmakuSourceDialog(
                 primaryText = localizedAppText(simplifiedChinese = "添加", english = "Add"),
                 onPrimaryClick = {
                     when {
-                        name.isBlank() -> error = localizedAppText(
-                            simplifiedChinese = "名称不能为空",
-                            english = "Name cannot be empty.",
-                        )
-                        address.isBlank() -> error = localizedAppText(
-                            simplifiedChinese = "地址不能为空",
-                            english = "Address cannot be empty.",
-                        )
+                        name.isBlank() -> error = nameRequiredError
+                        address.isBlank() -> error = addressRequiredError
                         else -> onConfirm(name.trim(), address.trim())
                     }
                 },

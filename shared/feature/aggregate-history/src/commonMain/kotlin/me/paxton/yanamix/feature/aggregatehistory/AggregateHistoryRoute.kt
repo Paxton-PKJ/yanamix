@@ -42,7 +42,7 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
@@ -653,10 +653,12 @@ private fun ContinueWatchingRail(
     }
 }
 
-// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
+// region 文案（i18n：遵循 LocalAppDisplayLanguage，ADR-0042 / AGENTS.md）
 
-private fun aggregateHistoryStrings(): AggregateHistoryStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
+@Composable
+private fun aggregateHistoryStrings(): AggregateHistoryStrings {
+    val language = LocalAppDisplayLanguage.current
+    return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> AggregateHistoryStrings(
             language = AppDisplayLanguage.SimplifiedChinese,
             title = "聚合历史",
@@ -667,7 +669,7 @@ private fun aggregateHistoryStrings(): AggregateHistoryStrings =
             retry = "重试",
         )
         else -> AggregateHistoryStrings(
-            language = AppLanguageSettings.lockedDisplayLanguage,
+            language = language,
             title = "Aggregate history",
             loading = "Loading continue watching...",
             noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
@@ -676,6 +678,7 @@ private fun aggregateHistoryStrings(): AggregateHistoryStrings =
             retry = "Retry",
         )
     }
+}
 
 private data class AggregateHistoryStrings(
     val language: AppDisplayLanguage,

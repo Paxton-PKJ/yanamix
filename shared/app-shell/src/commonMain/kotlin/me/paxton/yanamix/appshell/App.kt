@@ -140,6 +140,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import me.paxton.yanamix.ui.foundation.component.PageBackButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppLocale
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
@@ -219,28 +221,38 @@ fun YanamixApp(
             uiFormFactor = uiFormFactor,
         )
     }) {
-        ResolvedYanamixTheme { globalTheme ->
-            AdaptiveScaffold(
-                inputMode = inputMode,
-                uiFormFactor = uiFormFactor,
-            ) {
-                AppShell(
-                    globalTheme = globalTheme,
-                    platformDiagnosticsConfig = platformDiagnosticsConfig,
-                    dataDiagnosticsConfig = dataDiagnosticsConfig,
-                    windowOverlay = windowOverlay,
-                    windowContentTopPadding = windowContentTopPadding,
-                    onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
-                    systemBackHandler = systemBackHandler,
-                    onPlayerFullscreenChanged = onPlayerFullscreenChanged,
-                    playerVideoSurface = playerVideoSurface,
-                    retainPlayerContentOnExit = retainPlayerContentOnExit,
-                    detachedWindowRenderer = detachedWindowRenderer,
-                    mpvLogStore = mpvLogStore,
-                    playerDiskCacheDirectoryPath = playerDiskCacheDirectoryPath,
-                    hasRealDataSource = datasourceModule != null,
-                    startupProbe = startupProbe,
-                )
+        val settingsRepository = koinInject<SettingsRepository>()
+        val appDisplayLanguage by settingsRepository.resolvedDisplayLanguage.collectAsState()
+        androidx.compose.runtime.SideEffect {
+            me.paxton.yanamix.domain.settings.AppLanguageSettings.updateCurrentDisplayLanguage(appDisplayLanguage)
+        }
+        CompositionLocalProvider(
+            LocalAppDisplayLanguage provides appDisplayLanguage,
+            LocalAppLocale provides appDisplayLanguage.tag,
+        ) {
+            ResolvedYanamixTheme { globalTheme ->
+                AdaptiveScaffold(
+                    inputMode = inputMode,
+                    uiFormFactor = uiFormFactor,
+                ) {
+                    AppShell(
+                        globalTheme = globalTheme,
+                        platformDiagnosticsConfig = platformDiagnosticsConfig,
+                        dataDiagnosticsConfig = dataDiagnosticsConfig,
+                        windowOverlay = windowOverlay,
+                        windowContentTopPadding = windowContentTopPadding,
+                        onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
+                        systemBackHandler = systemBackHandler,
+                        onPlayerFullscreenChanged = onPlayerFullscreenChanged,
+                        playerVideoSurface = playerVideoSurface,
+                        retainPlayerContentOnExit = retainPlayerContentOnExit,
+                        detachedWindowRenderer = detachedWindowRenderer,
+                        mpvLogStore = mpvLogStore,
+                        playerDiskCacheDirectoryPath = playerDiskCacheDirectoryPath,
+                        hasRealDataSource = datasourceModule != null,
+                        startupProbe = startupProbe,
+                    )
+                }
             }
         }
     }
@@ -772,7 +784,7 @@ private fun AppShell(
     } else {
         0.dp
     }
-    val strings = appShellStrings()
+    val strings = appShellStrings(LocalAppDisplayLanguage.current)
     val backLabel = currentRoute.backLabel(strings)
 
     // 侧边栏服务器由仓库中的显式有序钉选列表驱动。首次失败保留 Error；已有成功快照后的失败

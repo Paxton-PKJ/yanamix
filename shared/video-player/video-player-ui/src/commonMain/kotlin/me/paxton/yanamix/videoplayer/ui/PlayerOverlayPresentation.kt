@@ -276,36 +276,39 @@ internal data class PlayerOverlayStrings(
     val seasonFallback: (Int) -> String,
 )
 
-internal fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
-    play = localizedAppText(simplifiedChinese = "播放", english = "Play"),
-    pause = localizedAppText(simplifiedChinese = "暂停", english = "Pause"),
-    stop = localizedAppText(simplifiedChinese = "停止", english = "Stop"),
-    exit = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player"),
-    logo = localizedAppText(simplifiedChinese = "节目标志", english = "Title logo"),
-    videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
-    audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
-    subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
-    source = localizedAppText(simplifiedChinese = "版本", english = "Version"),
-    subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
-    statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
-    screenshot = localizedAppText(simplifiedChinese = "截图", english = "Screenshot"),
-    lock = localizedAppText(simplifiedChinese = "锁定页面", english = "Lock page"),
-    fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
-    exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
-    buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
-    previousEpisode = localizedAppText(simplifiedChinese = "上一集", english = "Previous episode"),
-    nextEpisode = localizedAppText(simplifiedChinese = "下一集", english = "Next episode"),
-    episodeList = localizedAppText(simplifiedChinese = "选集", english = "Episodes"),
-    watchedBadge = localizedAppText(simplifiedChinese = "已看", english = "Watched"),
-    brightness = localizedAppText(simplifiedChinese = "亮度", english = "Brightness"),
-    volume = localizedAppText(simplifiedChinese = "音量", english = "Volume"),
-    playbackSpeed = localizedAppText(simplifiedChinese = "播放倍速", english = "Playback speed"),
-    increaseSpeed = localizedAppText(simplifiedChinese = "加快倍速", english = "Increase speed"),
-    decreaseSpeed = localizedAppText(simplifiedChinese = "减慢倍速", english = "Decrease speed"),
-    seasonFallback = { number ->
-        localizedAppText(simplifiedChinese = "第 $number 季", english = "Season $number")
-    },
-)
+@Composable
+internal fun playerOverlayStrings(): PlayerOverlayStrings {
+    val seasonFallbackPrefix = localizedAppText(simplifiedChinese = "第 ", english = "Season ")
+    val seasonFallbackSuffix = localizedAppText(simplifiedChinese = " 季", english = "")
+    return PlayerOverlayStrings(
+        play = localizedAppText(simplifiedChinese = "播放", english = "Play"),
+        pause = localizedAppText(simplifiedChinese = "暂停", english = "Pause"),
+        stop = localizedAppText(simplifiedChinese = "停止", english = "Stop"),
+        exit = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player"),
+        logo = localizedAppText(simplifiedChinese = "节目标志", english = "Title logo"),
+        videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
+        audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
+        subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
+        source = localizedAppText(simplifiedChinese = "版本", english = "Version"),
+        subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
+        statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
+        screenshot = localizedAppText(simplifiedChinese = "截图", english = "Screenshot"),
+        lock = localizedAppText(simplifiedChinese = "锁定页面", english = "Lock page"),
+        fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
+        exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
+        buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
+        previousEpisode = localizedAppText(simplifiedChinese = "上一集", english = "Previous episode"),
+        nextEpisode = localizedAppText(simplifiedChinese = "下一集", english = "Next episode"),
+        episodeList = localizedAppText(simplifiedChinese = "选集", english = "Episodes"),
+        watchedBadge = localizedAppText(simplifiedChinese = "已看", english = "Watched"),
+        brightness = localizedAppText(simplifiedChinese = "亮度", english = "Brightness"),
+        volume = localizedAppText(simplifiedChinese = "音量", english = "Volume"),
+        playbackSpeed = localizedAppText(simplifiedChinese = "播放倍速", english = "Playback speed"),
+        increaseSpeed = localizedAppText(simplifiedChinese = "加快倍速", english = "Increase speed"),
+        decreaseSpeed = localizedAppText(simplifiedChinese = "减慢倍速", english = "Decrease speed"),
+        seasonFallback = { number -> "$seasonFallbackPrefix$number$seasonFallbackSuffix" },
+    )
+}
 
 internal fun Duration.formatClock(): String {
     val totalSeconds = inWholeSeconds

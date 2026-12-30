@@ -12,6 +12,7 @@ import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
@@ -426,6 +427,7 @@ private fun suggestedSearchTitle(media: PlayerMedia): String? =
  */
 private fun danmakuLoadedNoticeText(count: Int): String =
     localizedAppText(
+        language = AppLanguageSettings.currentDisplayLanguage,
         simplifiedChinese = "已装载 $count 条弹幕",
         english = "Loaded $count danmaku",
     )

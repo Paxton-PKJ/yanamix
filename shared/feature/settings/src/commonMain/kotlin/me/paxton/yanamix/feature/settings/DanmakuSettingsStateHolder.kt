@@ -72,15 +72,27 @@ class DanmakuSettingsStateHolder(
             val matchingIndices = sources.indices.filter { matches(sources[it]) }
             // 无持久化行 ID 时，外部增删相同键会让出现次序失效；显式报错，不能把编辑转给另一个重复源。
             check(matchingIndices.size == expectedCount) {
-                localizedAppText("弹幕源目标已变化，无法保存本次修改", "The danmaku source has changed; this edit could not be saved.")
+                localizedAppText(
+                    language = AppLanguageSettings.currentDisplayLanguage,
+                    simplifiedChinese = "弹幕源目标已变化，无法保存本次修改",
+                    english = "The danmaku source has changed; this edit could not be saved.",
+                )
             }
             return checkNotNull(matchingIndices.getOrNull(ordinal)) {
-                localizedAppText("弹幕源目标已变化，无法保存本次修改", "The danmaku source has changed; this edit could not be saved.")
+                localizedAppText(
+                    language = AppLanguageSettings.currentDisplayLanguage,
+                    simplifiedChinese = "弹幕源目标已变化，无法保存本次修改",
+                    english = "The danmaku source has changed; this edit could not be saved.",
+                )
             }
         }
 
         fun storedOccurrence(): Int = checkNotNull(occurrence) {
-            localizedAppText("弹幕源尚未保存或已被删除", "The danmaku source has not been saved or has been deleted.")
+            localizedAppText(
+                language = AppLanguageSettings.currentDisplayLanguage,
+                simplifiedChinese = "弹幕源尚未保存或已被删除",
+                english = "The danmaku source has not been saved or has been deleted.",
+            )
         }
     }
 
@@ -274,6 +286,7 @@ class DanmakuSettingsStateHolder(
             edit { state ->
                 state.copy(
                     fontError = localizedAppText(
+                        language = AppLanguageSettings.currentDisplayLanguage,
                         simplifiedChinese = "仅支持 .ttf / .otf 字体文件",
                         english = "Only .ttf / .otf font files are supported.",
                     ),
@@ -284,7 +297,7 @@ class DanmakuSettingsStateHolder(
         // 解析 family name；解析失败（非合法字体/结构异常）回退到去扩展名的文件名，不阻塞导入。
         val displayName = FontNameTableParser.parseFamilyName(
             bytes,
-            preferredWindowsLanguageId = AppLanguageSettings.lockedDisplayLanguage.preferredFontLanguageId(),
+            preferredWindowsLanguageId = AppLanguageSettings.currentDisplayLanguage.preferredFontLanguageId(),
         ) ?: fileName.substringBeforeLast('.', fileName)
         // id 用 8 字节随机 hex；与既有条目碰撞的概率可忽略，命中再导入一次即可。
         val id = kotlin.random.Random.nextBytes(8).joinToString("") { "%02x".format(it) }
@@ -304,6 +317,7 @@ class DanmakuSettingsStateHolder(
                 _state.value = _state.value.copy(
                     fonts = _state.value.fonts.filterNot { it.id == id },
                     fontError = localizedAppText(
+                        language = AppLanguageSettings.currentDisplayLanguage,
                         simplifiedChinese = "字体文件写入失败",
                         english = "Failed to write the font file.",
                     ),

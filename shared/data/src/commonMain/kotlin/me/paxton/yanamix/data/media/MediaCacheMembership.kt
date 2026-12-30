@@ -238,7 +238,7 @@ internal class MediaCacheMembership(
     private fun membershipProtocolFailure(reason: MembershipFailure): DomainResult.Failure =
         DomainResult.Failure(DomainError.ResponseFailure(membershipFailureText(reason)))
 
-    private fun membershipFailureText(reason: MembershipFailure): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    private fun membershipFailureText(reason: MembershipFailure): String = when (AppLanguageSettings.currentDisplayLanguage) {
             AppDisplayLanguage.SimplifiedChinese -> when (reason) {
                 MembershipFailure.ActivityType -> "用户活动同步返回了非媒体条目。"
                 MembershipFailure.ForeignRef -> "成员同步返回了不属于当前服务器的媒体引用。"
@@ -325,7 +325,7 @@ internal class MediaCacheMembership(
     )
 
     private fun membershipSyncMessage(status: String, serverId: ServerId): String =
-        when (AppLanguageSettings.lockedDisplayLanguage) {
+        when (AppLanguageSettings.currentDisplayLanguage) {
             AppDisplayLanguage.SimplifiedChinese -> "成员投影同步$status"
             else -> "Membership projection sync $status"
         }
