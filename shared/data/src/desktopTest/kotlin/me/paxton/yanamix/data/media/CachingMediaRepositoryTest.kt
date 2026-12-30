@@ -5400,6 +5400,269 @@ class CachingMediaRepositoryTest {
         )
     }
 
+    @Test
+    fun syncReconcilesDroppedResumeMovieAndDetailEpisodeClearsInProgressAndHealsZeroPositionRows() = runTest {
+        var now = 1_000L
+        val droppedMovie = mediaItem("dropped-resume-movie", "Dropped resume movie").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("dropped-resume-movie"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(60.seconds, 120.seconds),
+            ),
+        )
+        val poisonedMovie = mediaItem("poisoned-resume-movie", "Poisoned resume movie").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("poisoned-resume-movie"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(0.seconds, 120.seconds),
+            ),
+        )
+        val watchedWithPos = mediaItem("watched-with-pos", "Watched with position").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("watched-with-pos"),
+                status = WatchStatus.Watched,
+                position = PlaybackPosition(20.seconds, 120.seconds),
+            ),
+        )
+        val baseDetail = fullDetail()
+        val seriesDetail = baseDetail.copy(
+            watchedState = WatchedState(serverId, userId, baseDetail.ref.mediaId, WatchStatus.Unwatched),
+            isFavorite = true,
+            episodes = baseDetail.episodes.mapIndexed { index, episode ->
+                if (index == 0) {
+                    episode.copy(
+                        watchedState = WatchedState(
+                            serverId = serverId,
+                            userId = userId,
+                            mediaId = episode.id,
+                            status = WatchStatus.InProgress,
+                            position = PlaybackPosition(30.seconds, 45.seconds),
+                        ),
+                    )
+                } else {
+                    episode.copy(
+                        watchedState = WatchedState(serverId, userId, episode.id, WatchStatus.Unwatched),
+                    )
+                }
+            },
+        )
+        val seriesItem = mediaItem(seriesDetail.ref.mediaId.value, seriesDetail.title).copy(
+            type = MediaType.Series,
+            isFavorite = true,
+            watchedState = WatchedState(serverId, userId, seriesDetail.ref.mediaId, WatchStatus.Unwatched),
+        )
+        val droppedEpisodeId = seriesDetail.episodes.first().id
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(droppedMovie, poisonedMovie, watchedWithPos, seriesItem),
+            detailResult = seriesDetail,
+            browseServerDate = Instant.parse("2026-09-10T08:00:00Z"),
+            watchHistoryItems = emptyList(),
+            favoriteResults = listOf(SearchResult.Media(seriesItem)),
+            activityServerDate = Instant.parse("2026-09-12T08:00:00Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesDetail.ref))
+        // Locally favorite the two movies so they remain in membership (local_intent = 1) after sync.
+        assertSuccess(fixture.repository.setFavorite(droppedMovie.ref, favorite = true))
+        assertSuccess(fixture.repository.setFavorite(poisonedMovie.ref, favorite = true))
+        // Seed membership for the watched item and the detail-cached episode that was previously in Resume.
+        fixture.cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+            serverId.value, userId.value, watchedWithPos.ref.mediaId.value,
+        )
+        fixture.cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+            serverId.value, userId.value, droppedEpisodeId.value,
+        )
+        seedDualAxisWatermarks(fixture)
+        now = 2_000L
+
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        // Committed user state: InProgress cleared to NULL and position zeroed for dropped, poisoned, and episode rows.
+        assertEquals(0L, fixture.driver.singleLong("SELECT playback_position_ms FROM CachedMediaUserState WHERE media_id = 'dropped-resume-movie'"))
+        assertNull(fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = 'dropped-resume-movie'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT playback_position_ms FROM CachedMediaUserState WHERE media_id = 'poisoned-resume-movie'"))
+        assertNull(fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = 'poisoned-resume-movie'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT playback_position_ms FROM CachedMediaUserState WHERE media_id = '${droppedEpisodeId.value}'"))
+        assertNull(fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = '${droppedEpisodeId.value}'"))
+        // Existing Watched status is preserved while position is zeroed.
+        assertEquals(0L, fixture.driver.singleLong("SELECT playback_position_ms FROM CachedMediaUserState WHERE media_id = 'watched-with-pos'"))
+        assertEquals(WatchStatus.Watched.name, fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = 'watched-with-pos'"))
+
+        // Continue Watching (derived WatchHistory) must no longer contain any of the dropped items.
+        assertEquals(
+            emptyList(),
+            assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+                .map { it.ref },
+        )
+        // Favorited movies and series remain in Favorites.
+        assertEquals(
+            setOf(droppedMovie.ref, poisonedMovie.ref, seriesItem.ref),
+            assertSuccess(fixture.repository.favoritesOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+                .map { (it as SearchResult.Media).item.ref }
+                .toSet(),
+        )
+        // Cached series detail remains readable (not Corrupt) and falls back to server unplayedItemCount.
+        val cachedDetail = assertSuccess(fixture.repository.cachedDetail(seriesDetail.ref))
+        assertNull(cachedDetail.episodes.first().watchedState)
+        assertEquals(2, cachedDetail.seasons.single().unplayedItemCount)
+    }
+
+    @Test
+    fun resumeReconciliationKeepsPendingOverlaysAndNewerCommitsIntact() = runTest {
+        var now = 1_000L
+        val pendingProgress = mediaItem("pending-progress-movie", "Pending progress movie").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("pending-progress-movie"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(30.seconds, 120.seconds),
+            ),
+        )
+        val pendingWatched = mediaItem("pending-watched-movie", "Pending watched movie").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("pending-watched-movie"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(30.seconds, 120.seconds),
+            ),
+        )
+        val newerResume = mediaItem("newer-resume-movie", "Newer resume movie").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("newer-resume-movie"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(45.seconds, 120.seconds),
+            ),
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(pendingProgress, pendingWatched, newerResume),
+            browseServerDate = Instant.parse("2026-09-10T08:00:00Z"),
+            watchHistoryItems = emptyList(),
+            favoriteResults = emptyList(),
+            activityServerDate = Instant.parse("2026-09-12T08:00:00Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = pendingProgress.ref.mediaId,
+                position = 90.seconds,
+                duration = 120.seconds,
+            ),
+            lastPlayedEpochMs = 1_500L,
+        )
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = pendingWatched.ref.mediaId.value,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Watched.name,
+            ),
+        )
+        fixture.cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+            serverId.value, userId.value, newerResume.ref.mediaId.value,
+        )
+        fixture.driver.execute(
+            null,
+            "UPDATE CachedMediaUserState SET cached_at_epoch_ms = 5000 WHERE media_id = 'newer-resume-movie'",
+            0,
+            null,
+        )
+        seedDualAxisWatermarks(fixture)
+        now = 2_000L
+
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        // Committed rows for older entries are reconciled.
+        assertNull(fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = 'pending-progress-movie'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT playback_position_ms FROM CachedMediaUserState WHERE media_id = 'pending-progress-movie'"))
+        assertNull(fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = 'pending-watched-movie'"))
+        // Newer committed row (cached_at >= responseReceivedAt) is untouched.
+        assertEquals(WatchStatus.InProgress.name, fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = 'newer-resume-movie'"))
+        assertEquals(45_000L, fixture.driver.singleLong("SELECT playback_position_ms FROM CachedMediaUserState WHERE media_id = 'newer-resume-movie'"))
+
+        // Effective overlays still win.
+        val effectiveProgress = assertSuccess(fixture.repository.cachedSummary(pendingProgress.ref))
+        assertEquals(90.seconds, effectiveProgress.watchedState?.position?.position)
+        val effectiveWatched = assertSuccess(fixture.repository.cachedSummary(pendingWatched.ref))
+        assertEquals(WatchStatus.Watched, effectiveWatched.watchedState?.status)
+        // Pending SetProgress item remains in Continue Watching.
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(listOf(pendingProgress.ref), history.map { it.ref })
+    }
+
+    @Test
+    fun watchHistoryExcludesZeroAndNegativePositionInProgressWhileKeepingNullPositionInProgress() = runTest {
+        val zeroPos = mediaItem("inprogress-zero-pos", "InProgress zero pos").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("inprogress-zero-pos"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(0.seconds, 120.seconds),
+            ),
+        )
+        val negativePos = mediaItem("inprogress-negative-pos", "InProgress negative pos").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("inprogress-negative-pos"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition((-5).seconds, 120.seconds),
+            ),
+        )
+        val nullPos = mediaItem("inprogress-null-pos", "InProgress null pos").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("inprogress-null-pos"),
+                status = WatchStatus.InProgress,
+                position = null,
+            ),
+        )
+        val unwatchedWithPos = mediaItem("unwatched-positive-pos", "Unwatched positive pos").copy(
+            isFavorite = false,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("unwatched-positive-pos"),
+                status = WatchStatus.Unwatched,
+                position = PlaybackPosition(15.seconds, 120.seconds),
+            ),
+        )
+        val fixture = fixture(withSession = true)
+        seedBatchMembers(fixture, CacheScope(serverId, userId), listOf(zeroPos, negativePos, nullPos, unwatchedWithPos))
+        fixture.cache.cachedMediaSyncWatermarkQueries.upsert(serverId.value, userId.value, 1_000L, 1_000L)
+
+        val history = assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(
+            setOf(nullPos.ref, unwatchedWithPos.ref),
+            history.map { it.ref }.toSet(),
+        )
+    }
+
     /**
      * P5p.2 主判据（ADR-0069 §4.10 + favoritesCacheKey v2）：不同库的收藏快照各自独立。
      * HEAD 共用键（favorites:v1 不含 libraryId）⇒ B 的刷新覆盖 A ⇒ 红 expected:<[a]> but was:<[b]>。
