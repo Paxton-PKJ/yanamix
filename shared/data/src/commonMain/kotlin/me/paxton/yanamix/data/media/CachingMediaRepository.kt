@@ -1035,38 +1035,54 @@ class CachingMediaRepository internal constructor(
             // 归因写入是成功 browse/resolve 后的可选缓存副作用。若调用期间 session 已被清除，
             // 必须跳过而不能写入无用户作用域的行，业务数据结果本身仍保持成功。
             val session = readSession(serverId) ?: return@withContext
-            val scope = CacheScope(serverId, session.user.id)
-            val now = clock()
-            // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
-            val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
-            try {
-                commits.runObservedCacheWriteLock(writeLock) {
-                    cache.transaction {
-                        // 分批查询已有归属以去重（每批 <= 500 避开 SQLite 999 参数上限），单次事务内完成写入。
-                        val existingByItemId = buildMap<String, String> {
-                            entries.keys.map { it.value }.chunked(ATTRIBUTION_QUERY_CHUNK_SIZE).forEach { chunk ->
-                                cache.itemLibraryAttributionQueries
-                                    .selectLibraryIdByItemIds(scope.serverId.value, scope.userId.value, chunk)
-                                    .executeAsList()
-                                    .forEach { row -> put(row.item_id, row.library_id) }
-                            }
-                        }
-                        entries.forEach { (itemId, libraryId) ->
-                            // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
-                            if (existingByItemId[itemId.value] == libraryId.value) return@forEach
-                            cache.itemLibraryAttributionQueries.insertOrReplace(
-                                server_id = scope.serverId.value,
-                                user_id = scope.userId.value,
-                                item_id = itemId.value,
-                                library_id = libraryId.value,
-                                cached_at_epoch_ms = now,
-                            )
+            writeItemLibraryAttribution(
+                scope = CacheScope(serverId, session.user.id),
+                expectedFingerprint = session.fingerprint(),
+                entries = entries,
+            )
+        }
+    }
+
+    private suspend fun writeItemLibraryAttribution(
+        scope: CacheScope,
+        expectedFingerprint: SessionFingerprint,
+        entries: Map<MediaId, LibraryId>,
+    ) {
+        if (entries.isEmpty()) return
+        val now = clock()
+        // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
+        val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
+        try {
+            commits.runObservedCacheWriteLock(writeLock) {
+                // 持锁后再次校验当前活跃会话指纹，防止在等待写锁期间发生切号导致跨账号缓存污染。
+                if (readSession(scope.serverId)?.fingerprint() != expectedFingerprint) {
+                    return@runObservedCacheWriteLock
+                }
+                cache.transaction {
+                    // 分批查询已有归属以去重（每批 <= 500 避开 SQLite 999 参数上限），单次事务内完成写入。
+                    val existingByItemId = buildMap<String, String> {
+                        entries.keys.map { it.value }.chunked(ATTRIBUTION_QUERY_CHUNK_SIZE).forEach { chunk ->
+                            cache.itemLibraryAttributionQueries
+                                .selectLibraryIdByItemIds(scope.serverId.value, scope.userId.value, chunk)
+                                .executeAsList()
+                                .forEach { row -> put(row.item_id, row.library_id) }
                         }
                     }
+                    entries.forEach { (itemId, libraryId) ->
+                        // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
+                        if (existingByItemId[itemId.value] == libraryId.value) return@forEach
+                        cache.itemLibraryAttributionQueries.insertOrReplace(
+                            server_id = scope.serverId.value,
+                            user_id = scope.userId.value,
+                            item_id = itemId.value,
+                            library_id = libraryId.value,
+                            cached_at_epoch_ms = now,
+                        )
+                    }
                 }
-            } finally {
-                commits.emitCacheWriteLockAttempt(writeLock)
             }
+        } finally {
+            commits.emitCacheWriteLockAttempt(writeLock)
         }
     }
 
@@ -1076,6 +1092,7 @@ class CachingMediaRepository internal constructor(
         val session = readSession(ref.serverId)
             ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         val scope = CacheScope(ref.serverId, session.user.id)
+        val expectedFingerprint = session.fingerprint()
         val cached = cache.itemLibraryAttributionQueries
             .selectByServerAndItem(scope.serverId.value, scope.userId.value, ref.mediaId.value)
             .executeAsOneOrNull()
@@ -1085,9 +1102,9 @@ class CachingMediaRepository internal constructor(
         when (val result = datasource.resolveLibraryId(session, ref)) {
             is DatasourceResult.Success -> {
                 val libraryId = result.value
-                if (libraryId != null) {
-                    // 兜底解析成功即写回缓存，后续该条目稳态零请求。
-                    cacheItemLibraryAttribution(ref.serverId, mapOf(ref.mediaId to libraryId))
+                if (libraryId != null && readSession(ref.serverId)?.fingerprint() == expectedFingerprint) {
+                    // 兜底解析成功且活跃会话未切换时才写回缓存，避免跨账号污染，后续该条目稳态零请求。
+                    writeItemLibraryAttribution(scope, expectedFingerprint, mapOf(ref.mediaId to libraryId))
                 }
                 DomainResult.Success(libraryId)
             }
@@ -1106,6 +1123,7 @@ class CachingMediaRepository internal constructor(
             val session = readSession(serverId)
                 ?: return@withStorageErrorMapping unauthorized(serverId)
             val scope = CacheScope(serverId, session.user.id)
+            val expectedFingerprint = session.fingerprint()
             val cachedById = LinkedHashMap<MediaId, LibraryId>()
             // 按 500 分块：SQLite 旧版本（Android < 3.32）单条语句绑定参数上限为 999，
             // 叠加 server_id/user_id 后 500 留足安全余量，且分块不截断、不改变语义。
@@ -1153,8 +1171,8 @@ class CachingMediaRepository internal constructor(
                         }
                     }
                 }
-                if (toCache.isNotEmpty()) {
-                    cacheItemLibraryAttribution(serverId, toCache)
+                if (toCache.isNotEmpty() && readSession(serverId)?.fingerprint() == expectedFingerprint) {
+                    writeItemLibraryAttribution(scope, expectedFingerprint, toCache)
                 }
             }
 

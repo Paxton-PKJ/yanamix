@@ -14162,6 +14162,113 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun resolveItemLibraryIdsSkipsCacheWriteBackWhenAccountSwitchesInFlight() = runTest {
+        val logger = RecordingAppLogger()
+        val itemIds = setOf(MediaId("switch-batch-1"), MediaId("switch-batch-2"), MediaId("switch-batch-3"))
+        val enteredCount = AtomicInteger(0)
+        val allInFlight = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val seenSessions = mutableListOf<UserId>()
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { session, _ ->
+                seenSessions += session.user.id
+                if (session.user.id == userId) {
+                    if (enteredCount.incrementAndGet() == itemIds.size) {
+                        allInFlight.complete(Unit)
+                    }
+                    release.await()
+                    DatasourceResult.Success(LibraryId("lib-user-1"))
+                } else {
+                    DatasourceResult.Success(LibraryId("lib-user-2"))
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            logger = logger,
+        )
+
+        val pending = async { fixture.repository.resolveItemLibraryIds(serverId, itemIds) }
+        allInFlight.await()
+
+        // Switch active account while batch attribution requests for user-1 are in flight.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val result = assertSuccess(pending.await())
+        assertEquals(itemIds.size, result.size)
+        itemIds.forEach { id ->
+            assertEquals(DomainResult.Success(LibraryId("lib-user-1")), result[id])
+        }
+        assertEquals(List(itemIds.size) { userId }, seenSessions)
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
+            "in-flight user-1 attribution must never pollute user-2 cache",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-1'"),
+            "superseded user-1 attribution must skip write-back after session switch",
+        )
+        assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
+        assertTrue(writeLockRecords(logger).isEmpty(), "skipped write-back must not acquire cache write lock")
+
+        // Subsequent resolution under user-2 must fetch and cache user-2 attribution without pollution.
+        val user2Result = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, itemIds))
+        itemIds.forEach { id ->
+            assertEquals(DomainResult.Success(LibraryId("lib-user-2")), user2Result[id])
+        }
+        assertEquals(
+            itemIds.size.toLong(),
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-1'"),
+        )
+    }
+
+    @Test
+    fun resolveItemLibraryIdSkipsCacheWriteBackWhenAccountSwitchesInFlight() = runTest {
+        val logger = RecordingAppLogger()
+        val targetRef = MediaRef(serverId, MediaId("switch-single-1"))
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    entered.complete(Unit)
+                    release.await()
+                    DatasourceResult.Success(LibraryId("lib-user-1"))
+                } else {
+                    DatasourceResult.Success(LibraryId("lib-user-2"))
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            logger = logger,
+        )
+
+        val pending = async { fixture.repository.resolveItemLibraryId(targetRef) }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        assertEquals(LibraryId("lib-user-1"), assertSuccess(pending.await()))
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
+            "in-flight user-1 single attribution must never pollute user-2 cache",
+        )
+        assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
+        assertTrue(writeLockRecords(logger).isEmpty(), "skipped write-back must not acquire cache write lock")
+    }
+
+    @Test
     fun benchmarkSequentialVsBatchAttributionFor100WarmAnd100ColdItems() = runTest {
         val warmIds = (1..100).map { MediaId("bench-warm-$it") }
         val coldIds = (1..100).map { MediaId("bench-cold-$it") }
