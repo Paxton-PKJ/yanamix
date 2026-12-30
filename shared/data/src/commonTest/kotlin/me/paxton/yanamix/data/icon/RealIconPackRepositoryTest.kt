@@ -24,7 +24,9 @@ import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.fake.FakeServerRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.icon.IconPack
+import me.paxton.yanamix.domain.icon.IconPackIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
@@ -169,6 +171,39 @@ class RealIconPackRepositoryTest {
             assertEquals(LogLevel.Warning, entry.level)
             assertTrue(entry.message.contains("set_server_icon; status=failed; cached=true; error_type=NotFound"))
             logger.assertPrivate("private-server-token", "private-icon", icon.localFilePath, firstIconUrl, pack.id.value)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun setServerIconMissingIconEmitsIconNotFoundWithRedactedFingerprint() = runTest {
+        val logger = RecordingLogger()
+        val missingSignedUrl = "https://cdn.example.test/icons/missing.png?X-Amz-Signature=synth-sig-42&token=synth-token-99"
+        val client = iconPackHttpClient(packJson = { packJson("present-icon" to firstIconUrl) }, imageBytes = emptyMap())
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client, logger)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val missingIcon = IconPackIcon(
+                packId = pack.id,
+                name = "stale-icon",
+                remoteUrl = missingSignedUrl,
+                localFilePath = "",
+            )
+
+            val failure = assertIs<DomainResult.Failure>(repository.setServerIcon(ServerId("server-1"), missingIcon))
+
+            val error = assertIs<DomainError.NotFound>(failure.error)
+            val code = assertIs<DomainErrorCode.IconPackIconNotFound>(error.code)
+            assertEquals(pack.id.value, code.packId)
+            assertTrue(!code.iconFingerprint.isNullOrBlank())
+            assertTrue(error.message.contains("icon_hash=${code.iconFingerprint}"))
+            assertFalse(error.message.contains("cdn.example.test"))
+            assertFalse(error.message.contains("X-Amz-Signature"))
+            assertFalse(error.message.contains("synth-token-99"))
+            assertFalse(code.iconFingerprint.orEmpty().contains("cdn.example.test"))
+            assertFalse(code.iconFingerprint.orEmpty().contains("synth-sig-42"))
+            logger.assertPrivate(missingSignedUrl, "synth-sig-42", "synth-token-99", "stale-icon")
         } finally {
             client.close()
         }

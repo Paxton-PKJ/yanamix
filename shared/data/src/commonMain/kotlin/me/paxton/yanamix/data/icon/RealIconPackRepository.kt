@@ -280,8 +280,11 @@ class RealIconPackRepository(
                     val found = result.value.icons.find { it.remoteUrl == icon.remoteUrl }
                     found ?: return DomainResult.Failure(
                         DomainError.NotFound(
-                            message = "Icon pack not found: ${icon.remoteUrl}",
-                            code = DomainErrorCode.IconPackNotFound(icon.remoteUrl),
+                            message = "Icon not found in icon pack (pack=${icon.packId.value}, icon_hash=${stableHash(icon.remoteUrl)}).",
+                            code = DomainErrorCode.IconPackIconNotFound(
+                                packId = icon.packId.value,
+                                iconFingerprint = stableHash(icon.remoteUrl),
+                            ),
                         ),
                     )
                 }

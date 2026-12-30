@@ -9,7 +9,7 @@ enum class ServerStorageRollbackTarget {
 
 data class ServerStorageRollbackFailure(
     val target: ServerStorageRollbackTarget,
-    val cause: String? = null,
+    val errorType: String? = null,
 )
 
 /**
@@ -19,12 +19,12 @@ data class ServerStorageRollbackFailure(
 sealed interface DomainErrorCode {
     // Server storage & session lifecycle
     data class ServerLogoutLocalClearFailed(
-        val primaryCause: String? = null,
+        val primaryErrorType: String? = null,
         val rollbackFailures: List<ServerStorageRollbackFailure> = emptyList(),
     ) : DomainErrorCode
 
     data class ServerDeleteLocalFailed(
-        val primaryCause: String? = null,
+        val primaryErrorType: String? = null,
         val rollbackFailures: List<ServerStorageRollbackFailure> = emptyList(),
     ) : DomainErrorCode
 
@@ -35,6 +35,11 @@ sealed interface DomainErrorCode {
 
     data class IconPackNotFound(
         val packId: String,
+    ) : DomainErrorCode
+
+    data class IconPackIconNotFound(
+        val packId: String,
+        val iconFingerprint: String? = null,
     ) : DomainErrorCode
 
     data class IconPackOccupiedByServers(

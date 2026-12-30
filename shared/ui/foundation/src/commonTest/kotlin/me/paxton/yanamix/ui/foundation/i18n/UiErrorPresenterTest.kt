@@ -61,22 +61,23 @@ class UiErrorPresenterTest {
     fun presentDomainErrorCodeCoversAllTypedCodesInChineseAndEnglish() {
         val codes: List<DomainErrorCode> = listOf(
             DomainErrorCode.ServerLogoutLocalClearFailed(
-                primaryCause = "IOException: disk unavailable",
+                primaryErrorType = "IOException",
                 rollbackFailures = listOf(
-                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.Token, "IOException: token restore denied"),
-                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.ServerRecord, "IOException: records restore denied"),
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.Token, "IOException"),
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.ServerRecord, "IOException"),
                 ),
             ),
             DomainErrorCode.ServerDeleteLocalFailed(
-                primaryCause = "IOException: delete failed",
+                primaryErrorType = "IOException",
                 rollbackFailures = listOf(
-                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.SidebarPin, "IOException: pin restore denied"),
-                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.ActiveServer, "IOException: active restore denied"),
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.SidebarPin, "IOException"),
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.ActiveServer, "IOException"),
                 ),
             ),
             DomainErrorCode.ServerStorageFailure,
             DomainErrorCode.IconPackBlankSourceUrl,
             DomainErrorCode.IconPackNotFound("pack-1"),
+            DomainErrorCode.IconPackIconNotFound("pack-1", iconFingerprint = "a1b2c3d4"),
             DomainErrorCode.IconPackOccupiedByServers(3),
             DomainErrorCode.IconPackJsonParseFailed,
             DomainErrorCode.IconPackBlankName,
@@ -118,19 +119,102 @@ class UiErrorPresenterTest {
             DomainError.ExternalFailure("Failed to clear local Emby session.", code = logoutCode),
             AppDisplayLanguage.SimplifiedChinese,
         )
-        assertTrue(logoutZh.contains("退出登录失败：无法清除本地 Emby 会话。"))
-        assertTrue(logoutZh.contains("IOException: disk unavailable"))
-        assertTrue(logoutZh.contains("回滚失败："))
-        assertTrue(logoutZh.contains("令牌回滚失败：IOException: token restore denied"))
-        assertTrue(logoutZh.contains("服务器记录回滚失败：IOException: records restore denied"))
+        assertEquals(
+            "退出登录失败：无法清除本地 Emby 会话。回滚失败：令牌回滚失败；服务器记录回滚失败",
+            logoutZh,
+        )
 
         val logoutEn = presentDomainError(
             DomainError.ExternalFailure("Failed to clear local Emby session.", code = logoutCode),
             AppDisplayLanguage.English,
         )
-        assertTrue(logoutEn.contains("Failed to sign out: unable to clear local Emby session."))
-        assertTrue(logoutEn.contains("token rollback failed: IOException: token restore denied"))
-        assertTrue(logoutEn.contains("server rollback failed: IOException: records restore denied"))
+        assertEquals(
+            "Failed to sign out: unable to clear local Emby session. Rollback failed: token rollback failed; server rollback failed",
+            logoutEn,
+        )
+
+        assertTrue(
+            presentDomainErrorCode(DomainErrorCode.IconPackNotFound("pack-1"), AppDisplayLanguage.SimplifiedChinese) !=
+                presentDomainErrorCode(DomainErrorCode.IconPackIconNotFound("pack-1", "hash"), AppDisplayLanguage.SimplifiedChinese),
+        )
+        assertTrue(
+            presentDomainErrorCode(DomainErrorCode.IconPackNotFound("pack-1"), AppDisplayLanguage.English) !=
+                presentDomainErrorCode(DomainErrorCode.IconPackIconNotFound("pack-1", "hash"), AppDisplayLanguage.English),
+        )
+    }
+
+    @Test
+    fun typedErrorsNeverLeakSignedParamsQueryStringsOrLocalPathsWhilePreservingFailureStages() {
+        val signedUrl = "https://cdn.example.test/private/icon.png?api_key=synth-key-123&X-Amz-Signature=deadbeef999&token=synth-token"
+        val windowsPath = "C:\\Users\\alice\\AppData\\Local\\Yanamix\\tokens.db"
+        val unixPath = "/home/alice/.local/share/yanamix/icon-cache.png"
+        val sensitiveTokens = listOf(
+            "cdn.example.test",
+            "api_key=synth-key-123",
+            "X-Amz-Signature=deadbeef999",
+            "token=synth-token",
+            windowsPath,
+            unixPath,
+            "AppData",
+            "tokens.db",
+            "icon-cache.png",
+        )
+
+        val logoutError = DomainError.ExternalFailure(
+            message = "Failed to clear local Emby session at $windowsPath",
+            cause = "IOException: $windowsPath $signedUrl",
+            code = DomainErrorCode.ServerLogoutLocalClearFailed(
+                primaryErrorType = "IOException: $windowsPath $signedUrl",
+                rollbackFailures = listOf(
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.Token, "IOException: $unixPath?$signedUrl"),
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.ServerRecord, "IOException: $windowsPath"),
+                ),
+            ),
+        )
+        val deleteError = DomainError.ExternalFailure(
+            message = "Failed to delete Emby server at $unixPath",
+            cause = "IOException: $unixPath $signedUrl",
+            code = DomainErrorCode.ServerDeleteLocalFailed(
+                primaryErrorType = "IOException: $unixPath",
+                rollbackFailures = listOf(
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.SidebarPin, "IOException: $signedUrl"),
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.ActiveServer, "IOException: $windowsPath"),
+                ),
+            ),
+        )
+        val packNotFoundError = DomainError.NotFound(
+            message = "Icon pack not found: $signedUrl",
+            code = DomainErrorCode.IconPackNotFound(packId = "$signedUrl|$windowsPath"),
+        )
+        val iconNotFoundError = DomainError.NotFound(
+            message = "Icon not found in icon pack: $signedUrl $unixPath",
+            code = DomainErrorCode.IconPackIconNotFound(
+                packId = windowsPath,
+                iconFingerprint = signedUrl,
+            ),
+        )
+
+        val cases = listOf(
+            logoutError to (listOf("退出登录失败", "回滚失败", "令牌回滚失败", "服务器记录回滚失败") to listOf("Failed to sign out", "Rollback failed", "token rollback failed", "server rollback failed")),
+            deleteError to (listOf("删除服务器失败", "回滚失败", "侧边栏钉选回滚失败", "当前服务器回滚失败") to listOf("Failed to delete server", "Rollback failed", "sidebar pin rollback failed", "active server rollback failed")),
+            packNotFoundError to (listOf("未找到指定的图标包") to listOf("Icon pack not found")),
+            iconNotFoundError to (listOf("所选图标已不在当前图标包中") to listOf("selected icon is no longer in this icon pack")),
+        )
+
+        cases.forEach { (error, expectedStages) ->
+            val zh = presentDomainError(error, AppDisplayLanguage.SimplifiedChinese)
+            val en = presentDomainError(error, AppDisplayLanguage.English)
+            expectedStages.first.forEach { stage ->
+                assertTrue(zh.contains(stage), "Chinese output should preserve stage '$stage': $zh")
+            }
+            expectedStages.second.forEach { stage ->
+                assertTrue(en.contains(stage), "English output should preserve stage '$stage': $en")
+            }
+            sensitiveTokens.forEach { token ->
+                assertFalse(zh.contains(token), "Chinese output must not leak '$token': $zh")
+                assertFalse(en.contains(token), "English output must not leak '$token': $en")
+            }
+        }
     }
 
     @Test

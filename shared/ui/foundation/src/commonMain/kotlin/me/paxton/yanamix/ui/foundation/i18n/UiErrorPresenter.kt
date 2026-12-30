@@ -56,13 +56,11 @@ fun presentDomainErrorCode(
     return when (code) {
         is DomainErrorCode.ServerLogoutLocalClearFailed -> formatRollbackStorageError(
             prefix = if (isChinese) "退出登录失败：无法清除本地 Emby 会话。" else "Failed to sign out: unable to clear local Emby session.",
-            primaryCause = code.primaryCause,
             rollbackFailures = code.rollbackFailures,
             language = language,
         )
         is DomainErrorCode.ServerDeleteLocalFailed -> formatRollbackStorageError(
             prefix = if (isChinese) "删除服务器失败：无法清理本地 Emby 数据。" else "Failed to delete server: unable to clear local Emby data.",
-            primaryCause = code.primaryCause,
             rollbackFailures = code.rollbackFailures,
             language = language,
         )
@@ -71,7 +69,9 @@ fun presentDomainErrorCode(
         DomainErrorCode.IconPackBlankSourceUrl ->
             if (isChinese) "图标包链接不能为空。" else "Icon pack URL cannot be blank."
         is DomainErrorCode.IconPackNotFound ->
-            if (isChinese) "图标包未找到：${code.packId}" else "Icon pack not found: ${code.packId}"
+            if (isChinese) "未找到指定的图标包。" else "Icon pack not found."
+        is DomainErrorCode.IconPackIconNotFound ->
+            if (isChinese) "所选图标已不在当前图标包中。" else "The selected icon is no longer in this icon pack."
         is DomainErrorCode.IconPackOccupiedByServers ->
             if (isChinese) "该图标包正在被 ${code.serverCount} 个服务器使用。" else "This icon pack is used by ${code.serverCount} servers."
         DomainErrorCode.IconPackJsonParseFailed ->
@@ -187,29 +187,20 @@ fun presentAggregatePartitionError(
 
 private fun formatRollbackStorageError(
     prefix: String,
-    primaryCause: String?,
     rollbackFailures: List<ServerStorageRollbackFailure>,
     language: AppDisplayLanguage,
 ): String {
+    if (rollbackFailures.isEmpty()) return prefix
     val isChinese = language == AppDisplayLanguage.SimplifiedChinese
-    val details = buildList {
-        primaryCause?.takeIf { it.isNotBlank() }?.let { add(it) }
-        if (rollbackFailures.isNotEmpty()) {
-            val formattedRollbacks = rollbackFailures.joinToString(separator = if (isChinese) "；" else "; ") { failure ->
-                val label = presentRollbackTarget(failure.target, language)
-                val cause = failure.cause?.takeIf { it.isNotBlank() }
-                if (cause != null) {
-                    if (isChinese) "$label：$cause" else "$label: $cause"
-                } else {
-                    label
-                }
-            }
-            add(if (isChinese) "回滚失败：$formattedRollbacks" else "rollback: $formattedRollbacks")
-        }
+    val formattedRollbacks = rollbackFailures
+        .map { presentRollbackTarget(it.target, language) }
+        .distinct()
+        .joinToString(separator = if (isChinese) "；" else "; ")
+    return if (isChinese) {
+        "${prefix}回滚失败：$formattedRollbacks"
+    } else {
+        "$prefix Rollback failed: $formattedRollbacks"
     }
-    if (details.isEmpty()) return prefix
-    val separator = if (isChinese) "；" else "; "
-    return "$prefix ${details.joinToString(separator = separator)}"
 }
 
 private fun presentRollbackTarget(

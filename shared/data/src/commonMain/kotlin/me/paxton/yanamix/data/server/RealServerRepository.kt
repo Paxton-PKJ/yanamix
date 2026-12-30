@@ -422,7 +422,7 @@ class RealServerRepository(
                     error = error,
                     rollbackFailure = rollbackFailures.toDiagnosticString(),
                     code = DomainErrorCode.ServerLogoutLocalClearFailed(
-                        primaryCause = error.toStorageCause(),
+                        primaryErrorType = error.toSanitizedErrorType(),
                         rollbackFailures = rollbackFailures,
                     ),
                 )
@@ -502,7 +502,7 @@ class RealServerRepository(
                         error = error,
                         rollbackFailure = rollbackFailures.toDiagnosticString(),
                         code = DomainErrorCode.ServerDeleteLocalFailed(
-                            primaryCause = error.toStorageCause(),
+                            primaryErrorType = error.toSanitizedErrorType(),
                             rollbackFailures = rollbackFailures,
                         ),
                     )
@@ -671,7 +671,7 @@ class RealServerRepository(
             } catch (error: Throwable) {
                 failures += ServerStorageRollbackFailure(
                     target = ServerStorageRollbackTarget.Token,
-                    cause = error.toStorageCause(),
+                    errorType = error.toSanitizedErrorType(),
                 )
             }
         }
@@ -681,7 +681,7 @@ class RealServerRepository(
             } catch (error: Throwable) {
                 failures += ServerStorageRollbackFailure(
                     target = ServerStorageRollbackTarget.ServerRecord,
-                    cause = error.toStorageCause(),
+                    errorType = error.toSanitizedErrorType(),
                 )
             }
         }
@@ -706,7 +706,7 @@ class RealServerRepository(
             } catch (error: Throwable) {
                 failures += ServerStorageRollbackFailure(
                     target = ServerStorageRollbackTarget.Token,
-                    cause = error.toStorageCause(),
+                    errorType = error.toSanitizedErrorType(),
                 )
             }
         }
@@ -716,7 +716,7 @@ class RealServerRepository(
             } catch (error: Throwable) {
                 failures += ServerStorageRollbackFailure(
                     target = ServerStorageRollbackTarget.ServerRecord,
-                    cause = error.toStorageCause(),
+                    errorType = error.toSanitizedErrorType(),
                 )
             }
         }
@@ -726,7 +726,7 @@ class RealServerRepository(
             } catch (error: Throwable) {
                 failures += ServerStorageRollbackFailure(
                     target = ServerStorageRollbackTarget.SidebarPin,
-                    cause = error.toStorageCause(),
+                    errorType = error.toSanitizedErrorType(),
                 )
             }
         }
@@ -736,7 +736,7 @@ class RealServerRepository(
             } catch (error: Throwable) {
                 failures += ServerStorageRollbackFailure(
                     target = ServerStorageRollbackTarget.ActiveServer,
-                    cause = error.toStorageCause(),
+                    errorType = error.toSanitizedErrorType(),
                 )
             }
         }
@@ -837,8 +837,8 @@ class RealServerRepository(
                 ServerStorageRollbackTarget.SidebarPin -> "sidebar pin rollback failed"
                 ServerStorageRollbackTarget.ActiveServer -> "active server rollback failed"
             }
-            val cause = failure.cause?.takeIf { it.isNotBlank() }
-            if (cause != null) "$targetName: $cause" else targetName
+            val errorType = failure.errorType?.takeIf { it.isNotBlank() }
+            if (errorType != null) "$targetName: $errorType" else targetName
         }
 
     private fun normalizeAlternateLines(lines: List<ServerConnectionLine>): DomainResult<List<ServerConnectionLine>> {
@@ -948,8 +948,10 @@ private fun DatasourceResult<Unit>.toDomainUnit(): DomainResult<Unit> = when (th
     is DatasourceResult.Failure -> DomainResult.Failure(error.toDomainError())
 }
 
+private fun Throwable.toSanitizedErrorType(): String = this::class.simpleName ?: "Throwable"
+
 private fun Throwable.toStorageCause(): String {
-    val type = this::class.simpleName ?: "Throwable"
+    val type = toSanitizedErrorType()
     val detail = message?.takeIf { it.isNotBlank() }
     return if (detail == null) type else "$type: $detail"
 }

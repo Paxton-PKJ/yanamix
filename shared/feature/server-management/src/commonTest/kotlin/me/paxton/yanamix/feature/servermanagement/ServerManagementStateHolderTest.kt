@@ -235,17 +235,17 @@ class ServerManagementStateHolderTest {
             logoutResult = DomainResult.Failure(
                 DomainError.ExternalFailure(
                     message = "Failed to clear local Emby session.",
-                    cause = "IOException: disk unavailable; rollback: token rollback failed: IOException: token restore denied; server rollback failed: IOException: records restore denied",
+                    cause = "IOException: C:\\Users\\alice\\AppData\\Local\\Yanamix\\tokens.db?sig=secret-sig; rollback: token rollback failed: IOException; server rollback failed: IOException",
                     code = DomainErrorCode.ServerLogoutLocalClearFailed(
-                        primaryCause = "IOException: disk unavailable",
+                        primaryErrorType = "IOException",
                         rollbackFailures = listOf(
                             ServerStorageRollbackFailure(
                                 target = ServerStorageRollbackTarget.Token,
-                                cause = "IOException: token restore denied",
+                                errorType = "IOException",
                             ),
                             ServerStorageRollbackFailure(
                                 target = ServerStorageRollbackTarget.ServerRecord,
-                                cause = "IOException: records restore denied",
+                                errorType = "IOException",
                             ),
                         ),
                     ),
@@ -262,12 +262,12 @@ class ServerManagementStateHolderTest {
         assertEquals(0, failureCalls)
         val failureMessage = assertIs<ServerManagementUiState.Content>(failureHolder.state.value).message.orEmpty()
         assertTrue(failureMessage.contains("退出登录失败"))
-        assertTrue(failureMessage.contains("IOException: disk unavailable"))
         assertTrue(failureMessage.contains("回滚失败"))
         assertTrue(failureMessage.contains("令牌回滚失败"))
         assertTrue(failureMessage.contains("服务器记录回滚失败"))
-        assertTrue(failureMessage.contains("IOException: token restore denied"))
-        assertTrue(failureMessage.contains("IOException: records restore denied"))
+        assertFalse(failureMessage.contains("IOException"))
+        assertFalse(failureMessage.contains("tokens.db"))
+        assertFalse(failureMessage.contains("sig=secret-sig"))
         assertFalse(failureMessage.contains("Failed to clear local Emby session"))
         assertFalse(failureMessage.contains("rollback failed"))
     }
