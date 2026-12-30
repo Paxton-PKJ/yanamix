@@ -453,4 +453,58 @@ class DanmakuSeekBackfillPruningTest {
         assertEquals(exactInFlightIds(state, dataset, seekPosMs, customFontMeasurer), visibleAfterToggle)
         assertTrue("trad-to-wide-simp" in visibleAfterToggle, "Wider simplified glyph must not be dropped after toggle")
     }
+
+    @Test
+    fun coldSeek_highRepetitionAlternatingExpiredRolling_reusesDisplayTextWithinPassWithoutPollutingBaseWidthCache() {
+        // 16 alternating expired display texts (> Compose TextMeasurer's default 8-entry cache),
+        // including traditional/simplified pairs that collapse to the same displayText when convertToSimplified = true.
+        val expiredPool = List(16) { idx ->
+            if (idx % 2 == 0) "彈幕熱梗${idx / 2}" else "弹幕热梗${idx / 2}"
+        }
+        val entries = buildList {
+            for (i in 0 until 400) {
+                add(rolling("exp-$i", i * 100L, expiredPool[i % expiredPool.size]))
+            }
+            // Recent in-flight comments use completely disjoint texts from expiredPool.
+            add(rolling("in-flight-1", 57_000L, "近期在途甲"))
+            add(rolling("in-flight-2", 58_500L, "近期在途乙"))
+        }
+        val seekPosMs = 60_000L
+        val measurerImpl: (String) -> Float = { codePointCount(it) * 24f }
+
+        val measuredCalls = mutableListOf<String>()
+        val state = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
+            updateConfig(config.copy(convertToSimplified = true))
+            setWidthMeasurer { text -> measuredCalls.add(text); measurerImpl(text) }
+            setHostSize(1920f, 1080f, 1f)
+            repopulate(entries, 0L, enterFromRightEdge = true)
+            setPaused(false)
+            seek(seekPosMs)
+            at(seekPosMs)
+        }
+
+        // Exact visibility parity
+        assertEquals(exactInFlightIds(state, entries, seekPosMs, measurerImpl), state.visibleDanmaku.map { it.danmaku.id }.toSet())
+        assertEquals(setOf("in-flight-1", "in-flight-2"), state.visibleDanmaku.map { it.danmaku.id }.toSet())
+
+        // 16 raw expired entries collapse to 8 distinct simplified displayTexts + 2 in-flight displayTexts = 10 total calls
+        // (instead of 400 + 2 = 402 calls without pass-scoped displayText reuse).
+        assertEquals(
+            measuredCalls.toSet().size,
+            measuredCalls.size,
+            "Each distinct displayText should be measured at most once during cold seek: $measuredCalls",
+        )
+        assertEquals(10, measuredCalls.size)
+
+        // Persistent baseWidthCache must retain ONLY the 2 in-flight comments (zero expired history).
+        assertEquals(2, state.baseWidthCacheSize)
+
+        // Same-generation repeated seek within the proven prefix makes zero widthMeasurer calls.
+        measuredCalls.clear()
+        state.seek(59_000L)
+        state.at(59_000L)
+        assertEquals(0, measuredCalls.size, "Repeated seek within proven prefix should reuse proven widths")
+        assertEquals(exactInFlightIds(state, entries, 59_000L, measurerImpl), state.visibleDanmaku.map { it.danmaku.id }.toSet())
+        assertEquals(2, state.baseWidthCacheSize)
+    }
 }
