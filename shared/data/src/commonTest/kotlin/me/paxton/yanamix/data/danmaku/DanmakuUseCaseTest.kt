@@ -25,6 +25,7 @@ import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -595,12 +596,206 @@ class DanmakuUseCaseTest {
         assertTrue(source2.wasCancelled, "父协程取消时应取消在途的 source-2")
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_higherPrioritySourceThrowsDirectException_siblingContinuesAndReturnsBestMatch() = runTest {
+        val boom = IllegalStateException("source-1 crashed")
+        val recorder = RecordingLogger()
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 50L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = boom,
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 150L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s2-1", providerId = "source-2"))
+            ),
+            fetchResult = DanmakuProviderResult.Success(
+                listOf(danmakuFixture(id = "d-2", providerId = "source-2"))
+            ),
+        )
+        val source3 = DelayedDanmakuProvider(
+            id = "source-3",
+            searchDelayMs = 500L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s3-1", providerId = "source-3"))
+            ),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2, source3),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-1"),
+                    defaultSource("source-2"),
+                    defaultSource("source-3"),
+                ),
+            ),
+            logger = recorder,
+        )
+
+        val startTime = currentTime
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals("source-2", result.value.providerId)
+        assertEquals(listOf("d-2"), result.value.danmaku.map { it.id })
+        assertEquals(150L, elapsed, "高优先级源直接抛异常后兄弟源应继续并发完成，总耗时应为 150ms")
+        assertFalse(source2.wasCancelled, "source-1 直接抛异常不得取消兄弟源 source-2")
+        assertTrue(source3.wasCancelled, "source-2 胜出后应取消更低优先级的 source-3")
+        assertTrue(source3.fetchCalls.isEmpty())
+        assertTrue(recorder.causes().contains(boom), "直接抛出的异常应以 Warning 日志保留 cause，不得静默吞掉")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_allSourcesThrowDirectExceptions_doesNotCancelSiblingsAndReturnsFailure() = runTest {
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 40L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = IllegalStateException("boom-1"),
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 100L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = RuntimeException("boom-2"),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("source-1"), defaultSource("source-2")),
+            ),
+        )
+
+        val startTime = currentTime
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Failure>(result)
+        assertIs<DomainError.ExternalFailure>(result.error)
+        assertFalse(source2.wasCancelled, "source-1 在 40ms 抛异常不得取消在途的 source-2")
+        assertEquals(100L, elapsed)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun search_siblingSourceThrowsDirectException_otherSourcesContinueAndReturnMatches() = runTest {
+        val boom = IllegalStateException("source-1 crashed")
+        val recorder = RecordingLogger()
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 50L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = boom,
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 150L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s2-1", providerId = "source-2"))
+            ),
+        )
+        val source3 = DelayedDanmakuProvider(
+            id = "source-3",
+            searchDelayMs = 80L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s3-1", providerId = "source-3"))
+            ),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2, source3),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-1"),
+                    defaultSource("source-2"),
+                    defaultSource("source-3"),
+                ),
+            ),
+            logger = recorder,
+        )
+
+        val startTime = currentTime
+        val result = useCase.search(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Success<List<DanmakuSourceSearchResult>>>(result)
+        assertEquals(listOf("source-1", "source-2", "source-3"), result.value.map { it.providerId })
+        assertEquals("source-1 crashed", result.value[0].error)
+        assertTrue(result.value[0].matches.isEmpty())
+        assertEquals(null, result.value[1].error)
+        assertEquals(listOf("s2-1"), result.value[1].matches.map { it.episodeId })
+        assertEquals(null, result.value[2].error)
+        assertEquals(listOf("s3-1"), result.value[2].matches.map { it.episodeId })
+        assertFalse(source2.wasCancelled, "source-1 抛异常不得取消兄弟源 source-2")
+        assertFalse(source3.wasCancelled, "source-1 抛异常不得取消兄弟源 source-3")
+        assertEquals(150L, elapsed)
+        assertTrue(recorder.causes().contains(boom))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_afterSiblingThrowsDirectException_externalCancellationStillCancelsRemainingInFlightSources() = runTest {
+        val started2 = CompletableDeferred<Unit>()
+        val started3 = CompletableDeferred<Unit>()
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 30L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = IllegalStateException("source-1 boom"),
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 1_000L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            onSearchStarted = { started2.complete(Unit) },
+        )
+        val source3 = DelayedDanmakuProvider(
+            id = "source-3",
+            searchDelayMs = 1_000L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            onSearchStarted = { started3.complete(Unit) },
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2, source3),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-1"),
+                    defaultSource("source-2"),
+                    defaultSource("source-3"),
+                ),
+            ),
+        )
+
+        val job = launch {
+            useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        }
+        started2.await()
+        started3.await()
+        advanceTimeBy(50L)
+        runCurrent()
+
+        assertFalse(source2.wasCancelled, "source-1 抛异常后、外部取消前，source-2 应仍在运行")
+        assertFalse(source3.wasCancelled, "source-1 抛异常后、外部取消前，source-3 应仍在运行")
+
+        job.cancel()
+        job.join()
+
+        assertTrue(source2.wasCancelled, "外部取消应取消仍在运行的 source-2")
+        assertTrue(source3.wasCancelled, "外部取消应取消仍在运行的 source-3")
+    }
+
     private class DelayedDanmakuProvider(
         override val id: String,
         private val searchDelayMs: Long,
         private val searchResult: DanmakuProviderResult<List<DanmakuMatch>>,
         private val fetchResult: DanmakuProviderResult<List<Danmaku>> = DanmakuProviderResult.Success(emptyList()),
         private val onSearchStarted: () -> Unit = {},
+        private val searchException: Throwable? = null,
     ) : DanmakuProvider {
         override val capabilities: DanmakuProviderCapabilities = DanmakuProviderCapabilities()
         var wasCancelled: Boolean = false
@@ -614,6 +809,7 @@ class DanmakuUseCaseTest {
             onSearchStarted()
             try {
                 delay(searchDelayMs)
+                searchException?.let { throw it }
                 return searchResult
             } catch (e: CancellationException) {
                 wasCancelled = true
@@ -629,6 +825,7 @@ class DanmakuUseCaseTest {
 
     private class RecordingLogger : AppLogger {
         private val entries = mutableListOf<LogContext?>()
+        private val loggedCauses = mutableListOf<Throwable?>()
 
         override fun log(
             level: LogLevel,
@@ -638,9 +835,13 @@ class DanmakuUseCaseTest {
             context: LogContext?,
         ) {
             entries += context
+            loggedCauses += cause
         }
 
         /** 本次记录到的全部非空 operation，按记录顺序。 */
         fun operations(): List<String> = entries.mapNotNull { it?.operation }
+
+        /** 本次记录到的全部非空 cause，按记录顺序。 */
+        fun causes(): List<Throwable> = loggedCauses.filterNotNull()
     }
 }

@@ -1,8 +1,9 @@
 package me.paxton.yanamix.data.danmaku
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
@@ -71,10 +72,12 @@ class RealDanmakuUseCase(
 
         // 并发启动所有启用源搜索，仍严格按 enabledEntries 优先级顺序检查结果：高优先级源命中阈值即立刻取消
         // 剩余低优先级源任务并只对胜出源 fetch，兼顾多源回退延迟与单源优先级契约。
+        // 使用 supervisorScope + safeProviderSearch 做单源异常隔离：某个 provider 直接抛出非取消异常时
+        // 仅视为该源失败并记录日志，不取消仍在运行的兄弟源，同时继续向上传播 CancellationException。
         var searchFailCount = 0
-        val winner: WinningCandidate? = coroutineScope {
+        val winner: WinningCandidate? = supervisorScope {
             val deferreds = targets.map { (entry, provider) ->
-                async { provider.search(query, entry.address) }
+                async { safeProviderSearch(provider, query, entry.address) }
             }
             try {
                 var found: WinningCandidate? = null
@@ -200,7 +203,7 @@ class RealDanmakuUseCase(
             entry to provider
         }
 
-        val results = coroutineScope {
+        val results = supervisorScope {
             targets.map { (entry, provider) ->
                 async {
                     searchSource(entry, provider, query)
@@ -210,12 +213,29 @@ class RealDanmakuUseCase(
         return DomainResult.Success(results)
     }
 
+    private suspend fun safeProviderSearch(
+        provider: DanmakuProvider,
+        query: DanmakuSearchQuery,
+        address: String?,
+    ): DanmakuProviderResult<List<DanmakuMatch>> {
+        return try {
+            provider.search(query, address)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DanmakuProviderResult.Error(
+                message = e.message ?: e::class.simpleName ?: "Provider search failed",
+                cause = e,
+            )
+        }
+    }
+
     private suspend fun searchSource(
         entry: DanmakuSourceEntry,
         provider: DanmakuProvider,
         query: DanmakuSearchQuery,
     ): DanmakuSourceSearchResult {
-        return when (val result = provider.search(query, entry.address)) {
+        return when (val result = safeProviderSearch(provider, query, entry.address)) {
             is DanmakuProviderResult.Success -> {
                 // 用综合打分(标题相似度 + 季号 + 集号),而非仅标题相似度:仅标题会让同一番剧的
                 // 每一集都因 animeTitle 相同而得分恒为 100%,无法区分「哪一集更贴近当前播放集」。
