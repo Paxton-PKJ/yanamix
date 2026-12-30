@@ -141,6 +141,7 @@ import me.paxton.yanamix.domain.media.PersonSearchItem
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SortDirection
+import me.paxton.yanamix.domain.media.TagId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
@@ -2158,6 +2159,8 @@ class CachingMediaRepositoryTest {
         val variants = listOf(
             baseQuery.copy(libraryId = libraryId),
             baseQuery.copy(genreId = GenreId("genre-1")),
+            baseQuery.copy(genreName = "Action"),
+            baseQuery.copy(tagId = TagId("tag-1")),
             baseQuery.copy(recursive = true),
             baseQuery.copy(mediaTypes = setOf(MediaType.Series)),
             baseQuery.copy(sort = MediaSort(MediaSortField.ReleaseDate, SortDirection.Descending)),
@@ -2181,6 +2184,28 @@ class CachingMediaRepositoryTest {
             assertSuccess(fixture.repository.browseOnce(baseQuery.copy(cachePolicy = CachePolicy.CacheOnly))).single().title,
         )
         assertEquals(variants.size + 1, datasource.browseCalls)
+    }
+
+    @Test
+    fun browseCacheKeyNormalizesBlankGenreNameAndEscapesColonsAndPercent() {
+        val scope = CacheScope(serverId, userId)
+        val baseQuery = MediaQuery(serverId)
+        val baseKey = baseQuery.browseCacheKey(scope)
+
+        assertTrue(baseKey.startsWith("browse:v9:"))
+        assertEquals(baseKey, baseQuery.copy(genreName = "").browseCacheKey(scope))
+        assertEquals(baseKey, baseQuery.copy(genreName = "   \t ").browseCacheKey(scope))
+
+        val colonGenreKey = baseQuery.copy(genreName = "Sci:Fi").browseCacheKey(scope)
+        val splitGenreAndTagKey = baseQuery.copy(genreName = "Sci", tagId = TagId("Fi")).browseCacheKey(scope)
+        val percentEncodedGenreKey = baseQuery.copy(genreName = "Sci%3AFi").browseCacheKey(scope)
+
+        assertNotEquals(colonGenreKey, splitGenreAndTagKey)
+        assertNotEquals(colonGenreKey, percentEncodedGenreKey)
+        assertEquals(baseKey.split(':').size, colonGenreKey.split(':').size)
+        assertEquals(colonGenreKey.replaceFirst("browse:v9:", "browse:"), cacheFamilyKey(colonGenreKey))
+        assertTrue(colonGenreKey.contains("Sci%3AFi"))
+        assertTrue(percentEncodedGenreKey.contains("Sci%253AFi"))
     }
 
     @Test
@@ -6042,10 +6067,10 @@ class CachingMediaRepositoryTest {
         assertSuccess(fixture.repository.browseOnce(query))
 
         val currentKey = assertNotNull(
-            fixture.driver.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v8:%'"),
+            fixture.driver.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v9:%'"),
         )
-        val oldKey = currentKey.replaceFirst("browse:v8:", "browse:v7:")
-        val familyKey = currentKey.replaceFirst("browse:v8:", "browse:")
+        val oldKey = currentKey.replaceFirst("browse:v9:", "browse:v8:")
+        val familyKey = currentKey.replaceFirst("browse:v9:", "browse:")
         fixture.cache.cachedMediaItemContributionQueries.insertCommit()
         val oldCommitId = fixture.cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
         fixture.cache.cachedMediaItemContributionQueries.insertOrReplace(
@@ -6687,10 +6712,10 @@ class CachingMediaRepositoryTest {
         assertSuccess(fixture.repository.details(MediaRef(serverId, MediaId(protectedId))))
 
         val currentKey = assertNotNull(
-            fixture.driver.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v8:%'"),
+            fixture.driver.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v9:%'"),
         )
-        val oldKey = currentKey.replaceFirst("browse:v8:", "browse:v7:")
-        val familyKey = currentKey.replaceFirst("browse:v8:", "browse:")
+        val oldKey = currentKey.replaceFirst("browse:v9:", "browse:v8:")
+        val familyKey = currentKey.replaceFirst("browse:v9:", "browse:")
         fixture.cache.transaction {
             fixture.cache.cachedMediaItemContributionQueries.insertCommit()
             val oldCommitId = fixture.cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()

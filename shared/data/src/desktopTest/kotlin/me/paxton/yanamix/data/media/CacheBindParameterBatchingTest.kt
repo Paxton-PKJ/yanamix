@@ -113,9 +113,9 @@ class CacheBindParameterBatchingTest {
         fixture.datasource.browseItems = listOf(item("current-0"))
         assertSuccess(fixture.repository.browseOnce(forceRefresh()))
 
-        val currentKey = fixture.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v8:%'")
+        val currentKey = fixture.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v9:%'")
         val family = fixture.singleString("SELECT family_key FROM CacheMetadata WHERE cache_key = '$currentKey'")
-        val oldKey = currentKey.replaceFirst("browse:v8:", "browse:v7:")
+        val oldKey = currentKey.replaceFirst("browse:v9:", "browse:v8:")
         val protectedId = episodes.first().id.value
         fixture.seedOldVersion(oldKey, family, mediaIds = listOf(protectedId, "old-only"))
 
