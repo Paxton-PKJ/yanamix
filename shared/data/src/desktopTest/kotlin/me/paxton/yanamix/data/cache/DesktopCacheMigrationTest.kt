@@ -22,7 +22,7 @@ class DesktopCacheMigrationTest {
 
         initializeDesktopCacheSchema(driver, databaseExisted = false)
 
-        assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+        assertEquals(13L, driver.singleLong("PRAGMA user_version"))
         assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
         assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
         assertEquals(cacheTableNames, driver.tableNames())
@@ -30,6 +30,26 @@ class DesktopCacheMigrationTest {
         // index_list 上非唯一、非 partial。
         assertEquals(listOf(IndexedColumn(0, "commit_id")), driver.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
         driver.assertCommitIndexShape()
+        assertEquals(
+            listOf(
+                IndexedColumn(0, "server_id"),
+                IndexedColumn(1, "user_id"),
+                IndexedColumn(2, "cache_key"),
+                IndexedColumn(3, "position"),
+                IndexedColumn(4, "media_id"),
+            ),
+            driver.indexColumns(QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME),
+        )
+        assertEquals(
+            listOf(
+                IndexedColumn(0, "server_id"),
+                IndexedColumn(1, "user_id"),
+                IndexedColumn(2, "source_key"),
+                IndexedColumn(3, "owner_kind"),
+                IndexedColumn(4, "owner_id"),
+            ),
+            driver.indexColumns(MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME),
+        )
         driver.close()
     }
 
@@ -53,7 +73,7 @@ class DesktopCacheMigrationTest {
 
         initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-        assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+        assertEquals(13L, driver.singleLong("PRAGMA user_version"))
         assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
         assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
         assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState"))
@@ -80,7 +100,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(0L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM PendingOperation WHERE server_id='s' AND user_id='u' AND entity_id='m' AND payload='true'"))
@@ -115,7 +135,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='CachedMediaLibraryMembership_local_intent_idx'"))
             assertEquals(2L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id='local'"))
@@ -149,7 +169,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             // 跨库两行折叠为一行，local_intent 取最大；另一 media 单行保留。
             assertEquals(2L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = 'shared'"))
@@ -228,7 +248,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             // (a) P7.6 补（.3 缺口）：既有快照点名的行迁移后仍可 JOIN——「搬结构列」不得把
             // 快照变成 Corrupt（快照在、行不在 ⇒ readCachedItems 判损坏、列表页回源一次）。
             // 放在结构断言之前：no-carry 变异（删 INSERT…SELECT）下红首先落在本断言。
@@ -295,7 +315,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             // (a) 旧双列消失、新单列在。
             val columns = driver.tableColumns("CachedMediaSyncWatermark")
             assertFalse(columns.contains("metadata_watermark_epoch_ms"), "metadata 列应随 P7.5 合并移除")
@@ -424,7 +444,7 @@ class DesktopCacheMigrationTest {
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
             // === 迁移保数：在新取号之前整组比较（不与取号后的重开期望混用）===
-            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertEquals(listOf(IndexedColumn(0, "commit_id")), driver.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
             driver.assertCommitIndexShape()
             // (a) 两个 scope 的 contribution、全部投影行、CacheMetadata、CachedQueryResult、队列行、
@@ -469,7 +489,7 @@ class DesktopCacheMigrationTest {
         try {
             initializeDesktopCacheSchema(reopened, databaseExisted = true)
 
-            assertEquals(11L, reopened.singleLong("PRAGMA user_version"))
+            assertEquals(13L, reopened.singleLong("PRAGMA user_version"))
             assertEquals(
                 1L,
                 reopened.singleLong(
@@ -480,6 +500,115 @@ class DesktopCacheMigrationTest {
             assertBusinessStateUnchanged(reopenedExpectation, captureBusinessState(reopened), "关库重开并再次生产初始化后")
         } finally {
             reopened.close()
+        }
+    }
+
+    @Test
+    fun migrationElevenAddsQueryResultAndImageIndexesWithoutTouchingData() {
+        val database = createTempDirectory("schema-11-to-12-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 11L)
+            driver.execute(null, "PRAGMA user_version = 11", 0, null)
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '$QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME'",
+                ),
+                "前置：版本 11 的库里不得已有 $QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME",
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '$MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME'",
+                ),
+                "前置：版本 11 的库里不得已有 $MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME",
+            )
+
+            driver.execute(
+                null,
+                "INSERT INTO CacheMetadata (cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)" +
+                    " VALUES ('browse:v11:s:u:lib-1', 's', 'u', 'browse', 9001)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedQueryResult (cache_key, media_id, server_id, user_id, position)" +
+                    " VALUES ('browse:v11:s:u:lib-1', 'media-1', 's', 'u', 0)," +
+                    " ('browse:v11:s:u:lib-1', 'media-2', 's', 'u', 1)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedMediaImage (server_id, user_id, owner_kind, owner_id, source_key, source_kind, url, full_size_url, kind, cached_at_epoch_ms)" +
+                    " VALUES ('s', 'u', 'Media', 'media-1', 'browse:v11:s:u:lib-1', 'browse', 'https://img/1', 'https://img/1-full', 'Primary', 9001)," +
+                    " ('s', 'u', 'Library', 'lib-1', 'libraries:v11:s:u', 'libraries', 'https://img/lib', NULL, 'Primary', 9002)",
+                0,
+                null,
+            )
+            val expectedQueryResults = driver.rowsAsStrings(
+                queryResultColumns,
+                "CachedQueryResult",
+                "cache_key, media_id, server_id, user_id",
+            )
+            val expectedImages = driver.rowsAsStrings(
+                listOf("server_id", "user_id", "owner_kind", "owner_id", "source_key", "source_kind", "url", "full_size_url", "kind", "cached_at_epoch_ms"),
+                "CachedMediaImage",
+                "server_id, user_id, owner_kind, owner_id, source_key, kind",
+            )
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(
+                listOf(
+                    IndexedColumn(0, "server_id"),
+                    IndexedColumn(1, "user_id"),
+                    IndexedColumn(2, "cache_key"),
+                    IndexedColumn(3, "position"),
+                    IndexedColumn(4, "media_id"),
+                ),
+                driver.indexColumns(QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME),
+            )
+            val qrIndex = driver.tableIndexes("CachedQueryResult")
+                .singleOrNull { it.name == QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME }
+                ?: error("CachedQueryResult 上缺少 $QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME")
+            assertFalse(qrIndex.unique)
+            assertFalse(qrIndex.partial)
+
+            assertEquals(
+                listOf(
+                    IndexedColumn(0, "server_id"),
+                    IndexedColumn(1, "user_id"),
+                    IndexedColumn(2, "source_key"),
+                    IndexedColumn(3, "owner_kind"),
+                    IndexedColumn(4, "owner_id"),
+                ),
+                driver.indexColumns(MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME),
+            )
+            val imgIndex = driver.tableIndexes("CachedMediaImage")
+                .singleOrNull { it.name == MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME }
+                ?: error("CachedMediaImage 上缺少 $MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME")
+            assertFalse(imgIndex.unique)
+            assertFalse(imgIndex.partial)
+
+            assertEquals(
+                expectedQueryResults,
+                driver.rowsAsStrings(queryResultColumns, "CachedQueryResult", "cache_key, media_id, server_id, user_id"),
+            )
+            assertEquals(
+                expectedImages,
+                driver.rowsAsStrings(
+                    listOf("server_id", "user_id", "owner_kind", "owner_id", "source_key", "source_kind", "url", "full_size_url", "kind", "cached_at_epoch_ms"),
+                    "CachedMediaImage",
+                    "server_id, user_id, owner_kind, owner_id, source_key, kind",
+                ),
+            )
+        } finally {
+            driver.close()
         }
     }
 
@@ -496,7 +625,7 @@ class DesktopCacheMigrationTest {
         try {
             assertIs<SerializedWriteSqliteDriver>(driver)
 
-            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
             assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
             assertEquals(cacheTableNames, driver.tableNames())
@@ -521,7 +650,7 @@ class DesktopCacheMigrationTest {
         try {
             assertIs<SerializedWriteSqliteDriver>(driver)
 
-            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
             assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
             assertEquals(cacheTableNames, driver.tableNames())
@@ -535,6 +664,915 @@ class DesktopCacheMigrationTest {
             driver.close()
         }
     }
+
+    /**
+     * 10 → 13 迁移（含 12.sqm 新增 CachedMediaDetailRef）与惰性回填等价性测试：
+     * 升级包含有效、版本不匹配、以及损坏 JSON 的 CachedMediaDetail 的 schema-10 数据库后，
+     * 首次写入列表触发按 scope 反连接回填，仅对有效且版本匹配的详情写入 CachedMediaDetailRef，
+     * 对损坏详情记录 Warning 且不保护，GC 保护结果与改造前完全等价。
+     */
+    @Test
+    fun migrationFromSchemaTenBackfillsDetailRefsWithExactGcProtectionEquivalence() {
+        val database = createTempDirectory("detail-ref-schema10-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 10L)
+            driver.execute(null, "PRAGMA user_version = 10", 0, null)
+            assertEquals(
+                0L,
+                driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CachedMediaDetailRef'"),
+                "前置：schema 10 不应包含 CachedMediaDetailRef 表",
+            )
+
+            val scope = CacheScope(me.paxton.yanamix.domain.id.ServerId("server-m"), me.paxton.yanamix.domain.id.UserId("user-m"))
+            val validPayload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(
+                    title = "Valid Series",
+                    type = "Series",
+                    seriesId = "parent-series-ref",
+                    seasons = listOf(SeasonPayload(id = "season-valid", title = "Season 1")),
+                    episodes = listOf(
+                        EpisodePayload(id = "ep-valid-1", title = "Ep 1"),
+                        EpisodePayload(id = "ep-valid-2", title = "Ep 2"),
+                    ),
+                ),
+            )
+            val staleVersionPayload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(
+                    title = "Old Version Series",
+                    type = "Series",
+                    episodes = listOf(EpisodePayload(id = "ep-stale-version", title = "Stale Ep")),
+                ),
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedMediaDetail (server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms) VALUES (?, ?, ?, ?, ?, ?)",
+                6,
+            ) {
+                bindString(0, scope.serverId.value)
+                bindString(1, scope.userId.value)
+                bindString(2, "detail-valid")
+                bindString(3, validPayload)
+                bindLong(4, CachedMediaDetailPayload.VERSION)
+                bindLong(5, 1_000L)
+            }
+            driver.execute(
+                null,
+                "INSERT INTO CachedMediaDetail (server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms) VALUES (?, ?, ?, ?, ?, ?)",
+                6,
+            ) {
+                bindString(0, scope.serverId.value)
+                bindString(1, scope.userId.value)
+                bindString(2, "detail-stale-version")
+                bindString(3, staleVersionPayload)
+                bindLong(4, CachedMediaDetailPayload.VERSION - 1L)
+                bindLong(5, 1_000L)
+            }
+            driver.execute(
+                null,
+                "INSERT INTO CachedMediaDetail (server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms) VALUES (?, ?, ?, ?, ?, ?)",
+                6,
+            ) {
+                bindString(0, scope.serverId.value)
+                bindString(1, scope.userId.value)
+                bindString(2, "detail-corrupt")
+                bindString(3, "{not-valid-json")
+                bindLong(4, CachedMediaDetailPayload.VERSION)
+                bindLong(5, 1_000L)
+            }
+
+            // Seed CachedMediaItem / Contribution / UserState for every candidate ID plus an unreferenced garbage ID.
+            driver.execute(null, "INSERT INTO CachedMediaContributionCommit(commit_id) VALUES (1)", 0, null)
+            val allCandidateIds = listOf(
+                "detail-valid",
+                "parent-series-ref",
+                "season-valid",
+                "ep-valid-1",
+                "ep-valid-2",
+                "detail-stale-version",
+                "ep-stale-version",
+                "detail-corrupt",
+                "garbage-unreferenced",
+            )
+            allCandidateIds.forEach { mediaId ->
+                driver.execute(
+                    null,
+                    "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, aggregate_version, projected_commit_id, cached_at_epoch_ms) " +
+                        "VALUES ('${scope.serverId.value}', '${scope.userId.value}', '$mediaId', 'Title $mediaId', 'Movie', 1, 1, 1000)",
+                    0,
+                    null,
+                )
+                driver.execute(
+                    null,
+                    "INSERT INTO CachedMediaItemContribution (server_id, user_id, media_id, source_key, source_kind, commit_id, title, type, cached_at_epoch_ms) " +
+                        "VALUES ('${scope.serverId.value}', '${scope.userId.value}', '$mediaId', 'old-source', 'Browse', 1, 'Title $mediaId', 'Movie', 1000)",
+                    0,
+                    null,
+                )
+                driver.execute(
+                    null,
+                    "INSERT INTO CachedMediaUserState (server_id, user_id, media_id, watched_status, is_favorite, cached_at_epoch_ms) " +
+                        "VALUES ('${scope.serverId.value}', '${scope.userId.value}', '$mediaId', 'Unwatched', 0, 1000)",
+                    0,
+                    null,
+                )
+            }
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(
+                listOf(
+                    IndexedColumn(0, "server_id"),
+                    IndexedColumn(1, "user_id"),
+                    IndexedColumn(2, "payload_version"),
+                    IndexedColumn(3, "ref_media_id"),
+                ),
+                driver.indexColumns("CachedMediaDetailRef_scope_version_ref_idx"),
+            )
+            assertEquals(3L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaDetail"), "迁移不得丢失既有详情行")
+            assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaDetailRef"), "迁移本身不解码 JSON，由惰性回填补齐")
+
+            val warnings = mutableListOf<String>()
+            val logger = object : AppLogger {
+                override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                    if (level == LogLevel.Warning) warnings += message
+                }
+            }
+            val cache = YanamixCache(driver)
+            val commits = me.paxton.yanamix.data.media.MediaCacheCommitPipeline(
+                inFlightCoordinator = me.paxton.yanamix.data.media.CacheInFlightCoordinator(),
+                monotonicClock = { 0L },
+                logger = logger,
+                readSession = { null },
+            )
+            val writes = me.paxton.yanamix.data.media.MediaCacheWrites(
+                sqlCacheLifecycle = SqlCacheLifecycle(cache),
+                sharedScopeMediaGc = me.paxton.yanamix.data.media.SharedScopeMediaGc(driver),
+                clock = { 2_000L },
+                logger = logger,
+                commits = commits,
+                readSession = { null },
+            )
+
+            writes.writeCachedItems(
+                scope = scope,
+                cacheKey = "browse:v8:${scope.serverId.value}:${scope.userId.value}:lib-1",
+                items = listOf(
+                    me.paxton.yanamix.domain.media.MediaItem(
+                        ref = me.paxton.yanamix.domain.id.MediaRef(scope.serverId, me.paxton.yanamix.domain.id.MediaId("browse-live")),
+                        title = "Browse Live",
+                        type = me.paxton.yanamix.domain.media.MediaType.Movie,
+                        isFavorite = false,
+                    ),
+                ),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = 2_000L,
+                replaceSnapshot = true,
+            )
+
+            val expectedProtected = setOf("detail-valid", "parent-series-ref", "season-valid", "ep-valid-1", "ep-valid-2")
+            assertEquals(
+                expectedProtected,
+                cache.cachedMediaDetailRefQueries
+                    .selectDistinctRefMediaIdsByScopeAndVersion(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        CachedMediaDetailPayload.VERSION,
+                    )
+                    .executeAsList()
+                    .toSet(),
+                "回填后的受保护集合必须仅包含有效且版本匹配的详情引用",
+            )
+            assertTrue(
+                warnings.any { it.contains("detail-corrupt") },
+                "损坏的详情 payload 必须按既有行为记 Warning: $warnings",
+            )
+
+            val expectedSurviving = expectedProtected + "browse-live"
+            listOf("CachedMediaItem", "CachedMediaItemContribution", "CachedMediaUserState").forEach { table ->
+                val actual = driver.rowsAsStrings(listOf("media_id"), table, "media_id").mapNotNull { it.single() }.toSet()
+                assertEquals(
+                    expectedSurviving,
+                    actual,
+                    "$table 的 GC 保护结果必须与迁移前严格等价（版本不匹配、损坏详情及垃圾条目均被回收）",
+                )
+            }
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * 11 → 12 → 13 顺序升级（11.sqm → 12.sqm）：验证分步迁移后 user_version 为 13、
+     * PRAGMA integrity_check 为 ok、PR #29 索引与 PR #36 引用表/索引全部就位且既有数据无损。
+     */
+    @Test
+    fun sequentialUpgradeFromSchemaElevenThroughTwelveToThirteenPreservesDataAndSchemaIntegrity() {
+        val database = createTempDirectory("schema-11-12-13-sequential").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 11L)
+            driver.execute(null, "PRAGMA user_version = 11", 0, null)
+            assertEquals(11L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '$QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME'",
+                ),
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '$MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME'",
+                ),
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CachedMediaDetailRef'",
+                ),
+            )
+
+            val detailPayload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(
+                    title = "Sequential Series",
+                    type = "Series",
+                    seasons = listOf(SeasonPayload(id = "seq-season-1", title = "Season 1")),
+                    episodes = listOf(EpisodePayload(id = "seq-ep-1", title = "Episode 1")),
+                ),
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CacheMetadata (cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)" +
+                    " VALUES ('browse:v11:s-seq:u-seq:lib-1', 's-seq', 'u-seq', 'browse', 5000)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedQueryResult (cache_key, media_id, server_id, user_id, position)" +
+                    " VALUES ('browse:v11:s-seq:u-seq:lib-1', 'seq-movie-1', 's-seq', 'u-seq', 0)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedMediaImage (server_id, user_id, owner_kind, owner_id, source_key, source_kind, url, full_size_url, kind, cached_at_epoch_ms)" +
+                    " VALUES ('s-seq', 'u-seq', 'Media', 'seq-movie-1', 'browse:v11:s-seq:u-seq:lib-1', 'browse', 'https://img/seq-1', NULL, 'Primary', 5000)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedMediaDetail (server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms)" +
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                6,
+            ) {
+                bindString(0, "s-seq")
+                bindString(1, "u-seq")
+                bindString(2, "seq-series-1")
+                bindString(3, detailPayload)
+                bindLong(4, CachedMediaDetailPayload.VERSION)
+                bindLong(5, 5000L)
+            }
+
+            // Step 1: 11 -> 12 (11.sqm)
+            YanamixCache.Schema.migrate(driver, 11L, 12L)
+            driver.execute(null, "PRAGMA user_version = 12", 0, null)
+            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals("ok", driver.singleString("PRAGMA integrity_check"))
+            assertEquals(
+                listOf(
+                    IndexedColumn(0, "server_id"),
+                    IndexedColumn(1, "user_id"),
+                    IndexedColumn(2, "cache_key"),
+                    IndexedColumn(3, "position"),
+                    IndexedColumn(4, "media_id"),
+                ),
+                driver.indexColumns(QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME),
+            )
+            assertEquals(
+                listOf(
+                    IndexedColumn(0, "server_id"),
+                    IndexedColumn(1, "user_id"),
+                    IndexedColumn(2, "source_key"),
+                    IndexedColumn(3, "owner_kind"),
+                    IndexedColumn(4, "owner_id"),
+                ),
+                driver.indexColumns(MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME),
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CachedMediaDetailRef'",
+                ),
+                "schema 12 尚未包含 CachedMediaDetailRef 表",
+            )
+
+            // Step 2: 12 -> 13 (12.sqm via production initializer)
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            assertEquals("ok", driver.singleString("PRAGMA integrity_check"))
+            assertEquals(cacheTableNames, driver.tableNames())
+            assertEquals(
+                listOf(
+                    IndexedColumn(0, "server_id"),
+                    IndexedColumn(1, "user_id"),
+                    IndexedColumn(2, "payload_version"),
+                    IndexedColumn(3, "ref_media_id"),
+                ),
+                driver.indexColumns(DETAIL_REF_SCOPE_VERSION_REF_INDEX_NAME),
+            )
+            val detailRefIndex = driver.tableIndexes("CachedMediaDetailRef")
+                .singleOrNull { it.name == DETAIL_REF_SCOPE_VERSION_REF_INDEX_NAME }
+                ?: error("CachedMediaDetailRef 上缺少 $DETAIL_REF_SCOPE_VERSION_REF_INDEX_NAME")
+            assertFalse(detailRefIndex.unique)
+            assertFalse(detailRefIndex.partial)
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaDetail"))
+            assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaDetailRef"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * 存量详情惰性回填与后续写入零全量重解码验证：
+     * schema 11 → 12 → 13 升级后的首次写入/GC 按 scope 惰性回填 CachedMediaDetailRef；
+     * 后续再次写入/GC 时，反连接查询返回 0 行且不触发任何全量 CachedMediaDetail 读取或 JSON 重解码。
+     */
+    @Test
+    fun upgradedDatabaseLazilyBackfillsExistingDetailRefsOnceWithoutReDecodingOnSubsequentWrites() {
+        val database = createTempDirectory("detail-ref-lazy-backfill-once").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val rawDriver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(rawDriver, 1L, 11L)
+            rawDriver.execute(null, "PRAGMA user_version = 11", 0, null)
+            YanamixCache.Schema.migrate(rawDriver, 11L, 12L)
+            rawDriver.execute(null, "PRAGMA user_version = 12", 0, null)
+
+            val scope = CacheScope(
+                me.paxton.yanamix.domain.id.ServerId("server-backfill"),
+                me.paxton.yanamix.domain.id.UserId("user-backfill"),
+            )
+            val series1Payload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(
+                    title = "Series One",
+                    type = "Series",
+                    seriesId = "parent-series-1",
+                    seasons = listOf(SeasonPayload(id = "s1-season-1", title = "S1")),
+                    episodes = listOf(EpisodePayload(id = "s1-ep-1", title = "E1")),
+                ),
+            )
+            val series2Payload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(
+                    title = "Series Two",
+                    type = "Series",
+                    seasons = listOf(SeasonPayload(id = "s2-season-1", title = "S1")),
+                    episodes = listOf(EpisodePayload(id = "s2-ep-1", title = "E1")),
+                ),
+            )
+            listOf("series-1" to series1Payload, "series-2" to series2Payload).forEach { (id, payload) ->
+                rawDriver.execute(
+                    null,
+                    "INSERT INTO CachedMediaDetail (server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms)" +
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                    6,
+                ) {
+                    bindString(0, scope.serverId.value)
+                    bindString(1, scope.userId.value)
+                    bindString(2, id)
+                    bindString(3, payload)
+                    bindLong(4, CachedMediaDetailPayload.VERSION)
+                    bindLong(5, 1_000L)
+                }
+            }
+
+            rawDriver.execute(null, "INSERT INTO CachedMediaContributionCommit(commit_id) VALUES (1)", 0, null)
+            val seededIds = listOf(
+                "series-1", "parent-series-1", "s1-season-1", "s1-ep-1",
+                "series-2", "s2-season-1", "s2-ep-1",
+                "garbage-unreferenced",
+            )
+            seededIds.forEach { mediaId ->
+                seedMediaRowsForGc(rawDriver, scope, mediaId)
+            }
+
+            // 12 -> 13
+            initializeDesktopCacheSchema(rawDriver, databaseExisted = true)
+            assertEquals(13L, rawDriver.singleLong("PRAGMA user_version"))
+            assertEquals(0L, rawDriver.singleLong("SELECT COUNT(*) FROM CachedMediaDetailRef"))
+
+            val recordedQueries = mutableListOf<Pair<String, Int>>()
+            val trackingDriver = object : SqlDriver by rawDriver {
+                override fun <R> executeQuery(
+                    identifier: Int?,
+                    sql: String,
+                    mapper: (app.cash.sqldelight.db.SqlCursor) -> QueryResult<R>,
+                    parameters: Int,
+                    binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?,
+                ): QueryResult<R> {
+                    var rows = 0
+                    val countingMapper: (app.cash.sqldelight.db.SqlCursor) -> QueryResult<R> = { cursor ->
+                        val wrapped = object : app.cash.sqldelight.db.SqlCursor by cursor {
+                            override fun next(): QueryResult<Boolean> {
+                                val res = cursor.next()
+                                if (res.value) rows += 1
+                                return res
+                            }
+                        }
+                        mapper(wrapped)
+                    }
+                    val result = rawDriver.executeQuery(identifier, sql, countingMapper, parameters, binders)
+                    recordedQueries += sql.trim().replace(Regex("\\s+"), " ") to rows
+                    return result
+                }
+            }
+            val cache = YanamixCache(trackingDriver)
+            val writes = newMediaCacheWrites(cache, trackingDriver, recordingLogger())
+            val browseKey = "browse:v8:${scope.serverId.value}:${scope.userId.value}:lib-1"
+
+            // First write: lazily backfills both pre-v13 details.
+            writes.writeCachedItems(
+                scope = scope,
+                cacheKey = browseKey,
+                items = listOf(testMovieItem(scope, "browse-1")),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = 2_000L,
+                replaceSnapshot = true,
+            )
+
+            val expectedProtected = setOf(
+                "series-1", "parent-series-1", "s1-season-1", "s1-ep-1",
+                "series-2", "s2-season-1", "s2-ep-1",
+            )
+            assertEquals(
+                expectedProtected,
+                cache.cachedMediaDetailRefQueries
+                    .selectDistinctRefMediaIdsByScopeAndVersion(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        CachedMediaDetailPayload.VERSION,
+                    )
+                    .executeAsList()
+                    .toSet(),
+            )
+            val firstWriteUnindexedRows = recordedQueries
+                .filter { (sql, _) -> sql.contains("FROM CachedMediaDetail") && sql.contains("NOT EXISTS") }
+                .sumOf { (_, rows) -> rows }
+            assertEquals(2, firstWriteUnindexedRows, "首次写入应恰好回填 2 条存量详情")
+            assertEquals(
+                expectedProtected + "browse-1",
+                rawDriver.rowsAsStrings(listOf("media_id"), "CachedMediaItem", "media_id").mapNotNull { it.single() }.toSet(),
+            )
+
+            // Second write: anti-join returns 0 rows, zero full-scope CachedMediaDetail reads/re-decoding.
+            recordedQueries.clear()
+            writes.writeCachedItems(
+                scope = scope,
+                cacheKey = browseKey,
+                items = listOf(testMovieItem(scope, "browse-2")),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = 3_000L,
+                replaceSnapshot = true,
+            )
+
+            val subsequentUnindexedQueries = recordedQueries.filter { (sql, _) ->
+                sql.contains("FROM CachedMediaDetail") && sql.contains("NOT EXISTS")
+            }
+            assertTrue(subsequentUnindexedQueries.isNotEmpty(), "后续写入仍会执行单条反连接检查")
+            assertEquals(
+                0,
+                subsequentUnindexedQueries.sumOf { (_, rows) -> rows },
+                "后续写入不得再次返回已回填的存量详情进行 JSON 重解码: $subsequentUnindexedQueries",
+            )
+            val fullDetailSelects = recordedQueries.filter { (sql, _) ->
+                Regex("""FROM\s+CachedMediaDetail\b""").containsMatchIn(sql) && !sql.contains("NOT EXISTS")
+            }
+            assertTrue(
+                fullDetailSelects.isEmpty(),
+                "后续写入不得执行任何全量 CachedMediaDetail SELECT: $fullDetailSelects",
+            )
+            assertEquals(
+                expectedProtected + "browse-2",
+                rawDriver.rowsAsStrings(listOf("media_id"), "CachedMediaItem", "media_id").mapNotNull { it.single() }.toSet(),
+                "后续写入 GC 仍保护已回填的详情引用并回收已退休的 browse-1",
+            )
+        } finally {
+            rawDriver.close()
+        }
+    }
+
+    /**
+     * 损坏详情处理与精确 GC 保护行为验证：
+     * - 损坏 JSON 排在有效详情之前也不中断后续有效详情的回填；
+     * - 损坏详情记录 Warning 且不写入 CachedMediaDetailRef；
+     * - 无其他根引用的损坏详情会被 GC 回收，有查询快照根引用的损坏详情仍由查询快照保护；
+     * - 后续写入不会重新解码已回填的有效详情，也不因损坏详情残留而破坏 GC。
+     */
+    @Test
+    fun corruptDetailPayloadsAreLoggedAndSkippedWithoutBreakingGcOrValidDetailProtection() {
+        val database = createTempDirectory("detail-ref-corrupt-gc").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val rawDriver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(rawDriver, 1L, 11L)
+            rawDriver.execute(null, "PRAGMA user_version = 11", 0, null)
+            YanamixCache.Schema.migrate(rawDriver, 11L, 12L)
+            rawDriver.execute(null, "PRAGMA user_version = 12", 0, null)
+
+            val scope = CacheScope(
+                me.paxton.yanamix.domain.id.ServerId("server-corrupt"),
+                me.paxton.yanamix.domain.id.UserId("user-corrupt"),
+            )
+            val validPayload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(
+                    title = "Valid Series After Corrupt",
+                    type = "Series",
+                    seriesId = "valid-parent-series",
+                    seasons = listOf(SeasonPayload(id = "valid-season", title = "S1")),
+                    episodes = listOf(EpisodePayload(id = "valid-ep-1", title = "E1")),
+                ),
+            )
+            val staleVersionPayload = cachedMediaJson.encodeToString(
+                CachedMediaDetailPayload(
+                    title = "Stale Version Series",
+                    type = "Series",
+                    episodes = listOf(EpisodePayload(id = "stale-ep-1", title = "Stale E1")),
+                ),
+            )
+            // Lexicographically ordered so corrupt rows precede valid rows.
+            val detailRows = listOf(
+                Triple("a-corrupt-unreferenced", "{not-valid-json", CachedMediaDetailPayload.VERSION),
+                Triple("b-corrupt-snapshot-rooted", "{also-broken", CachedMediaDetailPayload.VERSION),
+                Triple("c-valid-after-corrupt", validPayload, CachedMediaDetailPayload.VERSION),
+                Triple("d-stale-version", staleVersionPayload, CachedMediaDetailPayload.VERSION - 1L),
+            )
+            detailRows.forEach { (mediaId, payload, version) ->
+                rawDriver.execute(
+                    null,
+                    "INSERT INTO CachedMediaDetail (server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms)" +
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                    6,
+                ) {
+                    bindString(0, scope.serverId.value)
+                    bindString(1, scope.userId.value)
+                    bindString(2, mediaId)
+                    bindString(3, payload)
+                    bindLong(4, version)
+                    bindLong(5, 1_000L)
+                }
+            }
+
+            rawDriver.execute(null, "INSERT INTO CachedMediaContributionCommit(commit_id) VALUES (1)", 0, null)
+            listOf(
+                "a-corrupt-unreferenced",
+                "b-corrupt-snapshot-rooted",
+                "c-valid-after-corrupt",
+                "valid-parent-series",
+                "valid-season",
+                "valid-ep-1",
+                "d-stale-version",
+                "stale-ep-1",
+                "garbage-unreferenced",
+            ).forEach { mediaId ->
+                seedMediaRowsForGc(rawDriver, scope, mediaId)
+            }
+
+            initializeDesktopCacheSchema(rawDriver, databaseExisted = true)
+            assertEquals(13L, rawDriver.singleLong("PRAGMA user_version"))
+
+            val warnings = mutableListOf<String>()
+            val logger = object : AppLogger {
+                override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                    if (level == LogLevel.Warning) warnings += message
+                }
+            }
+            val cache = YanamixCache(rawDriver)
+            val writes = newMediaCacheWrites(cache, rawDriver, logger)
+            val browseKey = "browse:v8:${scope.serverId.value}:${scope.userId.value}:lib-1"
+
+            // First write: b-corrupt-snapshot-rooted is in the live browse snapshot; a-corrupt-unreferenced is not.
+            writes.writeCachedItems(
+                scope = scope,
+                cacheKey = browseKey,
+                items = listOf(testMovieItem(scope, "b-corrupt-snapshot-rooted")),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = 2_000L,
+                replaceSnapshot = true,
+            )
+
+            assertTrue(warnings.any { it.contains("a-corrupt-unreferenced") }, "应记录未引用损坏详情 Warning: $warnings")
+            assertTrue(warnings.any { it.contains("b-corrupt-snapshot-rooted") }, "应记录快照根损坏详情 Warning: $warnings")
+
+            val expectedDetailProtected = setOf("c-valid-after-corrupt", "valid-parent-series", "valid-season", "valid-ep-1")
+            assertEquals(
+                expectedDetailProtected,
+                cache.cachedMediaDetailRefQueries
+                    .selectDistinctRefMediaIdsByScopeAndVersion(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        CachedMediaDetailPayload.VERSION,
+                    )
+                    .executeAsList()
+                    .toSet(),
+                "CachedMediaDetailRef 必须仅包含有效且版本匹配的详情引用",
+            )
+            // Exact GC protection behavior: valid detail refs + live browse snapshot survive;
+            // unreferenced corrupt detail, stale-version detail, and garbage are collected.
+            val expectedSurviving = expectedDetailProtected + "b-corrupt-snapshot-rooted"
+            listOf("CachedMediaItem", "CachedMediaItemContribution", "CachedMediaUserState").forEach { table ->
+                val actual = rawDriver.rowsAsStrings(listOf("media_id"), table, "media_id").mapNotNull { it.single() }.toSet()
+                assertEquals(expectedSurviving, actual, "$table GC 保护结果必须精确匹配")
+            }
+            assertEquals(4L, rawDriver.singleLong("SELECT COUNT(*) FROM CachedMediaDetail"), "GC 不得删除 CachedMediaDetail 原行")
+
+            // Subsequent write: valid detail is NOT returned by selectUnindexedDetailsByScopeAndVersion;
+            // retiring b-corrupt-snapshot-rooted from the snapshot causes it to be collected cleanly.
+            val unindexedBeforeSecondWrite = cache.cachedMediaDetailRefQueries
+                .selectUnindexedDetailsByScopeAndVersion(
+                    scope.serverId.value,
+                    scope.userId.value,
+                    CachedMediaDetailPayload.VERSION,
+                )
+                .executeAsList()
+                .map { it.media_id }
+                .toSet()
+            assertEquals(
+                setOf("a-corrupt-unreferenced", "b-corrupt-snapshot-rooted"),
+                unindexedBeforeSecondWrite,
+                "已回填的有效详情不得在后续写入中再次进入未索引集合",
+            )
+
+            writes.writeCachedItems(
+                scope = scope,
+                cacheKey = browseKey,
+                items = listOf(testMovieItem(scope, "browse-next")),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = 3_000L,
+                replaceSnapshot = true,
+            )
+            val expectedAfterSecondWrite = expectedDetailProtected + "browse-next"
+            listOf("CachedMediaItem", "CachedMediaItemContribution", "CachedMediaUserState").forEach { table ->
+                val actual = rawDriver.rowsAsStrings(listOf("media_id"), table, "media_id").mapNotNull { it.single() }.toSet()
+                assertEquals(
+                    expectedAfterSecondWrite,
+                    actual,
+                    "后续写入退休 b-corrupt-snapshot-rooted 后，损坏详情必须被回收且有效详情保持受保护",
+                )
+            }
+        } finally {
+            rawDriver.close()
+        }
+    }
+
+    /**
+     * 新建 schema-13 库与经 11 → 12 → 13 顺序升级的库在表结构、索引结构与运行时行为上完全一致。
+     */
+    @Test
+    fun freshSchemaThirteenDatabaseMatchesSequentiallyUpgradedElevenToTwelveToThirteenDatabase() {
+        val freshDb = createTempDirectory("schema-13-fresh").resolve("cache.db")
+        val upgradedDb = createTempDirectory("schema-13-upgraded").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), upgradedDb)
+
+        val freshDriver = JdbcSqliteDriver("jdbc:sqlite:${freshDb.toAbsolutePath()}")
+        val upgradedDriver = JdbcSqliteDriver("jdbc:sqlite:${upgradedDb.toAbsolutePath()}")
+        try {
+            initializeDesktopCacheSchema(freshDriver, databaseExisted = false)
+
+            YanamixCache.Schema.migrate(upgradedDriver, 1L, 11L)
+            upgradedDriver.execute(null, "PRAGMA user_version = 11", 0, null)
+            YanamixCache.Schema.migrate(upgradedDriver, 11L, 12L)
+            upgradedDriver.execute(null, "PRAGMA user_version = 12", 0, null)
+            initializeDesktopCacheSchema(upgradedDriver, databaseExisted = true)
+
+            // 1. Version & integrity
+            assertEquals(13L, freshDriver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, upgradedDriver.singleLong("PRAGMA user_version"))
+            assertEquals("ok", freshDriver.singleString("PRAGMA integrity_check"))
+            assertEquals("ok", upgradedDriver.singleString("PRAGMA integrity_check"))
+
+            // 2. Tables & full column schemas
+            val freshTables = freshDriver.tableNames()
+            val upgradedTables = upgradedDriver.tableNames()
+            assertEquals(freshTables, upgradedTables, "新建库与升级库的表集合必须完全一致")
+            freshTables.sorted().forEach { table ->
+                assertEquals(
+                    freshDriver.tableColumnSchemas(table),
+                    upgradedDriver.tableColumnSchemas(table),
+                    "表 $table 的列定义在新建库与升级库之间必须完全一致",
+                )
+            }
+
+            // 3. Explicit indexes & exact index shapes (columns, unique, partial)
+            val freshIndexes = freshDriver.explicitIndexNames()
+            val upgradedIndexes = upgradedDriver.explicitIndexNames()
+            assertEquals(freshIndexes, upgradedIndexes, "新建库与升级库的显式索引集合必须完全一致")
+            freshIndexes.forEach { indexName ->
+                assertEquals(
+                    freshDriver.indexColumns(indexName),
+                    upgradedDriver.indexColumns(indexName),
+                    "索引 $indexName 的列顺序在新建库与升级库之间必须完全一致",
+                )
+            }
+            freshTables.sorted().forEach { table ->
+                val freshExplicit = freshDriver.tableIndexes(table)
+                    .filterNot { it.name.startsWith("sqlite_autoindex_") }
+                    .sortedBy { it.name }
+                val upgradedExplicit = upgradedDriver.tableIndexes(table)
+                    .filterNot { it.name.startsWith("sqlite_autoindex_") }
+                    .sortedBy { it.name }
+                assertEquals(freshExplicit, upgradedExplicit, "表 $table 的索引属性在新建库与升级库之间必须完全一致")
+            }
+
+            // 4. Behavioral consistency: identical writes, GC protection, episode materialization, and effective user state
+            val freshOutcome = runBehavioralConsistencyScenario(freshDriver)
+            val upgradedOutcome = runBehavioralConsistencyScenario(upgradedDriver)
+            assertEquals(freshOutcome, upgradedOutcome, "新建库与升级库在写入、详情引用保护、GC、剧集派生与有效用户态查询上必须完全一致")
+        } finally {
+            freshDriver.close()
+            upgradedDriver.close()
+        }
+    }
+
+    private fun runBehavioralConsistencyScenario(driver: SqlDriver): List<String> {
+        val scope = CacheScope(
+            me.paxton.yanamix.domain.id.ServerId("server-eq"),
+            me.paxton.yanamix.domain.id.UserId("user-eq"),
+        )
+        val cache = YanamixCache(driver)
+        val writes = newMediaCacheWrites(cache, driver, recordingLogger())
+        val seriesRef = me.paxton.yanamix.domain.id.MediaRef(scope.serverId, me.paxton.yanamix.domain.id.MediaId("eq-series"))
+        val detail = me.paxton.yanamix.domain.media.MediaDetail(
+            ref = seriesRef,
+            title = "Equivalence Series",
+            type = me.paxton.yanamix.domain.media.MediaType.Series,
+            libraryId = me.paxton.yanamix.domain.id.LibraryId("lib-eq"),
+            seasons = listOf(
+                me.paxton.yanamix.domain.media.SeasonSummary(
+                    id = me.paxton.yanamix.domain.id.MediaId("eq-season-1"),
+                    title = "Season 1",
+                ),
+            ),
+            episodes = listOf(
+                me.paxton.yanamix.domain.media.EpisodeSummary(
+                    id = me.paxton.yanamix.domain.id.MediaId("eq-ep-1"),
+                    title = "Episode 1",
+                    seasonNumber = 1,
+                    episodeNumber = 1,
+                ),
+            ),
+        )
+        cache.transaction {
+            writes.writeCachedDetailRows(
+                scope = scope,
+                ref = seriesRef,
+                detail = detail,
+                payload = cachedMediaJson.encodeToString(detail.toPayload()),
+                responseReceivedAtEpochMs = 1_000L,
+            )
+        }
+        val browseKey = "browse:v8:${scope.serverId.value}:${scope.userId.value}:lib-eq"
+        writes.writeCachedItems(
+            scope = scope,
+            cacheKey = browseKey,
+            items = listOf(testMovieItem(scope, "eq-ep-1"), testMovieItem(scope, "eq-retire")),
+            source = ItemCacheSource.Browse,
+            responseReceivedAtEpochMs = 2_000L,
+            replaceSnapshot = true,
+        )
+        writes.writeCachedItems(
+            scope = scope,
+            cacheKey = browseKey,
+            items = listOf(testMovieItem(scope, "eq-live")),
+            source = ItemCacheSource.Browse,
+            responseReceivedAtEpochMs = 3_000L,
+            replaceSnapshot = true,
+        )
+        val materialized = cache.transactionWithResult {
+            writes.materializeEpisodeSummaryFromCachedSeries(scope, me.paxton.yanamix.domain.id.MediaId("eq-ep-1"))
+        }
+        assertTrue(materialized)
+        cache.pendingOperationQueries.insert(
+            server_id = scope.serverId.value,
+            user_id = scope.userId.value,
+            entity_id = "eq-live",
+            op_kind = "SetFavorite",
+            payload = "true",
+            coalesce_key = "eq:fav:eq-live",
+            created_at_epoch_ms = 3_500L,
+            updated_at_epoch_ms = 3_500L,
+        )
+        val effectiveStates = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, listOf("eq-ep-1", "eq-live", "eq-retire"))
+            .executeAsList()
+            .sortedBy { it.media_id }
+            .map { "${it.media_id}:${it.is_favorite}:${it.watched_status}" }
+        val detailRefs = cache.cachedMediaDetailRefQueries
+            .selectDistinctRefMediaIdsByScopeAndVersion(scope.serverId.value, scope.userId.value, CachedMediaDetailPayload.VERSION)
+            .executeAsList()
+            .sorted()
+        val mediaItems = driver.rowsAsStrings(listOf("media_id", "title", "type"), "CachedMediaItem", "media_id")
+            .map { it.joinToString("|") }
+        val queryResults = driver.rowsAsStrings(listOf("cache_key", "media_id", "position"), "CachedQueryResult", "cache_key, position, media_id")
+            .map { it.joinToString("|") }
+        return listOf(
+            "refs=${detailRefs.joinToString(",")}",
+            "items=${mediaItems.joinToString(",")}",
+            "queryResults=${queryResults.joinToString(",")}",
+            "effectiveStates=${effectiveStates.joinToString(",")}",
+        )
+    }
+
+    private fun seedMediaRowsForGc(driver: SqlDriver, scope: CacheScope, mediaId: String) {
+        driver.execute(
+            null,
+            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, aggregate_version, projected_commit_id, cached_at_epoch_ms) " +
+                "VALUES ('${scope.serverId.value}', '${scope.userId.value}', '$mediaId', 'Title $mediaId', 'Movie', 1, 1, 1000)",
+            0,
+            null,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO CachedMediaItemContribution (server_id, user_id, media_id, source_key, source_kind, commit_id, title, type, cached_at_epoch_ms) " +
+                "VALUES ('${scope.serverId.value}', '${scope.userId.value}', '$mediaId', 'old-source', 'Browse', 1, 'Title $mediaId', 'Movie', 1000)",
+            0,
+            null,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO CachedMediaUserState (server_id, user_id, media_id, watched_status, is_favorite, cached_at_epoch_ms) " +
+                "VALUES ('${scope.serverId.value}', '${scope.userId.value}', '$mediaId', 'Unwatched', 0, 1000)",
+            0,
+            null,
+        )
+    }
+
+    private fun newMediaCacheWrites(
+        cache: YanamixCache,
+        driver: SqlDriver,
+        logger: AppLogger,
+    ): me.paxton.yanamix.data.media.MediaCacheWrites {
+        val commits = me.paxton.yanamix.data.media.MediaCacheCommitPipeline(
+            inFlightCoordinator = me.paxton.yanamix.data.media.CacheInFlightCoordinator(),
+            monotonicClock = { 0L },
+            logger = logger,
+            readSession = { null },
+        )
+        return me.paxton.yanamix.data.media.MediaCacheWrites(
+            sqlCacheLifecycle = SqlCacheLifecycle(cache),
+            sharedScopeMediaGc = me.paxton.yanamix.data.media.SharedScopeMediaGc(driver),
+            clock = { 2_000L },
+            logger = logger,
+            commits = commits,
+            readSession = { null },
+        )
+    }
+
+    private fun testMovieItem(scope: CacheScope, mediaId: String) = me.paxton.yanamix.domain.media.MediaItem(
+        ref = me.paxton.yanamix.domain.id.MediaRef(scope.serverId, me.paxton.yanamix.domain.id.MediaId(mediaId)),
+        title = "Movie $mediaId",
+        type = me.paxton.yanamix.domain.media.MediaType.Movie,
+        isFavorite = false,
+    )
+
+    private fun SqlDriver.tableColumnSchemas(table: String): List<TableColumnSchema> = executeQuery(
+        identifier = null,
+        sql = "PRAGMA table_info($table)",
+        mapper = { cursor ->
+            val columns = mutableListOf<TableColumnSchema>()
+            while (cursor.next().value) {
+                columns += TableColumnSchema(
+                    name = cursor.getString(1) ?: error("Missing column name for $table"),
+                    type = cursor.getString(2).orEmpty(),
+                    notNull = (cursor.getLong(3) ?: 0L) != 0L,
+                    defaultValue = cursor.getString(4),
+                    primaryKeyIndex = cursor.getLong(5) ?: 0L,
+                )
+            }
+            QueryResult.Value(columns)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.explicitIndexNames(): List<String> = executeQuery(
+        identifier = null,
+        sql = "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name",
+        mapper = { cursor ->
+            val names = mutableListOf<String>()
+            while (cursor.next().value) names += cursor.getString(0) ?: error("Missing index name")
+            QueryResult.Value(names)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
 
     /** 外部连接读回库文件当前的日志模式（不经过驱动）。 */
     private fun externalJournalMode(directory: java.nio.file.Path): String {
@@ -858,6 +1896,10 @@ class DesktopCacheMigrationTest {
     }
 
     private companion object {
+        const val QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME = "CachedQueryResult_scope_key_pos_idx"
+        const val MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME = "CachedMediaImage_scope_source_idx"
+        const val DETAIL_REF_SCOPE_VERSION_REF_INDEX_NAME = "CachedMediaDetailRef_scope_version_ref_idx"
+
         val contributionColumns = listOf(
             "server_id", "user_id", "media_id", "source_key", "source_kind", "commit_id",
             "title", "type", "library_id", "overview", "runtime_ms", "production_year", "production_end_year",
@@ -885,6 +1927,7 @@ class DesktopCacheMigrationTest {
             "CachedLibrary",
             "CachedMediaContributionCommit",
             "CachedMediaDetail",
+            "CachedMediaDetailRef",
             "CachedMediaImage",
             "CachedMediaItem",
             "CachedMediaItemContribution",
@@ -920,3 +1963,12 @@ private data class IndexedColumn(val seqNo: Long, val columnName: String)
 
 /** `PRAGMA index_list` 的一行（只取本测试判定的三个字段）。 */
 private data class TableIndex(val name: String, val unique: Boolean, val partial: Boolean)
+
+/** `PRAGMA table_info` 的一列完整结构定义。 */
+private data class TableColumnSchema(
+    val name: String,
+    val type: String,
+    val notNull: Boolean,
+    val defaultValue: String?,
+    val primaryKeyIndex: Long,
+)

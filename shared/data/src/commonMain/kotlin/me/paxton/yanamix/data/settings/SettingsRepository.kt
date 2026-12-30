@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.serialization.DataJson
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
@@ -253,27 +254,42 @@ class SettingsRepository(
         }
 
     private suspend fun readCrossServerRecommendationPreferences(): CrossServerRecommendationPreferences {
+        // 损坏、字段漂移或读取失败的推荐偏好不得中断启动阶段 loadFromStore()，否则后续 mediaImageQuality 等设置无法加载。
         return try {
             val raw = store.readString(KeyCrossServerRecommendationPreferences)
                 ?: return CrossServerRecommendationPreferences()
             json.decodeFromString(CrossServerRecommendationPreferencesDto.serializer(), raw).toDomain()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Malformed or incompatible persisted JSON/enum values must not abort startup loading
-            // of subsequent settings such as mediaImageQuality.
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: SerializationException) {
             logger?.log(
-                level = LogLevel.Warning,
-                tag = LogTag,
-                message = "Failed to decode persisted cross-server recommendation preferences; falling back to defaults.",
-                cause = e,
+                LogLevel.Warning,
+                TAG,
+                "跨服推荐偏好解码失败，回退默认配置",
+                cause = error,
+            )
+            CrossServerRecommendationPreferences()
+        } catch (error: IllegalArgumentException) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "跨服推荐偏好枚举值无效，回退默认配置",
+                cause = error,
+            )
+            CrossServerRecommendationPreferences()
+        } catch (error: Exception) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "跨服推荐偏好读取失败，回退默认配置",
+                cause = error,
             )
             CrossServerRecommendationPreferences()
         }
     }
 
     companion object {
-        private const val LogTag = "SettingsRepository"
+        private const val TAG = "SettingsRepository"
         const val KeyThemeMode = "theme_mode"
         const val KeyDynamicColorEnabled = "dynamic_color_enabled"
         const val KeySelectedPalette = "selected_palette"

@@ -1,6 +1,6 @@
 # Yanamix
 
-Yanamix 是一个 Kotlin Multiplatform + Compose Multiplatform 媒体播放应用，优先支持 Emby 媒体服务器，覆盖 Android 手机/平板/TV 与 Windows/Linux 桌面。本上下文定义播放管线、轨道选择与主题系统相关的核心领域术语。
+Yanamix 是一个 Kotlin Multiplatform + Compose Multiplatform 媒体播放应用，优先接入 Emby。本文件只定义核心术语，不维护平台验收、动画参数或第二份当前实现说明；平台目标不等于已经可运行。播放行为见 [播放契约](docs/architecture/playback.md)，主题行为见 [主题规范](docs/development/ui/theme.md)。2026-10-02 按既有专题校准早期实现描述，未改变领域含义。
 
 ## Language
 
@@ -15,11 +15,11 @@ resolver 加工后给播放器的就绪指令，已选默认 source、已按用�
 _Avoid_: PlaybackInfo
 
 **PlayerMediaSource**:
-`PlayerMedia` 内的单个播放源。track id 始终是 datasource id——从 resolver 产出到公共 API（`PlayerTracks`、`SelectedTrackState`）再到 overlay 全程一致。mpv ordinal 仅在 mpv backend 设置 `aid/vid/sid` 的调用点由 `MpvLoadRequest` 的正向映射临时翻译，不进入任何事件或 UI（见 ADR-0028）。
+`PlayerMedia` 内的单个播放源。track id 始终是 datasource id——从 resolver 产出到公共 API（`PlayerTracks`、`SelectedTrackState`）再到 overlay 全程一致。mpv ordinal 仅在 mpv backend 设置 `aid/vid/sid` 的调用点由 `MpvLoadRequest` 的正向映射临时翻译，不进入任何事件或 UI（见 [轨道 ID 统一 ADR-0028](docs/adr/0028-stage-6-track-selection-id-unification.md)）。
 _Avoid_: MediaSource（Emby DTO 名）
 
 **SelectedTrackState**:
-播放器层"当前选中轨道"的状态快照。`videoTrackId` / `audioTrackId` / `subtitleTrackId` 在所有边界（事件、UI、`select*` 入参、回写 `TrackSelectionRepository`）都是 datasource id；mpv ordinal 不出现在此类型（见 ADR-0028）。
+播放器层"当前选中轨道"的状态快照。`videoTrackId` / `audioTrackId` / `subtitleTrackId` 在所有边界（事件、UI、`select*` 入参、回写 `TrackSelectionRepository`）都是 datasource id；mpv ordinal 不出现在此类型（见 [轨道 ID 统一 ADR-0028](docs/adr/0028-stage-6-track-selection-id-unification.md)）。
 _Avoid_: TrackSelection（易与 `UserTrackSelection` 混淆）
 
 ### 轨道选择
@@ -52,11 +52,11 @@ _Avoid_: ActorDetail, CastDetail
 _Avoid_: DarkMode（混淆用户模式选择与系统深浅状态）
 
 **SystemAppearanceProvider**:
-平台抽象，暴露系统级外观状态：`isSystemInDarkTheme: StateFlow<Boolean>`（系统当前深浅模式，总有确切值）与 `systemAccentColor: StateFlow<Color?>`（系统强调色，`null` 表示不支持 / 读取失败）。Android 用 `UiModeManager` + `dynamicColorScheme`；Windows 读注册表 `DWM\AccentColor`；Linux 不实现，返回默认浅色与 `null`。`feature` 不直接依赖，由 `app-shell` 组合注入。
+平台系统外观抽象：`isSystemInDarkTheme: StateFlow<Boolean>` 与 `systemAccentColorArgb: StateFlow<Long?>`；强调色为 packed ARGB，由 UI 转 Color，null 表示能力不可用等真实缺失。旧 `StateFlow<Color?>` 是早期草图，不向 platform-api 引入 Compose 依赖。具体平台实现与可用性见 [平台能力](docs/architecture/platform-capabilities.md)。
 _Avoid_: ThemeProvider（混淆系统外观与用户主题偏好）
 
 **ThemePalette**:
-预设调色板枚举，12 组，每组携带一个种子色 `seed: Color`。Level 2 色源之一，与 `dynamicColorEnabled`（系统强调色开关）**双字段互斥**：同一时刻只有一个生效。用户点某个调色板 → 自动 `dynamicColorEnabled = false`；开系统强调色开关 → 保留 `selectedPalette` 不清空。当 `dynamicColorEnabled = false` 或 `SystemAppearanceProvider.systemAccentColor == null` 时生效。种子色经 `resolveColorScheme` 纯函数生成完整 `ColorScheme`。持久化 key 为 `selected_palette`，默认 `Blue`。
+用户选择的预设色板及其种子，与系统强调色共同构成全局色源选项，不等于生成后的完整 ColorScheme。具体字段、默认值和互斥/不可用处理只在 [主题规范](docs/development/ui/theme.md) 与实现中维护，本词条不复制数量和平台类型草图。
 _Avoid_: ColorScheme（那是生成结果，不是用户选择项）
 
 **resolveColorScheme**:
@@ -64,7 +64,7 @@ _Avoid_: ColorScheme（那是生成结果，不是用户选择项）
 _Avoid_: YanamixTheme（那是 Composable 薄壳入口，不是解析逻辑）
 
 **YanamixTheme**:
-Compose 主题薄壳，只接收一个已解析好的 `ColorScheme` 并应用 `MaterialTheme`。不内聚优先级链、不内聚 light/dark 判定、不内聚 AMOLED 派生——所有解析由调用方经 `resolveColorScheme` 完成。场景覆盖（播放页强制深色、详情页封面取色）通过在子树再包一层 `YanamixTheme` 传不同 `ColorScheme` 实现，退出子树自然恢复全局。
+Compose 主题薄壳，接收已解析的 ColorScheme 并应用 MaterialTheme；解析由调用方经 resolveColorScheme 完成。场景种子作用域及播放器例外见主题规范，不能把早期“只包 Route 子树”解释为当前整棵导航壳的覆盖边界。
 _Avoid_: ThemeEntry（无新增信息）
 
 **CoverColorExtractor**:
@@ -72,7 +72,7 @@ commonMain 接口，从任一 `ImageBitmap` 提取主色 `Color?`。Android actu
 _Avoid_: Palette（混淆取色器与预设调色板 ThemePalette）
 
 **LibraryDynamicTheme**:
-媒体库动态主题，作用于 `LibraryRoute` 子树的场景动态主题覆盖。开启后种子色跟随 `RecommendationPager` 当前页 primary backdrop 变化（非 logo）；翻页吸附稳定后触发取色，`animateColorAsState` 300ms 缓动过渡；取色失败 / 图未加载完成时保留上一次成功种子色，不回退全局主题。与 `DetailDynamicTheme` 平级独立，与 Level 2 色源（`dynamicColorEnabled` / `selectedPalette`）独立并存。持久化 key `library_dynamic_theme_enabled`，默认 `false`（opt-in 增强）。
+媒体库内容驱动的场景种子，与详情动态主题开关独立。它不是仅覆盖 LibraryRoute 的局部主题；当前作用域、主导图选择、种子保留和全色板过渡统一见 [主题规范](docs/development/ui/theme.md)。旧“吸附稳定后取色 / 300ms / 仅子树”的实现描述不再作为当前契约。
 _Avoid_: DynamicLibraryTheme, LibraryPalette（易与 ThemePalette 混淆）
 
 **AppearanceSettings**:

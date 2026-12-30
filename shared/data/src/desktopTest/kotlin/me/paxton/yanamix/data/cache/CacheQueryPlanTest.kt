@@ -5,6 +5,9 @@ import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import java.io.File
+import java.nio.file.Files
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -151,10 +154,445 @@ class CacheQueryPlanTest {
         driver.close()
     }
 
+    @Test
+    fun queryResultImageAndEffectiveUserStateQueriesUseCompositeIndexesWithoutCorrelatedSubqueries() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            assertQueryResultImageAndEffectiveUserStateQueryPlans(driver)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun upgradedSchemaThirteenDatabaseRetainsCompositeIndexesAndQueryPlans() {
+        val database = createTempDirectory("query-plan-upgraded-v13").resolve("cache.db")
+        Files.copy(File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 11L)
+            driver.execute(null, "PRAGMA user_version = 11", 0, null)
+            YanamixCache.Schema.migrate(driver, 11L, 12L)
+            driver.execute(null, "PRAGMA user_version = 12", 0, null)
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            val existingIndexes = driver.executeQuery(
+                identifier = null,
+                sql = "SELECT name FROM sqlite_master WHERE type = 'index'",
+                mapper = { cursor ->
+                    val names = buildSet {
+                        while (cursor.next().value) add(cursor.getString(0).orEmpty())
+                    }
+                    QueryResult.Value(names)
+                },
+                parameters = 0,
+                binders = null,
+            ).value
+            assertTrue("CachedQueryResult_scope_key_pos_idx" in existingIndexes)
+            assertTrue("CachedMediaImage_scope_source_idx" in existingIndexes)
+            assertTrue("CachedMediaDetailRef_scope_version_ref_idx" in existingIndexes)
+
+            // Verify PR #29's composite indexes and effective user state query plans on the upgraded schema-13 DB.
+            assertQueryResultImageAndEffectiveUserStateQueryPlans(driver)
+
+            // Verify PR #36's CachedMediaDetailRef secondary index query plans on the upgraded schema-13 DB.
+            val distinctRefPlan = driver.queryPlan(
+                "SELECT DISTINCT ref_media_id FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ?",
+                listOf("server-0", "user-0", CachedMediaDetailPayload.VERSION.toString()),
+            )
+            assertTrue(
+                distinctRefPlan.any { it.contains("CachedMediaDetailRef_scope_version_ref_idx") },
+                "selectDistinctRefMediaIdsByScopeAndVersion on upgraded DB must use CachedMediaDetailRef_scope_version_ref_idx: $distinctRefPlan",
+            )
+            assertFalse(distinctRefPlan.any { it.contains("SCAN CachedMediaDetailRef") }, "$distinctRefPlan")
+
+            val reverseRefPlan = driver.queryPlan(
+                "SELECT DISTINCT detail_media_id FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_media_id = ? AND ref_kind = ?",
+                listOf("server-0", "user-0", CachedMediaDetailPayload.VERSION.toString(), "media-0-0", "Episode"),
+            )
+            assertTrue(
+                reverseRefPlan.any { it.contains("SEARCH CachedMediaDetailRef") },
+                "selectDetailMediaIdsByRef on upgraded DB must use index SEARCH: $reverseRefPlan",
+            )
+            assertFalse(reverseRefPlan.any { it.contains("SCAN CachedMediaDetailRef") }, "$reverseRefPlan")
+        } finally {
+            driver.close()
+        }
+    }
+
+    private fun assertQueryResultImageAndEffectiveUserStateQueryPlans(driver: SqlDriver) {
+        val cache = YanamixCache(driver)
+        // Seed realistic multi-scope rows so SQLite cost estimation matches populated tables.
+        for (scopeIdx in 0..1) {
+            val server = "server-$scopeIdx"
+            val user = "user-$scopeIdx"
+            for (k in 0..3) {
+                val key = "browse:v8:$server:$user:lib-$k"
+                cache.cacheMetadataQueries.upsert(key, server, user, "browse", 1_000L + k)
+                for (pos in 0..19) {
+                    val mediaId = "media-$k-$pos"
+                    cache.cachedQueryResultQueries.insertOrReplace(key, mediaId, server, user, pos.toLong())
+                    cache.cachedMediaItemQueries.insertOrReplaceProjected(
+                        server_id = server,
+                        user_id = user,
+                        media_id = mediaId,
+                        title = "Title $mediaId",
+                        type = "Movie",
+                        library_id = "lib-$k",
+                        overview = null,
+                        runtime_ms = 3_600_000L,
+                        production_year = 2024L,
+                        production_end_year = null,
+                        episode_count = null,
+                        community_rating = 8.0,
+                        genres = null,
+                        content_rating = null,
+                        tags = null,
+                        series_id = null,
+                        series_title = null,
+                        season_number = null,
+                        episode_number = null,
+                        aggregate_version = 1L,
+                        projected_commit_id = 1L,
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                    cache.cachedMediaUserStateQueries.insertOrReplace(
+                        server_id = server,
+                        user_id = user,
+                        media_id = mediaId,
+                        watched_status = "Unwatched",
+                        playback_position_ms = 0L,
+                        playback_duration_ms = 3_600_000L,
+                        last_played_epoch_ms = null,
+                        is_favorite = 0L,
+                        unplayed_item_count = null,
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                    cache.cachedMediaImageQueries.insertOrReplace(
+                        server_id = server,
+                        user_id = user,
+                        owner_kind = "Media",
+                        owner_id = mediaId,
+                        source_key = key,
+                        source_kind = "browse",
+                        url = "https://img/$mediaId",
+                        full_size_url = null,
+                        kind = "Primary",
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                }
+            }
+            cache.pendingOperationQueries.insert(
+                server_id = server,
+                user_id = user,
+                entity_id = "media-0-0",
+                op_kind = "SetFavorite",
+                payload = "true",
+                coalesce_key = "$server:$user:media-0-0:SetFavorite",
+                created_at_epoch_ms = 2_000L,
+                updated_at_epoch_ms = 2_000L,
+            )
+        }
+
+        val statements = mutableListOf<Pair<String, Int>>()
+        val recording = object : SqlDriver by driver {
+            override fun execute(
+                identifier: Int?,
+                sql: String,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<Long> {
+                statements += sql to parameters
+                return driver.execute(identifier, sql, parameters, binders)
+            }
+
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                statements += sql to parameters
+                return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+        val recordedCache = YanamixCache(recording)
+
+        // 0: CachedQueryResult.selectByKey
+        recordedCache.cachedQueryResultQueries
+            .selectByKey("browse:v8:server-0:user-0:lib-0", "server-0", "user-0")
+            .executeAsList()
+        // 1: CachedQueryResult.selectReactiveSnapshotByKey
+        recordedCache.cachedQueryResultQueries
+            .selectReactiveSnapshotByKey("browse:v8:server-0:user-0:lib-0", "server-0", "user-0")
+            .executeAsList()
+        // 2: CachedMediaImage.selectMediaOwnerIdsBySourceKeys
+        recordedCache.cachedMediaImageQueries
+            .selectMediaOwnerIdsBySourceKeys("server-0", "user-0", listOf("browse:v8:server-0:user-0:lib-0"))
+            .executeAsList()
+        // 3: CachedMediaImage.deleteBySourceKey
+        recordedCache.cachedMediaImageQueries
+            .deleteBySourceKey("server-0", "user-0", "Library", "nonexistent-key")
+        // 4: CachedMediaImage.deleteBySourceKeys
+        recordedCache.cachedMediaImageQueries
+            .deleteBySourceKeys("server-0", "user-0", listOf("nonexistent-key"))
+        // 5: CachedMediaImage.deleteNonMediaBySourceKeys
+        recordedCache.cachedMediaImageQueries
+            .deleteNonMediaBySourceKeys("server-0", "user-0", listOf("nonexistent-key"))
+        // 6: CachedMediaUserState.selectEffectiveByMediaIds
+        recordedCache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-0", "user-0", listOf("media-0-0", "media-0-1"))
+            .executeAsList()
+
+        assertEquals(7, statements.size)
+        val plans = statements.map { (sql, paramCount) ->
+            driver.queryPlan(sql, List(paramCount) { "fixture" })
+        }
+
+        // 0: selectByKey uses COVERING INDEX CachedQueryResult_scope_key_pos_idx without TEMP B-TREE
+        assertTrue(
+            plans[0].any { it.contains("COVERING INDEX CachedQueryResult_scope_key_pos_idx") },
+            "selectByKey must use COVERING INDEX CachedQueryResult_scope_key_pos_idx: ${plans[0]}",
+        )
+        assertFalse(
+            plans[0].any { it.contains("TEMP B-TREE") },
+            "selectByKey must not use TEMP B-TREE: ${plans[0]}",
+        )
+
+        // 1: selectReactiveSnapshotByKey uses CachedQueryResult_scope_key_pos_idx without TEMP B-TREE FOR GROUP BY
+        assertTrue(
+            plans[1].any { it.contains("COVERING INDEX CachedQueryResult_scope_key_pos_idx") },
+            "selectReactiveSnapshotByKey must use COVERING INDEX CachedQueryResult_scope_key_pos_idx: ${plans[1]}",
+        )
+        assertFalse(
+            plans[1].any { it.contains("TEMP B-TREE FOR GROUP BY") },
+            "selectReactiveSnapshotByKey must not use TEMP B-TREE FOR GROUP BY: ${plans[1]}",
+        )
+        assertFalse(
+            plans[1].any { it.contains("SCAN result") || it.contains("SCAN CachedQueryResult") },
+            "selectReactiveSnapshotByKey must not SCAN CachedQueryResult: ${plans[1]}",
+        )
+
+        // 2..5: CachedMediaImage source_key lookup and retirement queries seek CachedMediaImage_scope_source_idx
+        for (idx in 2..5) {
+            assertTrue(
+                plans[idx].any { it.contains("SEARCH CachedMediaImage") && it.contains("CachedMediaImage_scope_source_idx") },
+                "CachedMediaImage query #$idx must seek CachedMediaImage_scope_source_idx: ${plans[idx]}",
+            )
+            assertFalse(
+                plans[idx].any { it.contains("SCAN CachedMediaImage") },
+                "CachedMediaImage query #$idx must not SCAN CachedMediaImage: ${plans[idx]}",
+            )
+        }
+
+        // 6: selectEffectiveByMediaIds seeks PendingOperation_bucket_idx, joins by rowid, zero correlated subqueries
+        assertTrue(
+            plans[6].any { it.contains("SEARCH") && it.contains("PendingOperation_bucket_idx") },
+            "selectEffectiveByMediaIds must seek PendingOperation_bucket_idx: ${plans[6]}",
+        )
+        assertTrue(
+            plans[6].count { it.contains("INTEGER PRIMARY KEY (rowid=?)") } >= 4,
+            "selectEffectiveByMediaIds must join PendingOperation aliases by integer primary key rowid: ${plans[6]}",
+        )
+        assertFalse(
+            plans[6].any { it.contains("CORRELATED SCALAR SUBQUERY") },
+            "selectEffectiveByMediaIds must not contain CORRELATED SCALAR SUBQUERY: ${plans[6]}",
+        )
+        assertFalse(
+            plans[6].any { it.contains("SCAN PendingOperation") },
+            "selectEffectiveByMediaIds must not SCAN PendingOperation: ${plans[6]}",
+        )
+    }
+
+    @Test
+    fun selectEffectiveUserStatesPreservesConfirmedPendingMixedAndEmptySemantics() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
+        try {
+            val cache = YanamixCache(driver)
+            val userStates = cache.cachedMediaUserStateQueries
+            val pendingOps = cache.pendingOperationQueries
+
+            // Empty list returns empty without error.
+            assertEquals(
+                emptyList(),
+                userStates.selectEffectiveUserStates("s1", "u1", emptyList()).executeAsList(),
+            )
+
+            // 1. Confirmed-only with null is_favorite (verifies nullable-first CASE preservation).
+            userStates.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "confirmed-null-fav",
+                watched_status = "InProgress",
+                playback_position_ms = 12_000L,
+                playback_duration_ms = 60_000L,
+                last_played_epoch_ms = 5_000L,
+                is_favorite = null,
+                unplayed_item_count = 3L,
+                cached_at_epoch_ms = 1_000L,
+            )
+
+            // 2. Pending-only row (no confirmed row): Pending favorite + InFlight progress.
+            pendingOps.insert("s1", "u1", "pending-only", "SetFavorite", "true", "c-po-fav", 2_000L, 2_000L)
+            pendingOps.insert(
+                "s1",
+                "u1",
+                "pending-only",
+                "SetProgress",
+                """{"positionMs":30000,"durationMs":90000,"lastPlayedEpochMs":2500}""",
+                "c-po-prog",
+                2_100L,
+                2_100L,
+            )
+            val pendingOnlyProgId = pendingOps.selectPendingByBucket("s1", "u1", "pending-only").executeAsList().last().id
+            pendingOps.markInFlight(2_150L, pendingOnlyProgId)
+
+            // 3. Mixed: confirmed InProgress + older SetProgress + newer SetWatched('Watched') -> clears playback.
+            userStates.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "watched-after-progress",
+                watched_status = "InProgress",
+                playback_position_ms = 10_000L,
+                playback_duration_ms = 50_000L,
+                last_played_epoch_ms = 4_000L,
+                is_favorite = 1L,
+                unplayed_item_count = null,
+                cached_at_epoch_ms = 1_100L,
+            )
+            pendingOps.insert(
+                "s1",
+                "u1",
+                "watched-after-progress",
+                "SetProgress",
+                """{"positionMs":20000,"durationMs":50000,"lastPlayedEpochMs":4500}""",
+                "c-wap-prog",
+                3_000L,
+                3_000L,
+            )
+            pendingOps.insert(
+                "s1",
+                "u1",
+                "watched-after-progress",
+                "SetWatched",
+                "Watched",
+                "c-wap-watch",
+                3_100L,
+                3_100L,
+            )
+            // Also toggle favorite twice (InFlight false, then newer Pending true -> latest id wins).
+            pendingOps.insert("s1", "u1", "watched-after-progress", "SetFavorite", "false", "c-wap-fav-1", 3_200L, 3_200L)
+            val olderFavId = pendingOps.selectPendingByBucket("s1", "u1", "watched-after-progress").executeAsList().last().id
+            pendingOps.markInFlight(3_210L, olderFavId)
+            pendingOps.insert("s1", "u1", "watched-after-progress", "SetFavorite", "true", "c-wap-fav-2", 3_300L, 3_300L)
+
+            // 4. Mixed: confirmed Watched + older SetWatched('Unwatched') + newer SetProgress -> progress wins.
+            userStates.insertOrReplace(
+                server_id = "s1",
+                user_id = "u1",
+                media_id = "progress-after-watched",
+                watched_status = "Watched",
+                playback_position_ms = null,
+                playback_duration_ms = null,
+                last_played_epoch_ms = null,
+                is_favorite = 0L,
+                unplayed_item_count = 0L,
+                cached_at_epoch_ms = 1_200L,
+            )
+            pendingOps.insert("s1", "u1", "progress-after-watched", "SetWatched", "Unwatched", "c-paw-w", 4_000L, 4_000L)
+            pendingOps.insert(
+                "s1",
+                "u1",
+                "progress-after-watched",
+                "SetProgress",
+                """{"positionMs":45000,"durationMs":120000,"lastPlayedEpochMs":4900}""",
+                "c-paw-p",
+                4_100L,
+                4_100L,
+            )
+
+            // 5. Failed-only pending op and other-scope pending op must NOT appear.
+            pendingOps.insert("s1", "u1", "failed-only", "SetFavorite", "true", "c-fail", 5_000L, 5_000L)
+            val failedId = pendingOps.selectPendingByBucket("s1", "u1", "failed-only").executeAsOne().id
+            pendingOps.markInFlight(5_010L, failedId)
+            pendingOps.markFailed(5_020L, 5_020L, "Network", "timeout", failedId)
+            pendingOps.insert("s2", "u1", "other-scope", "SetFavorite", "true", "c-other", 5_100L, 5_100L)
+
+            val results = userStates.selectEffectiveUserStates(
+                "s1",
+                "u1",
+                listOf(
+                    "confirmed-null-fav",
+                    "pending-only",
+                    "watched-after-progress",
+                    "progress-after-watched",
+                    "failed-only",
+                    "other-scope",
+                    "missing-id",
+                ),
+            ).executeAsList().associateBy { it.media_id }
+
+            assertEquals(
+                setOf("confirmed-null-fav", "pending-only", "watched-after-progress", "progress-after-watched"),
+                results.keys,
+            )
+
+            val confirmed = results.getValue("confirmed-null-fav")
+            assertEquals("InProgress", confirmed.watched_status)
+            assertEquals(12_000L, confirmed.playback_position_ms)
+            assertEquals(60_000L, confirmed.playback_duration_ms)
+            assertEquals(5_000L, confirmed.last_played_epoch_ms)
+            assertEquals(null, confirmed.is_favorite)
+            assertEquals(3L, confirmed.unplayed_item_count)
+            assertEquals(1_000L, confirmed.cached_at_epoch_ms)
+
+            val pendingOnly = results.getValue("pending-only")
+            assertEquals(null, pendingOnly.watched_status)
+            assertEquals(30_000L, pendingOnly.playback_position_ms)
+            assertEquals(90_000L, pendingOnly.playback_duration_ms)
+            assertEquals(2_500L, pendingOnly.last_played_epoch_ms)
+            assertEquals(1L, pendingOnly.is_favorite)
+            assertEquals(null, pendingOnly.unplayed_item_count)
+            assertEquals(2_100L, pendingOnly.cached_at_epoch_ms)
+
+            val watchedAfterProgress = results.getValue("watched-after-progress")
+            assertEquals("Watched", watchedAfterProgress.watched_status)
+            assertEquals(null, watchedAfterProgress.playback_position_ms)
+            assertEquals(null, watchedAfterProgress.playback_duration_ms)
+            assertEquals(null, watchedAfterProgress.last_played_epoch_ms)
+            assertEquals(1L, watchedAfterProgress.is_favorite)
+            assertEquals(1_100L, watchedAfterProgress.cached_at_epoch_ms)
+
+            val progressAfterWatched = results.getValue("progress-after-watched")
+            assertEquals("Unwatched", progressAfterWatched.watched_status)
+            assertEquals(45_000L, progressAfterWatched.playback_position_ms)
+            assertEquals(120_000L, progressAfterWatched.playback_duration_ms)
+            assertEquals(4_900L, progressAfterWatched.last_played_epoch_ms)
+            assertEquals(0L, progressAfterWatched.is_favorite)
+            assertEquals(0L, progressAfterWatched.unplayed_item_count)
+            assertEquals(1_200L, progressAfterWatched.cached_at_epoch_ms)
+        } finally {
+            driver.close()
+        }
+    }
+
     private fun assertSearches(plan: List<String>, table: String) {
         assertFalse(plan.any { it.contains("SCAN $table") }, "$table query plan contains SCAN: $plan")
         assertTrue(plan.any { it.contains("SEARCH $table") }, "$table query plan contains no SEARCH: $plan")
     }
+
+    private fun SqlDriver.singleLong(sql: String): Long = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next().value
+            QueryResult.Value(cursor.getLong(0) ?: error("Expected Long from: $sql"))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
 
     private fun SqlDriver.queryPlan(sql: String, parameters: List<String>): List<String> = executeQuery(
         identifier = null,

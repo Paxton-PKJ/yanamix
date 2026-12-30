@@ -56,8 +56,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -100,7 +102,16 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeriesOrSeason
+import me.paxton.yanamix.ui.foundation.media.episodeMainTitle
+import me.paxton.yanamix.ui.foundation.media.episodeSubtitle
+import me.paxton.yanamix.ui.foundation.media.imageUrl
+import me.paxton.yanamix.ui.foundation.media.images
+import me.paxton.yanamix.ui.foundation.media.open
+import me.paxton.yanamix.ui.foundation.media.stableKey
+import me.paxton.yanamix.ui.foundation.media.title
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
+import me.paxton.yanamix.ui.foundation.media.yearRangeLabel
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
@@ -384,7 +395,19 @@ class FavoritesStateHolder(
         }
         if (hiddenContext.hiddenIds.isEmpty()) return DomainResult.Success(results)
 
-        val resolutionCache = mutableMapOf<MediaRef, DomainResult<LibraryId?>>()
+        val unresolvedIds = linkedSetOf<MediaId>()
+        for (result in results) {
+            val item = (result as? SearchResult.Media)?.item ?: continue
+            unresolvedMediaId(item, hiddenContext.knownLibraryIds)?.let { unresolvedIds += it }
+        }
+        val resolvedById = if (unresolvedIds.isEmpty()) {
+            emptyMap()
+        } else {
+            when (val batch = mediaRepo.resolveItemLibraryIds(serverId, unresolvedIds)) {
+                is DomainResult.Success -> batch.value
+                is DomainResult.Failure -> return batch
+            }
+        }
         val visible = mutableListOf<SearchResult>()
         for (result in results) {
             val item = (result as? SearchResult.Media)?.item
@@ -393,10 +416,10 @@ class FavoritesStateHolder(
                 continue
             }
             when (
-                val resolved = resolveTopLevelLibraryId(
+                val resolved = resolvedTopLevelLibraryId(
                     item = item,
                     knownLibraryIds = hiddenContext.knownLibraryIds,
-                    resolutionCache = resolutionCache,
+                    resolvedById = resolvedById,
                 )
             ) {
                 is DomainResult.Success -> {
@@ -434,21 +457,35 @@ class FavoritesStateHolder(
         )
     }
 
-    private suspend fun resolveTopLevelLibraryId(
+    private fun unresolvedMediaId(
         item: MediaItem,
         knownLibraryIds: Set<LibraryId>,
-        resolutionCache: MutableMap<MediaRef, DomainResult<LibraryId?>>,
+    ): MediaId? {
+        val own = item.libraryId
+        if (item.type != MediaType.Episode && own != null && own in knownLibraryIds) {
+            return null
+        }
+        return when (item.type) {
+            MediaType.Episode -> item.seriesRef?.mediaId
+            else -> item.ref.mediaId
+        }
+    }
+
+    private fun resolvedTopLevelLibraryId(
+        item: MediaItem,
+        knownLibraryIds: Set<LibraryId>,
+        resolvedById: Map<MediaId, DomainResult<LibraryId?>>,
     ): DomainResult<LibraryId?> {
         val own = item.libraryId
         if (item.type != MediaType.Episode && own != null && own in knownLibraryIds) {
             return DomainResult.Success(own)
         }
-        val refToResolve = when (item.type) {
-            MediaType.Episode -> item.seriesRef ?: return DomainResult.Success(null)
-            else -> item.ref
+        val idToResolve = when (item.type) {
+            MediaType.Episode -> item.seriesRef?.mediaId ?: return DomainResult.Success(null)
+            else -> item.ref.mediaId
         }
-        resolutionCache[refToResolve]?.let { return it }
-        return mediaRepo.resolveItemLibraryId(refToResolve).also { resolutionCache[refToResolve] = it }
+        return resolvedById[idToResolve]
+            ?: DomainResult.Failure(DomainError.StorageFailure("Missing attribution result for ${idToResolve.value}."))
     }
 }
 
@@ -1384,34 +1421,6 @@ private fun <T> Set<T>.toggle(value: T, checked: Boolean): Set<T> =
 
 private fun SearchResult.mediaItem(): MediaItem? = (this as? SearchResult.Media)?.item
 
-private fun SearchResult.title(): String = when (this) {
-    is SearchResult.Media -> item.title
-    is SearchResult.Person -> person.name
-}
-
-private fun SearchResult.images(): List<MediaImage> = when (this) {
-    is SearchResult.Media -> item.images
-    is SearchResult.Person -> person.images
-}
-
-private fun SearchResult.imageUrl(kind: MediaImageKind): String? =
-    images().firstOrNull { it.kind == kind }?.url
-
-private fun SearchResult.stableKey(): String = when (this) {
-    is SearchResult.Media -> "media:${item.ref.serverId.value}:${item.ref.mediaId.value}"
-    is SearchResult.Person -> "person:${person.ref.serverId.value}:${person.ref.personId.value}:${person.name}"
-}
-
-private fun SearchResult.open(
-    onMediaClick: (MediaRef) -> Unit,
-    onPersonClick: (PersonRef) -> Unit,
-) {
-    when (this) {
-        is SearchResult.Media -> onMediaClick(item.ref)
-        is SearchResult.Person -> onPersonClick(person.ref)
-    }
-}
-
 private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (this) {
     is SearchResult.Media -> item.yearRangeLabel(strings.language)
     is SearchResult.Person -> null
@@ -1425,45 +1434,6 @@ private fun BoxScope.posterBadges(result: SearchResult) {
         episodeCount = item.episodeCountIfSeriesOrSeason(),
         communityRating = item.communityRating,
     )
-}
-
-private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
-    if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
-
-private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
-    val startYear = productionYear
-    val endYear = productionEndYear
-    return when {
-        startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
-        startYear != null -> startYear.toString()
-        endYear != null -> endYear.toString()
-        else -> null
-    }
-}
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String =
-    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
-
-// 「集」主标题=剧名（无剧名时回退到集自身标题，避免空标题）。
-private fun MediaItem.episodeMainTitle(): String = seriesTitle ?: title
-
-// 「集」副标题=SxEx + 集标题；缺季/集编号时仅显示已有部分，缺则回退到集标题。
-private fun MediaItem.episodeSubtitle(): String? {
-    val marker = seasonEpisodeMarker()
-    return when {
-        marker != null -> "$marker · $title"
-        else -> title
-    }
-}
-
-private fun MediaItem.seasonEpisodeMarker(): String? {
-    val season = seasonNumber
-    val episode = episodeNumber
-    if (season == null && episode == null) return null
-    val seasonPart = season?.let { "S" + it.toString().padStart(2, '0') } ?: ""
-    val episodePart = episode?.let { "E" + it.toString().padStart(2, '0') } ?: ""
-    return (seasonPart + episodePart).ifEmpty { null }
 }
 
 // endregion

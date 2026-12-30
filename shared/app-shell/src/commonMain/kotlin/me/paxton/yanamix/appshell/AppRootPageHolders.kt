@@ -1,7 +1,13 @@
 package me.paxton.yanamix.appshell
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
@@ -113,9 +119,23 @@ internal fun rememberAppRootPageHolders(
             },
         )
     }
+    // 同服切换账号时 activeServer?.id 与 loggedIn 均不变；订阅仓储真实会话代际变化（跳过初始发射，
+    // 同账号切标签不触发额外回源），会话变化时即刻递增值以重建单服根页 Scope 并取消旧账号订阅。
+    var activeServerSessionGeneration by remember(mediaRepo, activeServer?.id, activeServer?.loggedIn) {
+        mutableStateOf(0L)
+    }
+    LaunchedEffect(mediaRepo, activeServer?.id, activeServer?.loggedIn) {
+        val server = activeServer?.takeIf { it.loggedIn } ?: return@LaunchedEffect
+        mediaRepo.observeSessionGeneration(server.id)
+            .distinctUntilChanged()
+            .drop(1)
+            .collect {
+                activeServerSessionGeneration += 1L
+            }
+    }
     val libraryPageScope = rememberHolderScope(
         appScope, "Library", mediaRepo, libraryCategoryPreferenceRepo, dataChangeBus,
-        activeServer?.id, activeServer?.loggedIn, libraryWorkloadDiagnostics,
+        activeServer?.id, activeServer?.loggedIn, activeServerSessionGeneration, libraryWorkloadDiagnostics,
         onFailure = reportScopeFailure,
     )
     val libraryHolder = remember(libraryPageScope) {
@@ -134,7 +154,7 @@ internal fun rememberAppRootPageHolders(
     // 未访问页的偏好、建议与缓存统计不参与媒体库启动；冻结本代服务器，避免延后创建时读到另一代。
     val searchPageScope = rememberHolderScope(
         appScope, "Search", mediaRepo, libraryCategoryPreferenceRepo, settingsStore,
-        activeServer?.id, activeServer?.loggedIn, onFailure = reportScopeFailure,
+        activeServer?.id, activeServer?.loggedIn, activeServerSessionGeneration, onFailure = reportScopeFailure,
     )
     val searchHolder = remember(searchPageScope) {
         val server = activeServer?.takeIf { it.loggedIn }
@@ -156,7 +176,7 @@ internal fun rememberAppRootPageHolders(
     // 与 SearchStateHolder 一致注入 categoryPreferenceRepo；展示样式经 settingsStore 读写持久化。
     val favoritesPageScope = rememberHolderScope(
         appScope, "Favorites", mediaRepo, libraryCategoryPreferenceRepo, settingsStore, dataChangeBus,
-        activeServer?.id, activeServer?.loggedIn, onFailure = reportScopeFailure,
+        activeServer?.id, activeServer?.loggedIn, activeServerSessionGeneration, onFailure = reportScopeFailure,
     )
     val favoritesHolder = remember(favoritesPageScope) {
         val server = activeServer?.takeIf { it.loggedIn }
