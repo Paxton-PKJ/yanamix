@@ -64,7 +64,7 @@ class DesktopMediampEventBusTest {
             bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
         }
         bus.emit(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
-        bus.emit(PlayerEvent.PlaybackCompleted)
+        bus.emit(PlayerEvent.PlaybackCompleted())
         bus.emit(PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("boom")))
 
         // 队列中相邻 PositionChanged 已原地合并，绝不形成 2,000+ 无界积压（2 段合并位置槽 + 4 条关键事件 = 6）。
@@ -85,7 +85,7 @@ class DesktopMediampEventBusTest {
                 PlayerEvent.SeekCompleted(PlayerPosition(1_200.seconds)),
                 PlayerEvent.PositionChanged(PlayerPosition(2_200.seconds)),
                 PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused),
-                PlayerEvent.PlaybackCompleted,
+                PlayerEvent.PlaybackCompleted(),
                 PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("boom")),
             ),
             received,
@@ -144,7 +144,7 @@ class DesktopMediampEventBusTest {
     fun positionTicksDoNotEvictCriticalEventsFromReplayWindow() = runTest {
         val bus = DesktopMediampEventBus(replayCapacity = 32)
         bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.FirstFrameRendered)
+        bus.emit(PlayerEvent.FirstFrameRendered())
         for (sec in 1..1_000) {
             bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
         }
@@ -161,7 +161,7 @@ class DesktopMediampEventBusTest {
         assertEquals(
             listOf(
                 PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing),
-                PlayerEvent.FirstFrameRendered,
+                PlayerEvent.FirstFrameRendered(),
                 PlayerEvent.PositionChanged(PlayerPosition(1_000.seconds)),
             ),
             lateReceived,
@@ -233,7 +233,7 @@ class DesktopMediampEventBusTest {
 
         bus.emit(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
         firstSeen.await()
-        bus.emit(PlayerEvent.FirstFrameRendered)
+        bus.emit(PlayerEvent.FirstFrameRendered())
 
         // 第一因果区间：PositionChanged 与 BufferingChanged 交替 500 轮（共 1,000 条高频事件）。
         for (sec in 1..500) {
@@ -262,7 +262,7 @@ class DesktopMediampEventBusTest {
             )
         }
         bus.emit(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
-        bus.emit(PlayerEvent.PlaybackCompleted)
+        bus.emit(PlayerEvent.PlaybackCompleted())
 
         // 订阅队列：FirstFrameRendered(1) + 区间1(Pos+Buf=2) + Seek(1) + Tracks(1) + 区间2(Pos+Buf=2) + Paused(1) + Completed(1) = 9。
         assertEquals(
@@ -284,7 +284,7 @@ class DesktopMediampEventBusTest {
         assertEquals(
             listOf(
                 PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing),
-                PlayerEvent.FirstFrameRendered,
+                PlayerEvent.FirstFrameRendered(),
                 PlayerEvent.PositionChanged(PlayerPosition(500.seconds)),
                 PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = true, downloadRateBytesPerSec = 500 * 1024L)),
                 PlayerEvent.SeekCompleted(PlayerPosition(600.seconds)),
@@ -292,7 +292,7 @@ class DesktopMediampEventBusTest {
                 PlayerEvent.PositionChanged(PlayerPosition(1_100.seconds)),
                 PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false, downloadRateBytesPerSec = 1_100 * 1024L)),
                 PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused),
-                PlayerEvent.PlaybackCompleted,
+                PlayerEvent.PlaybackCompleted(),
             ),
             received,
         )
@@ -305,7 +305,7 @@ class DesktopMediampEventBusTest {
 
         bus.emit(PlayerEvent.SurfaceChanged(surface))
         bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.FirstFrameRendered)
+        bus.emit(PlayerEvent.FirstFrameRendered())
         bus.emit(PlayerEvent.PositionChanged(PlayerPosition(45.seconds)))
         bus.emit(PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false)))
         assertEquals(5, bus.replaySizeForTest())
@@ -359,7 +359,7 @@ class DesktopMediampEventBusTest {
         bus.emit(PlayerEvent.SeekCompleted(PlayerPosition(60.seconds)))
         bus.emit(ep1Tracks)
         bus.emit(PlayerEvent.PositionChanged(PlayerPosition(88.seconds)))
-        bus.emit(PlayerEvent.PlaybackCompleted)
+        bus.emit(PlayerEvent.PlaybackCompleted())
 
         // 切集前读取/封存旧会话快照：即使消费者一直暂停，旧集终态与最终位置也必须完整可读。
         val outgoing = bus.beginSession()
@@ -367,7 +367,7 @@ class DesktopMediampEventBusTest {
         assertTrue(outgoing.playingObserved)
         assertEquals(88.seconds, outgoing.latestPosition)
         assertEquals(ep1Tracks, outgoing.latestUserTrackSelection)
-        assertEquals(PlayerEvent.PlaybackCompleted, outgoing.terminalEvent)
+        assertEquals(PlayerEvent.PlaybackCompleted(), outgoing.terminalEvent)
 
         // 新会话发出事件。
         bus.emit(PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading))
@@ -417,7 +417,7 @@ class DesktopMediampEventBusTest {
         bus.emit(PlayerEvent.SurfaceChanged(surface))
         firstSeen.await()
         bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
-        bus.emit(PlayerEvent.FirstFrameRendered)
+        bus.emit(PlayerEvent.FirstFrameRendered())
 
         // 消费者暂停期间交替产生位置更新与 20 轮独立 seek / 暂停检查点。
         for (round in 1..20) {
@@ -437,7 +437,7 @@ class DesktopMediampEventBusTest {
         advanceUntilIdle()
         lateCollector.cancel()
         assertTrue(lateReplay.contains(PlayerEvent.SurfaceChanged(surface)), "replay 满容不得淘汰 SurfaceChanged 锚点")
-        assertTrue(lateReplay.contains(PlayerEvent.FirstFrameRendered), "replay 满容不得淘汰 FirstFrameRendered 锚点")
+        assertTrue(lateReplay.contains(PlayerEvent.FirstFrameRendered()), "replay 满容不得淘汰 FirstFrameRendered 锚点")
 
         // 2. 已有暂停订阅者触发可观测过载诊断，但绝不丢弃任何独立 SeekCompleted / PauseCheckpoint。
         assertTrue(bus.overloadCountForTest() >= 1, "独立关键事件积压超过水位时应记录可观测过载")

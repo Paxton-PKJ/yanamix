@@ -1,35 +1,50 @@
 package me.paxton.yanamix.videoplayer.api
 
 sealed interface PlayerEvent {
+    /**
+     * Monotonic load/session epoch of the backend session that produced this event, matching
+     * [MediaPlayer.currentSessionEpoch]. `null` when emitted by a backend that does not yet tag
+     * events with a session epoch or for player-level events outside any load session.
+     */
+    val sessionEpoch: Long?
+        get() = null
+
     data class StateChanged(
         val from: PlayerState,
         val to: PlayerState,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class PositionChanged(
         val position: PlayerPosition,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class BufferingChanged(
         val buffering: PlayerBufferingState,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class TracksChanged(
         val tracks: PlayerTracks,
         val selected: SelectedTrackState,
         val origin: TrackChangeOrigin = TrackChangeOrigin.System,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class SourceChanged(
         val sourceId: String,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class SeekCompleted(
         val position: PlayerPosition,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class PauseCheckpoint(
         val position: PlayerPosition,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class SurfaceChanged(
@@ -43,7 +58,9 @@ sealed interface PlayerEvent {
      * actual pixels on the surface — such as the desktop fullscreen overlay that masks mpv's stale
      * embedded-size swapchain until real frames arrive — should key off this event, not the state.
      */
-    data object FirstFrameRendered : PlayerEvent
+    data class FirstFrameRendered(
+        override val sessionEpoch: Long? = null,
+    ) : PlayerEvent
 
     /**
      * Fatal failure: the backend has also moved [MediaPlayer.state] to [PlayerState.Error]. Consumers may
@@ -51,6 +68,7 @@ sealed interface PlayerEvent {
      */
     data class ErrorOccurred(
         val error: PlayerError,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     /**
@@ -61,11 +79,61 @@ sealed interface PlayerEvent {
      */
     data class ActionFailed(
         val error: PlayerError,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class SpeedChanged(
         val speed: PlaybackSpeed,
     ) : PlayerEvent
 
-    data object PlaybackCompleted : PlayerEvent
+    data class PlaybackCompleted(
+        override val sessionEpoch: Long? = null,
+    ) : PlayerEvent
+}
+
+/**
+ * Whether this [PlayerEvent] belongs to a specific media load/session (as opposed to player-global
+ * state such as bound surface or playback speed preference).
+ *
+ * Load/session-scoped events include state transitions, progress/seek/pause checkpoints, buffering,
+ * source/tracks, first rendered frame, asynchronous action failures, fatal errors, and completion.
+ * When a backend exposes [MediaPlayer.currentSessionEpoch], consumers must validate [PlayerEvent.sessionEpoch]
+ * against the active load epoch for every session-scoped event.
+ */
+val PlayerEvent.isSessionScoped: Boolean
+    get() = when (this) {
+        is PlayerEvent.StateChanged,
+        is PlayerEvent.PositionChanged,
+        is PlayerEvent.BufferingChanged,
+        is PlayerEvent.TracksChanged,
+        is PlayerEvent.SourceChanged,
+        is PlayerEvent.SeekCompleted,
+        is PlayerEvent.PauseCheckpoint,
+        is PlayerEvent.FirstFrameRendered,
+        is PlayerEvent.ErrorOccurred,
+        is PlayerEvent.ActionFailed,
+        is PlayerEvent.PlaybackCompleted,
+        -> true
+        is PlayerEvent.SurfaceChanged,
+        is PlayerEvent.SpeedChanged,
+        -> false
+    }
+
+/**
+ * Unified session-epoch filter shared across independent event consumers (`VideoPlayerUi`,
+ * `PlayerDanmakuEffect`, etc.):
+ * - Player-global events (`!isSessionScoped`) are always accepted.
+ * - Session-scoped events require an exact match when [activeSessionEpoch] is non-null (rejecting
+ *   stale epochs as well as untagged `null` events).
+ * - Transitional backends that do not yet expose `currentSessionEpoch` (`activeSessionEpoch == null`)
+ *   accept only untagged (`sessionEpoch == null`) events, preserving double-`null` compatibility
+ *   without allowing half-wired mismatches.
+ */
+fun PlayerEvent.matchesSessionEpoch(activeSessionEpoch: Long?): Boolean {
+    if (!isSessionScoped) return true
+    return if (activeSessionEpoch != null) {
+        sessionEpoch == activeSessionEpoch
+    } else {
+        sessionEpoch == null
+    }
 }
