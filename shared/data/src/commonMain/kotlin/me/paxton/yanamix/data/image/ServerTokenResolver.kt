@@ -63,45 +63,59 @@ class ServerTokenResolver internal constructor(
     )
 
     suspend fun resolveAll(): List<ServerImageAuth> {
-        val records = readRecords()
-        return records.mapNotNull { record ->
-            val userId = record.session?.userId?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-            val token = tokenStore.read(RealServerRepository.tokenKey(ServerId(record.id))) ?: return@mapNotNull null
-            ServerImageAuth(
-                serverId = ServerId(record.id),
-                userId = UserId(userId),
-                baseUrl = record.normalizedBaseUrl(),
-                token = token,
-                serverName = record.displayName(),
-            )
+        while (true) {
+            val raw = settingsStore.readString(ServerRecordStore.serversKey) ?: return emptyList()
+            val records = withContext(cpuDispatcher) {
+                decodeRecords(raw)
+            }
+            val resolved = records.mapNotNull { record ->
+                val userId = record.session?.userId?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val token = tokenStore.read(RealServerRepository.tokenKey(ServerId(record.id))) ?: return@mapNotNull null
+                ServerImageAuth(
+                    serverId = ServerId(record.id),
+                    userId = UserId(userId),
+                    baseUrl = record.normalizedBaseUrl(),
+                    token = token,
+                    serverName = record.displayName(),
+                )
+            }
+            if (settingsStore.readString(ServerRecordStore.serversKey) == raw) {
+                return resolved
+            }
         }
     }
 
     suspend fun resolveRequest(url: String): ServerImageRequestResolution {
-        // Storage retains its caller context. JSON/URL work must also leave the UI when a store
-        // returns immediately (for example after an in-memory read); suspend alone does not do that.
-        val raw = settingsStore.readString(ServerRecordStore.serversKey)
-        val record = withContext(cpuDispatcher) {
-            selectOwner(url, raw)
-        } ?: return ServerImageRequestResolution.Public
-        val serverId = ServerId(record.id)
-        val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
-        val token = tokenStore.read(RealServerRepository.tokenKey(serverId))
-        if (userId == null || token == null) {
-            return ServerImageRequestResolution.Unavailable(
-                serverId = serverId,
-                userId = userId,
+        while (true) {
+            // Storage retains its caller context. JSON/URL work must also leave the UI when a store
+            // returns immediately (for example after an in-memory read); suspend alone does not do that.
+            val raw = settingsStore.readString(ServerRecordStore.serversKey)
+            val record = withContext(cpuDispatcher) {
+                selectOwner(url, raw)
+            } ?: return ServerImageRequestResolution.Public
+            val serverId = ServerId(record.id)
+            val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
+            val token = tokenStore.read(RealServerRepository.tokenKey(serverId))
+            // 若读取 token 期间服务器记录已变更（换号、登出或删除），重读以避免旧记录与新 token 错配。
+            if (settingsStore.readString(ServerRecordStore.serversKey) != raw) {
+                continue
+            }
+            if (userId == null || token == null) {
+                return ServerImageRequestResolution.Unavailable(
+                    serverId = serverId,
+                    userId = userId,
+                )
+            }
+            return ServerImageRequestResolution.Authenticated(
+                ServerImageAuth(
+                    serverId = serverId,
+                    userId = userId,
+                    baseUrl = record.normalizedBaseUrl(),
+                    token = token,
+                    serverName = record.displayName(),
+                ),
             )
         }
-        return ServerImageRequestResolution.Authenticated(
-            ServerImageAuth(
-                serverId = serverId,
-                userId = userId,
-                baseUrl = record.normalizedBaseUrl(),
-                token = token,
-                serverName = record.displayName(),
-            ),
-        )
     }
 
     suspend fun tokenForUrl(url: String): String? =
@@ -112,8 +126,6 @@ class ServerTokenResolver internal constructor(
         is ServerImageRequestResolution.Unavailable -> resolution.serverId
         ServerImageRequestResolution.Public -> null
     }
-
-    private suspend fun readRecords(): List<ServerRecordDto> = ServerRecordStore(settingsStore, cpuDispatcher).read()
 
     // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：仓储判为损坏的记录，这里同样解码失败而不交出 token。
     private fun decodeRecords(raw: String?): List<ServerRecordDto> = ServerRecordStore.decode(raw)

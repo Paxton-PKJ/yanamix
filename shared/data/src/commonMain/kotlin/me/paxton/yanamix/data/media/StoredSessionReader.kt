@@ -23,24 +23,32 @@ internal suspend fun readStoredSession(
     settingsStore: SettingsStore,
     tokenStore: TokenStore,
 ): DatasourceAuthSession? {
-    // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：同一条记录在两处的解码结论必须一致。
-    val record = ServerRecordStore(settingsStore).read().find { it.id == serverId.value } ?: return null
-    val session = record.session ?: return null
-    val token = tokenStore.read(RealServerRepository.tokenKey(serverId)) ?: return null
-    return DatasourceAuthSession(
-        // 旧版本在缺 SessionInfo 时把 token 存成 sessionId；读取时当作缺失，不让 token 进入会话指纹或日志上下文。
-        sessionId = session.sessionId?.takeUnless { it == token },
-        serverId = serverId,
-        serverUrl = record.baseUrl,
-        user = DatasourceUser(
-            id = UserId(session.userId),
-            displayName = session.userName,
-        ),
-        authState = DatasourceAuthState.Authenticated,
-        accessToken = token,
-        serverInfo = DatasourceServerInfo(
-            serverName = record.name,
-            version = record.serverVersion,
-        ),
-    )
+    val tokenKey = RealServerRepository.tokenKey(serverId)
+    while (true) {
+        // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：同一条记录在两处的解码结论必须一致。
+        val rawBefore = settingsStore.readString(ServerRecordStore.serversKey) ?: return null
+        val record = ServerRecordStore.decode(rawBefore).find { it.id == serverId.value } ?: return null
+        val session = record.session ?: return null
+        val token = tokenStore.read(tokenKey) ?: return null
+        // 若读取 token 期间服务器记录已变更（换号、登出或删除），重读以确保用户身份与凭据属于同一会话。
+        if (settingsStore.readString(ServerRecordStore.serversKey) != rawBefore) {
+            continue
+        }
+        return DatasourceAuthSession(
+            // 旧版本在缺 SessionInfo 时把 token 存成 sessionId；读取时当作缺失，不让 token 进入会话指纹或日志上下文。
+            sessionId = session.sessionId?.takeUnless { it == token },
+            serverId = serverId,
+            serverUrl = record.baseUrl,
+            user = DatasourceUser(
+                id = UserId(session.userId),
+                displayName = session.userName,
+            ),
+            authState = DatasourceAuthState.Authenticated,
+            accessToken = token,
+            serverInfo = DatasourceServerInfo(
+                serverName = record.name,
+                version = record.serverVersion,
+            ),
+        )
+    }
 }

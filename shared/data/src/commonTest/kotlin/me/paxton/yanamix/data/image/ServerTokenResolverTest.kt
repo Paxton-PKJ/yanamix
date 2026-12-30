@@ -403,6 +403,98 @@ class ServerTokenResolverTest {
         assertIs<ServerImageRequestResolution.Authenticated>(resolver.resolveRequest("https://first.test/Items/1"))
     }
 
+    @Test
+    fun resolveRequestAndResolveAllReconcileAccountSwitchAndLogoutDuringSuspendedTokenRead() = runTest {
+        val capturedForRequest = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseForRequest = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var readCalls = 0
+        val settings = MemorySettingsStore().apply {
+            strings["emby.servers"] = serversJson(server("emby", "https://example.test", "user-a", "Emby"))
+        }
+        val backingTokens = object : TokenStore {
+            val values = mutableMapOf("emby.token.emby" to "synthetic-token-a")
+            override suspend fun read(key: String): String? {
+                val captured = values[key]
+                if (++readCalls == 1) {
+                    capturedForRequest.complete(Unit)
+                    releaseForRequest.await()
+                }
+                return captured
+            }
+
+            override suspend fun write(key: String, value: String?) {
+                if (value == null) values.remove(key) else values[key] = value
+            }
+        }
+        me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens).use { cachingTokens ->
+            val resolver = ServerTokenResolver(
+                settingsStore = settings,
+                tokenStore = cachingTokens,
+                cpuDispatcher = StandardTestDispatcher(testScheduler),
+                ownershipPrefix = ::urlOwnershipPrefix,
+            )
+
+            // 1. Account switch while resolveRequest is suspended in tokenStore.read after reading user-a's record.
+            val inFlightRequest = async(start = CoroutineStart.UNDISPATCHED) {
+                resolver.resolveRequest("https://example.test/Items/1/Images/Primary")
+            }
+            testScheduler.runCurrent()
+            capturedForRequest.await()
+
+            cachingTokens.write("emby.token.emby", "synthetic-token-b")
+            settings.strings["emby.servers"] = serversJson(server("emby", "https://example.test", "user-b", "Emby"))
+            releaseForRequest.complete(Unit)
+
+            val afterSwitch = assertIs<ServerImageRequestResolution.Authenticated>(inFlightRequest.await()).auth
+            assertEquals("user-b", afterSwitch.userId.value)
+            assertEquals("synthetic-token-b", afterSwitch.token)
+
+            // 2. Logout while resolveAll and resolveRequest are both suspended on the same cold token read.
+            val capturedForAll = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseForAll = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val logoutBacking = object : TokenStore {
+                val values = mutableMapOf("emby.token.emby" to "synthetic-token-b")
+                var calls = 0
+                override suspend fun read(key: String): String? {
+                    val captured = values[key]
+                    if (++calls == 1) {
+                        capturedForAll.complete(Unit)
+                        releaseForAll.await()
+                    }
+                    return captured
+                }
+
+                override suspend fun write(key: String, value: String?) {
+                    if (value == null) values.remove(key) else values[key] = value
+                }
+            }
+            me.paxton.yanamix.platform.api.storage.CachingTokenStore(logoutBacking).use { logoutCaching ->
+                val logoutResolver = ServerTokenResolver(
+                    settingsStore = settings,
+                    tokenStore = logoutCaching,
+                    cpuDispatcher = StandardTestDispatcher(testScheduler),
+                    ownershipPrefix = ::urlOwnershipPrefix,
+                )
+                val inFlightAll = async(start = CoroutineStart.UNDISPATCHED) { logoutResolver.resolveAll() }
+                val inFlightReq = async(start = CoroutineStart.UNDISPATCHED) {
+                    logoutResolver.resolveRequest("https://example.test/Items/2/Images/Primary")
+                }
+                testScheduler.runCurrent()
+                capturedForAll.await()
+
+                logoutCaching.write("emby.token.emby", null)
+                settings.strings["emby.servers"] =
+                    """{"servers":[{"id":"emby","name":"Emby","baseUrl":"https://example.test","type":"Emby"}]}"""
+                releaseForAll.complete(Unit)
+
+                assertEquals(emptyList(), inFlightAll.await())
+                val unavailable = assertIs<ServerImageRequestResolution.Unavailable>(inFlightReq.await())
+                assertEquals("emby", unavailable.serverId.value)
+                assertNull(unavailable.userId)
+            }
+        }
+    }
+
     // 字段集与写入方 RealServerRepository 一致（name/type/session.userName 必填，分支 2 第 9 项）。
     private fun server(id: String, baseUrl: String, userId: String, name: String = id): String =
         """{"id":"$id","name":"$name","baseUrl":"$baseUrl","type":"Emby","session":{"sessionId":"session-$id","userId":"$userId","userName":"$userId"}}"""

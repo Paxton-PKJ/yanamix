@@ -4,10 +4,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.image.ServerImageRequestResolution
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.image.urlOwnershipPrefix
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -145,6 +147,187 @@ class ServerRecordConsistencyTest {
             kotlin.test.assertNotNull(recovered)
             assertEquals("token-2-external", cachingTokens.read(tokenKey))
             assertEquals(listOf<String?>("token-1", "token-2-external"), observedTokens)
+        } finally {
+            cachingTokens.close()
+        }
+    }
+
+    @Test
+    fun staleInFlightTokenReadCannotLeakOldTokenToNewIdentityOrOverwriteNewSessionOnAccountSwitchAndLogout() = runTest {
+        val settings = MemorySettingsStore()
+        val capturedOld = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseOld = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var suspendNextColdRead = false
+        val backingTokens = object : TokenStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String): String? {
+                val captured = values[key]
+                if (suspendNextColdRead) {
+                    suspendNextColdRead = false
+                    capturedOld.complete(Unit)
+                    releaseOld.await()
+                }
+                return captured
+            }
+
+            override suspend fun write(key: String, value: String?) {
+                if (value == null) values.remove(key) else values[key] = value
+            }
+        }
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens)
+        val restoreStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseRestore = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var authCounter = 0
+        val restoredTokens = mutableListOf<Pair<String, String?>>()
+        val datasource = object : FakeAuthDatasourceForRecords() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                val idx = ++authCounter
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "synthetic-session-$idx",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId("user-$idx"), "User $idx"),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = "synthetic-token-$idx",
+                    ),
+                )
+            }
+
+            override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> {
+                restoredTokens += session.user.id.value to session.accessToken
+                if (session.user.id.value == "user-1") {
+                    restoreStarted.complete(Unit)
+                    releaseRestore.await()
+                }
+                return DatasourceResult.Success(session)
+            }
+        }
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+        )
+        val resolver = ServerTokenResolver(
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            ownershipPrefix = ::urlOwnershipPrefix,
+        )
+        try {
+            // 1. Login as user-1 ("synthetic-token-1").
+            val login1 = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://example.test", "u1", "pw1")),
+            ).value
+            val serverId = login1.server.id
+            val tokenKey = RealServerRepository.tokenKey(serverId)
+
+            // Start an old currentUser restore for user-1 and suspend it during network restore.
+            val oldRestore = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repository.currentUser(serverId)
+            }
+            restoreStarted.await()
+
+            // Force next token read to be a cold miss that captures "synthetic-token-1" and suspends.
+            cachingTokens.invalidate(tokenKey)
+            suspendNextColdRead = true
+            val staleSessionReader = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                readStoredSession(serverId, settings, cachingTokens)
+            }
+            val staleImageReader = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                resolver.resolveRequest("https://example.test/Items/1/Images/Primary")
+            }
+            capturedOld.await()
+            // Advance cpuDispatcher so staleImageReader deterministically finishes selectOwner and
+            // coalesces onto the same suspended token flight before account switch begins.
+            testScheduler.runCurrent()
+
+            // Detach the suspended old flight (e.g. via explicit invalidation) so account switch can complete
+            // while the old delegate read remains suspended holding "synthetic-token-1".
+            cachingTokens.invalidate(tokenKey)
+
+            // 2. Complete account switch to user-2 ("synthetic-token-2") while old reads & old restore are suspended.
+            val login2 = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://example.test", "u2", "pw2")),
+            ).value
+            assertEquals("user-2", login2.profile.id.value)
+
+            // 3. Release old token read and old restoreSession.
+            releaseOld.complete(Unit)
+            releaseRestore.complete(Unit)
+
+            // Neither reader may pair user-2 with synthetic-token-1 or user-1 with synthetic-token-2.
+            val resolvedSession = kotlin.test.assertNotNull(staleSessionReader.await())
+            assertEquals("user-2", resolvedSession.user.id.value)
+            assertEquals("synthetic-token-2", resolvedSession.accessToken)
+
+            val resolvedImage = assertIs<ServerImageRequestResolution.Authenticated>(staleImageReader.await()).auth
+            assertEquals("user-2", resolvedImage.userId.value)
+            assertEquals("synthetic-token-2", resolvedImage.token)
+
+            // Old restore must not overwrite user-2's persisted session; currentUser returns user-2 with synthetic-token-2.
+            val oldRestoreResult = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                oldRestore.await(),
+            ).value
+            assertEquals("user-2", oldRestoreResult?.profile?.id?.value)
+            assertEquals("synthetic-token-2", cachingTokens.read(tokenKey))
+
+            // Confirm fresh currentUser uses user-2 + synthetic-token-2 (never synthetic-token-1).
+            val freshUser = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                repository.currentUser(serverId),
+            ).value
+            assertEquals("user-2", freshUser?.profile?.id?.value)
+            assertEquals(
+                listOf<Pair<String, String?>>("user-1" to "synthetic-token-1", "user-2" to "synthetic-token-2"),
+                restoredTokens,
+            )
+
+            // 4. Logout while a cold read is suspended after capturing "synthetic-token-2".
+            val capturedLogoutOld = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseLogoutOld = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val logoutBacking = object : TokenStore {
+                val values = mutableMapOf(tokenKey to "synthetic-token-2")
+                var calls = 0
+                override suspend fun read(key: String): String? {
+                    val captured = values[key]
+                    if (++calls == 1) {
+                        capturedLogoutOld.complete(Unit)
+                        releaseLogoutOld.await()
+                    }
+                    return captured
+                }
+
+                override suspend fun write(key: String, value: String?) {
+                    if (value == null) values.remove(key) else values[key] = value
+                }
+            }
+            me.paxton.yanamix.platform.api.storage.CachingTokenStore(logoutBacking).use { logoutCaching ->
+                val logoutRepo = RealServerRepository(
+                    datasource = datasource,
+                    settingsStore = settings,
+                    tokenStore = logoutCaching,
+                    invalidateServerCache = {},
+                )
+                val staleLogoutReader = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    readStoredSession(serverId, settings, logoutCaching)
+                }
+                capturedLogoutOld.await()
+
+                // Detach the suspended old flight so logout completes while the old delegate read still holds token-2.
+                logoutCaching.invalidate(tokenKey)
+
+                // Complete logout (clears token + session).
+                assertIs<DomainResult.Success<Unit>>(logoutRepo.logout(serverId))
+                releaseLogoutOld.complete(Unit)
+
+                kotlin.test.assertNull(staleLogoutReader.await())
+                kotlin.test.assertNull(logoutCaching.read(tokenKey))
+                val postLogoutUser = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                    logoutRepo.currentUser(serverId),
+                ).value
+                kotlin.test.assertNull(postLogoutUser)
+            }
         } finally {
             cachingTokens.close()
         }

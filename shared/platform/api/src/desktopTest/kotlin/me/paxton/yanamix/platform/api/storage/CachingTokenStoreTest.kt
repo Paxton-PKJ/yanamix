@@ -285,9 +285,9 @@ class CachingTokenStoreTest {
             assertEquals("fresh-external-token", store.read("emby.token.s1"))
             assertEquals(2, delegate.readCount.get())
 
-            // Allow the stale read to finish; its old value must not overwrite the fresh cache entry.
+            // Allow the stale read to finish; neither cache nor the stale waiter may observe the old token.
             allowFirstReadToFinish.complete(Unit)
-            assertEquals("stale-token", staleRead.await())
+            assertEquals("fresh-external-token", staleRead.await())
             assertEquals("fresh-external-token", store.read("emby.token.s1"))
             assertEquals(2, delegate.readCount.get())
         }
@@ -314,14 +314,130 @@ class CachingTokenStoreTest {
             delegate.values["emby.token.s1"] = "fresh-after-invalidate-all"
             store.invalidateAll()
 
-            // Allow stale read to complete first; it must NOT populate cache with stale-token.
+            // Allow stale read to complete first; it must NOT populate cache or return stale-token to its waiter.
             allowFirstReadToFinish.complete(Unit)
-            assertEquals("stale-token", staleRead.await())
+            assertEquals("fresh-after-invalidate-all", staleRead.await())
 
-            // Subsequent read must miss cache and fetch the fresh value from delegate.
+            // Subsequent read hits the fresh value without resurrecting stale-token.
             assertEquals("fresh-after-invalidate-all", store.read("emby.token.s1"))
             assertEquals(2, delegate.readCount.get())
         }
+    }
+
+    @Test
+    fun suspendedReadWaitersReceiveRotatedTokenAfterConcurrentWriteAndNeverOldToken() = runTest {
+        val readCapturedOld = CompletableDeferred<Unit>()
+        val releaseOldRead = CompletableDeferred<Unit>()
+        val invocation = AtomicInteger(0)
+        val delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "synthetic-token-old"),
+            onRead = {
+                if (invocation.incrementAndGet() == 1) {
+                    readCapturedOld.complete(Unit)
+                    releaseOldRead.await()
+                }
+            },
+        )
+        CachingTokenStore(delegate).use { store ->
+            val waiter1 = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            val waiter2 = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            readCapturedOld.await()
+
+            // Credential rotation / account switch while old read is suspended after capturing old value.
+            store.write("emby.token.s1", "synthetic-token-new")
+
+            releaseOldRead.complete(Unit)
+            assertEquals("synthetic-token-new", waiter1.await())
+            assertEquals("synthetic-token-new", waiter2.await())
+            assertEquals("synthetic-token-new", store.read("emby.token.s1"))
+            // Waiters hit the warm write-through cache entry on retry; no extra delegate read is needed.
+            assertEquals(1, delegate.readCount.get())
+        }
+    }
+
+    @Test
+    fun suspendedReadWaitersReceiveNullAfterConcurrentLogoutAndNeverOldToken() = runTest {
+        val readCapturedOld = CompletableDeferred<Unit>()
+        val releaseOldRead = CompletableDeferred<Unit>()
+        val invocation = AtomicInteger(0)
+        val delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "synthetic-token-old"),
+            onRead = {
+                if (invocation.incrementAndGet() == 1) {
+                    readCapturedOld.complete(Unit)
+                    releaseOldRead.await()
+                }
+            },
+        )
+        CachingTokenStore(delegate).use { store ->
+            val waiter1 = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            val waiter2 = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            readCapturedOld.await()
+
+            // Logout clears token while old read is suspended after capturing old value.
+            store.write("emby.token.s1", null)
+
+            releaseOldRead.complete(Unit)
+            assertNull(waiter1.await())
+            assertNull(waiter2.await())
+            assertNull(store.read("emby.token.s1"))
+            assertEquals(2, delegate.readCount.get())
+        }
+    }
+
+    @Test
+    fun sharedReaderCancellationDuringStaleReadRotationDoesNotAffectSurvivingReader() = runTest {
+        val readCapturedOld = CompletableDeferred<Unit>()
+        val releaseOldRead = CompletableDeferred<Unit>()
+        val invocation = AtomicInteger(0)
+        val delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "synthetic-token-old"),
+            onRead = {
+                if (invocation.incrementAndGet() == 1) {
+                    readCapturedOld.complete(Unit)
+                    releaseOldRead.await()
+                }
+            },
+        )
+        CachingTokenStore(delegate).use { store ->
+            val cancelledReader = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            val survivingReader = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            readCapturedOld.await()
+
+            cancelledReader.cancel()
+            assertFailsWith<CancellationException> { cancelledReader.await() }
+
+            store.write("emby.token.s1", "synthetic-token-new")
+            releaseOldRead.complete(Unit)
+
+            assertEquals("synthetic-token-new", survivingReader.await())
+            assertEquals("synthetic-token-new", store.read("emby.token.s1"))
+        }
+    }
+
+    @Test
+    fun closeAfterRotationCancelsSuspendedStaleWaitersInsteadOfReturningOldOrNewToken() = runTest {
+        val readCapturedOld = CompletableDeferred<Unit>()
+        val releaseOldRead = CompletableDeferred<Unit>()
+        val delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "synthetic-token-old"),
+            onRead = {
+                readCapturedOld.complete(Unit)
+                releaseOldRead.await()
+            },
+        )
+        val store = CachingTokenStore(delegate)
+        val waiter1 = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+        val waiter2 = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+        readCapturedOld.await()
+
+        store.write("emby.token.s1", "synthetic-token-new")
+        store.close()
+        releaseOldRead.complete(Unit)
+
+        assertFailsWith<CancellationException> { waiter1.await() }
+        assertFailsWith<CancellationException> { waiter2.await() }
+        assertFailsWith<CancellationException> { store.read("emby.token.s1") }
     }
 
     private class FakeDelegateTokenStore(

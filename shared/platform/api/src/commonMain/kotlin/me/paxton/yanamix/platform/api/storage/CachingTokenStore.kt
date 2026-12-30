@@ -28,7 +28,8 @@ import kotlinx.coroutines.withContext
  * - `write(key, value)` writes to [delegate] first and updates/evicts the cache only after the delegate
  *   succeeds. Writing `null` immediately removes the key from the cache map.
  * - `invalidate(key)` and `invalidateAll()` evict cached entries and bump version counters so stale
- *   in-flight reads started before invalidation cannot repopulate the cache.
+ *   in-flight reads started before invalidation cannot repopulate the cache or deliver invalidated
+ *   credentials to their waiters (stale waiters retry against the latest open/cache/delegate state).
  * - `close()` cancels the internal single-flight scope (propagating [CancellationException] to any
  *   in-flight coalesced readers), drops cached credentials from memory, and rejects subsequent reads/writes.
  * - Delegate exceptions are never cached and always propagate to callers.
@@ -39,8 +40,14 @@ class CachingTokenStore(
 ) : TokenStore, AutoCloseable {
     private data class CacheEntry(val value: String?)
 
+    private sealed interface FlightOutcome {
+        data class Value(val value: String?) : FlightOutcome
+        data class Failure(val error: Throwable) : FlightOutcome
+        data object Stale : FlightOutcome
+    }
+
     private class InFlightRead(
-        val deferred: CompletableDeferred<Result<String?>>,
+        val deferred: CompletableDeferred<FlightOutcome>,
         val keyVersion: Long,
         val globalVersion: Long,
     )
@@ -59,41 +66,47 @@ class CachingTokenStore(
     private var globalVersion = 0L
 
     override suspend fun read(key: String): String? {
-        ensureOpen()
-        cache[key]?.let { return it.value }
-
-        var leaderToStart: InFlightRead? = null
-        val flight = stateMutex.withLock {
+        while (true) {
             ensureOpen()
             cache[key]?.let { return it.value }
-            inFlight[key] ?: InFlightRead(
-                deferred = CompletableDeferred(),
-                keyVersion = keyVersions[key] ?: 0L,
-                globalVersion = globalVersion,
-            ).also { created ->
-                inFlight[key] = created
-                leaderToStart = created
-            }
-        }
 
-        if (leaderToStart != null) {
-            val callerDispatcher = currentCoroutineContext()[ContinuationInterceptor] ?: EmptyCoroutineContext
-            val job = leaderScope.launch(context = callerDispatcher, start = CoroutineStart.UNDISPATCHED) {
-                executeLeaderRead(key, leaderToStart)
-            }
-            // If close() raced between stateMutex release and leaderScope.launch, leaderScope is already
-            // cancelled so the coroutine body will not run. Completing the deferred here guarantees that
-            // neither this caller nor any coalesced follower can hang indefinitely.
-            job.invokeOnCompletion { cause ->
-                if (!leaderToStart.deferred.isCompleted) {
-                    leaderToStart.deferred.complete(
-                        Result.failure(cause ?: closedException()),
-                    )
+            var leaderToStart: InFlightRead? = null
+            val flight = stateMutex.withLock {
+                ensureOpen()
+                cache[key]?.let { return it.value }
+                inFlight[key] ?: InFlightRead(
+                    deferred = CompletableDeferred(),
+                    keyVersion = keyVersions[key] ?: 0L,
+                    globalVersion = globalVersion,
+                ).also { created ->
+                    inFlight[key] = created
+                    leaderToStart = created
                 }
             }
-        }
 
-        return flight.deferred.await().getOrThrow()
+            if (leaderToStart != null) {
+                val callerDispatcher = currentCoroutineContext()[ContinuationInterceptor] ?: EmptyCoroutineContext
+                val job = leaderScope.launch(context = callerDispatcher, start = CoroutineStart.UNDISPATCHED) {
+                    executeLeaderRead(key, leaderToStart)
+                }
+                // If close() raced between stateMutex release and leaderScope.launch, leaderScope is already
+                // cancelled so the coroutine body will not run. Completing the deferred here guarantees that
+                // neither this caller nor any coalesced follower can hang indefinitely.
+                job.invokeOnCompletion { cause ->
+                    if (!leaderToStart.deferred.isCompleted) {
+                        leaderToStart.deferred.complete(
+                            FlightOutcome.Failure(cause ?: closedException()),
+                        )
+                    }
+                }
+            }
+
+            when (val outcome = flight.deferred.await()) {
+                is FlightOutcome.Value -> return outcome.value
+                is FlightOutcome.Failure -> throw outcome.error
+                FlightOutcome.Stale -> continue
+            }
+        }
     }
 
     override suspend fun write(key: String, value: String?) {
@@ -152,27 +165,25 @@ class CachingTokenStore(
     private suspend fun executeLeaderRead(key: String, flight: InFlightRead) {
         try {
             val value = delegate.read(key)
-            val closedDuringRead = withContext(NonCancellable) {
+            val outcome = withContext(NonCancellable) {
                 stateMutex.withLock {
                     if (inFlight[key] === flight) {
                         inFlight.remove(key)
                     }
-                    if (closed.load()) {
-                        cache = emptyMap()
-                        true
-                    } else {
-                        if (globalVersion == flight.globalVersion && (keyVersions[key] ?: 0L) == flight.keyVersion) {
-                            cache = cache + (key to CacheEntry(value))
+                    when {
+                        closed.load() -> {
+                            cache = emptyMap()
+                            FlightOutcome.Failure(closedException())
                         }
-                        false
+                        globalVersion == flight.globalVersion && (keyVersions[key] ?: 0L) == flight.keyVersion -> {
+                            cache = cache + (key to CacheEntry(value))
+                            FlightOutcome.Value(value)
+                        }
+                        else -> FlightOutcome.Stale
                     }
                 }
             }
-            if (closedDuringRead) {
-                flight.deferred.complete(Result.failure(closedException()))
-            } else {
-                flight.deferred.complete(Result.success(value))
-            }
+            flight.deferred.complete(outcome)
         } catch (error: Throwable) {
             withContext(NonCancellable) {
                 stateMutex.withLock {
@@ -181,7 +192,7 @@ class CachingTokenStore(
                     }
                 }
             }
-            flight.deferred.complete(Result.failure(error))
+            flight.deferred.complete(FlightOutcome.Failure(error))
         }
     }
 
