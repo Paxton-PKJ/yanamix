@@ -33,6 +33,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshotSupport
+import me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot
+import me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshotSupport
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerStatsOverlayVisibilitySupport
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
@@ -132,7 +134,7 @@ internal class DesktopMediampMediaPlayer(
      * 只区分播放器实例、跨集不变。故只有这里知道「一次新的播放开始了」。
      */
     private val logSink: MpvLogSink = MpvLogSink.Noop,
-) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport {
+) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport, PlayerSessionSnapshotSupport {
     private val handle: MPVHandle = mediamp.impl as MPVHandle
     private val enhancementController = MpvVideoEnhancementController(handle) { line ->
         logSink.write(
@@ -194,6 +196,8 @@ internal class DesktopMediampMediaPlayer(
     // 关键事件无损按因果序送达，避免在 commandMutex / bufferingMutex / stateMutex 下挂起死锁。
     private val eventBus = DesktopMediampEventBus()
     override val events: Flow<PlayerEvent> = eventBus.events
+
+    override fun currentSessionSnapshot(): PlayerSessionSnapshot = eventBus.currentSessionSnapshot()
 
     private var currentMedia: PlayerMedia? = null
     private var session: MediampLoadSession? = null
@@ -425,6 +429,8 @@ internal class DesktopMediampMediaPlayer(
 
     override suspend fun stop(): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
+        // 停止前同步补发当前有效播放位置，使事件总线会话快照与订阅者在 Stopped 之前拿到最新位置。
+        emitFinalPositionIfActiveLocked()
         // stop 不清 desiredPlaying：唯一的调用方是换集流程（stop→load 下一集，播放意图延续）
         // 与保留的命令链（overlay 已移除 stop 按钮）。
         onMachineThread { mediamp.stopPlayback() }
@@ -712,6 +718,7 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun release(): PlayerResult<Unit> {
         commandMutex.withLock {
             if (isReleased()) return@withLock
+            emitFinalPositionIfActiveLocked()
             // 释放边界前置：先停速率订阅并在 bufferingMutex 下清空/停用速率，再停观察协程与 close
             // （见类注释「缓冲速率」：清空先于边界事件）。这里只清字段、不改变公共状态：Released 的发出留在末尾。
             cancelNetworkStatsCollector()
@@ -1107,6 +1114,16 @@ internal class DesktopMediampMediaPlayer(
             _state.value = next
             emit(PlayerEvent.StateChanged(previous, next))
         }
+    }
+
+    private fun emitFinalPositionIfActiveLocked() {
+        if (loadInProgress || session == null || isReleased()) return
+        val positionMillis = mediamp.currentPositionMillis.value
+        if (positionMillis <= 0L) return
+        val duration = mediamp.mediaProperties.value?.durationMillis
+            ?.takeIf { it > 0 }?.milliseconds
+            ?: currentMedia?.duration
+        emit(PlayerEvent.PositionChanged(PlayerPosition(positionMillis.milliseconds, duration)))
     }
 
     private fun emit(event: PlayerEvent) {

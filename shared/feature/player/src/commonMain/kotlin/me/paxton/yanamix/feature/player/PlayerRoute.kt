@@ -32,7 +32,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
@@ -62,6 +68,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshotSupport
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.ui.PlayerDanmakuIconState
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
@@ -239,30 +246,14 @@ fun PlayerRoute(
                     }
                 }
             } finally {
-                withContext(NonCancellable) {
-                    val closingQueue = eventBridgeQueue
-                    eventBridgeQueue = null
-                    // 先取消在途与排队的上报，再立即释放原生播放器，确保慢网络上报不会阻塞 libmpv 释放。
-                    closingQueue?.cancelPending()
-                    when (val releaseResult = activePlayer.release()) {
-                        is PlayerResult.Failure -> appLogger?.log(
-                            LogLevel.Warning,
-                            PlayerRouteLogTag,
-                            "播放器实例释放失败: ${releaseResult.error.message}",
-                        )
-                        is PlayerResult.Success -> Unit
-                    }
-                    when (val closeResult = closingQueue?.close()) {
-                        is DomainResult.Failure -> appLogger?.log(
-                            LogLevel.Warning,
-                            PlayerRouteLogTag,
-                            "播放器会话关闭失败: ${closeResult.error.message}",
-                        )
-                        else -> Unit
-                    }
-                    // 会话关闭与 release 都已执行：诊断场景的宿主据此关闭应用。
-                    diagnosticScenario?.playerReleased()
-                }
+                val closingQueue = eventBridgeQueue
+                eventBridgeQueue = null
+                cleanupPlayerRouteOnExit(
+                    activePlayer = activePlayer,
+                    closingQueue = closingQueue,
+                    appLogger = appLogger,
+                    diagnosticScenario = diagnosticScenario,
+                )
             }
         }
     }
@@ -301,7 +292,15 @@ fun PlayerRoute(
             // upcoming prepare() starts a fresh session without double-reporting.
             val previousQueue = eventBridgeQueue
             eventBridgeQueue = null
-            previousQueue?.close()
+            val outgoingSnapshot = (activePlayer as? PlayerSessionSnapshotSupport)?.currentSessionSnapshot()
+            when (val closeResult = previousQueue?.close(sessionSnapshot = outgoingSnapshot)) {
+                is DomainResult.Failure -> appLogger?.log(
+                    LogLevel.Warning,
+                    PlayerRouteLogTag,
+                    "切换剧集时旧播放会话关闭失败: ${closeResult.error.message}",
+                )
+                else -> Unit
+            }
             when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
                 is DomainResult.Success -> {
                     val pb = result.value
@@ -712,6 +711,84 @@ internal suspend fun pausePlayerForExit(
             "播放器退出暂停失败: ${result.error.message}",
         )
     }
+}
+
+/**
+ * 播放页退出收尾：
+ * 1. 先非阻塞调用 `closingQueue?.cancelPending()`，确保在途慢网络上报不阻塞原生释放；
+ * 2. 仅在 `NonCancellable` 中执行本地原生 `activePlayer.release()` 并捕获直接抛出的异常，
+ *    避免原生释放抛错跳过后续本地收尾与诊断通知；
+ * 3. 在独立可取消协程（绝不包进 `NonCancellable`）中执行 `closingQueue.close(sessionSnapshot)`，
+ *    保证远端 HTTP 上报仍可取消，同时在退出取消外层 `LaunchedEffect` 时仍能完成旧会话收尾；
+ * 4. 无论 `release()` 返回失败还是直接抛错，均保证执行 `diagnosticScenario?.playerReleased()`。
+ *
+ * 返回后台可取消的关闭 `Job`（若有 `closingQueue`），供测试可控取消与等待。
+ */
+internal suspend fun cleanupPlayerRouteOnExit(
+    activePlayer: MediaPlayer,
+    closingQueue: PlayerPlaybackEventQueue?,
+    appLogger: AppLogger?,
+    diagnosticScenario: PlayerDiagnosticScenario?,
+): Job? {
+    // 1. 非阻塞取消在途上报，并读取释前会话快照作为兜底。
+    closingQueue?.cancelPending()
+    var outgoingSnapshot = (activePlayer as? PlayerSessionSnapshotSupport)?.currentSessionSnapshot()
+
+    // 2. 仅本地原生释放置于 NonCancellable；直接抛错时记录日志而不中断后续收尾。
+    withContext(NonCancellable) {
+        try {
+            when (val releaseResult = activePlayer.release()) {
+                is PlayerResult.Failure -> appLogger?.log(
+                    LogLevel.Warning,
+                    PlayerRouteLogTag,
+                    "播放器实例释放失败: ${releaseResult.error.message}",
+                )
+                is PlayerResult.Success -> Unit
+            }
+            (activePlayer as? PlayerSessionSnapshotSupport)?.currentSessionSnapshot()?.let { refreshed ->
+                outgoingSnapshot = refreshed
+            }
+        } catch (error: Throwable) {
+            appLogger?.log(
+                LogLevel.Warning,
+                PlayerRouteLogTag,
+                "播放器实例释放异常: ${error.message ?: error::class.simpleName}",
+            )
+        }
+    }
+
+    // 3. 在可取消的独立协程中执行 closingQueue.close()：绝不把可能含远端 HTTP 的关闭放进 NonCancellable。
+    val closeJob = if (closingQueue != null) {
+        val closeScope = CoroutineScope(SupervisorJob() + currentCoroutineContext().minusKey(Job))
+        closeScope.launch {
+            try {
+                when (val closeResult = closingQueue.close(sessionSnapshot = outgoingSnapshot)) {
+                    is DomainResult.Failure -> appLogger?.log(
+                        LogLevel.Warning,
+                        PlayerRouteLogTag,
+                        "播放器会话关闭失败: ${closeResult.error.message}",
+                    )
+                    is DomainResult.Success -> Unit
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                appLogger?.log(
+                    LogLevel.Warning,
+                    PlayerRouteLogTag,
+                    "播放器会话关闭异常: ${error.message ?: error::class.simpleName}",
+                )
+            } finally {
+                closeScope.cancel()
+            }
+        }
+    } else {
+        null
+    }
+
+    // 4. 本地收尾（含 release 与关闭任务已派发）必须执行，即使 release 抛错或外层协程已取消。
+    diagnosticScenario?.playerReleased()
+    return closeJob
 }
 
 internal fun resolvePlayerDanmakuIconState(

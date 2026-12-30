@@ -321,4 +321,132 @@ class DesktopMediampEventBusTest {
 
         assertEquals(listOf<PlayerEvent>(PlayerEvent.SurfaceChanged(surface)), lateReceived)
     }
+
+    @Test
+    fun beginSessionClearsPausedExistingSubscriberBacklogSoOldEventsDoNotLeakIntoNextEpisode() = runTest {
+        val bus = DesktopMediampEventBus(replayCapacity = 32)
+        val surface = PlayerSurfaceHandle("surface-1")
+        val firstSeen = CompletableDeferred<Unit>()
+        val resumeConsumer = CompletableDeferred<Unit>()
+        val received = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { event ->
+                received += event
+                if (received.size == 1) {
+                    firstSeen.complete(Unit)
+                    resumeConsumer.await()
+                }
+            }
+        }
+
+        // 消费者停在 SurfaceChanged 上暂停消费。
+        bus.emit(PlayerEvent.SurfaceChanged(surface))
+        firstSeen.await()
+
+        // 消费者暂停期间积压上一集的 Loading / Playing / 位置 / seek / 用户选轨 / 终态。
+        val ep1Tracks = PlayerEvent.TracksChanged(
+            tracks = PlayerTracks(),
+            selected = SelectedTrackState(audioTrackId = "2", subtitleTrackId = "5"),
+            origin = TrackChangeOrigin.User,
+        )
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading))
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(42.seconds)))
+        bus.emit(PlayerEvent.SeekCompleted(PlayerPosition(60.seconds)))
+        bus.emit(ep1Tracks)
+        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(88.seconds)))
+        bus.emit(PlayerEvent.PlaybackCompleted)
+
+        // 切集前读取/封存旧会话快照：即使消费者一直暂停，旧集终态与最终位置也必须完整可读。
+        val outgoing = bus.beginSession()
+        assertEquals(1L, outgoing.sessionEpoch)
+        assertTrue(outgoing.playingObserved)
+        assertEquals(88.seconds, outgoing.latestPosition)
+        assertEquals(ep1Tracks, outgoing.latestUserTrackSelection)
+        assertEquals(PlayerEvent.PlaybackCompleted, outgoing.terminalEvent)
+
+        // 新会话发出事件。
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading))
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(5.seconds)))
+
+        // 恢复消费：只应收到新集事件，不得收到旧集积压的 Loading/Playing/位置/seek/PlaybackCompleted。
+        resumeConsumer.complete(Unit)
+        advanceUntilIdle()
+        collector.cancel()
+
+        assertEquals(
+            listOf(
+                PlayerEvent.SurfaceChanged(surface),
+                PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading),
+                PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing),
+                PlayerEvent.PositionChanged(PlayerPosition(5.seconds)),
+            ),
+            received,
+            "beginSession() 后已有暂停订阅者恢复消费时不得交付旧会话积压事件",
+        )
+    }
+
+    @Test
+    fun sustainedInterleavedPositionAndIndependentSeekPausePreservesAllCriticalEventsAndObservesOverload() = runTest {
+        val overloadReports = mutableListOf<Int>()
+        val bus = DesktopMediampEventBus(
+            replayCapacity = 16,
+            overloadWatermark = 24,
+            onOverload = { overloadReports += it },
+        )
+        val surface = PlayerSurfaceHandle("surface-1")
+        val firstSeen = CompletableDeferred<Unit>()
+        val resumeConsumer = CompletableDeferred<Unit>()
+        val received = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { event ->
+                received += event
+                if (received.size == 1) {
+                    firstSeen.complete(Unit)
+                    resumeConsumer.await()
+                }
+            }
+        }
+
+        bus.emit(PlayerEvent.SurfaceChanged(surface))
+        firstSeen.await()
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emit(PlayerEvent.FirstFrameRendered)
+
+        // 消费者暂停期间交替产生位置更新与 20 轮独立 seek / 暂停检查点。
+        for (round in 1..20) {
+            bus.emit(PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 1).seconds)))
+            bus.emit(PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 2).seconds)))
+            bus.emit(PlayerEvent.SeekCompleted(PlayerPosition((round * 10 + 5).seconds)))
+            bus.emit(PlayerEvent.PositionChanged(PlayerPosition((round * 10 + 6).seconds)))
+            bus.emit(PlayerEvent.PauseCheckpoint(PlayerPosition((round * 10 + 7).seconds)))
+        }
+
+        // 1. 新订阅者状态回放严格受 replayCapacity 约束，且保全 SurfaceChanged 与 FirstFrameRendered 锚点。
+        assertEquals(16, bus.replaySizeForTest())
+        val lateReplay = mutableListOf<PlayerEvent>()
+        val lateCollector = launch(start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { lateReplay += it }
+        }
+        advanceUntilIdle()
+        lateCollector.cancel()
+        assertTrue(lateReplay.contains(PlayerEvent.SurfaceChanged(surface)), "replay 满容不得淘汰 SurfaceChanged 锚点")
+        assertTrue(lateReplay.contains(PlayerEvent.FirstFrameRendered), "replay 满容不得淘汰 FirstFrameRendered 锚点")
+
+        // 2. 已有暂停订阅者触发可观测过载诊断，但绝不丢弃任何独立 SeekCompleted / PauseCheckpoint。
+        assertTrue(bus.overloadCountForTest() >= 1, "独立关键事件积压超过水位时应记录可观测过载")
+        assertTrue(overloadReports.isNotEmpty())
+
+        resumeConsumer.complete(Unit)
+        advanceUntilIdle()
+        collector.cancel()
+
+        val seeks = received.filterIsInstance<PlayerEvent.SeekCompleted>().map { it.position.position }
+        val pauses = received.filterIsInstance<PlayerEvent.PauseCheckpoint>().map { it.position.position }
+        assertEquals((1..20).map { (it * 10 + 5).seconds }, seeks, "所有独立 SeekCompleted 必须按序无损送达")
+        assertEquals((1..20).map { (it * 10 + 7).seconds }, pauses, "所有独立 PauseCheckpoint 必须按序无损送达")
+    }
 }

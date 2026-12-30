@@ -97,10 +97,21 @@ class PlayerPlaybackEventBridge(
         terminalReported = true
         // 退出与换集时若本会话已进入播放且尚未终态上报，显式通过 reportStopped 持久化最终播放位置；
         // 未起播的预备会话仍走 playbackUseCase.close(session) 清理，不伪造停止上报。
-        return if (started || playingObserved) {
-            playbackUseCase.reportStopped(session, currentPosition)
-        } else {
-            playbackUseCase.close(session)
+        // 若关闭返回 Failure 或抛出异常（含 CancellationException），回滚 terminalReported，
+        // 确保后续重试关闭不会假报已完成。
+        return try {
+            val result = if (started || playingObserved) {
+                playbackUseCase.reportStopped(session, currentPosition)
+            } else {
+                playbackUseCase.close(session)
+            }
+            if (result is DomainResult.Failure) {
+                terminalReported = false
+            }
+            result
+        } catch (error: Throwable) {
+            terminalReported = false
+            throw error
         }
     }
 

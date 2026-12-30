@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.player
 
 import kotlin.time.Duration
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -9,35 +10,43 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
+import me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 /**
  * 单个播放会话桥（[PlayerPlaybackEventBridge]）的可靠有序上报队列。
  *
- * 1. **O(1) 因果区间合并 + 积压受控**：使用轻量互斥锁保护的 `ArrayDeque` + `Channel.CONFLATED`
+ * 1. **O(1) 因果区间合并 + 过载压缩与可观测性**：使用轻量互斥锁保护的 `ArrayDeque` + `Channel.CONFLATED`
  *    唤醒信号（无 `Channel.UNLIMITED` 无界积压，无不可变 `List` 的 O(N) 反复拷贝，也无固定容量
  *    `DROP_OLDEST` 丢关键事件）。对桥无副作用的高频快照（如 [PlayerEvent.BufferingChanged]）在通过
- *    会话门控后不入待处理队列，因此与 [PlayerEvent.PositionChanged] 交替到达时不会打断位置合并；
- *    同一因果区间内相邻的 `PositionChanged` 与连续的 `StateChanged(to=Playing)` 均原地 O(1) 尾替换，
- *    而关键事件（`Playing`/`Paused`/`Stopped`/`PlaybackCompleted`/`SeekCompleted`/`PauseCheckpoint`/
- *    `TracksChanged(User)`）绝不丢弃并严格按所属会话因果顺序处理。
+ *    会话门控后不入待处理队列；同一因果区间内相邻 `PositionChanged` 与连续 `StateChanged(to=Playing)`
+ *    原地 O(1) 尾替换；当慢网络下交替产生大量事件超过可配置压缩水位 [compactionWatermark] 时，
+ *    执行无损语义压缩（折叠被紧随其后的显式位置事件覆盖的中间周期 `PositionChanged`、折叠同会话内
+ *    被更新选轨覆盖的旧 `TracksChanged(User)` 及冗余 `StateChanged(Playing)`），绝不丢弃任何独立
+ *    `SeekCompleted`/`PauseCheckpoint`/`Paused`/`Stopped`/`PlaybackCompleted`，并记录可观测过载计数。
  * 2. **会话隔离**：换集构造新队列时开启 [awaitingSessionStart]，在新会话的装载/起播边界到达前拒绝
  *    旧会话迟到事件，防止旧集位置、选轨、错误或终态污染新集会话。
- * 3. **已接收关键动作保全与非阻塞释放**：同步记录本会话最新有效位置、起播标记以及尚未落盘的用户选轨
- *    [PlayerEvent.TracksChanged]（`origin == TrackChangeOrigin.User`）。退出或换集调用
- *    [cancelPending] 会非阻塞停止接收新事件并取消在途慢 HTTP 上报（绝不阻塞原生 `release()`），
- *    随后 [close] 等待 worker 退出，先补齐尚未完成的用户选轨持久化，再经
- *    [PlayerPlaybackEventBridge.close] 显式持久化最终有效播放位置；且绝不把本地保存成功当作自动续播许可。
+ * 3. **已接收关键动作保全与独立交接**：仅在 `bridge.onEvent` 返回 [DomainResult.Success] 时清除待存
+ *    用户选轨；退出或换集 [close] 可合并播放器总线侧的 [PlayerSessionSnapshot]（避免慢订阅者滞后导致
+ *    旧集最终位置/选轨丢失），并且无论用户选轨补写返回 `Failure` 还是直接抛错，都必须独立执行最终有效
+ *    位置的 `bridge.close(...)` 交接、保留失败诊断，且在失败或调用方取消后绝不提前置已完成标志而假报成功。
  */
 internal class PlayerPlaybackEventQueue(
     val bridge: PlayerPlaybackEventBridge,
     scope: CoroutineScope,
     awaitingSessionStart: Boolean = false,
+    private val compactionWatermark: Int = DEFAULT_COMPACTION_WATERMARK,
+    private val onOverload: ((pendingSize: Int) -> Unit)? = null,
     private val onEventResult: (bridge: PlayerPlaybackEventBridge, event: PlayerEvent, result: DomainResult<Unit>) -> Unit = { _, _, _ -> },
 ) {
+    init {
+        require(compactionWatermark > 0) { "compactionWatermark must be positive: $compactionWatermark" }
+    }
+
     private val lock = Any()
     private val pending = ArrayDeque<PlayerEvent>()
     private var awaitingSessionStartState: Boolean = awaitingSessionStart
@@ -45,10 +54,15 @@ internal class PlayerPlaybackEventQueue(
     private var playingObserved: Boolean = false
     private var latestPosition: Duration? = null
     private var pendingUserTrackSelection: PlayerEvent.TracksChanged? = null
+    private var lastCompletedUserTrackSelection: PlayerEvent.TracksChanged? = null
+    private var compactionCount: Int = 0
+    private var overloadCount: Int = 0
+    private var overloaded: Boolean = false
 
     private val wakeup = Channel<Unit>(Channel.CONFLATED)
     private val closeMutex = Mutex()
-    private var bridgeClosed = false
+    private var bridgeCloseCompleted = false
+    private var closeCompleted = false
 
     private val workerJob: Job = scope.launch {
         while (true) {
@@ -56,7 +70,11 @@ internal class PlayerPlaybackEventQueue(
             if (event != null) {
                 ensureActive()
                 val result = bridge.onEvent(event)
-                if (event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User) {
+                if (
+                    event is PlayerEvent.TracksChanged &&
+                    event.origin == TrackChangeOrigin.User &&
+                    result is DomainResult.Success
+                ) {
                     markUserTrackSelectionCompleted(event)
                 }
                 ensureActive()
@@ -78,6 +96,7 @@ internal class PlayerPlaybackEventQueue(
      * 到达的旧会话迟到事件而被隔离丢弃。
      */
     fun enqueue(event: PlayerEvent): Boolean {
+        var overloadSizeToReport: Int? = null
         val shouldWake = withPlayerEventQueueLock(lock) {
             if (closed) return false
             if (awaitingSessionStartState && !event.startsPlaybackSession()) {
@@ -95,8 +114,21 @@ internal class PlayerPlaybackEventQueue(
                 return true
             }
             enqueueBridgeEventLocked(event)
+            if (pending.size > compactionWatermark) {
+                compactPendingLocked()
+            }
+            if (pending.size > compactionWatermark) {
+                if (!overloaded) {
+                    overloaded = true
+                    overloadCount++
+                    overloadSizeToReport = pending.size
+                }
+            } else {
+                overloaded = false
+            }
             true
         }
+        overloadSizeToReport?.let { size -> onOverload?.invoke(size) }
         if (shouldWake) {
             wakeup.trySend(Unit)
         }
@@ -113,6 +145,7 @@ internal class PlayerPlaybackEventQueue(
         withPlayerEventQueueLock(lock) {
             closed = true
             pending.clear()
+            overloaded = false
         }
         wakeup.close()
         workerJob.cancel()
@@ -120,42 +153,128 @@ internal class PlayerPlaybackEventQueue(
 
     /**
      * 幂等关闭：停止并等待 worker 退出（避免与 [PlayerPlaybackEventBridge.onEvent] 并发访问桥状态），
-     * 补齐尚未完成的已接收用户选轨持久化，再携带本会话同步记录的最新有效位置与起播状态调用
-     * [PlayerPlaybackEventBridge.close]。
+     * 合并可选的播放器总线侧 [sessionSnapshot]（防止慢消费者未及时交付旧会话最终状态），
+     * 补齐尚未成功落盘的用户选轨，并**独立于选轨成功与否**调用 [PlayerPlaybackEventBridge.close]
+     * 交接最终有效位置。
+     *
+     * 绝不把远端 HTTP 放进 `NonCancellable`；仅在选轨补写与 `bridge.close` 均成功时标记已完成，
+     * 失败、抛错或调用方取消后再次 `close()` 绝不会假报 `DomainResult.Success`。
      */
-    suspend fun close(): DomainResult<Unit> = closeMutex.withLock {
-        if (bridgeClosed) return@withLock DomainResult.Success(Unit)
-        bridgeClosed = true
+    suspend fun close(sessionSnapshot: PlayerSessionSnapshot? = null): DomainResult<Unit> = closeMutex.withLock {
+        if (closeCompleted) return@withLock DomainResult.Success(Unit)
         cancelPending()
         if (currentCoroutineContext()[Job] != workerJob) {
             workerJob.join()
         }
-        val trackToFlush = withPlayerEventQueueLock(lock) {
-            val pendingTrack = pendingUserTrackSelection
-            pendingUserTrackSelection = null
-            pendingTrack
+        if (sessionSnapshot != null) {
+            absorbSessionSnapshot(sessionSnapshot)
         }
+
+        val trackToFlush = withPlayerEventQueueLock(lock) { pendingUserTrackSelection }
+        var trackFailure: DomainResult.Failure? = null
+        var trackException: Throwable? = null
         if (trackToFlush != null) {
-            // 用户选轨写入本地 TrackSelectionRepository；即使此前 HTTP 进度上报停滞被取消，
-            // 仍须在此补齐已接收的选轨动作，且不因选轨写失败而跳过下方最终播放位置持久化。
-            bridge.onEvent(trackToFlush)
+            try {
+                when (val result = bridge.onEvent(trackToFlush)) {
+                    is DomainResult.Success -> markUserTrackSelectionCompleted(trackToFlush)
+                    is DomainResult.Failure -> trackFailure = result
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                trackException = error
+            }
         }
-        val (finalPosition, startedObserved) = withPlayerEventQueueLock(lock) { latestPosition to playingObserved }
-        bridge.close(
-            finalPosition = finalPosition,
-            playbackStarted = startedObserved,
-        )
+
+        val closeResult: DomainResult<Unit> = if (bridgeCloseCompleted) {
+            DomainResult.Success(Unit)
+        } else {
+            val (finalPosition, startedObserved) = withPlayerEventQueueLock(lock) {
+                latestPosition to playingObserved
+            }
+            try {
+                val result = bridge.close(
+                    finalPosition = finalPosition,
+                    playbackStarted = startedObserved,
+                )
+                if (result is DomainResult.Success) {
+                    bridgeCloseCompleted = true
+                }
+                result
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (trackException != null) {
+                    error.addSuppressed(trackException)
+                }
+                throw error
+            }
+        }
+
+        if (trackException != null) {
+            if (closeResult is DomainResult.Failure) {
+                trackException.addSuppressed(
+                    IllegalStateException("bridge.close failed: ${closeResult.error.message}"),
+                )
+            }
+            throw trackException
+        }
+
+        val combinedFailure = when {
+            trackFailure != null && closeResult is DomainResult.Failure -> DomainResult.Failure(
+                DomainError.ExternalFailure(
+                    message = "用户选轨持久化失败(${trackFailure.error.message}); 会话关闭失败(${closeResult.error.message})",
+                ),
+            )
+            closeResult is DomainResult.Failure -> closeResult
+            trackFailure != null -> trackFailure
+            else -> null
+        }
+        if (combinedFailure != null) {
+            return@withLock combinedFailure
+        }
+
+        closeCompleted = true
+        DomainResult.Success(Unit)
     }
 
     internal fun pendingCountForTest(): Int = withPlayerEventQueueLock(lock) { pending.size }
 
+    internal fun compactionCountForTest(): Int = withPlayerEventQueueLock(lock) { compactionCount }
+
+    internal fun overloadCountForTest(): Int = withPlayerEventQueueLock(lock) { overloadCount }
+
+    private fun absorbSessionSnapshot(snapshot: PlayerSessionSnapshot) {
+        withPlayerEventQueueLock(lock) {
+            if (snapshot.playingObserved) {
+                playingObserved = true
+            }
+            if (snapshot.latestPosition != null) {
+                latestPosition = snapshot.latestPosition
+            }
+            val snapshotTrack = snapshot.latestUserTrackSelection
+            if (
+                pendingUserTrackSelection == null &&
+                snapshotTrack != null &&
+                lastCompletedUserTrackSelection != snapshotTrack
+            ) {
+                pendingUserTrackSelection = snapshotTrack
+            }
+        }
+    }
+
     private fun pollNext(): PlayerEvent? = withPlayerEventQueueLock(lock) {
         if (closed) return null
-        pending.removeFirstOrNull()
+        val next = pending.removeFirstOrNull()
+        if (pending.size <= compactionWatermark) {
+            overloaded = false
+        }
+        next
     }
 
     private fun markUserTrackSelectionCompleted(event: PlayerEvent.TracksChanged) {
         withPlayerEventQueueLock(lock) {
+            lastCompletedUserTrackSelection = event
             if (pendingUserTrackSelection === event) {
                 pendingUserTrackSelection = null
             }
@@ -175,6 +294,65 @@ internal class PlayerPlaybackEventQueue(
                 pending[pending.lastIndex] = event
             }
             else -> pending.addLast(event)
+        }
+    }
+
+    /**
+     * 无损语义压缩（超过 [compactionWatermark] 时触发，调用方持有 [lock]）：
+     * - 折叠紧邻在显式位置检查点（[PlayerEvent.SeekCompleted]、[PlayerEvent.PauseCheckpoint]）
+     *   或后续 [PlayerEvent.PositionChanged] 之前的中间周期 `PositionChanged`（保留紧邻
+     *   `Paused`/`Stopped`/`PlaybackCompleted` 之前及队列末尾的 `PositionChanged`，保证 `currentPosition` 准确）；
+     * - 折叠队列中已被更新选择覆盖的旧 `TracksChanged(User)`（`TrackSelectionRepository.set` 为整条覆盖写）；
+     * - 折叠同会话内冗余的重复 `StateChanged(to = Playing)`（保留首个与末尾各最多 1 条）。
+     * - **绝不丢弃**任何独立的 `SeekCompleted`、`PauseCheckpoint`、`Paused`、`Stopped` 或 `PlaybackCompleted`。
+     */
+    private fun compactPendingLocked() {
+        val size = pending.size
+        if (size <= 1) return
+
+        var lastUserTrackIndex = -1
+        var firstPlayingIndex = -1
+        var lastPlayingIndex = -1
+        for (i in 0 until size) {
+            val item = pending[i]
+            if (item is PlayerEvent.TracksChanged && item.origin == TrackChangeOrigin.User) {
+                lastUserTrackIndex = i
+            } else if (item is PlayerEvent.StateChanged && item.to == PlayerState.Playing) {
+                if (firstPlayingIndex == -1) firstPlayingIndex = i
+                lastPlayingIndex = i
+            }
+        }
+
+        val compacted = ArrayDeque<PlayerEvent>(size)
+        for (i in 0 until size) {
+            val item = pending[i]
+            val keep = when {
+                item is PlayerEvent.PositionChanged -> {
+                    val next = if (i + 1 < size) pending[i + 1] else null
+                    // 仅当下一条事件自带显式位置（SeekCompleted / PauseCheckpoint / PositionChanged）时，
+                    // 该中间周期快照已被严格覆盖，可无损折叠；若下一条是 Paused / Stopped / Completed 等
+                    // 依赖 currentPosition 的事件，或位于队尾，必须保留。
+                    next !is PlayerEvent.SeekCompleted &&
+                        next !is PlayerEvent.PauseCheckpoint &&
+                        next !is PlayerEvent.PositionChanged
+                }
+                item is PlayerEvent.TracksChanged && item.origin == TrackChangeOrigin.User -> {
+                    i == lastUserTrackIndex
+                }
+                item is PlayerEvent.StateChanged && item.to == PlayerState.Playing -> {
+                    i == firstPlayingIndex || i == lastPlayingIndex
+                }
+                else -> true
+            }
+            if (keep) {
+                compacted.addLast(item)
+            }
+        }
+
+        if (compacted.size < size) {
+            pending.clear()
+            pending.addAll(compacted)
+            compactionCount++
         }
     }
 
@@ -212,5 +390,11 @@ internal class PlayerPlaybackEventQueue(
         is PlayerEvent.SeekCompleted -> position.position
         is PlayerEvent.PauseCheckpoint -> position.position
         else -> null
+    }
+
+    companion object {
+        // 触发无损语义压缩与过载观测的可配置水位：低于该水位保留完整中间周期进度（兼容既有单测与常规节奏），
+        // 超过后折叠被覆盖的周期快照与重复选轨/起播，同时绝不丢弃独立关键动作。
+        const val DEFAULT_COMPACTION_WATERMARK = 32
     }
 }
