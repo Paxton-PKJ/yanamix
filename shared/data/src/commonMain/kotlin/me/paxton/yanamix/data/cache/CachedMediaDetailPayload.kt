@@ -19,7 +19,6 @@ import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SeasonSummary
-import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 
@@ -278,20 +277,15 @@ internal data class DetailUserState(
 )
 
 internal fun CachedMediaUserState.toDetailUserState(scope: CacheScope): DetailUserState? {
-    val restoredWatchedState = if (watched_status == null) {
-        null
-    } else {
-        val watchStatus = WatchStatus.entries.firstOrNull { it.name == watched_status } ?: return null
-        WatchedState(
+    val restoredWatchedState = when (
+        val restored = toRestoredWatchedState(
             serverId = scope.serverId,
             userId = scope.userId,
             mediaId = MediaId(media_id),
-            status = watchStatus,
-            position = playback_position_ms?.let {
-                PlaybackPosition(it.milliseconds, playback_duration_ms?.milliseconds)
-            },
-            lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) },
         )
+    ) {
+        is RestoredWatchedState.Valid -> restored.value
+        RestoredWatchedState.Corrupt -> return null
     }
     val favorite = is_favorite ?: return null
     return DetailUserState(

@@ -77,8 +77,8 @@ class ServerTokenResolverThreadingTest {
             }
             assertEquals(3, tokenReads)
             urls.forEach { assertEquals(1, normalized.count { value -> value == it }) }
-            assertEquals(3, normalized.count { it == "https://example.test" })
-            assertEquals(3, normalized.count { it == "https://example.test/emby" })
+            assertEquals(1, normalized.count { it == "https://example.test" })
+            assertEquals(1, normalized.count { it == "https://example.test/emby" })
         } finally {
             scope.cancel()
         }

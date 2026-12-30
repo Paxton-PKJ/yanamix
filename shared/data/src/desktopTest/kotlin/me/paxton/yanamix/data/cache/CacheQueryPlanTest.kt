@@ -5,6 +5,9 @@ import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import java.io.File
+import java.nio.file.Files
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -155,191 +158,252 @@ class CacheQueryPlanTest {
     fun queryResultImageAndEffectiveUserStateQueriesUseCompositeIndexesWithoutCorrelatedSubqueries() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also(YanamixCache.Schema::create)
         try {
-            val cache = YanamixCache(driver)
-            // Seed realistic multi-scope rows so SQLite cost estimation matches populated tables.
-            for (scopeIdx in 0..1) {
-                val server = "server-$scopeIdx"
-                val user = "user-$scopeIdx"
-                for (k in 0..3) {
-                    val key = "browse:v8:$server:$user:lib-$k"
-                    cache.cacheMetadataQueries.upsert(key, server, user, "browse", 1_000L + k)
-                    for (pos in 0..19) {
-                        val mediaId = "media-$k-$pos"
-                        cache.cachedQueryResultQueries.insertOrReplace(key, mediaId, server, user, pos.toLong())
-                        cache.cachedMediaItemQueries.insertOrReplaceProjected(
-                            server_id = server,
-                            user_id = user,
-                            media_id = mediaId,
-                            title = "Title $mediaId",
-                            type = "Movie",
-                            library_id = "lib-$k",
-                            overview = null,
-                            runtime_ms = 3_600_000L,
-                            production_year = 2024L,
-                            production_end_year = null,
-                            episode_count = null,
-                            community_rating = 8.0,
-                            genres = null,
-                            content_rating = null,
-                            tags = null,
-                            series_id = null,
-                            series_title = null,
-                            season_number = null,
-                            episode_number = null,
-                            aggregate_version = 1L,
-                            projected_commit_id = 1L,
-                            cached_at_epoch_ms = 1_000L,
-                        )
-                        cache.cachedMediaUserStateQueries.insertOrReplace(
-                            server_id = server,
-                            user_id = user,
-                            media_id = mediaId,
-                            watched_status = "Unwatched",
-                            playback_position_ms = 0L,
-                            playback_duration_ms = 3_600_000L,
-                            last_played_epoch_ms = null,
-                            is_favorite = 0L,
-                            unplayed_item_count = null,
-                            cached_at_epoch_ms = 1_000L,
-                        )
-                        cache.cachedMediaImageQueries.insertOrReplace(
-                            server_id = server,
-                            user_id = user,
-                            owner_kind = "Media",
-                            owner_id = mediaId,
-                            source_key = key,
-                            source_kind = "browse",
-                            url = "https://img/$mediaId",
-                            full_size_url = null,
-                            kind = "Primary",
-                            cached_at_epoch_ms = 1_000L,
-                        )
-                    }
-                }
-                cache.pendingOperationQueries.insert(
-                    server_id = server,
-                    user_id = user,
-                    entity_id = "media-0-0",
-                    op_kind = "SetFavorite",
-                    payload = "true",
-                    coalesce_key = "$server:$user:media-0-0:SetFavorite",
-                    created_at_epoch_ms = 2_000L,
-                    updated_at_epoch_ms = 2_000L,
-                )
-            }
-
-            val statements = mutableListOf<Pair<String, Int>>()
-            val recording = object : SqlDriver by driver {
-                override fun execute(
-                    identifier: Int?,
-                    sql: String,
-                    parameters: Int,
-                    binders: (SqlPreparedStatement.() -> Unit)?,
-                ): QueryResult<Long> {
-                    statements += sql to parameters
-                    return driver.execute(identifier, sql, parameters, binders)
-                }
-
-                override fun <R> executeQuery(
-                    identifier: Int?,
-                    sql: String,
-                    mapper: (SqlCursor) -> QueryResult<R>,
-                    parameters: Int,
-                    binders: (SqlPreparedStatement.() -> Unit)?,
-                ): QueryResult<R> {
-                    statements += sql to parameters
-                    return driver.executeQuery(identifier, sql, mapper, parameters, binders)
-                }
-            }
-            val recordedCache = YanamixCache(recording)
-
-            // 0: CachedQueryResult.selectByKey
-            recordedCache.cachedQueryResultQueries
-                .selectByKey("browse:v8:server-0:user-0:lib-0", "server-0", "user-0")
-                .executeAsList()
-            // 1: CachedQueryResult.selectReactiveSnapshotByKey
-            recordedCache.cachedQueryResultQueries
-                .selectReactiveSnapshotByKey("browse:v8:server-0:user-0:lib-0", "server-0", "user-0")
-                .executeAsList()
-            // 2: CachedMediaImage.selectMediaOwnerIdsBySourceKeys
-            recordedCache.cachedMediaImageQueries
-                .selectMediaOwnerIdsBySourceKeys("server-0", "user-0", listOf("browse:v8:server-0:user-0:lib-0"))
-                .executeAsList()
-            // 3: CachedMediaImage.deleteBySourceKey
-            recordedCache.cachedMediaImageQueries
-                .deleteBySourceKey("server-0", "user-0", "Library", "nonexistent-key")
-            // 4: CachedMediaImage.deleteBySourceKeys
-            recordedCache.cachedMediaImageQueries
-                .deleteBySourceKeys("server-0", "user-0", listOf("nonexistent-key"))
-            // 5: CachedMediaImage.deleteNonMediaBySourceKeys
-            recordedCache.cachedMediaImageQueries
-                .deleteNonMediaBySourceKeys("server-0", "user-0", listOf("nonexistent-key"))
-            // 6: CachedMediaUserState.selectEffectiveByMediaIds
-            recordedCache.cachedMediaUserStateQueries
-                .selectEffectiveUserStates("server-0", "user-0", listOf("media-0-0", "media-0-1"))
-                .executeAsList()
-
-            assertEquals(7, statements.size)
-            val plans = statements.map { (sql, paramCount) ->
-                driver.queryPlan(sql, List(paramCount) { "fixture" })
-            }
-
-            // 0: selectByKey uses COVERING INDEX CachedQueryResult_scope_key_pos_idx without TEMP B-TREE
-            assertTrue(
-                plans[0].any { it.contains("COVERING INDEX CachedQueryResult_scope_key_pos_idx") },
-                "selectByKey must use COVERING INDEX CachedQueryResult_scope_key_pos_idx: ${plans[0]}",
-            )
-            assertFalse(
-                plans[0].any { it.contains("TEMP B-TREE") },
-                "selectByKey must not use TEMP B-TREE: ${plans[0]}",
-            )
-
-            // 1: selectReactiveSnapshotByKey uses CachedQueryResult_scope_key_pos_idx without TEMP B-TREE FOR GROUP BY
-            assertTrue(
-                plans[1].any { it.contains("COVERING INDEX CachedQueryResult_scope_key_pos_idx") },
-                "selectReactiveSnapshotByKey must use COVERING INDEX CachedQueryResult_scope_key_pos_idx: ${plans[1]}",
-            )
-            assertFalse(
-                plans[1].any { it.contains("TEMP B-TREE FOR GROUP BY") },
-                "selectReactiveSnapshotByKey must not use TEMP B-TREE FOR GROUP BY: ${plans[1]}",
-            )
-            assertFalse(
-                plans[1].any { it.contains("SCAN result") || it.contains("SCAN CachedQueryResult") },
-                "selectReactiveSnapshotByKey must not SCAN CachedQueryResult: ${plans[1]}",
-            )
-
-            // 2..5: CachedMediaImage source_key lookup and retirement queries seek CachedMediaImage_scope_source_idx
-            for (idx in 2..5) {
-                assertTrue(
-                    plans[idx].any { it.contains("SEARCH CachedMediaImage") && it.contains("CachedMediaImage_scope_source_idx") },
-                    "CachedMediaImage query #$idx must seek CachedMediaImage_scope_source_idx: ${plans[idx]}",
-                )
-                assertFalse(
-                    plans[idx].any { it.contains("SCAN CachedMediaImage") },
-                    "CachedMediaImage query #$idx must not SCAN CachedMediaImage: ${plans[idx]}",
-                )
-            }
-
-            // 6: selectEffectiveByMediaIds seeks PendingOperation_bucket_idx, joins by rowid, zero correlated subqueries
-            assertTrue(
-                plans[6].any { it.contains("SEARCH") && it.contains("PendingOperation_bucket_idx") },
-                "selectEffectiveByMediaIds must seek PendingOperation_bucket_idx: ${plans[6]}",
-            )
-            assertTrue(
-                plans[6].count { it.contains("INTEGER PRIMARY KEY (rowid=?)") } >= 4,
-                "selectEffectiveByMediaIds must join PendingOperation aliases by integer primary key rowid: ${plans[6]}",
-            )
-            assertFalse(
-                plans[6].any { it.contains("CORRELATED SCALAR SUBQUERY") },
-                "selectEffectiveByMediaIds must not contain CORRELATED SCALAR SUBQUERY: ${plans[6]}",
-            )
-            assertFalse(
-                plans[6].any { it.contains("SCAN PendingOperation") },
-                "selectEffectiveByMediaIds must not SCAN PendingOperation: ${plans[6]}",
-            )
+            assertQueryResultImageAndEffectiveUserStateQueryPlans(driver)
         } finally {
             driver.close()
         }
+    }
+
+    @Test
+    fun upgradedSchemaThirteenDatabaseRetainsCompositeIndexesAndQueryPlans() {
+        val database = createTempDirectory("query-plan-upgraded-v13").resolve("cache.db")
+        Files.copy(File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 11L)
+            driver.execute(null, "PRAGMA user_version = 11", 0, null)
+            YanamixCache.Schema.migrate(driver, 11L, 12L)
+            driver.execute(null, "PRAGMA user_version = 12", 0, null)
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            val existingIndexes = driver.executeQuery(
+                identifier = null,
+                sql = "SELECT name FROM sqlite_master WHERE type = 'index'",
+                mapper = { cursor ->
+                    val names = buildSet {
+                        while (cursor.next().value) add(cursor.getString(0).orEmpty())
+                    }
+                    QueryResult.Value(names)
+                },
+                parameters = 0,
+                binders = null,
+            ).value
+            assertTrue("CachedQueryResult_scope_key_pos_idx" in existingIndexes)
+            assertTrue("CachedMediaImage_scope_source_idx" in existingIndexes)
+            assertTrue("CachedMediaDetailRef_scope_version_ref_idx" in existingIndexes)
+
+            // Verify PR #29's composite indexes and effective user state query plans on the upgraded schema-13 DB.
+            assertQueryResultImageAndEffectiveUserStateQueryPlans(driver)
+
+            // Verify PR #36's CachedMediaDetailRef secondary index query plans on the upgraded schema-13 DB.
+            val distinctRefPlan = driver.queryPlan(
+                "SELECT DISTINCT ref_media_id FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ?",
+                listOf("server-0", "user-0", CachedMediaDetailPayload.VERSION.toString()),
+            )
+            assertTrue(
+                distinctRefPlan.any { it.contains("CachedMediaDetailRef_scope_version_ref_idx") },
+                "selectDistinctRefMediaIdsByScopeAndVersion on upgraded DB must use CachedMediaDetailRef_scope_version_ref_idx: $distinctRefPlan",
+            )
+            assertFalse(distinctRefPlan.any { it.contains("SCAN CachedMediaDetailRef") }, "$distinctRefPlan")
+
+            val reverseRefPlan = driver.queryPlan(
+                "SELECT DISTINCT detail_media_id FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_media_id = ? AND ref_kind = ?",
+                listOf("server-0", "user-0", CachedMediaDetailPayload.VERSION.toString(), "media-0-0", "Episode"),
+            )
+            assertTrue(
+                reverseRefPlan.any { it.contains("SEARCH CachedMediaDetailRef") },
+                "selectDetailMediaIdsByRef on upgraded DB must use index SEARCH: $reverseRefPlan",
+            )
+            assertFalse(reverseRefPlan.any { it.contains("SCAN CachedMediaDetailRef") }, "$reverseRefPlan")
+        } finally {
+            driver.close()
+        }
+    }
+
+    private fun assertQueryResultImageAndEffectiveUserStateQueryPlans(driver: SqlDriver) {
+        val cache = YanamixCache(driver)
+        // Seed realistic multi-scope rows so SQLite cost estimation matches populated tables.
+        for (scopeIdx in 0..1) {
+            val server = "server-$scopeIdx"
+            val user = "user-$scopeIdx"
+            for (k in 0..3) {
+                val key = "browse:v8:$server:$user:lib-$k"
+                cache.cacheMetadataQueries.upsert(key, server, user, "browse", 1_000L + k)
+                for (pos in 0..19) {
+                    val mediaId = "media-$k-$pos"
+                    cache.cachedQueryResultQueries.insertOrReplace(key, mediaId, server, user, pos.toLong())
+                    cache.cachedMediaItemQueries.insertOrReplaceProjected(
+                        server_id = server,
+                        user_id = user,
+                        media_id = mediaId,
+                        title = "Title $mediaId",
+                        type = "Movie",
+                        library_id = "lib-$k",
+                        overview = null,
+                        runtime_ms = 3_600_000L,
+                        production_year = 2024L,
+                        production_end_year = null,
+                        episode_count = null,
+                        community_rating = 8.0,
+                        genres = null,
+                        content_rating = null,
+                        tags = null,
+                        series_id = null,
+                        series_title = null,
+                        season_number = null,
+                        episode_number = null,
+                        aggregate_version = 1L,
+                        projected_commit_id = 1L,
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                    cache.cachedMediaUserStateQueries.insertOrReplace(
+                        server_id = server,
+                        user_id = user,
+                        media_id = mediaId,
+                        watched_status = "Unwatched",
+                        playback_position_ms = 0L,
+                        playback_duration_ms = 3_600_000L,
+                        last_played_epoch_ms = null,
+                        is_favorite = 0L,
+                        unplayed_item_count = null,
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                    cache.cachedMediaImageQueries.insertOrReplace(
+                        server_id = server,
+                        user_id = user,
+                        owner_kind = "Media",
+                        owner_id = mediaId,
+                        source_key = key,
+                        source_kind = "browse",
+                        url = "https://img/$mediaId",
+                        full_size_url = null,
+                        kind = "Primary",
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                }
+            }
+            cache.pendingOperationQueries.insert(
+                server_id = server,
+                user_id = user,
+                entity_id = "media-0-0",
+                op_kind = "SetFavorite",
+                payload = "true",
+                coalesce_key = "$server:$user:media-0-0:SetFavorite",
+                created_at_epoch_ms = 2_000L,
+                updated_at_epoch_ms = 2_000L,
+            )
+        }
+
+        val statements = mutableListOf<Pair<String, Int>>()
+        val recording = object : SqlDriver by driver {
+            override fun execute(
+                identifier: Int?,
+                sql: String,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<Long> {
+                statements += sql to parameters
+                return driver.execute(identifier, sql, parameters, binders)
+            }
+
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                statements += sql to parameters
+                return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+        val recordedCache = YanamixCache(recording)
+
+        // 0: CachedQueryResult.selectByKey
+        recordedCache.cachedQueryResultQueries
+            .selectByKey("browse:v8:server-0:user-0:lib-0", "server-0", "user-0")
+            .executeAsList()
+        // 1: CachedQueryResult.selectReactiveSnapshotByKey
+        recordedCache.cachedQueryResultQueries
+            .selectReactiveSnapshotByKey("browse:v8:server-0:user-0:lib-0", "server-0", "user-0")
+            .executeAsList()
+        // 2: CachedMediaImage.selectMediaOwnerIdsBySourceKeys
+        recordedCache.cachedMediaImageQueries
+            .selectMediaOwnerIdsBySourceKeys("server-0", "user-0", listOf("browse:v8:server-0:user-0:lib-0"))
+            .executeAsList()
+        // 3: CachedMediaImage.deleteBySourceKey
+        recordedCache.cachedMediaImageQueries
+            .deleteBySourceKey("server-0", "user-0", "Library", "nonexistent-key")
+        // 4: CachedMediaImage.deleteBySourceKeys
+        recordedCache.cachedMediaImageQueries
+            .deleteBySourceKeys("server-0", "user-0", listOf("nonexistent-key"))
+        // 5: CachedMediaImage.deleteNonMediaBySourceKeys
+        recordedCache.cachedMediaImageQueries
+            .deleteNonMediaBySourceKeys("server-0", "user-0", listOf("nonexistent-key"))
+        // 6: CachedMediaUserState.selectEffectiveByMediaIds
+        recordedCache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-0", "user-0", listOf("media-0-0", "media-0-1"))
+            .executeAsList()
+
+        assertEquals(7, statements.size)
+        val plans = statements.map { (sql, paramCount) ->
+            driver.queryPlan(sql, List(paramCount) { "fixture" })
+        }
+
+        // 0: selectByKey uses COVERING INDEX CachedQueryResult_scope_key_pos_idx without TEMP B-TREE
+        assertTrue(
+            plans[0].any { it.contains("COVERING INDEX CachedQueryResult_scope_key_pos_idx") },
+            "selectByKey must use COVERING INDEX CachedQueryResult_scope_key_pos_idx: ${plans[0]}",
+        )
+        assertFalse(
+            plans[0].any { it.contains("TEMP B-TREE") },
+            "selectByKey must not use TEMP B-TREE: ${plans[0]}",
+        )
+
+        // 1: selectReactiveSnapshotByKey uses CachedQueryResult_scope_key_pos_idx without TEMP B-TREE FOR GROUP BY
+        assertTrue(
+            plans[1].any { it.contains("COVERING INDEX CachedQueryResult_scope_key_pos_idx") },
+            "selectReactiveSnapshotByKey must use COVERING INDEX CachedQueryResult_scope_key_pos_idx: ${plans[1]}",
+        )
+        assertFalse(
+            plans[1].any { it.contains("TEMP B-TREE FOR GROUP BY") },
+            "selectReactiveSnapshotByKey must not use TEMP B-TREE FOR GROUP BY: ${plans[1]}",
+        )
+        assertFalse(
+            plans[1].any { it.contains("SCAN result") || it.contains("SCAN CachedQueryResult") },
+            "selectReactiveSnapshotByKey must not SCAN CachedQueryResult: ${plans[1]}",
+        )
+
+        // 2..5: CachedMediaImage source_key lookup and retirement queries seek CachedMediaImage_scope_source_idx
+        for (idx in 2..5) {
+            assertTrue(
+                plans[idx].any { it.contains("SEARCH CachedMediaImage") && it.contains("CachedMediaImage_scope_source_idx") },
+                "CachedMediaImage query #$idx must seek CachedMediaImage_scope_source_idx: ${plans[idx]}",
+            )
+            assertFalse(
+                plans[idx].any { it.contains("SCAN CachedMediaImage") },
+                "CachedMediaImage query #$idx must not SCAN CachedMediaImage: ${plans[idx]}",
+            )
+        }
+
+        // 6: selectEffectiveByMediaIds seeks PendingOperation_bucket_idx, joins by rowid, zero correlated subqueries
+        assertTrue(
+            plans[6].any { it.contains("SEARCH") && it.contains("PendingOperation_bucket_idx") },
+            "selectEffectiveByMediaIds must seek PendingOperation_bucket_idx: ${plans[6]}",
+        )
+        assertTrue(
+            plans[6].count { it.contains("INTEGER PRIMARY KEY (rowid=?)") } >= 4,
+            "selectEffectiveByMediaIds must join PendingOperation aliases by integer primary key rowid: ${plans[6]}",
+        )
+        assertFalse(
+            plans[6].any { it.contains("CORRELATED SCALAR SUBQUERY") },
+            "selectEffectiveByMediaIds must not contain CORRELATED SCALAR SUBQUERY: ${plans[6]}",
+        )
+        assertFalse(
+            plans[6].any { it.contains("SCAN PendingOperation") },
+            "selectEffectiveByMediaIds must not SCAN PendingOperation: ${plans[6]}",
+        )
     }
 
     @Test
@@ -518,6 +582,17 @@ class CacheQueryPlanTest {
         assertFalse(plan.any { it.contains("SCAN $table") }, "$table query plan contains SCAN: $plan")
         assertTrue(plan.any { it.contains("SEARCH $table") }, "$table query plan contains no SEARCH: $plan")
     }
+
+    private fun SqlDriver.singleLong(sql: String): Long = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next().value
+            QueryResult.Value(cursor.getLong(0) ?: error("Expected Long from: $sql"))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
 
     private fun SqlDriver.queryPlan(sql: String, parameters: List<String>): List<String> = executeQuery(
         identifier = null,
