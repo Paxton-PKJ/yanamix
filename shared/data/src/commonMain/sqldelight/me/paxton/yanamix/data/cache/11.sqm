@@ -1,16 +1,17 @@
--- 为 CachedMediaDetail 补持久化保护引用索引表（schema 11 → 12）。
+-- 为 CachedQueryResult 与 CachedMediaImage 补复合索引（schema 11 → 12）。
 --
--- 本迁移仅以增量方式建表与建索引（兼容 SQLite 3.9.2+ / Android API 24+，不使用 JSON1 或 ON CONFLICT DO NOTHING），
--- 不改写既有 CachedMediaDetail 行；存量详情行的引用在 MediaCacheWrites 的按 scope 惰性反连接回填中一次性补齐。
-CREATE TABLE CachedMediaDetailRef (
-    server_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    detail_media_id TEXT NOT NULL,
-    ref_media_id TEXT NOT NULL,
-    ref_kind TEXT NOT NULL,
-    payload_version INTEGER NOT NULL,
-    PRIMARY KEY (server_id, user_id, detail_media_id, ref_media_id, ref_kind, payload_version)
-);
+-- 背景：
+-- 1. CachedQueryResult 的 selectByKey 与 selectReactiveSnapshotByKey 按 (server_id, user_id, cache_key)
+--    过滤并按 position 排序；仅有主键 (cache_key, media_id, server_id, user_id) 与 (server_id, user_id, media_id)
+--    二级索引时，SQLite 只能按 scope 全量扫描并建立临时 B-tree 排序/分组。
+-- 2. CachedMediaImage 的 source_key 退休与清理查询（selectMediaOwnerIdsBySourceKeys / deleteBySourceKey /
+--    deleteBySourceKeys / deleteNonMediaBySourceKeys）按 (server_id, user_id, source_key) 过滤；
+--    缺少以 source_key 为前缀的二级索引时会扫描整个用户 scope 下的全部图片行。
+--
+-- 本迁移**只建索引**：不 DROP 重建、不搬业务数据、不清缓存行、不改 sqlite_sequence。
+-- 索引本身对既有行内容与世界可见语义无影响。
+CREATE INDEX CachedQueryResult_scope_key_pos_idx
+ON CachedQueryResult(server_id, user_id, cache_key, position, media_id);
 
-CREATE INDEX CachedMediaDetailRef_scope_version_ref_idx
-ON CachedMediaDetailRef(server_id, user_id, payload_version, ref_media_id);
+CREATE INDEX CachedMediaImage_scope_source_idx
+ON CachedMediaImage(server_id, user_id, source_key, owner_kind, owner_id);

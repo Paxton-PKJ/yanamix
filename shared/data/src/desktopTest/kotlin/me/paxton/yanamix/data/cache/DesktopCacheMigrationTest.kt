@@ -22,7 +22,7 @@ class DesktopCacheMigrationTest {
 
         initializeDesktopCacheSchema(driver, databaseExisted = false)
 
-        assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+        assertEquals(13L, driver.singleLong("PRAGMA user_version"))
         assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
         assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
         assertEquals(cacheTableNames, driver.tableNames())
@@ -30,6 +30,26 @@ class DesktopCacheMigrationTest {
         // index_list 上非唯一、非 partial。
         assertEquals(listOf(IndexedColumn(0, "commit_id")), driver.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
         driver.assertCommitIndexShape()
+        assertEquals(
+            listOf(
+                IndexedColumn(0, "server_id"),
+                IndexedColumn(1, "user_id"),
+                IndexedColumn(2, "cache_key"),
+                IndexedColumn(3, "position"),
+                IndexedColumn(4, "media_id"),
+            ),
+            driver.indexColumns(QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME),
+        )
+        assertEquals(
+            listOf(
+                IndexedColumn(0, "server_id"),
+                IndexedColumn(1, "user_id"),
+                IndexedColumn(2, "source_key"),
+                IndexedColumn(3, "owner_kind"),
+                IndexedColumn(4, "owner_id"),
+            ),
+            driver.indexColumns(MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME),
+        )
         driver.close()
     }
 
@@ -53,7 +73,7 @@ class DesktopCacheMigrationTest {
 
         initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-        assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+        assertEquals(13L, driver.singleLong("PRAGMA user_version"))
         assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
         assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
         assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState"))
@@ -80,7 +100,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(0L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM PendingOperation WHERE server_id='s' AND user_id='u' AND entity_id='m' AND payload='true'"))
@@ -115,7 +135,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='CachedMediaLibraryMembership_local_intent_idx'"))
             assertEquals(2L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id='local'"))
@@ -149,7 +169,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             // 跨库两行折叠为一行，local_intent 取最大；另一 media 单行保留。
             assertEquals(2L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = 'shared'"))
@@ -228,7 +248,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             // (a) P7.6 补（.3 缺口）：既有快照点名的行迁移后仍可 JOIN——「搬结构列」不得把
             // 快照变成 Corrupt（快照在、行不在 ⇒ readCachedItems 判损坏、列表页回源一次）。
             // 放在结构断言之前：no-carry 变异（删 INSERT…SELECT）下红首先落在本断言。
@@ -295,7 +315,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             // (a) 旧双列消失、新单列在。
             val columns = driver.tableColumns("CachedMediaSyncWatermark")
             assertFalse(columns.contains("metadata_watermark_epoch_ms"), "metadata 列应随 P7.5 合并移除")
@@ -424,7 +444,7 @@ class DesktopCacheMigrationTest {
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
             // === 迁移保数：在新取号之前整组比较（不与取号后的重开期望混用）===
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertEquals(listOf(IndexedColumn(0, "commit_id")), driver.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
             driver.assertCommitIndexShape()
             // (a) 两个 scope 的 contribution、全部投影行、CacheMetadata、CachedQueryResult、队列行、
@@ -469,7 +489,7 @@ class DesktopCacheMigrationTest {
         try {
             initializeDesktopCacheSchema(reopened, databaseExisted = true)
 
-            assertEquals(12L, reopened.singleLong("PRAGMA user_version"))
+            assertEquals(13L, reopened.singleLong("PRAGMA user_version"))
             assertEquals(
                 1L,
                 reopened.singleLong(
@@ -480,6 +500,115 @@ class DesktopCacheMigrationTest {
             assertBusinessStateUnchanged(reopenedExpectation, captureBusinessState(reopened), "关库重开并再次生产初始化后")
         } finally {
             reopened.close()
+        }
+    }
+
+    @Test
+    fun migrationElevenAddsQueryResultAndImageIndexesWithoutTouchingData() {
+        val database = createTempDirectory("schema-11-to-12-migration").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 11L)
+            driver.execute(null, "PRAGMA user_version = 11", 0, null)
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '$QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME'",
+                ),
+                "前置：版本 11 的库里不得已有 $QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME",
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '$MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME'",
+                ),
+                "前置：版本 11 的库里不得已有 $MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME",
+            )
+
+            driver.execute(
+                null,
+                "INSERT INTO CacheMetadata (cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)" +
+                    " VALUES ('browse:v11:s:u:lib-1', 's', 'u', 'browse', 9001)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedQueryResult (cache_key, media_id, server_id, user_id, position)" +
+                    " VALUES ('browse:v11:s:u:lib-1', 'media-1', 's', 'u', 0)," +
+                    " ('browse:v11:s:u:lib-1', 'media-2', 's', 'u', 1)",
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO CachedMediaImage (server_id, user_id, owner_kind, owner_id, source_key, source_kind, url, full_size_url, kind, cached_at_epoch_ms)" +
+                    " VALUES ('s', 'u', 'Media', 'media-1', 'browse:v11:s:u:lib-1', 'browse', 'https://img/1', 'https://img/1-full', 'Primary', 9001)," +
+                    " ('s', 'u', 'Library', 'lib-1', 'libraries:v11:s:u', 'libraries', 'https://img/lib', NULL, 'Primary', 9002)",
+                0,
+                null,
+            )
+            val expectedQueryResults = driver.rowsAsStrings(
+                queryResultColumns,
+                "CachedQueryResult",
+                "cache_key, media_id, server_id, user_id",
+            )
+            val expectedImages = driver.rowsAsStrings(
+                listOf("server_id", "user_id", "owner_kind", "owner_id", "source_key", "source_kind", "url", "full_size_url", "kind", "cached_at_epoch_ms"),
+                "CachedMediaImage",
+                "server_id, user_id, owner_kind, owner_id, source_key, kind",
+            )
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(
+                listOf(
+                    IndexedColumn(0, "server_id"),
+                    IndexedColumn(1, "user_id"),
+                    IndexedColumn(2, "cache_key"),
+                    IndexedColumn(3, "position"),
+                    IndexedColumn(4, "media_id"),
+                ),
+                driver.indexColumns(QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME),
+            )
+            val qrIndex = driver.tableIndexes("CachedQueryResult")
+                .singleOrNull { it.name == QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME }
+                ?: error("CachedQueryResult 上缺少 $QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME")
+            assertFalse(qrIndex.unique)
+            assertFalse(qrIndex.partial)
+
+            assertEquals(
+                listOf(
+                    IndexedColumn(0, "server_id"),
+                    IndexedColumn(1, "user_id"),
+                    IndexedColumn(2, "source_key"),
+                    IndexedColumn(3, "owner_kind"),
+                    IndexedColumn(4, "owner_id"),
+                ),
+                driver.indexColumns(MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME),
+            )
+            val imgIndex = driver.tableIndexes("CachedMediaImage")
+                .singleOrNull { it.name == MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME }
+                ?: error("CachedMediaImage 上缺少 $MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME")
+            assertFalse(imgIndex.unique)
+            assertFalse(imgIndex.partial)
+
+            assertEquals(
+                expectedQueryResults,
+                driver.rowsAsStrings(queryResultColumns, "CachedQueryResult", "cache_key, media_id, server_id, user_id"),
+            )
+            assertEquals(
+                expectedImages,
+                driver.rowsAsStrings(
+                    listOf("server_id", "user_id", "owner_kind", "owner_id", "source_key", "source_kind", "url", "full_size_url", "kind", "cached_at_epoch_ms"),
+                    "CachedMediaImage",
+                    "server_id, user_id, owner_kind, owner_id, source_key, kind",
+                ),
+            )
+        } finally {
+            driver.close()
         }
     }
 
@@ -496,7 +625,7 @@ class DesktopCacheMigrationTest {
         try {
             assertIs<SerializedWriteSqliteDriver>(driver)
 
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
             assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
             assertEquals(cacheTableNames, driver.tableNames())
@@ -521,7 +650,7 @@ class DesktopCacheMigrationTest {
         try {
             assertIs<SerializedWriteSqliteDriver>(driver)
 
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
             assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
             assertEquals(cacheTableNames, driver.tableNames())
@@ -537,7 +666,7 @@ class DesktopCacheMigrationTest {
     }
 
     /**
-     * 10 → 12 迁移（含 11.sqm 新增 CachedMediaDetailRef）与惰性回填等价性测试：
+     * 10 → 13 迁移（含 12.sqm 新增 CachedMediaDetailRef）与惰性回填等价性测试：
      * 升级包含有效、版本不匹配、以及损坏 JSON 的 CachedMediaDetail 的 schema-10 数据库后，
      * 首次写入列表触发按 scope 反连接回填，仅对有效且版本匹配的详情写入 CachedMediaDetailRef，
      * 对损坏详情记录 Warning 且不保护，GC 保护结果与改造前完全等价。
@@ -652,7 +781,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(12L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
             assertEquals(
                 listOf(
                     IndexedColumn(0, "server_id"),
@@ -1057,6 +1186,9 @@ class DesktopCacheMigrationTest {
     }
 
     private companion object {
+        const val QUERY_RESULT_SCOPE_KEY_POS_INDEX_NAME = "CachedQueryResult_scope_key_pos_idx"
+        const val MEDIA_IMAGE_SCOPE_SOURCE_INDEX_NAME = "CachedMediaImage_scope_source_idx"
+
         val contributionColumns = listOf(
             "server_id", "user_id", "media_id", "source_key", "source_kind", "commit_id",
             "title", "type", "library_id", "overview", "runtime_ms", "production_year", "production_end_year",
