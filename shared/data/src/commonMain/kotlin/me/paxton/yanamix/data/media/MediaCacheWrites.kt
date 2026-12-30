@@ -75,6 +75,7 @@ internal class MediaCacheWrites(
         ref: MediaRef,
         detail: MediaDetail,
         responseReceivedAtEpochMs: Long = clock(),
+        canCommit: () -> Boolean = { true },
     ): CacheWriteOutcome = try {
             val payload = json.encodeToString(detail.toPayload())
             // CT.4：记录在进入取锁动作之前建好；会话拒绝发生在锁内，故它仍是一次真实锁尝试
@@ -87,6 +88,15 @@ internal class MediaCacheWrites(
                             LogLevel.Warning,
                             tag = cacheLogTag,
                             message = "详情缓存写入被拒绝：会话身份已变化",
+                            context = LogContext(domain = LogDomain.Library, operation = cachedDetailOperation),
+                        )
+                        return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
+                    }
+                    if (!canCommit()) {
+                        logger?.log(
+                            LogLevel.Warning,
+                            tag = cacheLogTag,
+                            message = "详情缓存写入被拒绝：缓存已在请求期间失效",
                             context = LogContext(domain = LogDomain.Library, operation = cachedDetailOperation),
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected

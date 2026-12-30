@@ -1013,6 +1013,48 @@ class RealPlaybackUseCaseTest {
     }
 
     @Test
+    fun cacheClearDuringInFlightSeriesFetchRejectsStaleWriteBack() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep1Ref = MediaRef(serverId, MediaId("ep-1"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val userId = UserId("user-1")
+        val preClearSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series Pre-Clear",
+            type = MediaType.Series,
+            episodes = listOf(episodeSummary("ep-1", season = 1, number = 1)),
+        )
+        val seriesGate = CompletableDeferred<Unit>()
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep1Ref to MediaDetail(ref = ep1Ref, title = "Episode One", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to preClearSeries,
+            ),
+            detailsGate = seriesGate,
+            detailsGateRefs = setOf(seriesRef),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache()
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = seriesCache,
+        )
+
+        val inFlight = async { useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)) }
+        testScheduler.runCurrent()
+
+        // Clear cache while series fetch is in flight for the same user.
+        assertEquals(listOf(ep1Ref, seriesRef), datasource.detailsRefs)
+        seriesCache.invalidate()
+        seriesGate.complete(Unit)
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(inFlight.await()).value
+        assertEquals("Series Pre-Clear", prepared.media.episodeContext?.seriesTitle)
+        assertEquals(1, seriesCache.writeAttempts.size)
+        assertEquals(0, seriesCache.committedWrites.size, "Write-back must be rejected after in-flight cache clear")
+        assertNull(seriesCache.storedEntry(seriesRef, userId))
+    }
+
+    @Test
     fun playbackFailureReturnsImmediatelyAndCancelsInFlightDetails() = runTest {
         val neverCompletingDetailsGate = CompletableDeferred<Unit>()
         var detailsCancelled = false
@@ -1313,11 +1355,19 @@ class RealPlaybackUseCaseTest {
         private val activeSessionCheck: suspend (DatasourceAuthSession) -> Boolean = { true },
     ) : PlaybackSeriesDetailCache {
         private val entries = initialEntries.toMutableMap()
+        private var generation: Long = 0L
         val readRequests = mutableListOf<Pair<MediaRef, UserId>>()
         val writeAttempts = mutableListOf<Pair<MediaRef, UserId>>()
         val committedWrites = mutableListOf<Pair<MediaRef, UserId>>()
 
         fun storedEntry(seriesRef: MediaRef, userId: UserId): CachedSeriesEntry? = entries[seriesRef to userId]
+
+        fun invalidate() {
+            entries.clear()
+            generation += 1L
+        }
+
+        override fun captureCacheGeneration(serverId: ServerId, userId: UserId): Any = generation
 
         override suspend fun readFresh(seriesRef: MediaRef, userId: UserId): MediaDetail? {
             readRequests += seriesRef to userId
@@ -1326,14 +1376,16 @@ class RealPlaybackUseCaseTest {
             return entry.detail
         }
 
-        override suspend fun writeIfSessionMatches(
+        override suspend fun writeFullSeriesDetailIfSessionMatches(
             session: DatasourceAuthSession,
             seriesRef: MediaRef,
-            detail: MediaDetail,
+            fullDetail: MediaDetail,
+            expectedGeneration: Any?,
         ): Boolean {
             writeAttempts += seriesRef to session.user.id
             if (!activeSessionCheck(session)) return false
-            entries[seriesRef to session.user.id] = CachedSeriesEntry(detail, clock())
+            if (expectedGeneration != null && expectedGeneration != generation) return false
+            entries[seriesRef to session.user.id] = CachedSeriesEntry(fullDetail, clock())
             committedWrites += seriesRef to session.user.id
             return true
         }

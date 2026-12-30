@@ -263,6 +263,224 @@ class RealPlaybackSeriesDetailCacheIntegrationTest {
         }
     }
 
+    @Test
+    fun realCachingMediaRepositoryRejectsStaleSeriesWriteBackWhenCacheClearedInFlight() = runTest {
+        val nowMs = 10_000L
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        try {
+            val cache = YanamixCache(driver)
+            val lifecycle = SqlCacheLifecycle(cache, storageContext = EmptyCoroutineContext)
+            val settingsStore = MemorySettingsStore()
+            val tokenStore = MemoryTokenStore()
+            val user1 = UserId("user-1")
+            writeSession(settingsStore, tokenStore, sessionId = "session-1", userId = user1.value, token = "token-1")
+
+            var currentSeries = MediaDetail(
+                ref = seriesRef,
+                title = "Series Pre-Clear",
+                type = MediaType.Series,
+                episodes = listOf(
+                    EpisodeSummary(id = ep1Ref.mediaId, title = "Episode 1", seasonNumber = 1, episodeNumber = 1),
+                    EpisodeSummary(id = ep2Ref.mediaId, title = "Episode 2", seasonNumber = 1, episodeNumber = 2),
+                ),
+            )
+            val seriesGate = CompletableDeferred<Unit>()
+            var gateArmed = true
+            val datasource = IntegrationFakeDatasource(
+                detailsProvider = { _, ref ->
+                    if (gateArmed && ref == seriesRef) seriesGate.await()
+                    when (ref) {
+                        ep1Ref -> DatasourceResult.Success(MediaDetail(ref = ep1Ref, title = "Episode 1", type = MediaType.Episode, seriesId = seriesId))
+                        ep2Ref -> DatasourceResult.Success(MediaDetail(ref = ep2Ref, title = "Episode 2", type = MediaType.Episode, seriesId = seriesId))
+                        seriesRef -> DatasourceResult.Success(currentSeries)
+                        else -> DatasourceResult.Failure(DatasourceError.Unsupported("missing"))
+                    }
+                },
+            )
+            val repository = CachingMediaRepository(
+                datasource = datasource,
+                sqlCacheLifecycle = lifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(driver),
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                refreshScope = this,
+                dataChangeBus = RealDataChangeBus(),
+                clock = { nowMs },
+                storageContext = EmptyCoroutineContext,
+            )
+            val useCase = createUseCase(datasource, settingsStore, tokenStore, repository)
+
+            val inFlight = async { useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)) }
+            testScheduler.runCurrent()
+
+            // Clear user cache while series fetch is in flight, then let the pre-clear response resolve.
+            assertEquals(1, datasource.detailCallsFor(seriesRef))
+            lifecycle.invalidateUser(serverId, user1)
+            seriesGate.complete(Unit)
+
+            val first = assertIs<DomainResult.Success<PreparedPlayback>>(inFlight.await()).value
+            assertEquals("Series Pre-Clear", first.media.episodeContext?.seriesTitle)
+            assertNull(
+                repository.readFresh(seriesRef, user1),
+                "Pre-clear series response must not repopulate CachedMediaDetail after invalidateUser",
+            )
+
+            // Switching episodes after cache clear must fetch the post-clear series and cache it.
+            gateArmed = false
+            currentSeries = currentSeries.copy(title = "Series Post-Clear")
+            val second = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
+            ).value
+            assertEquals("Series Post-Clear", second.media.episodeContext?.seriesTitle)
+            assertEquals(2, datasource.detailCallsFor(seriesRef))
+            assertEquals("Series Post-Clear", repository.readFresh(seriesRef, user1)?.title)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun realCachingMediaRepositoryHandlesExpiredCacheEpisodeSwitchAccountSwitchAndCacheClearInterleaving() = runTest {
+        val ttlMs = 12 * 60 * 60 * 1000L
+        var nowMs = 10_000L
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        try {
+            val cache = YanamixCache(driver)
+            val lifecycle = SqlCacheLifecycle(cache, storageContext = EmptyCoroutineContext)
+            val settingsStore = MemorySettingsStore()
+            val tokenStore = MemoryTokenStore()
+            val userA = UserId("user-a")
+            val userB = UserId("user-b")
+
+            val userASeriesV1 = MediaDetail(
+                ref = seriesRef,
+                title = "Series User A V1",
+                type = MediaType.Series,
+                episodes = listOf(
+                    EpisodeSummary(id = ep1Ref.mediaId, title = "Episode 1", seasonNumber = 1, episodeNumber = 1),
+                    EpisodeSummary(id = ep2Ref.mediaId, title = "Episode 2", seasonNumber = 1, episodeNumber = 2),
+                ),
+            )
+            val userASeriesV2 = userASeriesV1.copy(title = "Series User A V2")
+            val userBSeries = MediaDetail(
+                ref = seriesRef,
+                title = "Series User B",
+                type = MediaType.Series,
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = ep1Ref.mediaId,
+                        title = "Episode 1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userB, ep1Ref.mediaId, WatchStatus.Watched),
+                    ),
+                    EpisodeSummary(id = ep2Ref.mediaId, title = "Episode 2", seasonNumber = 1, episodeNumber = 2),
+                ),
+            )
+
+            var userASeries = userASeriesV1
+            val userASeriesGate = CompletableDeferred<Unit>()
+            var pauseUserASeries = false
+            val datasource = IntegrationFakeDatasource(
+                detailsProvider = { session, ref ->
+                    if (pauseUserASeries && session.user.id == userA && ref == seriesRef) {
+                        userASeriesGate.await()
+                    }
+                    when (ref) {
+                        ep1Ref -> DatasourceResult.Success(
+                            MediaDetail(
+                                ref = ep1Ref,
+                                title = "Episode 1",
+                                type = MediaType.Episode,
+                                seriesId = seriesId,
+                                watchedState = if (session.user.id == userB) {
+                                    WatchedState(serverId, userB, ep1Ref.mediaId, WatchStatus.Watched)
+                                } else {
+                                    null
+                                },
+                            ),
+                        )
+                        ep2Ref -> DatasourceResult.Success(
+                            MediaDetail(ref = ep2Ref, title = "Episode 2", type = MediaType.Episode, seriesId = seriesId),
+                        )
+                        seriesRef -> DatasourceResult.Success(
+                            if (session.user.id == userA) userASeries else userBSeries,
+                        )
+                        else -> DatasourceResult.Failure(DatasourceError.Unsupported("missing"))
+                    }
+                },
+            )
+            val repository = CachingMediaRepository(
+                datasource = datasource,
+                sqlCacheLifecycle = lifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(driver),
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                refreshScope = this,
+                dataChangeBus = RealDataChangeBus(),
+                clock = { nowMs },
+                cacheMaxAgeMs = ttlMs,
+                storageContext = EmptyCoroutineContext,
+            )
+            val useCase = createUseCase(datasource, settingsStore, tokenStore, repository)
+
+            // 1. User A cold-starts ep-1 and populates CachedMediaDetail at t = 10_000.
+            writeSession(settingsStore, tokenStore, sessionId = "session-a", userId = userA.value, token = "token-a")
+            val userAFirst = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)),
+            ).value
+            assertEquals("Series User A V1", userAFirst.media.episodeContext?.seriesTitle)
+            assertEquals("Series User A V1", repository.readFresh(seriesRef, userA)?.title)
+
+            // 2. Expire User A's cache, then switch to ep-2 so User A starts a fresh series fetch.
+            nowMs += ttlMs
+            userASeries = userASeriesV2
+            pauseUserASeries = true
+            val staleUserAPrepare = async { useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)) }
+            testScheduler.runCurrent()
+            assertEquals(listOf(userA, userA), datasource.detailSessionsFor(seriesRef).map { it.user.id })
+
+            // 3. Interleave cache clear + account switch to User B + User B cold start and warm episode switch.
+            lifecycle.invalidateUser(serverId, userA)
+            writeSession(settingsStore, tokenStore, sessionId = "session-b", userId = userB.value, token = "token-b")
+            val userBFirst = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)),
+            ).value
+            assertEquals("Series User B", userBFirst.media.episodeContext?.seriesTitle)
+            assertEquals(true, userBFirst.media.episodeContext?.episodes?.get(0)?.watched)
+
+            val userBWarmSwitch = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
+            ).value
+            assertEquals("Series User B", userBWarmSwitch.media.episodeContext?.seriesTitle)
+            assertEquals(1, userBWarmSwitch.media.episodeContext?.currentIndex)
+            assertEquals(listOf(userA, userA, userB), datasource.detailSessionsFor(seriesRef).map { it.user.id })
+
+            // 4. Release User A's stale in-flight series fetch after User B is active.
+            userASeriesGate.complete(Unit)
+            val staleUserAResult = assertIs<DomainResult.Success<PreparedPlayback>>(staleUserAPrepare.await()).value
+            assertEquals("Series User A V2", staleUserAResult.media.episodeContext?.seriesTitle)
+
+            // 5. Verify User A's stale request neither wrote back to User A nor polluted User B.
+            assertNull(repository.readFresh(seriesRef, userA), "Stale User A request must not write back after clear + switch")
+            val userBCached = repository.readFresh(seriesRef, userB)
+            assertEquals("Series User B", userBCached?.title)
+            assertEquals(WatchStatus.Watched, userBCached?.episodes?.get(0)?.watchedState?.status)
+
+            // User B switching back to ep-1 still reuses User B's intact cache with zero extra series fetches.
+            val userBReturnSwitch = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)),
+            ).value
+            assertEquals("Series User B", userBReturnSwitch.media.episodeContext?.seriesTitle)
+            assertEquals(true, userBReturnSwitch.media.episodeContext?.episodes?.get(0)?.watched)
+            assertEquals(listOf(userA, userA, userB), datasource.detailSessionsFor(seriesRef).map { it.user.id })
+        } finally {
+            driver.close()
+        }
+    }
+
     private fun createUseCase(
         datasource: MediaDatasource,
         settingsStore: SettingsStore,

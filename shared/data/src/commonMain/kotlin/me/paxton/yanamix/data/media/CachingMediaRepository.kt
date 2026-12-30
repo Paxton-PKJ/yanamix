@@ -845,6 +845,9 @@ class CachingMediaRepository internal constructor(
         }
     }
 
+    override fun captureCacheGeneration(serverId: ServerId, userId: UserId): Any =
+        sqlCacheLifecycle.currentReadGeneration(CacheScope(serverId, userId))
+
     override suspend fun readFresh(seriesRef: MediaRef, userId: UserId): MediaDetail? =
         withContext(storageContext) {
             val scope = CacheScope(seriesRef.serverId, userId)
@@ -886,10 +889,11 @@ class CachingMediaRepository internal constructor(
             }
         }
 
-    override suspend fun writeIfSessionMatches(
+    override suspend fun writeFullSeriesDetailIfSessionMatches(
         session: DatasourceAuthSession,
         seriesRef: MediaRef,
-        detail: MediaDetail,
+        fullDetail: MediaDetail,
+        expectedGeneration: Any?,
     ): Boolean = withContext(storageContext) {
         val scope = CacheScope(seriesRef.serverId, session.user.id)
         val responseReceivedAtEpochMs = clock()
@@ -897,8 +901,12 @@ class CachingMediaRepository internal constructor(
             scope = scope,
             expectedFingerprint = session.fingerprint(),
             ref = seriesRef,
-            detail = detail,
+            detail = fullDetail,
             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+            canCommit = {
+                expectedGeneration !is SqlCacheLifecycle.ReadGeneration ||
+                    sqlCacheLifecycle.isCurrentReadGeneration(scope, expectedGeneration)
+            },
         ) == CacheWriteOutcome.Committed
     }
 

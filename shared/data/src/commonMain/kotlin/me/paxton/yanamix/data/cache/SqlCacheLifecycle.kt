@@ -46,6 +46,9 @@ class SqlCacheLifecycle(
     internal fun observeReadGeneration(scope: CacheScope): Flow<ReadGeneration> =
         invalidations.map { it.forScope(scope) }.distinctUntilChanged()
 
+    internal fun currentReadGeneration(scope: CacheScope): ReadGeneration =
+        invalidations.value.forScope(scope)
+
     internal fun isCurrentReadGeneration(scope: CacheScope, generation: ReadGeneration): Boolean =
         !generation.isClearing && invalidations.value.forScope(scope) == generation
 

@@ -63,6 +63,7 @@ class RealPlaybackUseCase(
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
+        val seriesCacheGeneration = seriesDetailCache?.captureCacheGeneration(request.ref.serverId, session.user.id)
         val capabilities = playerFactory.resolveCapabilities()
         val playbackRequest = DatasourcePlaybackRequest(
             ref = request.ref,
@@ -114,7 +115,7 @@ class RealPlaybackUseCase(
                 }
             }
             val resumePosition = if (request.resume) detail?.watchedState?.position else null
-            val episodeContext = detail?.let { resolveEpisodeContext(session, request.ref, it) }
+            val episodeContext = detail?.let { resolveEpisodeContext(session, request.ref, it, seriesCacheGeneration) }
             val mediaWithMetadata = media.copy(
                 title = detail?.title,
                 logoUrl = detail?.logoUrl(),
@@ -235,11 +236,12 @@ class RealPlaybackUseCase(
         session: DatasourceAuthSession,
         ref: MediaRef,
         detail: MediaDetail,
+        seriesCacheGeneration: Any?,
     ): PlayerEpisodeContext? {
         if (detail.type != MediaType.Episode) return null
         val seriesId = detail.seriesId ?: return null
         val seriesRef = MediaRef(ref.serverId, seriesId)
-        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef, detail) ?: return null
+        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef, detail, seriesCacheGeneration) ?: return null
         val episodes = seriesDetail.episodes
         if (episodes.isEmpty()) return null
         val currentIndex = episodes.indexOfFirst { it.id == ref.mediaId }
@@ -282,17 +284,27 @@ class RealPlaybackUseCase(
         episodeRef: MediaRef,
         seriesRef: MediaRef,
         episodeDetail: MediaDetail,
+        seriesCacheGeneration: Any?,
     ): MediaDetail? {
         val cached = seriesDetailCache?.readFresh(seriesRef, session.user.id)
         if (cached != null && isReusableSeriesDetail(cached, seriesRef, episodeRef, episodeDetail)) {
             return cached
         }
-        val fetched = when (val result = datasource.details(session, seriesRef)) {
+        // Only a full series detail fetched via `datasource.details` may be written back to
+        // `CachedMediaDetail` (which is shared with the series detail screen). When coordinating
+        // with lightweight playback-only queries (e.g. PR #17's `playbackSeriesContext`), keep
+        // lightweight results out of `writeFullSeriesDetailIfSessionMatches`.
+        val fullSeriesDetail = when (val result = datasource.details(session, seriesRef)) {
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> return null
         }
-        seriesDetailCache?.writeIfSessionMatches(session, seriesRef, fetched)
-        return fetched
+        seriesDetailCache?.writeFullSeriesDetailIfSessionMatches(
+            session = session,
+            seriesRef = seriesRef,
+            fullDetail = fullSeriesDetail,
+            expectedGeneration = seriesCacheGeneration,
+        )
+        return fullSeriesDetail
     }
 
     private fun isReusableSeriesDetail(
