@@ -66,14 +66,58 @@ internal class PlayerDanmakuSettingsWriter(
     }
 }
 
+/** 手动选集绑定持久化的写入操作名（同时供壳层区分绑定保存失败的 Snackbar 展示与其余设置）。 */
+const val DanmakuBindingSaveOperation: String = "弹幕选集绑定"
+
+/**
+ * 将手动选集绑定写入失败以脱敏诊断形式写入 [AppLogger]：
+ * 保留操作名与异常/根因类型（不读取或透传原始 `Throwable` 及 `message`），避免本机路径或签名查询串
+ * 经控制台/持久化日志进入日志查看器（docs/development/logging.md:25）。
+ */
+fun logSanitizedDanmakuBindingWriteFailure(
+    logger: AppLogger?,
+    operation: String,
+    error: Throwable,
+) {
+    if (logger == null) return
+    val errorType = error::class.simpleName ?: "Throwable"
+    val causeType = error.firstDistinctCauseType()
+    val detail = if (causeType != null) {
+        "exception_type=$errorType, cause_type=$causeType"
+    } else {
+        "exception_type=$errorType"
+    }
+    logger.log(
+        level = LogLevel.Error,
+        tag = "PlayerDanmakuEffect",
+        message = "设置写入失败: $operation ($detail)",
+        cause = null,
+    )
+}
+
+private fun Throwable.firstDistinctCauseType(): String? {
+    val seen = mutableSetOf(this)
+    var current = cause
+    while (current != null && seen.add(current)) {
+        if (current::class != this::class) return current::class.simpleName ?: "Throwable"
+        current = current.cause
+    }
+    return null
+}
+
 internal fun reportDanmakuSettingsWriteFailure(
     logger: AppLogger?,
     onFailure: ((String, Throwable) -> Unit)?,
     operation: String,
     error: Throwable,
 ) {
-    if (onFailure != null) onFailure.invoke(operation, error)
-    else logger?.log(LogLevel.Error, "PlayerDanmakuEffect", "设置写入失败: $operation", cause = error)
+    if (onFailure != null) {
+        onFailure.invoke(operation, error)
+    } else if (operation == DanmakuBindingSaveOperation) {
+        logSanitizedDanmakuBindingWriteFailure(logger, operation, error)
+    } else {
+        logger?.log(LogLevel.Error, "PlayerDanmakuEffect", "设置写入失败: $operation", cause = error)
+    }
 }
 
 internal fun reportDanmakuSettingsReadFailure(

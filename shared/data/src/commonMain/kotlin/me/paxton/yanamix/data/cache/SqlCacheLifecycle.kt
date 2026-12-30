@@ -2,14 +2,16 @@ package me.paxton.yanamix.data.cache
 
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 
@@ -25,12 +27,20 @@ class SqlCacheLifecycle(
      * 生产值 `Dispatchers.IO` 由 `DataModule` 显式传入，并由 `DataModuleTest` 钉住。
      */
     private val storageContext: CoroutineContext = EmptyCoroutineContext,
+    private val inFlightCoordinator: CacheInFlightCoordinator? = null,
 ) {
+    /**
+     * Serializes all SQLite cache table writes and lifecycle table clears on the shared [sqlCache]
+     * driver. Lock order is strictly acyclic: `sidebarStorageMutex -> registryMutex -> state.mutex
+     * -> writeMutex`.
+     */
+    internal val writeMutex = Mutex()
+
     @Volatile
     internal var membershipGeneration: Any = Any()
         private set
 
-    internal val mutationMutex = Mutex()
+    internal val mutationMutex: Mutex get() = writeMutex
     internal var onBeforeWriterAcquireMutationLock: (suspend () -> Unit)? = null
     /**
      * 失效代际与成员投影就绪集合（ADR-0069 §4.7）合存在同一个 [MutableStateFlow] 内：
@@ -108,7 +118,6 @@ class SqlCacheLifecycle(
         val invalidations: Invalidations = Invalidations(),
         val membershipReadyScopes: Set<CacheScope> = emptySet(),
     )
-
     private data class Invalidations(
         val active: Map<Any, Target> = emptyMap(),
         val completed: Map<Target, Any> = emptyMap(),
@@ -126,57 +135,78 @@ class SqlCacheLifecycle(
 
     /**
      * 三个公开清理入口**一律挂起**：没有同步版本可绕开 [storageContext]。
-     * 私有的 [invalidate] 保持同步，且方法体内不得出现挂起点——它整段就是一次事务。
+     * 进入 [storageContext] 后在 [NonCancellable] 下完成在途失效与写锁内删表事务，确保已开始的清理
+     * 不会半途残留未关闭的 active 标记；调用方若在进入 [storageContext] 前取消则完全不执行。
      */
     suspend fun invalidateServer(serverId: ServerId) =
-        withContext(storageContext) { invalidateWithLock(Target.Server(serverId)) }
+        withContext(storageContext) { invalidate(Target.Server(serverId)) }
 
     suspend fun invalidateUser(serverId: ServerId, userId: UserId) =
-        withContext(storageContext) { invalidateWithLock(Target.User(serverId, userId)) }
+        withContext(storageContext) { invalidate(Target.User(serverId, userId)) }
 
-    suspend fun clearAll() = withContext(storageContext) { invalidateWithLock(Target.All) }
+    suspend fun clearAll() = withContext(storageContext) { invalidate(Target.All) }
 
-    private suspend fun invalidateWithLock(target: Target) {
-        mutationMutex.withLock {
-            invalidate(target)
-        }
-    }
-
-    private fun invalidate(target: Target) {
+    private suspend fun invalidate(target: Target) = withContext(NonCancellable) {
         // Fence both existing memos and loads concurrent with deletion. A failed transaction also
         // discards the memo; the next storage-bound read obtains the unchanged persistent state.
         membershipGeneration = Any()
         val clearing = Any()
         // Remember each target, not just the last event: StateFlow may conflate consecutive clears
-        // of different scopes. Active tokens also keep overlapping clears paused until both finish.
+        // of different scopes. Active tokens also keep overlapping clears paused until both finish
+        // and immediately reject in-flight writers checking isCurrentWriteEpoch.
         lifecycleState.update { state ->
             state.copy(
                 invalidations = state.invalidations.copy(active = state.invalidations.active + (clearing to target)),
             )
         }
+        var finalized = false
         try {
-            sqlCache.transaction {
-                when (target) {
-                    is Target.Server -> clearServerTables(target.serverId)
-                    is Target.User -> clearUserTables(target.serverId, target.userId)
-                    Target.All -> clearAllTables()
+            // Invalidate coordinator BEFORE acquiring writeMutex to preserve acyclic lock order
+            // (registryMutex -> state.mutex -> writeMutex).
+            when (target) {
+                is Target.Server -> inFlightCoordinator?.invalidateServer(target.serverId.value)
+                is Target.User -> inFlightCoordinator?.invalidateUser(target.serverId.value, target.userId.value)
+                Target.All -> inFlightCoordinator?.invalidateAll()
+            }
+            writeMutex.withLock {
+                try {
+                    sqlCache.transaction {
+                        when (target) {
+                            is Target.Server -> clearServerTables(target.serverId)
+                            is Target.User -> clearUserTables(target.serverId, target.userId)
+                            Target.All -> clearAllTables()
+                        }
+                    }
+                } finally {
+                    finalized = true
+                    membershipGeneration = Any()
+                    // ADR-0069 §4.7：就绪位的移除与「清除完成」必须是同一次状态转换。清除真的删掉了水位行
+                    // （clearServerTables / clearUserTables / clearAllTables 都删 CachedMediaSyncWatermark），
+                    // 所以清除后该 scope 确实不再就绪——移除不是回退真相而是恢复真相。若不移除，会留下
+                    // 「信号说 ready、而 derivedLastLoadedAt 返回 null ⇒ 恒 CacheRead.Miss」的空列表冒充成功。
+                    // 只移除被本次 target 覆盖的 scope，其它已就绪 scope 不受影响。
+                    lifecycleState.update { state ->
+                        state.copy(
+                            invalidations = state.invalidations.copy(
+                                active = state.invalidations.active - clearing,
+                                completed = state.invalidations.completed + (target to clearing),
+                            ),
+                            membershipReadyScopes = state.membershipReadyScopes.filterNot { target.covers(it) }.toSet(),
+                        )
+                    }
                 }
             }
         } finally {
-            membershipGeneration = Any()
-            // ADR-0069 §4.7：就绪位的移除与「清除完成」必须是同一次状态转换。清除真的删掉了水位行
-            // （clearServerTables / clearUserTables / clearAllTables 都删 CachedMediaSyncWatermark），
-            // 所以清除后该 scope 确实不再就绪——移除不是回退真相而是恢复真相。若不移除，会留下
-            // 「信号说 ready、而 derivedLastLoadedAt 返回 null ⇒ 恒 CacheRead.Miss」的空列表冒充成功。
-            // 只移除被本次 target 覆盖的 scope，其它已就绪 scope 不受影响。
-            lifecycleState.update { state ->
-                state.copy(
-                    invalidations = state.invalidations.copy(
-                        active = state.invalidations.active - clearing,
-                        completed = state.invalidations.completed + (target to clearing),
-                    ),
-                    membershipReadyScopes = state.membershipReadyScopes.filterNot { target.covers(it) }.toSet(),
-                )
+            if (!finalized) {
+                membershipGeneration = Any()
+                lifecycleState.update { state ->
+                    state.copy(
+                        invalidations = state.invalidations.copy(
+                            active = state.invalidations.active - clearing,
+                            completed = state.invalidations.completed + (target to clearing),
+                        ),
+                    )
+                }
             }
         }
     }

@@ -12,7 +12,21 @@ interface DanmakuProvider {
     suspend fun fetch(episodeId: String): DanmakuProviderResult<List<Danmaku>>
 }
 
+enum class DanmakuProviderErrorCode {
+    MissingAddress,
+    InvalidEpisodeId,
+    HttpFailure,
+    ProviderError,
+    NetworkOrRequestFailure,
+    Unknown,
+}
+
 sealed interface DanmakuProviderResult<out T> {
     data class Success<T>(val data: T) : DanmakuProviderResult<T>
-    data class Error(val message: String, val cause: Throwable? = null) : DanmakuProviderResult<Nothing>
+    data class Error(
+        val message: String,
+        val cause: Throwable? = null,
+        val code: DanmakuProviderErrorCode = DanmakuProviderErrorCode.Unknown,
+        val httpStatusCode: Int? = null,
+    ) : DanmakuProviderResult<Nothing>
 }

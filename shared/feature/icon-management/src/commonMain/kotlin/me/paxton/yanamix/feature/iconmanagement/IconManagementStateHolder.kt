@@ -13,7 +13,9 @@ import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.ui.foundation.i18n.getAppPluralString
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import yanamix.shared.ui.foundation.generated.resources.Res
 import yanamix.shared.ui.foundation.generated.resources.icon_pack_occupied_by_servers
 
@@ -308,18 +310,22 @@ class IconManagementStateHolder(
 
 internal suspend fun DomainError.toDisplayMessage(
     language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = when (this) {
-    is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
-    is DomainError.Validation -> when (val structured = detail) {
-        is DomainError.ValidationDetail.IconPackOccupiedByServers -> getAppPluralString(
+): String {
+    val occupiedCount = when (val errorCode = code) {
+        is DomainErrorCode.IconPackOccupiedByServers -> errorCode.serverCount
+        else -> (this as? DomainError.Validation)
+            ?.let { it.detail as? DomainError.ValidationDetail.IconPackOccupiedByServers }
+            ?.serverCount
+    }
+    if (occupiedCount != null) {
+        return getAppPluralString(
             resource = Res.plurals.icon_pack_occupied_by_servers,
-            quantity = structured.serverCount,
-            structured.serverCount,
+            quantity = occupiedCount,
+            occupiedCount,
             language = language,
         )
-        null -> message
     }
-    else -> message
+    return presentDomainError(this, language)
 }
 
 private fun iconManagementStateStrings(): IconManagementStateStrings =
