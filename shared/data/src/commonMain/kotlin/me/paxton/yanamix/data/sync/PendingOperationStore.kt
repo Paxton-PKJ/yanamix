@@ -7,9 +7,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Clock
@@ -17,6 +19,7 @@ import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.LocalMembershipAdmission
 import me.paxton.yanamix.data.cache.MediaMembershipStore
 import me.paxton.yanamix.data.cache.PendingOperation
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
@@ -83,6 +86,7 @@ class PendingOperationStore(
      * 生产值 `Dispatchers.IO` 由 `DataModule` 显式传入，并由 `DataModuleTest` 钉住。
      */
     private val storageContext: CoroutineContext = EmptyCoroutineContext,
+    private val sqlCacheLifecycle: SqlCacheLifecycle? = null,
 ) : FailedOperationsStore {
     private val membershipStore = MediaMembershipStore(cache)
     private val writeMutex = Mutex()
@@ -90,6 +94,24 @@ class PendingOperationStore(
     private val bucketMutexes = mutableMapOf<PendingOperationBucket, Mutex>()
     private val changeChannel = Channel<Unit>(Channel.UNLIMITED)
     private val stateChangeFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val serverDeletionEpochs = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    /**
+     * Monotonic per-server deletion generation incremented only when a server's queue is discarded
+     * (i.e. server deletion / orphan cleanup). Normal logout and media cache clears do NOT advance it.
+     */
+    fun currentDeletionEpoch(serverId: String): Long = serverDeletionEpochs.value[serverId] ?: 0L
+
+    internal fun isDeletionEpochCurrent(serverId: String, expectedDeletionEpoch: Long): Boolean =
+        currentDeletionEpoch(serverId) == expectedDeletionEpoch
+
+    internal fun deletionEpochsSnapshot(): Map<String, Long> = serverDeletionEpochs.value
+
+    internal data class ClaimedPendingOperation(
+        val record: PendingOperationRecord,
+        val deletionEpoch: Long,
+        val writeEpoch: SqlCacheLifecycle.WriteEpoch?,
+    )
 
     /** Emits a wake-up for newly enqueued user intent; state transitions do not self-trigger drains. */
     val enqueueEvents: Flow<Unit> = changeChannel.receiveAsFlow()
@@ -119,76 +141,101 @@ class PendingOperationStore(
         onCommitted: (PendingOperationRecord) -> Unit = {},
     ): PendingOperationRecord = writeMutex.withLock {
         withContext(storageContext) {
-            val now = clock()
-            val coalesceKey = input.coalesceKey()
-            var result: PendingOperationRecord? = null
-            var coalesced = false
-            var admission: LocalMembershipAdmission? = null
-            cache.transaction {
-                val queries = cache.pendingOperationQueries
-                val existing = queries.selectPendingAndFailedByCoalesceKey(coalesceKey).executeAsList()
-                val pending = existing.firstOrNull { it.state == PendingOperationState.Pending.name }
-                val hasFailed = existing.any { it.state == PendingOperationState.Failed.name }
-                if (pending != null) {
-                    // Coalescing is a new user intent. Reinsert the row so AUTOINCREMENT id order remains
-                    // the single ordering source for overlay precedence and FIFO replay. Preserve the
-                    // original creation time and accumulated attempts so repeated progress updates do not
-                    // reset backoff; retain a durable Blocked marker until session recovery clears it.
-                    queries.deletePendingAndFailedByCoalesceKey(coalesceKey)
-                    queries.insertReplacement(
-                        server_id = pending.server_id,
-                        user_id = pending.user_id,
-                        entity_id = pending.entity_id,
-                        op_kind = pending.op_kind,
-                        payload = input.payload,
-                        coalesce_key = pending.coalesce_key,
-                        created_at_epoch_ms = pending.created_at_epoch_ms,
-                        updated_at_epoch_ms = now,
-                        attempt_count = pending.attempt_count,
-                        response_received_at_epoch_ms = pending.response_received_at_epoch_ms
-                            ?.takeIf { pending.last_error_kind == "Blocked" },
-                        last_error_kind = pending.last_error_kind?.takeIf { it == "Blocked" },
-                        last_error_detail = pending.last_error_detail?.takeIf { pending.last_error_kind == "Blocked" },
-                    )
-                    result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
-                    coalesced = true
-                } else {
-                    if (hasFailed) {
-                        queries.deleteFailedByCoalesceKey(coalesceKey)
-                    }
-                    queries.insert(
-                        server_id = input.serverId,
-                        user_id = input.userId,
-                        entity_id = input.entityId,
-                        op_kind = input.kind.name,
-                        payload = input.payload,
-                        coalesce_key = coalesceKey,
-                        created_at_epoch_ms = now,
-                        updated_at_epoch_ms = now,
-                    )
-                    result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
-                }
-                // Both public favorite/watched entry points (and progress) cross this same commit seam.
-                // Read the effective state after enqueue, but publish no wake-up until both writes commit.
-                admission = membershipStore.admitLocalMember(
-                    CacheScope(ServerId(input.serverId), UserId(input.userId)),
-                    MediaId(input.entityId),
-                    episodeSummaryMaterializer,
-                )
-                if (admission?.isAdmitted != true) {
-                    afterCommit { logMembershipSkip(input.kind, admission) }
-                }
-            }
-            val record = result ?: error("PendingOperation enqueue did not return a row")
-            // P5p.5a（ADR-0068 v1.13）：入队成功留证（kind/entityId/是否合并/准入结果）——
-            // 「离线操作没有变化」类问题需要先确认意图确实落了队。事务已提交，此处只读内存。
-            logEnqueued(record, coalesced, admission)
-            changeChannel.trySend(Unit)
-            stateChangeFlow.tryEmit(Unit)
-            // ADR-0051 v1.2 §3.2 手段 1：提交之后的必要动作全部在存储块内完成，取消打断不了它们。
-            onCommitted(record)
-            record
+            enqueueLocked(input, onCommitted)
         }
+    }
+
+    /**
+     * Enqueues [input] only if [input.serverId]'s deletion epoch still matches [expectedDeletionEpoch]
+     * inside `writeMutex`. Returns `null` without writing SQLite, emitting queue changes, or invoking
+     * [onCommitted] when the server was deleted after the caller captured its session.
+     */
+    suspend fun enqueueIfCurrent(
+        input: PendingOperationInput,
+        expectedDeletionEpoch: Long,
+        onCommitted: (PendingOperationRecord) -> Unit = {},
+    ): PendingOperationRecord? = writeMutex.withLock {
+        withContext(storageContext) {
+            if (currentDeletionEpoch(input.serverId) != expectedDeletionEpoch) {
+                return@withContext null
+            }
+            enqueueLocked(input, onCommitted)
+        }
+    }
+
+    private fun enqueueLocked(
+        input: PendingOperationInput,
+        onCommitted: (PendingOperationRecord) -> Unit,
+    ): PendingOperationRecord {
+        val now = clock()
+        val coalesceKey = input.coalesceKey()
+        var result: PendingOperationRecord? = null
+        var coalesced = false
+        var admission: LocalMembershipAdmission? = null
+        cache.transaction {
+            val queries = cache.pendingOperationQueries
+            val existing = queries.selectPendingAndFailedByCoalesceKey(coalesceKey).executeAsList()
+            val pending = existing.firstOrNull { it.state == PendingOperationState.Pending.name }
+            val hasFailed = existing.any { it.state == PendingOperationState.Failed.name }
+            if (pending != null) {
+                // Coalescing is a new user intent. Reinsert the row so AUTOINCREMENT id order remains
+                // the single ordering source for overlay precedence and FIFO replay. Preserve the
+                // original creation time and accumulated attempts so repeated progress updates do not
+                // reset backoff; retain a durable Blocked marker until session recovery clears it.
+                queries.deletePendingAndFailedByCoalesceKey(coalesceKey)
+                queries.insertReplacement(
+                    server_id = pending.server_id,
+                    user_id = pending.user_id,
+                    entity_id = pending.entity_id,
+                    op_kind = pending.op_kind,
+                    payload = input.payload,
+                    coalesce_key = pending.coalesce_key,
+                    created_at_epoch_ms = pending.created_at_epoch_ms,
+                    updated_at_epoch_ms = now,
+                    attempt_count = pending.attempt_count,
+                    response_received_at_epoch_ms = pending.response_received_at_epoch_ms
+                        ?.takeIf { pending.last_error_kind == "Blocked" },
+                    last_error_kind = pending.last_error_kind?.takeIf { it == "Blocked" },
+                    last_error_detail = pending.last_error_detail?.takeIf { pending.last_error_kind == "Blocked" },
+                )
+                result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
+                coalesced = true
+            } else {
+                if (hasFailed) {
+                    queries.deleteFailedByCoalesceKey(coalesceKey)
+                }
+                queries.insert(
+                    server_id = input.serverId,
+                    user_id = input.userId,
+                    entity_id = input.entityId,
+                    op_kind = input.kind.name,
+                    payload = input.payload,
+                    coalesce_key = coalesceKey,
+                    created_at_epoch_ms = now,
+                    updated_at_epoch_ms = now,
+                )
+                result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
+            }
+            // Both public favorite/watched entry points (and progress) cross this same commit seam.
+            // Read the effective state after enqueue, but publish no wake-up until both writes commit.
+            admission = membershipStore.admitLocalMember(
+                CacheScope(ServerId(input.serverId), UserId(input.userId)),
+                MediaId(input.entityId),
+                episodeSummaryMaterializer,
+            )
+            if (admission?.isAdmitted != true) {
+                afterCommit { logMembershipSkip(input.kind, admission) }
+            }
+        }
+        val record = result ?: error("PendingOperation enqueue did not return a row")
+        // P5p.5a（ADR-0068 v1.13）：入队成功留证（kind/entityId/是否合并/准入结果）——
+        // 「离线操作没有变化」类问题需要先确认意图确实落了队。事务已提交，此处只读内存。
+        logEnqueued(record, coalesced, admission)
+        changeChannel.trySend(Unit)
+        stateChangeFlow.tryEmit(Unit)
+        // ADR-0051 v1.2 §3.2 手段 1：提交之后的必要动作全部在存储块内完成，取消打断不了它们。
+        onCommitted(record)
+        return record
     }
 
     suspend fun pendingByBucket(serverId: String, userId: String, entityId: String): List<PendingOperationRecord> =
@@ -314,38 +361,54 @@ class PendingOperationStore(
         id: Long,
         favorite: Boolean,
         responseReceivedAtEpochMs: Long,
+    ): Boolean = completeFavoriteFenced(
+        id = id,
+        favorite = favorite,
+        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+        expectedWriteEpoch = null,
+    )
+
+    internal suspend fun completeFavoriteFenced(
+        id: Long,
+        favorite: Boolean,
+        responseReceivedAtEpochMs: Long,
+        expectedWriteEpoch: SqlCacheLifecycle.WriteEpoch?,
     ): Boolean = writeMutex.withLock {
-        withContext(storageContext) {
-            var completed = false
-            cache.transaction {
-                val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
-                if (operation == null || operation.state != PendingOperationState.InFlight.name ||
-                    operation.op_kind != PendingOperationKind.SetFavorite.name
-                ) {
-                    return@transaction
+        withSqlCacheWriteLock {
+            withContext(storageContext) {
+                var completed = false
+                cache.transaction {
+                    val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
+                    if (operation == null || operation.state != PendingOperationState.InFlight.name ||
+                        operation.op_kind != PendingOperationKind.SetFavorite.name
+                    ) {
+                        return@transaction
+                    }
+                    if (isWriteEpochAllowed(operation.server_id, operation.user_id, expectedWriteEpoch)) {
+                        val existing = cache.cachedMediaUserStateQueries
+                            .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
+                            .executeAsOneOrNull()
+                        val shouldApply = existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms
+                        if (shouldApply) {
+                            cache.cachedMediaUserStateQueries.insertOrReplace(
+                                server_id = operation.server_id,
+                                user_id = operation.user_id,
+                                media_id = operation.entity_id,
+                                watched_status = existing?.watched_status,
+                                playback_position_ms = existing?.playback_position_ms,
+                                playback_duration_ms = existing?.playback_duration_ms,
+                                last_played_epoch_ms = existing?.last_played_epoch_ms,
+                                is_favorite = if (favorite) 1L else 0L,
+                                unplayed_item_count = existing?.unplayed_item_count,
+                                cached_at_epoch_ms = responseReceivedAtEpochMs,
+                            )
+                        }
+                    }
+                    cache.pendingOperationQueries.markSucceeded(id)
+                    completed = true
                 }
-                val existing = cache.cachedMediaUserStateQueries
-                    .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
-                    .executeAsOneOrNull()
-                val shouldApply = existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms
-                if (shouldApply) {
-                    cache.cachedMediaUserStateQueries.insertOrReplace(
-                        server_id = operation.server_id,
-                        user_id = operation.user_id,
-                        media_id = operation.entity_id,
-                        watched_status = existing?.watched_status,
-                        playback_position_ms = existing?.playback_position_ms,
-                        playback_duration_ms = existing?.playback_duration_ms,
-                        last_played_epoch_ms = existing?.last_played_epoch_ms,
-                        is_favorite = if (favorite) 1L else 0L,
-                        unplayed_item_count = existing?.unplayed_item_count,
-                        cached_at_epoch_ms = responseReceivedAtEpochMs,
-                    )
-                }
-                cache.pendingOperationQueries.markSucceeded(id)
-                completed = true
+                completed
             }
-            completed
         }
     }
 
@@ -354,40 +417,56 @@ class PendingOperationStore(
         id: Long,
         status: WatchStatus,
         responseReceivedAtEpochMs: Long,
+    ): Boolean = completeWatchedFenced(
+        id = id,
+        status = status,
+        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+        expectedWriteEpoch = null,
+    )
+
+    internal suspend fun completeWatchedFenced(
+        id: Long,
+        status: WatchStatus,
+        responseReceivedAtEpochMs: Long,
+        expectedWriteEpoch: SqlCacheLifecycle.WriteEpoch?,
     ): Boolean = writeMutex.withLock {
-        withContext(storageContext) {
-            var completed = false
-            cache.transaction {
-                val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
-                if (operation == null || operation.state != PendingOperationState.InFlight.name ||
-                    operation.op_kind != PendingOperationKind.SetWatched.name
-                ) {
-                    return@transaction
+        withSqlCacheWriteLock {
+            withContext(storageContext) {
+                var completed = false
+                cache.transaction {
+                    val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
+                    if (operation == null || operation.state != PendingOperationState.InFlight.name ||
+                        operation.op_kind != PendingOperationKind.SetWatched.name
+                    ) {
+                        return@transaction
+                    }
+                    if (isWriteEpochAllowed(operation.server_id, operation.user_id, expectedWriteEpoch)) {
+                        val existing = cache.cachedMediaUserStateQueries
+                            .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
+                            .executeAsOneOrNull()
+                        val shouldApply = existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms
+                        if (shouldApply) {
+                            // Explicit mark operations carry no playback metadata. Keep those three columns NULL
+                            // rather than fabricating a position/duration/date; the status itself is authoritative.
+                            cache.cachedMediaUserStateQueries.insertOrReplace(
+                                server_id = operation.server_id,
+                                user_id = operation.user_id,
+                                media_id = operation.entity_id,
+                                watched_status = status.name,
+                                playback_position_ms = null,
+                                playback_duration_ms = null,
+                                last_played_epoch_ms = null,
+                                is_favorite = existing?.is_favorite,
+                                unplayed_item_count = existing?.unplayed_item_count,
+                                cached_at_epoch_ms = responseReceivedAtEpochMs,
+                            )
+                        }
+                    }
+                    cache.pendingOperationQueries.markSucceeded(id)
+                    completed = true
                 }
-                val existing = cache.cachedMediaUserStateQueries
-                    .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
-                    .executeAsOneOrNull()
-                val shouldApply = existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms
-                if (shouldApply) {
-                    // Explicit mark operations carry no playback metadata. Keep those three columns NULL
-                    // rather than fabricating a position/duration/date; the status itself is authoritative.
-                    cache.cachedMediaUserStateQueries.insertOrReplace(
-                        server_id = operation.server_id,
-                        user_id = operation.user_id,
-                        media_id = operation.entity_id,
-                        watched_status = status.name,
-                        playback_position_ms = null,
-                        playback_duration_ms = null,
-                        last_played_epoch_ms = null,
-                        is_favorite = existing?.is_favorite,
-                        unplayed_item_count = existing?.unplayed_item_count,
-                        cached_at_epoch_ms = responseReceivedAtEpochMs,
-                    )
-                }
-                cache.pendingOperationQueries.markSucceeded(id)
-                completed = true
+                completed
             }
-            completed
         }
     }
 
@@ -398,38 +477,77 @@ class PendingOperationStore(
         durationMs: Long?,
         lastPlayedEpochMs: Long,
         responseReceivedAtEpochMs: Long,
+    ): Boolean = completeProgressFenced(
+        id = id,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        lastPlayedEpochMs = lastPlayedEpochMs,
+        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+        expectedWriteEpoch = null,
+    )
+
+    internal suspend fun completeProgressFenced(
+        id: Long,
+        positionMs: Long,
+        durationMs: Long?,
+        lastPlayedEpochMs: Long,
+        responseReceivedAtEpochMs: Long,
+        expectedWriteEpoch: SqlCacheLifecycle.WriteEpoch?,
     ): Boolean = writeMutex.withLock {
-        withContext(storageContext) {
-            var completed = false
-            cache.transaction {
-                val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
-                if (operation == null || operation.state != PendingOperationState.InFlight.name ||
-                    operation.op_kind != PendingOperationKind.SetProgress.name
-                ) {
-                    return@transaction
+        withSqlCacheWriteLock {
+            withContext(storageContext) {
+                var completed = false
+                cache.transaction {
+                    val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
+                    if (operation == null || operation.state != PendingOperationState.InFlight.name ||
+                        operation.op_kind != PendingOperationKind.SetProgress.name
+                    ) {
+                        return@transaction
+                    }
+                    if (isWriteEpochAllowed(operation.server_id, operation.user_id, expectedWriteEpoch)) {
+                        val existing = cache.cachedMediaUserStateQueries
+                            .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
+                            .executeAsOneOrNull()
+                        if (existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms) {
+                            cache.cachedMediaUserStateQueries.insertOrReplace(
+                                server_id = operation.server_id,
+                                user_id = operation.user_id,
+                                media_id = operation.entity_id,
+                                watched_status = existing?.watched_status,
+                                playback_position_ms = positionMs,
+                                playback_duration_ms = durationMs,
+                                last_played_epoch_ms = lastPlayedEpochMs,
+                                is_favorite = existing?.is_favorite,
+                                unplayed_item_count = existing?.unplayed_item_count,
+                                cached_at_epoch_ms = responseReceivedAtEpochMs,
+                            )
+                        }
+                    }
+                    cache.pendingOperationQueries.markSucceeded(id)
+                    completed = true
                 }
-                val existing = cache.cachedMediaUserStateQueries
-                    .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
-                    .executeAsOneOrNull()
-                if (existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms) {
-                    cache.cachedMediaUserStateQueries.insertOrReplace(
-                        server_id = operation.server_id,
-                        user_id = operation.user_id,
-                        media_id = operation.entity_id,
-                        watched_status = existing?.watched_status,
-                        playback_position_ms = positionMs,
-                        playback_duration_ms = durationMs,
-                        last_played_epoch_ms = lastPlayedEpochMs,
-                        is_favorite = existing?.is_favorite,
-                        unplayed_item_count = existing?.unplayed_item_count,
-                        cached_at_epoch_ms = responseReceivedAtEpochMs,
-                    )
-                }
-                cache.pendingOperationQueries.markSucceeded(id)
-                completed = true
+                completed
             }
-            completed
         }
+    }
+
+    private suspend inline fun <T> withSqlCacheWriteLock(block: suspend () -> T): T {
+        val lifecycle = sqlCacheLifecycle
+        return if (lifecycle != null) {
+            lifecycle.writeMutex.withLock { block() }
+        } else {
+            block()
+        }
+    }
+
+    private fun isWriteEpochAllowed(
+        serverId: String,
+        userId: String,
+        expectedWriteEpoch: SqlCacheLifecycle.WriteEpoch?,
+    ): Boolean {
+        val lifecycle = sqlCacheLifecycle ?: return true
+        val epoch = expectedWriteEpoch ?: return true
+        return lifecycle.isCurrentWriteEpoch(CacheScope(ServerId(serverId), UserId(userId)), epoch)
     }
 
     suspend fun deleteSuperseded(id: Long) = writeMutex.withLock {
@@ -587,7 +705,27 @@ class PendingOperationStore(
     suspend fun deleteByServer(serverId: String) = writeMutex.withLock {
         withContext(storageContext) {
             cache.pendingOperationQueries.deleteByServer(serverId)
+            serverDeletionEpochs.update { epochs ->
+                epochs + (serverId to ((epochs[serverId] ?: 0L) + 1L))
+            }
             stateChangeFlow.tryEmit(Unit)
+        }
+    }
+
+    internal suspend fun deleteByServerIfEpochMatches(
+        serverId: String,
+        expectedDeletionEpoch: Long,
+    ): Boolean = writeMutex.withLock {
+        withContext(storageContext) {
+            if (currentDeletionEpoch(serverId) != expectedDeletionEpoch) {
+                return@withContext false
+            }
+            cache.pendingOperationQueries.deleteByServer(serverId)
+            serverDeletionEpochs.update { epochs ->
+                epochs + (serverId to (expectedDeletionEpoch + 1L))
+            }
+            stateChangeFlow.tryEmit(Unit)
+            true
         }
     }
 
@@ -624,12 +762,21 @@ class PendingOperationStore(
         userId: String,
         entityId: String,
         process: suspend (PendingOperationRecord) -> PendingOperationDisposition,
+    ) = drainBucketClaimed(serverId, userId, entityId) { claimed ->
+        process(claimed.record)
+    }
+
+    internal suspend fun drainBucketClaimed(
+        serverId: String,
+        userId: String,
+        entityId: String,
+        process: suspend (ClaimedPendingOperation) -> PendingOperationDisposition,
     ) {
         bucketMutex(serverId, userId, entityId).withLock {
             while (true) {
-                // 「选下一条 + 标 InFlight」是一段本地语句，整段搬进存储上下文；`process(record)`
-                // （可能含网络）仍在锁外、也在存储块外。取锁仍然在切线程之前，顺序不变。
-                val operation = writeMutex.withLock {
+                // 「选下一条 + 标 InFlight + 绑定删除代际与缓存写代际」是一段本地语句，整段搬进存储上下文；
+                // `process(claimed)`（可能含网络）仍在锁外、也在存储块外。取锁仍然在切线程之前，顺序不变。
+                val claimed = writeMutex.withLock {
                     withContext(storageContext) {
                         cache.pendingOperationQueries
                             .selectNextPendingByBucket(serverId, userId, entityId)
@@ -641,7 +788,14 @@ class PendingOperationStore(
                                     return@withContext null
                                 }
                                 cache.pendingOperationQueries.markInFlight(clock(), pending.id)
-                                cache.pendingOperationQueries.selectById(pending.id).executeAsOne()
+                                val record = cache.pendingOperationQueries.selectById(pending.id).executeAsOne().toRecord()
+                                ClaimedPendingOperation(
+                                    record = record,
+                                    deletionEpoch = currentDeletionEpoch(serverId),
+                                    writeEpoch = sqlCacheLifecycle?.currentWriteEpoch(
+                                        CacheScope(ServerId(serverId), UserId(userId)),
+                                    ),
+                                )
                             }
                     }
                 } ?: return
@@ -650,15 +804,15 @@ class PendingOperationStore(
                 // 抛出时，不得让异常杀死消费协程——包装为 [PendingOperationCommitException] 交给
                 // 调用方（同步器记日志、停本桶、继续其它桶）。不写任何 disposition（DB 可能正是
                 // 故障源），行保持 InFlight，由下一次 drainIfOnline 开头的 recoverInFlight 重置重发。
-                val record = operation.toRecord()
+                val record = claimed.record
                 try {
                     var stopAfterDisposition = false
-                    when (val disposition = process(record)) {
-                        PendingOperationDisposition.Succeeded -> markSucceeded(operation.id)
+                    when (val disposition = process(claimed)) {
+                        PendingOperationDisposition.Succeeded -> markSucceeded(record.id)
                         PendingOperationDisposition.Completed -> Unit
                         is PendingOperationDisposition.Retry -> {
                             markRetry(
-                                id = operation.id,
+                                id = record.id,
                                 nextAttemptAtEpochMs = disposition.nextAttemptAtEpochMs,
                                 errorKind = disposition.errorKind,
                                 errorDetail = disposition.errorDetail,
@@ -668,7 +822,7 @@ class PendingOperationStore(
                         }
                         is PendingOperationDisposition.Blocked -> {
                             if (!disposition.alreadyCommitted) markBlocked(
-                                id = operation.id,
+                                id = record.id,
                                 errorKind = disposition.errorKind,
                                 errorDetail = disposition.errorDetail,
                                 responseReceivedAtEpochMs = disposition.responseReceivedAtEpochMs,
@@ -676,7 +830,7 @@ class PendingOperationStore(
                             stopAfterDisposition = true
                         }
                         is PendingOperationDisposition.Failed -> markFailed(
-                            id = operation.id,
+                            id = record.id,
                             errorKind = disposition.errorKind,
                             errorDetail = disposition.errorDetail,
                             responseReceivedAtEpochMs = disposition.responseReceivedAtEpochMs,
