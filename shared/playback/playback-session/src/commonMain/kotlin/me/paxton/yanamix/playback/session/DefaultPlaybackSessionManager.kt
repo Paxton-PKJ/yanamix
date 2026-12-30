@@ -5,6 +5,7 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,8 +20,10 @@ import me.paxton.yanamix.datasource.api.PlaybackStartReport
 import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PlaybackSessionId
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
@@ -44,25 +47,27 @@ class DefaultPlaybackSessionManager(
 ) : PlaybackSessionManager {
     private var activeSession: PlaybackSessionState? = null
     private var lastClosedSessionRef: PlaybackSessionRef? = null
-    private var activeConfirmationJob: Job? = null
     // Serializes local-only session lifecycle transitions (prepare / reportStopped / close /
     // reportCompleted's local enqueue) so concurrent terminal calls cannot duplicate stop
     // enqueues or overwrite the final position with an older lastKnownPosition. Remote
     // stopSink.awaitConfirmation NEVER runs under this mutex.
     private val localTerminalMutex = Mutex()
-    // Monotonically incremented whenever close/prepare cancels pending confirmations, even before
-    // acquiring localTerminalMutex, so an in-flight reportCompleted whose local enqueue has not
-    // returned yet never registers activeConfirmationJob or enters awaitConfirmation.
-    private val confirmationGeneration = MutableStateFlow(0L)
+    // Lock-free per-session confirmation control binding both an in-flight reportCompleted local
+    // enqueue and an active awaitConfirmation job to their target PlaybackSessionRef.
+    // close(session) invalidates ONLY matching session so a late close(A) never interrupts B.
+    private val confirmationControl = MutableStateFlow(ConfirmationControlState())
+    // Tracks in-flight reportProgress calls per clientPlaybackSessionId so stopSink.releaseSession
+    // is invoked only after both activeSession has been terminated AND all in-flight progress
+    // writes for that session have exited.
+    private val progressProducers = MutableStateFlow<Map<String, ProgressProducerLifecycle>>(emptyMap())
 
     override suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession> {
         // Switching/replacing sessions immediately invalidates any in-flight or active
         // natural-completion confirmation wait so the old session stops waiting without affecting
         // its persisted stop.
-        confirmationGeneration.update { it + 1L }
-        activeConfirmationJob?.cancel()
+        invalidateAllConfirmations()
         return localTerminalMutex.withLock {
-            activeConfirmationJob?.cancel()
+            invalidateAllConfirmations()
             // 替换旧会话：stop 失败也丢弃旧会话，不阻断新会话。旧行为（失败即返回、旧会话保留）会让此后每次 prepare
             // 重试同一个必败的 stop（例如 token 已撤销），本单例在进程内永远无法再播放。失败原因经
             // replacedSessionStopFailure 交给调用方记录，不静默吞掉。见 docs/architecture/playback.md 与
@@ -123,12 +128,13 @@ class DefaultPlaybackSessionManager(
             )
         )) {
             is DatasourceResult.Success -> {
-                if (activeSession?.ref == state.ref) {
-                    activeSession = state.copy(
+                val current = activeSession
+                if (current?.ref == state.ref) {
+                    activeSession = current.copy(
                         started = true,
                         startFailure = null,
-                        lastKnownPosition = position,
-                        lastProgressReportedAt = reportClock.now(),
+                        lastKnownPosition = if (current.progressed) current.lastKnownPosition else position,
+                        lastProgressReportedAt = current.lastProgressReportedAt ?: reportClock.now(),
                     )
                 }
                 DomainResult.Success(Unit)
@@ -165,20 +171,28 @@ class DefaultPlaybackSessionManager(
             mediaSourceId = state.mediaSourceId,
         )
         val result = try {
-            progressSink?.enqueue(report, state.clientPlaybackSessionId)?.let { domainResult ->
-                return when (domainResult) {
-                    is DomainResult.Success -> {
-                        if (activeSession?.ref == state.ref) {
-                            activeSession = state.copy(
-                                lastKnownPosition = position,
-                                lastProgressReportedAt = now,
-                                lastProgressReport = progressReport,
-                                progressed = true,
-                            )
+            progressSink?.let { sink ->
+                val sessionId = state.clientPlaybackSessionId
+                beginInFlightProgress(state)
+                try {
+                    val domainResult = sink.enqueue(report, sessionId)
+                    return when (domainResult) {
+                        is DomainResult.Success -> {
+                            val current = activeSession
+                            if (current?.ref == state.ref) {
+                                activeSession = current.copy(
+                                    lastKnownPosition = position,
+                                    lastProgressReportedAt = now,
+                                    lastProgressReport = progressReport,
+                                    progressed = true,
+                                )
+                            }
+                            domainResult
                         }
-                        domainResult
+                        is DomainResult.Failure -> domainResult
                     }
-                    is DomainResult.Failure -> domainResult
+                } finally {
+                    finishInFlightProgress(sessionId)
                 }
             }
             val reporter = state.reporter ?: return reporterUnsupported()
@@ -194,8 +208,9 @@ class DefaultPlaybackSessionManager(
             )
         }
         return result.mapReporterResult {
-            if (activeSession?.ref == state.ref) {
-                activeSession = state.copy(
+            val current = activeSession
+            if (current?.ref == state.ref) {
+                activeSession = current.copy(
                     lastKnownPosition = position,
                     lastProgressReportedAt = now,
                     lastProgressReport = progressReport,
@@ -222,15 +237,10 @@ class DefaultPlaybackSessionManager(
         )
 
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
-        if (activeSession?.ref == session || lastClosedSessionRef == session) {
-            confirmationGeneration.update { it + 1L }
-            activeConfirmationJob?.cancel()
-        }
+        invalidateConfirmationFor(session)
         return localTerminalMutex.withLock {
             val state = activeSessionFor(session) ?: run {
-                if (lastClosedSessionRef == session) {
-                    activeConfirmationJob?.cancel()
-                }
+                invalidateConfirmationFor(session)
                 return@withLock closedOrMissingSession(session)
             }
             if (!shouldReportStop(state)) {
@@ -278,7 +288,6 @@ class DefaultPlaybackSessionManager(
         var pendingConfirmation: Pair<PlaybackStopReceipt, Job>? = null
         var stoppedSessionRef: PlaybackSessionRef? = null
         val localResult: DomainResult<Unit>? = localTerminalMutex.withLock {
-            val myGeneration = confirmationGeneration.value
             val state = activeSessionFor(session) ?: return@withLock closedOrMissingSession(session)
             if (!shouldReportStop(state)) {
                 activeSession = null
@@ -286,33 +295,76 @@ class DefaultPlaybackSessionManager(
                 return@withLock state.startFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
             }
             stoppedSessionRef = state.ref
-            when (
-                val phase1 = stopStartedStateLocalLocked(
+            if (awaitServerConfirmation) {
+                confirmationControl.update { current ->
+                    current.copy(
+                        inFlightEnqueueSession = state.ref,
+                        inFlightEnqueueInvalidated = false,
+                    )
+                }
+            }
+            val phase1 = try {
+                stopStartedStateLocalLocked(
                     state = state,
                     position = position,
                     removeWhenStopped = removeWhenStopped,
                     expectConfirmation = awaitServerConfirmation,
                 )
-            ) {
-                is LocalStopOutcome.Completed -> phase1.result
+            } catch (error: Throwable) {
+                if (awaitServerConfirmation) {
+                    clearInFlightEnqueue(state.ref)
+                }
+                throw error
+            }
+            when (phase1) {
+                is LocalStopOutcome.Completed -> {
+                    if (awaitServerConfirmation) {
+                        clearInFlightEnqueue(state.ref)
+                    }
+                    phase1.result
+                }
                 is LocalStopOutcome.Enqueued -> {
                     if (!awaitServerConfirmation) {
                         DomainResult.Success(Unit)
-                    } else if (confirmationGeneration.value != myGeneration) {
-                        // close() or prepare() arrived while local stopSink.enqueue was in flight:
-                        // local final stop is already committed, so release confirmation tracking
-                        // and fail immediately without entering awaitConfirmation.
-                        stopSink?.cancelConfirmation(phase1.receipt)
-                        DomainResult.Failure(
-                            PlaybackError.MissingSession(
-                                "Playback session ${state.ref.id.value} was closed or replaced while persisting stop.",
-                            ),
-                        )
                     } else {
                         val confirmationJob = Job(currentCoroutineContext()[Job])
-                        activeConfirmationJob = confirmationJob
-                        pendingConfirmation = phase1.receipt to confirmationJob
-                        null
+                        var invalidatedDuringEnqueue = false
+                        var previousJobToCancel: Job? = null
+                        confirmationControl.update { current ->
+                            if (current.inFlightEnqueueSession == state.ref && current.inFlightEnqueueInvalidated) {
+                                invalidatedDuringEnqueue = true
+                                previousJobToCancel = null
+                                current.copy(
+                                    inFlightEnqueueSession = null,
+                                    inFlightEnqueueInvalidated = false,
+                                )
+                            } else {
+                                invalidatedDuringEnqueue = false
+                                previousJobToCancel = current.activeConfirmationJob
+                                current.copy(
+                                    inFlightEnqueueSession = null,
+                                    inFlightEnqueueInvalidated = false,
+                                    activeConfirmationSession = state.ref,
+                                    activeConfirmationJob = confirmationJob,
+                                )
+                            }
+                        }
+                        previousJobToCancel?.cancel()
+                        if (invalidatedDuringEnqueue) {
+                            confirmationJob.cancel()
+                            // close(state.ref) or prepare() arrived while local stopSink.enqueue
+                            // was in flight: local final stop is already committed, so release
+                            // confirmation tracking and fail immediately without entering awaitConfirmation.
+                            stopSink?.cancelConfirmation(phase1.receipt)
+                            DomainResult.Failure(
+                                PlaybackError.MissingSession(
+                                    "Playback session ${state.ref.id.value} was closed or replaced while persisting stop.",
+                                ),
+                            )
+                        } else {
+                            pendingConfirmation = phase1.receipt to confirmationJob
+                            null
+                        }
                     }
                 }
             }
@@ -343,8 +395,15 @@ class DefaultPlaybackSessionManager(
                 ),
             )
         } finally {
-            if (activeConfirmationJob === confirmationJob) {
-                activeConfirmationJob = null
+            confirmationControl.update { current ->
+                if (current.activeConfirmationJob === confirmationJob) {
+                    current.copy(
+                        activeConfirmationSession = null,
+                        activeConfirmationJob = null,
+                    )
+                } else {
+                    current
+                }
             }
             confirmationJob.cancel()
             sink.cancelConfirmation(receipt)
@@ -412,6 +471,9 @@ class DefaultPlaybackSessionManager(
                         // reconciliation (DataChangeEvent.PlaybackProgressChanged) is emitted by
                         // PendingOperationSynchronizer after completeStop commits.
                         updateSessionStateAfterStop()
+                        if (removeWhenStopped) {
+                            markStopCommittedForProducer(state)
+                        }
                         LocalStopOutcome.Enqueued(enqueueResult.value)
                     }
                     is DomainResult.Failure -> LocalStopOutcome.Completed(enqueueResult)
@@ -461,12 +523,150 @@ class DefaultPlaybackSessionManager(
         position: Duration,
         error: PlaybackError,
     ): DomainResult.Failure {
-        activeSession = state.copy(
-            lastKnownPosition = position,
-            startFailure = error,
-        )
+        val current = activeSession
+        if (current?.ref == state.ref) {
+            activeSession = current.copy(
+                lastKnownPosition = if (current.progressed) current.lastKnownPosition else position,
+                startFailure = if (current.started) current.startFailure else error,
+            )
+        }
         return DomainResult.Failure(error)
     }
+
+    private fun invalidateConfirmationFor(session: PlaybackSessionRef) {
+        var jobToCancel: Job? = null
+        confirmationControl.update { current ->
+            val invalidateEnqueue = current.inFlightEnqueueSession == session
+            val cancelActive = current.activeConfirmationSession == session
+            if (!invalidateEnqueue && !cancelActive) {
+                jobToCancel = null
+                current
+            } else {
+                jobToCancel = if (cancelActive) current.activeConfirmationJob else null
+                current.copy(
+                    inFlightEnqueueInvalidated = if (invalidateEnqueue) true else current.inFlightEnqueueInvalidated,
+                    activeConfirmationSession = if (cancelActive) null else current.activeConfirmationSession,
+                    activeConfirmationJob = if (cancelActive) null else current.activeConfirmationJob,
+                )
+            }
+        }
+        jobToCancel?.cancel()
+    }
+
+    private fun invalidateAllConfirmations() {
+        var jobToCancel: Job? = null
+        confirmationControl.update { current ->
+            val invalidateEnqueue = current.inFlightEnqueueSession != null
+            val cancelActive = current.activeConfirmationJob != null
+            if (!invalidateEnqueue && !cancelActive) {
+                jobToCancel = null
+                current
+            } else {
+                jobToCancel = current.activeConfirmationJob
+                current.copy(
+                    inFlightEnqueueInvalidated = if (invalidateEnqueue) true else current.inFlightEnqueueInvalidated,
+                    activeConfirmationSession = null,
+                    activeConfirmationJob = null,
+                )
+            }
+        }
+        jobToCancel?.cancel()
+    }
+
+    private fun clearInFlightEnqueue(session: PlaybackSessionRef) {
+        confirmationControl.update { current ->
+            if (current.inFlightEnqueueSession == session) {
+                current.copy(
+                    inFlightEnqueueSession = null,
+                    inFlightEnqueueInvalidated = false,
+                )
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun beginInFlightProgress(state: PlaybackSessionState) {
+        progressProducers.update { map ->
+            val existing = map[state.clientPlaybackSessionId]
+            val updated = existing?.copy(inFlightProgressCount = existing.inFlightProgressCount + 1)
+                ?: ProgressProducerLifecycle(
+                    serverId = state.mediaRef.serverId,
+                    userId = state.userId,
+                    mediaId = state.mediaRef.mediaId,
+                    inFlightProgressCount = 1,
+                    stopCommitted = false,
+                )
+            map + (state.clientPlaybackSessionId to updated)
+        }
+    }
+
+    private suspend fun finishInFlightProgress(clientPlaybackSessionId: String) {
+        var toRelease: ProgressProducerLifecycle? = null
+        progressProducers.update { map ->
+            val existing = map[clientPlaybackSessionId] ?: run {
+                toRelease = null
+                return@update map
+            }
+            val remaining = (existing.inFlightProgressCount - 1).coerceAtLeast(0)
+            if (remaining == 0) {
+                toRelease = if (existing.stopCommitted) existing else null
+                map - clientPlaybackSessionId
+            } else {
+                toRelease = null
+                map + (clientPlaybackSessionId to existing.copy(inFlightProgressCount = remaining))
+            }
+        }
+        toRelease?.let { lifecycle ->
+            withContext(NonCancellable) {
+                stopSink?.releaseSession(
+                    serverId = lifecycle.serverId,
+                    userId = lifecycle.userId,
+                    mediaId = lifecycle.mediaId,
+                    clientPlaybackSessionId = clientPlaybackSessionId,
+                )
+            }
+        }
+    }
+
+    private suspend fun markStopCommittedForProducer(state: PlaybackSessionState) {
+        var releaseImmediately = false
+        progressProducers.update { map ->
+            val existing = map[state.clientPlaybackSessionId]
+            if (existing == null || existing.inFlightProgressCount == 0) {
+                releaseImmediately = true
+                if (existing == null) map else map - state.clientPlaybackSessionId
+            } else {
+                releaseImmediately = false
+                map + (state.clientPlaybackSessionId to existing.copy(stopCommitted = true))
+            }
+        }
+        if (releaseImmediately) {
+            withContext(NonCancellable) {
+                stopSink?.releaseSession(
+                    serverId = state.mediaRef.serverId,
+                    userId = state.userId,
+                    mediaId = state.mediaRef.mediaId,
+                    clientPlaybackSessionId = state.clientPlaybackSessionId,
+                )
+            }
+        }
+    }
+
+    private data class ConfirmationControlState(
+        val inFlightEnqueueSession: PlaybackSessionRef? = null,
+        val inFlightEnqueueInvalidated: Boolean = false,
+        val activeConfirmationSession: PlaybackSessionRef? = null,
+        val activeConfirmationJob: Job? = null,
+    )
+
+    private data class ProgressProducerLifecycle(
+        val serverId: ServerId,
+        val userId: UserId,
+        val mediaId: MediaId,
+        val inFlightProgressCount: Int = 0,
+        val stopCommitted: Boolean = false,
+    )
 
     private fun DatasourceResult<Unit>.mapReporterResult(onSuccess: () -> Unit): DomainResult<Unit> = when (this) {
         is DatasourceResult.Success -> {

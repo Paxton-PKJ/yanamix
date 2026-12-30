@@ -7,9 +7,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Clock
@@ -115,7 +117,6 @@ class PendingOperationStore(
      * 生产值 `Dispatchers.IO` 由 `DataModule` 显式传入，并由 `DataModuleTest` 钉住。
      */
     private val storageContext: CoroutineContext = EmptyCoroutineContext,
-    private val maxInactiveTerminatedSessions: Int = DEFAULT_MAX_INACTIVE_TERMINATED_SESSIONS,
 ) {
     private val membershipStore = MediaMembershipStore(cache)
     private val writeMutex = Mutex()
@@ -123,15 +124,20 @@ class PendingOperationStore(
     private val bucketMutexes = mutableMapOf<PendingOperationBucket, Mutex>()
     private val changeChannel = Channel<Unit>(Channel.UNLIMITED)
     private val stateChangeFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    // Tracks in-flight enqueueProgressForSessionInternal calls per playback session BEFORE
+    // acquiring writeMutex so a terminated session is never reclaimed while an older progress
+    // write from that session is still suspended waiting to execute.
+    private val inFlightProgressCounts = MutableStateFlow<Map<TerminatedPlaybackSession, Int>>(emptyMap())
     // Guarded by writeMutex: tracks client playback sessions that have already persisted a terminal
     // ReportStop so late non-terminal SetProgress writes from the same session cannot re-enqueue.
-    // Release rules (preserving late-progress isolation):
-    // 1. Active entries (stopRowActive == true) are never evicted while their ReportStop row exists.
-    // 2. Inactive entries (stopRowActive == false, after completeStop / cancelPending / clearQueue /
-    //    discardFailed / superseded) are NOT evicted merely because another media committed a stop;
-    //    only when the count of inactive entries exceeds [maxInactiveTerminatedSessions] are the
-    //    oldest inactive entries evicted in FIFO order.
-    // 3. All entries for a server are immediately removed on deleteByServer(serverId).
+    // Deterministic reclamation rules (no arbitrary numeric cap):
+    // 1. Retained while stopRowActive == true (the ReportStop row still exists in SQLite).
+    // 2. Retained while producerReleased == false (the playback session producer has not signalled
+    //    that all its progress writes have exited via releaseTerminatedPlaybackSession).
+    // 3. Retained while inFlightProgressCounts[session] > 0 (an in-flight progress write for this
+    //    session is still pending at the store boundary).
+    // 4. Immediately reclaimed as soon as !stopRowActive && producerReleased && inFlight == 0,
+    //    or immediately removed for a server on deleteByServer(serverId).
     private val terminatedPlaybackSessions = mutableMapOf<TerminatedPlaybackSession, TerminatedSessionRecord>()
     // Guarded by writeMutex: highest confirmed playback/watched intent id per bucket so a stale
     // late-completing stop/progress cannot overwrite a newer confirmed session or watched state.
@@ -173,20 +179,70 @@ class PendingOperationStore(
         input: PendingOperationInput,
         clientPlaybackSessionId: String?,
         onCommitted: (PendingOperationRecord) -> Unit = {},
-    ): PendingOperationRecord? = writeMutex.withLock {
-        withContext(storageContext) {
-            if (clientPlaybackSessionId != null &&
-                TerminatedPlaybackSession(
-                    serverId = input.serverId,
-                    userId = input.userId,
-                    entityId = input.entityId,
-                    clientPlaybackSessionId = clientPlaybackSessionId,
-                ) in terminatedPlaybackSessions
-            ) {
-                return@withContext null
-            }
-            enqueueLocked(input = input, onCommitted = onCommitted)
+    ): PendingOperationRecord? {
+        val sessionKey = clientPlaybackSessionId?.let {
+            TerminatedPlaybackSession(
+                serverId = input.serverId,
+                userId = input.userId,
+                entityId = input.entityId,
+                clientPlaybackSessionId = it,
+            )
         }
+        if (sessionKey != null) {
+            incrementInFlightProgress(sessionKey)
+        }
+        var decrementedInLock = false
+        try {
+            return writeMutex.withLock {
+                withContext(storageContext) {
+                    try {
+                        if (sessionKey != null && sessionKey in terminatedPlaybackSessions) {
+                            return@withContext null
+                        }
+                        enqueueLocked(input = input, onCommitted = onCommitted)
+                    } finally {
+                        if (sessionKey != null) {
+                            decrementedInLock = true
+                            if (decrementInFlightProgress(sessionKey) == 0) {
+                                reclaimTerminatedSessionIfSafeLocked(sessionKey)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (sessionKey != null && !decrementedInLock) {
+                if (decrementInFlightProgress(sessionKey) == 0 && writeMutex.tryLock()) {
+                    try {
+                        reclaimTerminatedSessionIfSafeLocked(sessionKey)
+                    } finally {
+                        writeMutex.unlock()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Signals that the producer for [clientPlaybackSessionId] has stopped and has no remaining
+     * in-flight progress calls. Reclaims the session's late-progress isolation entry immediately
+     * if its stop row is already inactive and no store-level progress write is in flight.
+     */
+    suspend fun releaseTerminatedPlaybackSession(
+        serverId: String,
+        userId: String,
+        entityId: String,
+        clientPlaybackSessionId: String,
+    ) = writeMutex.withLock {
+        val sessionKey = TerminatedPlaybackSession(
+            serverId = serverId,
+            userId = userId,
+            entityId = entityId,
+            clientPlaybackSessionId = clientPlaybackSessionId,
+        )
+        val record = terminatedPlaybackSessions[sessionKey] ?: return@withLock
+        record.producerReleased = true
+        reclaimTerminatedSessionIfSafeLocked(sessionKey)
     }
 
     internal suspend fun enqueueStopForSessionInternal(
@@ -240,9 +296,10 @@ class PendingOperationStore(
                         terminatedPlaybackSessions[currentSession] = TerminatedSessionRecord(
                             stopOperationId = record.id,
                             stopRowActive = true,
+                            producerReleased = false,
                         )
                     }
-                    pruneInactiveTerminatedSessionsLocked()
+                    reclaimAllSafeTerminatedSessionsLocked()
                 },
             )
         }
@@ -767,7 +824,7 @@ class PendingOperationStore(
                         record.stopRowActive = false
                     }
                 }
-                pruneInactiveTerminatedSessionsLocked()
+                reclaimAllSafeTerminatedSessionsLocked()
                 stateChangeFlow.tryEmit(Unit)
             }
             cleared
@@ -923,20 +980,40 @@ class PendingOperationStore(
             }
         }
         if (changed) {
-            pruneInactiveTerminatedSessionsLocked()
+            reclaimAllSafeTerminatedSessionsLocked()
         }
     }
 
-    private fun pruneInactiveTerminatedSessionsLocked() {
-        val cap = maxInactiveTerminatedSessions.coerceAtLeast(0)
-        var inactiveCount = terminatedPlaybackSessions.values.count { !it.stopRowActive }
-        if (inactiveCount <= cap) return
+    private fun incrementInFlightProgress(session: TerminatedPlaybackSession) {
+        inFlightProgressCounts.update { counts ->
+            counts + (session to ((counts[session] ?: 0) + 1))
+        }
+    }
+
+    private fun decrementInFlightProgress(session: TerminatedPlaybackSession): Int {
+        var remaining = 0
+        inFlightProgressCounts.update { counts ->
+            val next = ((counts[session] ?: 0) - 1).coerceAtLeast(0)
+            remaining = next
+            if (next == 0) counts - session else counts + (session to next)
+        }
+        return remaining
+    }
+
+    private fun reclaimTerminatedSessionIfSafeLocked(session: TerminatedPlaybackSession) {
+        val record = terminatedPlaybackSessions[session] ?: return
+        if (!record.stopRowActive && record.producerReleased && (inFlightProgressCounts.value[session] ?: 0) == 0) {
+            terminatedPlaybackSessions.remove(session)
+        }
+    }
+
+    private fun reclaimAllSafeTerminatedSessionsLocked() {
+        val inFlight = inFlightProgressCounts.value
         val iterator = terminatedPlaybackSessions.entries.iterator()
-        while (iterator.hasNext() && inactiveCount > cap) {
-            val (_, record) = iterator.next()
-            if (!record.stopRowActive) {
+        while (iterator.hasNext()) {
+            val (session, record) = iterator.next()
+            if (!record.stopRowActive && record.producerReleased && (inFlight[session] ?: 0) == 0) {
                 iterator.remove()
-                inactiveCount--
             }
         }
     }
@@ -1059,8 +1136,6 @@ private data class PendingOperationBucket(
     val entityId: String,
 )
 
-private const val DEFAULT_MAX_INACTIVE_TERMINATED_SESSIONS = 64
-
 private data class TerminatedPlaybackSession(
     val serverId: String,
     val userId: String,
@@ -1071,6 +1146,7 @@ private data class TerminatedPlaybackSession(
 private data class TerminatedSessionRecord(
     var stopOperationId: Long,
     var stopRowActive: Boolean,
+    var producerReleased: Boolean = false,
 )
 
 private fun coalesceKeyFor(

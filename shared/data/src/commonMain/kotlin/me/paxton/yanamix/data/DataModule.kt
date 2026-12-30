@@ -159,6 +159,22 @@ val dataRealServerModule get() = module {
                 override fun cancelConfirmation(receipt: PlaybackStopReceipt) {
                     get<PendingOperationSynchronizer>().cancelExpectedStopConfirmation(receipt.operationId)
                 }
+
+                override suspend fun releaseSession(
+                    serverId: me.paxton.yanamix.domain.id.ServerId,
+                    userId: me.paxton.yanamix.domain.id.UserId,
+                    mediaId: me.paxton.yanamix.domain.id.MediaId,
+                    clientPlaybackSessionId: String,
+                ) {
+                    withContext(NonCancellable) {
+                        get<PendingOperationStore>().releaseTerminatedPlaybackSession(
+                            serverId = serverId.value,
+                            userId = userId.value,
+                            entityId = mediaId.value,
+                            clientPlaybackSessionId = clientPlaybackSessionId,
+                        )
+                    }
+                }
             },
         )
     } bind PlaybackSessionManager::class

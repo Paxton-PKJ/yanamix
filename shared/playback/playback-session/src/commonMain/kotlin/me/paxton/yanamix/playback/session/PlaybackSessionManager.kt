@@ -89,6 +89,18 @@ interface PlaybackStopSink {
      * awaiting confirmation.
      */
     fun cancelConfirmation(receipt: PlaybackStopReceipt) {}
+
+    /**
+     * Signals that the playback session producer for [clientPlaybackSessionId] has stopped and has
+     * no remaining in-flight progress writes, allowing the store to reclaim late-progress isolation
+     * state once its stop row is no longer active.
+     */
+    suspend fun releaseSession(
+        serverId: me.paxton.yanamix.domain.id.ServerId,
+        userId: UserId,
+        mediaId: me.paxton.yanamix.domain.id.MediaId,
+        clientPlaybackSessionId: String,
+    ) {}
 }
 
 data class PlaybackReportingPolicy(

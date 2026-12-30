@@ -1409,14 +1409,15 @@ class PendingOperationStoreTest {
         store.deleteByServer("server-1")
         assertEquals(0, store.terminatedPlaybackSessionCountForTest())
 
-        // Bounded inactive release: with maxInactiveTerminatedSessions = 2, active stops are never
-        // evicted while inactive entries beyond the cap are evicted in FIFO order.
-        val boundedStore = PendingOperationStore(
+        // Lifecycle & in-flight owned reclamation (no arbitrary numeric cap):
+        // Complete 4 sessions while keeping 1 active stop; sessions whose producer released are
+        // reclaimed immediately on completion, while s-done-1 (whose producer has not released yet)
+        // stays protected so late progress from s-done-1 cannot overwrite a new session's intent.
+        val lifecycleStore = PendingOperationStore(
             cache = YanamixCache(newDriver()),
             clock = { 4_000L },
-            maxInactiveTerminatedSessions = 2,
         )
-        val bActive = boundedStore.enqueueStop(
+        val bActive = lifecycleStore.enqueueStop(
             me.paxton.yanamix.datasource.api.PlaybackStopReport(
                 serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-active"),
                 position = 10_000L.let { kotlin.time.Duration.parse("${it}ms") },
@@ -1426,7 +1427,7 @@ class PendingOperationStoreTest {
             clientPlaybackSessionId = "s-active",
         )
         for (i in 1..4) {
-            val done = boundedStore.enqueueStop(
+            val done = lifecycleStore.enqueueStop(
                 me.paxton.yanamix.datasource.api.PlaybackStopReport(
                     serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-done-$i"),
                     position = 20_000L.let { kotlin.time.Duration.parse("${it}ms") },
@@ -1435,14 +1436,19 @@ class PendingOperationStoreTest {
                 lastPlayedEpochMs = 4_000L + i,
                 clientPlaybackSessionId = "s-done-$i",
             )
-            boundedStore.markInFlight(done.id)
-            assertTrue(boundedStore.completeStop(done.id, 20_000L, 60_000L, 4_000L + i, 4_500L + i))
+            lifecycleStore.markInFlight(done.id)
+            assertTrue(lifecycleStore.completeStop(done.id, 20_000L, 60_000L, 4_000L + i, 4_500L + i))
+            // Sessions 2..4 have exited their progress producers; session 1 still has a pending late progress.
+            if (i >= 2) {
+                lifecycleStore.releaseTerminatedPlaybackSession("server-1", "user-1", "m-done-$i", "s-done-$i")
+            }
         }
-        // 1 active + 2 most recent inactive = 3 total.
-        assertEquals(3, boundedStore.terminatedPlaybackSessionCountForTest())
-        assertNotNull(boundedStore.operationById(bActive.id))
+        // Only s-active (stopRowActive) + s-done-1 (producer not yet released) remain = 2 total;
+        // s-done-2..s-done-4 were reclaimed immediately upon release without any numeric cap.
+        assertEquals(2, lifecycleStore.terminatedPlaybackSessionCountForTest())
+        assertNotNull(lifecycleStore.operationById(bActive.id))
         assertNull(
-            boundedStore.enqueueProgressForSession(
+            lifecycleStore.enqueueProgressForSession(
                 me.paxton.yanamix.datasource.api.PlaybackProgressReport(
                     serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-active"),
                     position = 5_000L.let { kotlin.time.Duration.parse("${it}ms") },
@@ -1452,6 +1458,45 @@ class PendingOperationStoreTest {
                 lastPlayedEpochMs = 5_000L,
             ),
         )
+        // New session writes progress on m-done-1, then suspended/late progress from s-done-1 arrives:
+        // s-done-1 must NOT be re-accepted or overwrite the new session's progress!
+        val newSessionProgress = lifecycleStore.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-done-1"),
+                position = 7_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "s-new-1",
+            lastPlayedEpochMs = 5_100L,
+        )
+        assertNotNull(newSessionProgress)
+        val lateOldProgress = lifecycleStore.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-done-1"),
+                position = 19_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "s-done-1",
+            lastPlayedEpochMs = 5_200L,
+        )
+        assertNull(
+            lateOldProgress,
+            "Late progress from s-done-1 must NOT be accepted or overwrite s-new-1 after 4 other stops completed",
+        )
+        val currentDone1Progress = lifecycleStore.pendingByBucket("server-1", "user-1", "m-done-1").single()
+        assertEquals(7_000L, decodePendingProgressPayload(currentDone1Progress.payload).positionMs)
+
+        // Once s-done-1's producer exits and releases, its terminated state is immediately reclaimed.
+        lifecycleStore.releaseTerminatedPlaybackSession("server-1", "user-1", "m-done-1", "s-done-1")
+        assertEquals(1, lifecycleStore.terminatedPlaybackSessionCountForTest())
+
+        // Even if s-active's producer releases BEFORE completeStop, s-active stays protected while
+        // its stop row is active and is reclaimed immediately upon completeStop.
+        lifecycleStore.releaseTerminatedPlaybackSession("server-1", "user-1", "m-active", "s-active")
+        assertEquals(1, lifecycleStore.terminatedPlaybackSessionCountForTest())
+        lifecycleStore.markInFlight(bActive.id)
+        assertTrue(lifecycleStore.completeStop(bActive.id, 10_000L, 60_000L, 4_000L, 5_500L))
+        assertEquals(0, lifecycleStore.terminatedPlaybackSessionCountForTest())
     }
 
     /**
