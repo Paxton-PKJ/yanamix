@@ -639,16 +639,35 @@ class RealServerRepository(
         return runNonCancellableLocalTransaction(ensureActiveAfter = false) {
             try {
                 tokenStore.write(storageTokenKey, token)
-            } catch (error: CancellationException) {
-                throw error
             } catch (error: Throwable) {
-                return@runNonCancellableLocalTransaction storageFailure("Failed to store Emby login token.", error)
+                // TokenStore 契约不保证抛出存储异常或 CancellationException 前未落盘新凭据（例如底层先写入
+                // 再在提交/返回阶段失败），因此首次 token 写入失败也必须先补偿恢复原凭据，避免旧服务器记录配到新凭据。
+                val rollback = rollbackLoginStorage(
+                    storageTokenKey = storageTokenKey,
+                    previousToken = previousToken,
+                    previousRecords = previousRecords,
+                    previousLastActiveServer = previousLastActiveServer,
+                    recordsWriteAttempted = false,
+                    activeWriteAttempted = false,
+                )
+                return@runNonCancellableLocalTransaction handleMutationFailure(
+                    message = "Failed to store Emby login token.",
+                    primaryError = error,
+                    rollback = rollback,
+                )
             }
 
             try {
                 writeRecords(previousRecords.filterNot { it.id == record.id } + record)
             } catch (error: Throwable) {
-                val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
+                val rollback = rollbackLoginStorage(
+                    storageTokenKey = storageTokenKey,
+                    previousToken = previousToken,
+                    previousRecords = previousRecords,
+                    previousLastActiveServer = previousLastActiveServer,
+                    recordsWriteAttempted = true,
+                    activeWriteAttempted = false,
+                )
                 return@runNonCancellableLocalTransaction handleMutationFailure(
                     message = "Failed to store Emby server session.",
                     primaryError = error,
@@ -659,7 +678,14 @@ class RealServerRepository(
             try {
                 settingsStore.writeString(lastActiveServerKey, serverId.value)
             } catch (error: Throwable) {
-                val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
+                val rollback = rollbackLoginStorage(
+                    storageTokenKey = storageTokenKey,
+                    previousToken = previousToken,
+                    previousRecords = previousRecords,
+                    previousLastActiveServer = previousLastActiveServer,
+                    recordsWriteAttempted = true,
+                    activeWriteAttempted = true,
+                )
                 return@runNonCancellableLocalTransaction handleMutationFailure(
                     message = "Failed to store active Emby server.",
                     primaryError = error,
@@ -720,11 +746,17 @@ class RealServerRepository(
         previousToken: String?,
         previousRecords: List<ServerRecordDto>,
         previousLastActiveServer: String?,
+        recordsWriteAttempted: Boolean,
+        activeWriteAttempted: Boolean,
     ): RollbackOutcome {
         val recorder = RollbackRecorder()
         recorder.attempt("token") { tokenStore.write(storageTokenKey, previousToken) }
-        recorder.attempt("server") { writeRecords(previousRecords) }
-        recorder.attempt("active server") { settingsStore.writeString(lastActiveServerKey, previousLastActiveServer) }
+        if (recordsWriteAttempted) {
+            recorder.attempt("server") { writeRecords(previousRecords) }
+        }
+        if (activeWriteAttempted) {
+            recorder.attempt("active server") { settingsStore.writeString(lastActiveServerKey, previousLastActiveServer) }
+        }
         return recorder.finish()
     }
 

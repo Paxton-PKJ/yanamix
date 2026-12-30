@@ -1537,6 +1537,214 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun loginTokenWriteMutatesThenThrowsStorageErrorRestoresExistingToken() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        tokenStore.queueWriteOutcomesWithEffects(
+            tokenKey,
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token store flush failed"),
+                applyBeforeFailure = true,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val result = repository.login(ServerLoginRequest("https://one.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store Emby login token.", error.message)
+        assertTrue(error.cause?.contains("token store flush failed") == true)
+        assertTrue(updated.isEmpty(), "登录失败后不得触发 onSessionUpdated")
+        assertEquals("token-s1", tokenStore.read(tokenKey), "首次 token 写入已生效后抛存储错误时必须恢复原凭据")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsStorageErrorClearsWhenNoPreviousToken() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+        val newTokenKey = RealServerRepository.tokenKey(newServerId)
+        tokenStore.queueWriteOutcomesWithEffects(
+            newTokenKey,
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token store flush failed"),
+                applyBeforeFailure = true,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val result = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store Emby login token.", error.message)
+        assertTrue(error.cause?.contains("token store flush failed") == true)
+        assertTrue(updated.isEmpty(), "登录失败后不得触发 onSessionUpdated")
+        assertNull(tokenStore.read(newTokenKey), "原凭据不存在时，首次 token 写入已生效后抛错必须清除残留新凭据")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsCancellationRestoresExistingTokenAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        tokenStore.queueWriteOutcomesWithEffects(
+            tokenKey,
+            QueuedTokenWriteOutcome(
+                failure = CancellationException("token store cancelled after write"),
+                applyBeforeFailure = true,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://one.test", "demo", "secret"))
+        }
+
+        assertTrue(updated.isEmpty(), "存储层抛出取消后不得触发 onSessionUpdated")
+        assertEquals("token-s1", tokenStore.read(tokenKey), "首次 token 写入已生效后抛取消时必须恢复原凭据")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsCancellationClearsWhenNoPreviousTokenAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+        val newTokenKey = RealServerRepository.tokenKey(newServerId)
+        tokenStore.queueWriteOutcomesWithEffects(
+            newTokenKey,
+            QueuedTokenWriteOutcome(
+                failure = CancellationException("token store cancelled after write"),
+                applyBeforeFailure = true,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+
+        assertTrue(updated.isEmpty(), "存储层抛出取消后不得触发 onSessionUpdated")
+        assertNull(tokenStore.read(newTokenKey), "原凭据不存在时，首次 token 写入已生效后抛取消必须清除残留新凭据")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsStorageErrorReportsRollbackFailure() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        tokenStore.queueWriteOutcomesWithEffects(
+            tokenKey,
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token store flush failed"),
+                applyBeforeFailure = true,
+            ),
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token rollback denied"),
+                applyBeforeFailure = false,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val result = repository.login(ServerLoginRequest("https://one.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store Emby login token.", error.message)
+        assertTrue(error.cause?.contains("token store flush failed") == true)
+        assertTrue(
+            error.cause?.contains("token rollback failed: IllegalStateException: token rollback denied") == true,
+            "回滚失败原因必须保留在外部失败诊断中：${error.cause}",
+        )
+        assertTrue(updated.isEmpty(), "登录失败后不得触发 onSessionUpdated")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsCancellationPreservesRollbackFailureAsSuppressed() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        tokenStore.queueWriteOutcomesWithEffects(
+            tokenKey,
+            QueuedTokenWriteOutcome(
+                failure = CancellationException("token store cancelled after write"),
+                applyBeforeFailure = true,
+            ),
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token rollback denied"),
+                applyBeforeFailure = false,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val thrown = assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://one.test", "demo", "secret"))
+        }
+
+        assertTrue(
+            thrown.hasSuppressedMatching { it is IllegalStateException && it.message == "token rollback denied" },
+            "重抛取消异常时必须保留 token 回滚失败作为 suppressed 诊断信息",
+        )
+        assertTrue(updated.isEmpty(), "存储层抛出取消后不得触发 onSessionUpdated")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
     fun logoutStorageCancellationMidWriteRollsBackTokenAndPropagatesCancellation() = runTest {
         val settingsStore = seededServerStore()
         val tokenStore = seededTokenStore()
@@ -1882,25 +2090,45 @@ class RealServerRepositoryTest {
         private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
     }
 
+    private data class QueuedTokenWriteOutcome(
+        val failure: Throwable? = null,
+        val applyBeforeFailure: Boolean = false,
+    )
+
     private class MemoryTokenStore(
         private val writeFailure: Throwable? = null,
     ) : TokenStore {
         private val values = mutableMapOf<String, String>()
-        private val queuedWriteFailures = mutableMapOf<String, ArrayDeque<Throwable?>>()
+        private val queuedWriteOutcomes = mutableMapOf<String, ArrayDeque<QueuedTokenWriteOutcome>>()
         fun seed(key: String, value: String) {
             values[key] = value
         }
         fun queueWriteOutcomes(key: String, vararg failures: Throwable?) {
-            val queue = queuedWriteFailures.getOrPut(key) { ArrayDeque() }
-            failures.forEach { queue.addLast(it) }
+            val queue = queuedWriteOutcomes.getOrPut(key) { ArrayDeque() }
+            failures.forEach { queue.addLast(QueuedTokenWriteOutcome(failure = it)) }
+        }
+        fun queueWriteOutcomesWithEffects(key: String, vararg outcomes: QueuedTokenWriteOutcome) {
+            val queue = queuedWriteOutcomes.getOrPut(key) { ArrayDeque() }
+            outcomes.forEach { queue.addLast(it) }
         }
         override suspend fun read(key: String): String? = values[key]
         override suspend fun write(key: String, value: String?) {
-            val queued = queuedWriteFailures[key]
+            val queued = queuedWriteOutcomes[key]
             if (queued != null && queued.isNotEmpty()) {
-                queued.removeFirst()?.let { throw it }
+                val outcome = queued.removeFirst()
+                if (outcome.failure != null) {
+                    if (outcome.applyBeforeFailure) {
+                        applyWrite(key, value)
+                    }
+                    throw outcome.failure
+                }
+                applyWrite(key, value)
+                return
             }
             writeFailure?.let { throw it }
+            applyWrite(key, value)
+        }
+        private fun applyWrite(key: String, value: String?) {
             if (value == null) values.remove(key) else values[key] = value
         }
     }
