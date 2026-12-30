@@ -7,19 +7,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
-import me.paxton.yanamix.data.player.PlayerBackendChoice
-import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.ForwardCacheDuration
+import me.paxton.yanamix.data.player.PlayerCacheOptions
+import me.paxton.yanamix.data.player.RealPlayerCacheSettingsRepository
+import me.paxton.yanamix.data.player.RealPlayerEngineSettingsRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 /**
  * 设置写入失败要被看见：记日志、经 [SettingsWriteErrors] 交给展示层，且不抛进 Holder 的作用域。
@@ -98,22 +99,53 @@ class SettingsWriteFailureTest {
     }
 
     @Test
-    fun playerBackendWriteFailureIsReported() = runTest {
+    fun playerCacheWriteFailureIsLoggedAndReported() = runTest {
         val failure = IllegalStateException("disk full")
+        val logger = RecordingLogger()
         val reported = mutableListOf<Throwable>()
-        val repository = object : PlayerBackendSettingsRepository {
-            override suspend fun getBackend() = PlayerBackendChoice.Mediamp
-            override suspend fun setBackend(choice: PlayerBackendChoice) = throw failure
-            override fun observeBackend(): Flow<PlayerBackendChoice> = emptyFlow()
-        }
         withScope { scope ->
-            val holder = PlayerBackendSettingsStateHolder(repository, scope, SettingsWriteErrors { reported += it })
+            val options = PlayerCacheOptions.Desktop
+            val holder = PlayerCacheSettingsStateHolder(
+                RealPlayerCacheSettingsRepository(FailingSettingsStore(failure), options),
+                options,
+                scope,
+                SettingsWriteErrors(logger) { reported += it },
+            )
             advanceUntilIdle()
 
-            holder.select(PlayerBackendChoice.Mpv)
+            holder.selectForwardDuration(ForwardCacheDuration.Min4)
             advanceUntilIdle()
 
             assertEquals(listOf<Throwable>(failure), reported)
+            assertEquals(listOf("PlayerCacheSettingsStateHolder" to failure), logger.errors.map { it.first to it.second })
+            assertTrue(scope.coroutineContext[Job]!!.isActive)
+        }
+    }
+
+    @Test
+    fun playerEngineWriteFailuresAreLoggedAndReported() = runTest {
+        val failure = IllegalStateException("disk full")
+        val logger = RecordingLogger()
+        val reported = mutableListOf<Throwable>()
+        withScope { scope ->
+            val holder = PlayerEngineSettingsStateHolder(
+                RealPlayerEngineSettingsRepository(FailingSettingsStore(failure)),
+                scope,
+                SettingsWriteErrors(logger) { reported += it },
+            )
+            advanceUntilIdle()
+
+            holder.setEnhancementMode(VideoEnhancementMode.Quality)
+            advanceUntilIdle()
+            holder.setMpvOptionsText("deband=yes")
+            advanceUntilIdle()
+
+            assertEquals(listOf<Throwable>(failure, failure), reported)
+            assertEquals(
+                listOf("PlayerEngineSettingsStateHolder" to failure, "PlayerEngineSettingsStateHolder" to failure),
+                logger.errors.map { it.first to it.second },
+            )
+            assertTrue(scope.coroutineContext[Job]!!.isActive)
         }
     }
 }

@@ -13,7 +13,7 @@ import androidx.compose.runtime.Composable
  * 平台无需维护注册表，也不会出现两处状态不一致。
  *
  * 不提供该能力的平台（Android / TV）传 null，弹出入口整体不显示——与「播放器后端子页」按能力显隐的
- * 既有口径一致（见 `SettingsScreen.onNavigateToPlayerBackend`）。
+ * 既有口径一致（见 `SettingsScreen.onNavigateToPlayerSettings`）。
  */
 typealias DetachedWindowRenderer = @Composable (DetachedWindowSpec) -> Unit
 

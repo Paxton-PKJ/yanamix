@@ -9,7 +9,7 @@ package me.paxton.yanamix.videoplayer.ui
  *
  * 本配置只隔离视频节点自身的 draw invalidation 边界，不保证减少 GPU 工作或消除任何
  * 离屏 GPU 分配（`CompositingStrategy.Auto` 的实际合成方式由运行时决定），也**不改**纹理分辨率 / 像素内容 /
- * 时钟 / 视频比例 / 绑定生命周期 / 经典 mpv child window 路径。改善与否必须由用户在真实设备上对照确认。
+ * 时钟 / 视频比例 / 绑定生命周期。改善与否必须由用户在真实设备上对照确认。
  *
  * 启动配置由平台诊断属性读取一次：桌面读 JVM 系统属性 [VIDEO_DRAW_LAYER_PROPERTY]（由
  * `app/desktop/build.gradle.kts` 的 JavaExec 参数 provider 从同名 Gradle 属性

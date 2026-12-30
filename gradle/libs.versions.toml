@@ -7,7 +7,6 @@ yanamix-android-versionCode = "2"
 agp = "9.1.1"
 android-compileSdk = "37"
 android-minSdk = "24"
-android-ndk = "28.2.13676358"
 android-targetSdk = "36"
 androidx-activity = "1.13.0"
 androidx-appcompat = "1.7.1"
@@ -88,7 +87,6 @@ material-kolor = { module = "com.materialkolor:material-kolor", version.ref = "m
 # mediamp-mpv-runtime-windows-x64（Windows x64 native runtime：libmpv/ffmpeg/mediampv.dll）自 0.5.0 起
 # 发布声明为 Apache-2.0 + LGPL-2.1-or-later；0.3/0.4 同名制品曾声明 GPLv3，不适用于 0.5.x。
 # 只装配 Windows x64 专用坐标；不使用聚合 mediamp-mpv-runtime（含 Linux runtime，整体 GPL-3.0）。
-# 其他后端的 native 与经典 mpv 自带 DLL 的许可不在本声明范围内，另行核验。
 mediamp-api = { module = "org.openani.mediamp:mediamp-api", version.ref = "mediamp" }
 mediamp-exoplayer = { module = "org.openani.mediamp:mediamp-exoplayer", version.ref = "mediamp" }
 androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }

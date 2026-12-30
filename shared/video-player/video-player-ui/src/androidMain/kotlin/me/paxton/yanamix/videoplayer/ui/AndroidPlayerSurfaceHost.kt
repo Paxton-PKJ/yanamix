@@ -28,7 +28,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceSize
  * SurfaceView 在 Compose 中自然支持上层叠加，因此 Compose 内容可以直接渲染在 SurfaceView 之上。
  */
 @Composable
-internal actual fun PlayerSurfaceHost(
+internal fun PlayerSurfaceHost(
     player: MediaPlayer,
     onError: (PlayerError) -> Unit,
     modifier: Modifier,

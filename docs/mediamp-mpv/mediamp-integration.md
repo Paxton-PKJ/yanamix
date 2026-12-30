@@ -1,5 +1,7 @@
 # MediaMP 集成说明（Windows mpv Render API 后端）
 
+> 以下为早期集成记录。现行后端、制品来源和升级兼容规则见[统一播放器后端决定](../adr/822701f8-ee64-44fa-8934-ef0e9ee45cbb-mediamp-platform-players.md)。本文中的版本、双后端切换和外部 DLL 操作已退役。
+
 本文档记录 Yanamix 接入 MediaMP（`org.openani.mediamp`）mpv Render API 后端的完整方式：依赖接入、
 初始化流程、渲染与主窗口的绑定关系、生命周期管理、UI 状态映射、平台选择机制、升级步骤与已知问题。
 

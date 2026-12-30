@@ -33,7 +33,7 @@ internal fun subPageTitlePlayerInteraction(): String = when (AppLanguageSettings
     else -> "Interaction & interface"
 }
 
-internal fun subPageTitlePlayerBackend(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun subPageTitlePlayer(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> "播放器"
     else -> "Player"
 }
@@ -81,7 +81,7 @@ internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this)
     is AppRoute.AggregationSettings -> strings.backToSettings
     is AppRoute.MediaLibrarySettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
-    is AppRoute.PlayerBackendSettings -> strings.backToSettings
+    is AppRoute.PlayerSettings -> strings.backToSettings
     is AppRoute.MpvOptionsSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
     is AppRoute.LogViewer -> strings.backToSettings

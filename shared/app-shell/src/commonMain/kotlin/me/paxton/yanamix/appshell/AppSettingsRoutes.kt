@@ -52,10 +52,8 @@ internal fun SettingsEntryContent(
             onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
             onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
             onNavigateToMediaLibrary = { nav.navigateTo(AppRoute.MediaLibrarySettings) },
-            // 播放器子页当前仅桌面提供：页内两个分组（播放后端、播放缓存）
-            // 都只对桌面的 MediaMP 后端有意义，Android/TV 上会是一个空页。
-            // 待 MediaMP 全平台 mpv 内核接入后改为双端提供。
-            onNavigateToPlayerBackend = { nav.navigateTo(AppRoute.PlayerBackendSettings) }
+            // 缓冲、增强与 mpv 参数仅由桌面 MediaMP 消费；Android/TV 使用 ExoPlayer。
+            onNavigateToPlayerSettings = { nav.navigateTo(AppRoute.PlayerSettings) }
                 .takeIf { uiFormFactor == UiFormFactor.Desktop },
             onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
             // 日志已弹出为独立窗口时不再开页面，改为把那个窗口提到前台（ADR-0049）。

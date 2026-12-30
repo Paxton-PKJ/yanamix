@@ -15,7 +15,6 @@ dependencies {
     implementation(project(":shared:platform:desktop"))
     implementation(project(":shared:danmaku:danmaku-ui"))
     implementation(project(":shared:video-player:video-player-api"))
-    implementation(project(":shared:video-player:video-player-backend-mpv"))
     implementation(project(":shared:video-player:video-player-backend-mediamp"))
     implementation(project(":datasource:emby"))
 
@@ -29,8 +28,7 @@ dependencies {
 
     // MediaMP Windows x64 native runtime（libmpv/ffmpeg/mediampv.dll）：仅运行期需要，
     // MpvMediampPlayer 首次创建时从该 classpath jar 零配置解包 DLL。0.5.1 的该制品发布声明为
-    // Apache-2.0 + LGPL-2.1-or-later（0.3/0.4 的 GPLv3 声明不适用）。与旧后端的 Paxton-PKJ
-    // LGPL libmpv 互不冲突——单次进程只初始化被选后端。
+    // Apache-2.0 + LGPL-2.1-or-later。开发与分发均由 MediaMP 加载同一套运行库。
     runtimeOnly(libs.mediamp.mpv.runtime.windows.x64)
 
     testImplementation(kotlin("test"))
@@ -49,10 +47,6 @@ dependencies {
     testImplementation(libs.coil.compose)
 }
 
-val unpackWindowsLibmpv = ":shared:video-player:video-player-backend-mpv:unpackWindowsLibmpv"
-val windowsLibmpvBinDir = rootProject.layout.projectDirectory.dir(
-    "shared/video-player/video-player-backend-mpv/build/generated/libmpv/windows-x86_64/bin",
-)
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) {
@@ -85,17 +79,6 @@ val desktopCacheDir = localProperties.getProperty("yanamix.desktop.cacheDir")
     }
 
 tasks.withType<JavaExec>().configureEach {
-    val backendProperty = providers.gradleProperty("yanamix.player.backend")
-    // 经典 Windows --wid 后端准备退役。显式选择 MediaMP 的开发进程只使用其 Maven runtime，
-    // 不把另一套 libmpv/FFmpeg 放到 DLL 搜索路径。未指定时仍需尊重应用内持久化的后端选择。
-    if (!backendProperty.orNull?.trim().equals("mediamp", ignoreCase = true)) {
-        dependsOn(unpackWindowsLibmpv)
-        jvmArgs("-Dyanamix.mpv.windows.dll=${windowsLibmpvBinDir.file("libmpv-2.dll").asFile.absolutePath}")
-        environment(
-            "PATH",
-            windowsLibmpvBinDir.asFile.absolutePath + System.getProperty("path.separator") + System.getenv("PATH").orEmpty(),
-        )
-    }
     desktopCacheDir?.let { jvmArgs("-Dyanamix.desktop.cacheDir=$it") }
     val gcCandidateMode = providers.gradleProperty("yanamix.experiment.explicitGcMode")
     val captureProfile = providers.gradleProperty("yanamix.diagnostics.captureProfile")
@@ -107,7 +90,7 @@ tasks.withType<JavaExec>().configureEach {
     val playbackScenario = providers.gradleProperty("yanamix.diagnostics.playbackScenario")
     val isApplicationRun = name == "run"
     val gcCandidateWorktree = rootProject.layout.projectDirectory.asFile.absolutePath
-    // 弹幕/视频诊断实验透传：与上面 backend 同一写法（配置缓存友好，执行期求值），不传即不覆盖生产取值。
+    // 弹幕/视频诊断属性在执行期求值，不传即不覆盖生产取值。
     // dev 已随启动卡顿收尾删除 blur/卡片/停图实验，这里只保留弹幕分支仍在读取的属性。
     val experimentProperties = listOf(
         // 弹幕运动模式单变量对照（临时诊断，见 danmaku-ui 的 DanmakuMotionMode）：
@@ -180,7 +163,6 @@ tasks.withType<JavaExec>().configureEach {
                         add("-Dyanamix.diagnostics.gcCandidateWorktree=$gcCandidateWorktree")
                     }
                 }
-                backendProperty.orNull?.let { add("-Dyanamix.player.backend=$it") }
                 experimentProperties.forEach { (name, provider) ->
                     provider.orNull?.let { add("-D$name=$it") }
                 }
@@ -327,27 +309,12 @@ for ((taskName, mode) in listOf("atlasPlaybackCompose" to "compose", "atlasPlayb
 
 }
 
-// 免安装发行版（createDistributable / packageDistributionForCurrentOS）不会经由 run 任务注入 dll 路径，
-// 因此把整套 Windows libmpv 运行时 dll 同步进 Compose appResources 的 windows-x64 子目录。Compose Desktop
-// 仅在 Windows 目标打包时纳入该子目录，运行时经 compose.application.resources.dir 暴露（见 WindowsMpvNativeApi）。
-val appResourcesRoot = layout.buildDirectory.dir("appResources")
-val syncWindowsLibmpvAppResources by tasks.registering(Sync::class) {
-    dependsOn(unpackWindowsLibmpv)
-    from(windowsLibmpvBinDir)
-    into(appResourcesRoot.map { it.dir("windows-x64") })
-}
-
-tasks.matching { it.name == "prepareAppResources" }.configureEach {
-    dependsOn(syncWindowsLibmpvAppResources)
-}
-
 compose.desktop {
     application {
         mainClass = "me.paxton.yanamix.MainKt"
         jvmArgs += desktopGcJvmArgs
 
         nativeDistributions {
-            appResourcesRootDir.set(appResourcesRoot)
             // SQLDelight 桌面缓存走 JdbcSqliteDriver（见 shared/data desktop CacheDriverFactory），
             // 依赖 java.sql.DriverManager。jlink 生成的精简运行时默认不含 java.sql，导致内嵌 JRE
             // 启动即报 "failed to launch jvm / java/sql/DriverManager"。以下模块为 Gradle

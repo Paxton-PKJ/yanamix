@@ -133,7 +133,6 @@ data class DatasourceSurfacePlaybackCapabilities(
 
 enum class DatasourceSurfaceHost {
     AndroidSurface,
-    DesktopChildWindow,
     // 桌面端 Compose 画布内渲染（MediaMP mpv Render API 后端）。
     DesktopComposeCanvas,
     TestSurface,
@@ -142,7 +141,6 @@ enum class DatasourceSurfaceHost {
 
 enum class DatasourceRenderPath {
     PlatformSurface,
-    DesktopChildWindow,
     // 桌面端 Compose 画布渲染路径（MediaMP Render API 后端）。
     ComposeCanvas,
 }

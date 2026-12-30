@@ -55,6 +55,34 @@ class VideoPlayerUiPageLockTest {
     private val anime4kLabel = localizedAppText(simplifiedChinese = "Anime4K画质增强", english = "Anime4K enhancement")
 
     @Test
+    fun fakeWithoutInjectedVideoSurfaceKeepsBindingAndControlsInCompose() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = {},
+                        pageLock = lock,
+                    )
+                }
+            }
+            waitForIdle()
+
+            assertEquals(1, player.bindCount)
+            onNodeWithContentDescription(anime4kLabel).assertExists()
+
+            lock.lock()
+            waitForIdle()
+            assertEquals(1, player.bindCount)
+            assertEquals(0, player.unbindCount)
+            onNodeWithContentDescription(anime4kLabel).assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun anime4kEntryIsHiddenWhileLocked() {
         val lock = PlayerPageLockState()
         runComposeUiTest {
@@ -65,7 +93,7 @@ class VideoPlayerUiPageLockTest {
                         media = media(),
                         onExit = {},
                         pageLock = lock,
-                        // 走 ComposeCanvas 路径：child-window 路径会用 SwingPanel（需要 interop 容器，离屏测试不提供）。
+                        // 注入不绘制内容的画布，保留生产 surface 标记绑定。
                         videoSurface = { _, _ -> },
                     )
                 }

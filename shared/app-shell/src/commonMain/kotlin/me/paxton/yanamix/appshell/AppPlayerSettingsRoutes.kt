@@ -29,7 +29,6 @@ import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.platform.api.storage.TokenStore
-import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
@@ -78,7 +77,7 @@ internal fun PlayerInteractionSettingsEntryContent(
 }
 
 @Composable
-internal fun PlayerBackendSettingsEntryContent(
+internal fun PlayerSettingsEntryContent(
     nav: AppNavigationState,
     padding: PaddingValues,
     strings: AppShellStrings,
@@ -86,36 +85,27 @@ internal fun PlayerBackendSettingsEntryContent(
     windowContentTopPadding: Dp,
     uiFormFactor: UiFormFactor,
     settingsWriteErrors: SettingsWriteErrors,
-    playerBackendSettingsRepository: PlayerBackendSettingsRepository,
     playerCacheSettingsRepository: PlayerCacheSettingsRepository,
     playerCacheOptions: PlayerCacheOptions,
     playerEngineSettingsRepository: PlayerEngineSettingsRepository,
 ) {
     PageBackAction(
-        backLabel = AppRoute.PlayerBackendSettings.backLabel(strings) ?: strings.back,
+        backLabel = AppRoute.PlayerSettings.backLabel(strings) ?: strings.back,
         onBack = { nav.goBack() },
         layout = navigationLayout,
         contentPadding = padding,
         contentTopInset = windowContentTopPadding,
-        title = subPageTitlePlayerBackend(),
+        title = subPageTitlePlayer(),
     ) { backAwarePadding ->
         Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
             PlayerSettingsRoute(
-                // 后端分组仅桌面：Android/TV 后端固定，传 null 则整组不渲染。
-                backendRepository = playerBackendSettingsRepository
-                    .takeIf { uiFormFactor == UiFormFactor.Desktop },
-                // 播放缓存分组同理按「有无后端消费它」渲染：当前只有 MediaMP
-                // 后端消费这套设置（ADR-0048 v2.0），而 MediaMP 仅装配在桌面；
-                // Android/TV 走自构建 mpv 后端、沿用其内置缓存行为，此时渲染
-                // 该分组等于给用户一组改了不生效的开关。待 MediaMP 提供全平台
-                // mpv 内核、两端统一后端后，此处传非 null 即全端显示。
+                // 这些选项由桌面 MediaMP mpv 消费；Android/TV 的 ExoPlayer 不消费它们。
                 cacheRepository = playerCacheSettingsRepository
                     .takeIf { uiFormFactor == UiFormFactor.Desktop },
                 cacheOptions = playerCacheOptions,
                 writeErrors = settingsWriteErrors,
                 engineSettingsRepository = playerEngineSettingsRepository
                     .takeIf { uiFormFactor == UiFormFactor.Desktop },
-                showVideoEnhancement = uiFormFactor == UiFormFactor.Desktop,
                 onMpvOptionsClick = { nav.navigateTo(AppRoute.MpvOptionsSettings) },
             )
         }

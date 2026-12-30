@@ -155,7 +155,7 @@ class RealPlaybackUseCaseTest {
         assertEquals(true, profile.controls.supportsSeek)
         assertEquals(true, profile.controls.supportsResume)
         assertEquals(true, profile.controls.supportsAudioTrackSelection)
-        assertTrue(DatasourceSurfaceHost.DesktopChildWindow in profile.surface.supportedHosts)
+        assertTrue(DatasourceSurfaceHost.DesktopComposeCanvas in profile.surface.supportedHosts)
         assertEquals(true, profile.events.supportsSeekCompleted)
         assertEquals(true, profile.events.supportsPauseCheckpoint)
     }

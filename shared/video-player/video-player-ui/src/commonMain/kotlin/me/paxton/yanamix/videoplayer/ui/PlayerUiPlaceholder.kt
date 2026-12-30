@@ -47,12 +47,9 @@ import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
  * 平台特定的播放器 Surface 内容实现
  *
  * - Android 端：使用 Box { SurfaceView + PlayerOverlayContent } 叠加布局
- * - 桌面端（mpv --wid 后端）：mpv child window 留在应用页面区域，控制层用透明 overlay 叠加并跟随页面 bounds
- * - 桌面端（Compose 画布后端，如 MediaMP Render API）：宿主注入 videoSurface，视频与控制层同在主窗口
- *   Compose 树内 Box 叠加，无独立 overlay 窗口
+ * - 桌面端：宿主注入 videoSurface，视频与控制层同在主窗口 Compose 树内 Box 叠加
  *
- * `positionProvider` 是位置读取的**唯一**入口：ComposeCanvas / Android 路径由控制层在独立组合作用域内
- * 消费它（见 [PlayerPositionReadScope]）；classic child-window（mpv --wid）仍在本层读值再传，保留原路径。
+ * `positionProvider` 是位置读取的**唯一**入口：由控制层在独立组合作用域内消费它（见 [PlayerPositionReadScope]）。
  */
 @Composable
 internal expect fun PlatformPlayerSurfaceContent(
@@ -104,8 +101,7 @@ internal expect fun PlatformPlayerSurfaceContent(
     // 锁入口回调（宿主下发），原样透传给 overlay。
     onRequestLock: (() -> Unit)?,
     // 后端注入的视频画布 Composable（Compose 画布渲染路径，如 MediaMP Render API）。
-    // null=当前后端使用平台原生 surface（Android SurfaceView / 桌面 --wid child window），
-    // 走各平台既有宿主；非 null 且后端 renderPaths 含 ComposeCanvas 时桌面端改走 Box 叠加布局。
+    // null 时桌面 Fake 装配保留黑底与控制层；Android 使用平台 SurfaceView 宿主。
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
 )
 
@@ -130,7 +126,7 @@ fun VideoPlayerUi(
     // null=宿主未提供（假数据装配 / 无会话）→ 悬停只显示时间。
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     // 后端注入的视频画布（见 PlatformPlayerSurfaceContent.videoSurface）。由应用入口按所选后端下发，
-    // 经 PlayerRoute 原样透传；默认 null 保持既有平台 surface 行为（零回归）。
+    // 经 PlayerRoute 原样透传；默认 null 支持未注入真实画布的 Fake 装配。
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)? = null,
     // 用户选轨结果的观测插槽。由 feature:player 下发（该模块持有 AppLogger），在拿到 PlayerResult 之后回调
     // 一次，成功与失败都上报。suspend 是必需的：宿主要用 withPageScope 绑页面归属，而本回调运行在
@@ -176,9 +172,8 @@ fun VideoPlayerUi(
     }
     var playerError by remember { mutableStateOf<PlayerError?>(null) }
     var commandError by remember { mutableStateOf<PlayerError?>(null) }
-    // True once the backend reports its first rendered frame for the current media. Distinct from the
-    // Playing state (mpv reports Playing at file-loaded, before its video output is configured). The
-    // desktop fullscreen overlay masks mpv's stale embedded-size swapchain until this flips true.
+    // True once the backend reports its first rendered frame for the current media. Independent of
+    // Playing: the surface content keeps its loading mask until the current media reaches this point.
     var hasRenderedFirstFrame by remember { mutableStateOf(false) }
     // 引擎回报的当前倍率。长按加速在按下时记下这里的值作为「基准倍率」，松手后原样还原——因此用户若在
     // 别处设过 1.25×，长按结束会回到 1.25× 而不是硬编码 1.0×。由下方 SpeedChanged 事件持续同步。

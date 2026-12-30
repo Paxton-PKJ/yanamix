@@ -5,7 +5,6 @@ import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.remember
 import me.paxton.yanamix.data.danmaku.danmakuModule
 import me.paxton.yanamix.data.player.PlayerCacheOptions
-import me.paxton.yanamix.data.player.playerBackendSettingsModule
 import me.paxton.yanamix.data.player.playerCacheSettingsModule
 import me.paxton.yanamix.data.player.playerEngineSettingsModule
 import me.paxton.yanamix.data.player.playerInteractionModule
@@ -37,7 +36,6 @@ fun createYanamixApplication(
         datasourceModule,
         danmakuModule,
         playerInteractionModule,
-        playerBackendSettingsModule,
         playerEngineSettingsModule,
         // Mobile has a bounded application heap; retain the existing platform-specific profiles.
         playerCacheSettingsModule(if (uiFormFactor == UiFormFactor.Desktop) PlayerCacheOptions.Desktop else PlayerCacheOptions.Mobile),
