@@ -74,8 +74,17 @@ internal class DanmakuPanelState {
     var loadFailure: String? by mutableStateOf(null)
         private set
 
-    /** 持久化弹幕设置读取失败时的显式提示：非空表示当前使用默认占位，不写回存储。 */
-    var settingsLoadError: String? by mutableStateOf(null)
+    /** 持久化弹幕设置读取失败时的显式提示：非空表示至少有一个设置源当前使用默认占位，不写回存储。 */
+    private var settingsLoadFailures: Map<DanmakuSettingsSource, String> by mutableStateOf(emptyMap())
+
+    val settingsLoadError: String?
+        get() = settingsLoadFailures.values.firstOrNull()
+
+    internal val failedSettingsSources: Set<DanmakuSettingsSource>
+        get() = settingsLoadFailures.keys
+
+    /** 显式重新加载弹幕设置观察流的代数；递增后由 PlayerDanmakuEffect 重建订阅以从失败态恢复。 */
+    var settingsReloadGeneration: Int by mutableStateOf(0)
         private set
 
     fun recordLoadFailure(reason: String) {
@@ -83,8 +92,18 @@ internal class DanmakuPanelState {
         loadFailure = reason
     }
 
-    fun recordSettingsLoadFailure(reason: String) {
-        settingsLoadError = reason
+    fun recordSettingsLoadFailure(source: DanmakuSettingsSource, reason: String) {
+        settingsLoadFailures = settingsLoadFailures + (source to reason)
+    }
+
+    fun clearSettingsLoadFailure(source: DanmakuSettingsSource) {
+        if (source in settingsLoadFailures) {
+            settingsLoadFailures = settingsLoadFailures - source
+        }
+    }
+
+    fun requestSettingsReload() {
+        settingsReloadGeneration += 1
     }
 
     fun updateSuggestedSearchTitle(title: String?) {
@@ -162,3 +181,9 @@ internal data class ManualSelectItem(
     val episodeId: String,
     val title: String,
 )
+
+internal enum class DanmakuSettingsSource {
+    Config,
+    Fonts,
+    Blocklist,
+}

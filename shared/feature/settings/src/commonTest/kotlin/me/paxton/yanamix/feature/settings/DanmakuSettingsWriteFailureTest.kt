@@ -199,17 +199,18 @@ class DanmakuSettingsWriteFailureTest {
 
         assertNotNull(holder.state.value.loadError, "读取失败时 UI 状态应显式展示失败提示")
         assertTrue(holder.state.value.sources.isEmpty(), "失败时仅保留占位，不伪造已加载源")
-        assertEquals(1, reported.size)
-        assertTrue(reported.single() is SerializationException)
+        assertTrue(reported.isEmpty(), "初始读取失败不应走设置写入失败回调")
+        assertTrue(logMessages.any { it.contains("设置读取失败") }, "初始读取失败应记录设置读取失败日志")
+        assertTrue(logMessages.none { it.contains("设置写入失败") }, "初始读取失败不得被标成设置写入失败")
         assertTrue(store.writes.isEmpty(), "UI 占位不得写回，也不得补写默认源")
         assertEquals(rawSources, store.values["danmaku.sources"])
         assertEquals(rawConfig, store.values["danmaku.config"])
         assertTrue(logMessages.none { it.contains(secretAddress) }, "错误日志不得泄露原始私有配置")
 
-        // 后续在失败状态下触发修改，同样不得覆盖损坏原件。
+        // 后续在失败状态下触发修改，同样不得覆盖损坏原件，且写入失败仍经统一写入错误出口上报。
         holder.toggleEnabled(false)
         advanceUntilIdle()
-        assertEquals(2, reported.size)
+        assertEquals(1, reported.size)
         assertTrue(reported.last() is SerializationException)
         assertTrue(store.writes.isEmpty())
         assertEquals(rawConfig, store.values["danmaku.config"])

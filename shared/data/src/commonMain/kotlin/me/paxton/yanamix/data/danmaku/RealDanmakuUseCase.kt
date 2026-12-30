@@ -32,10 +32,13 @@ class RealDanmakuUseCase(
      * 仍是单源生效，不合并多源。
      */
     override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> =
-        runWithSettingsGuard(OPERATION_AUTO_MATCH) { resolveInner(query) }
+        withNewTrace { resolveInner(query) }
 
     private suspend fun resolveInner(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> {
-        val enabledEntries = getEnabledSourceEntries()
+        val enabledEntries = when (val sourcesResult = readEnabledSourceEntries(OPERATION_AUTO_MATCH)) {
+            is DomainResult.Success -> sourcesResult.value
+            is DomainResult.Failure -> return sourcesResult
+        }
         if (enabledEntries.isEmpty()) {
             logger?.log(
                 LogLevel.Warning,
@@ -55,7 +58,7 @@ class RealDanmakuUseCase(
         for (entry in enabledEntries) {
             val provider = providers.find { it.id == entry.providerId } ?: continue
             attemptedCount++
-            when (val result = provider.search(query, entry.address)) {
+            when (val result = safeProviderCall { provider.search(query, entry.address) }) {
                 is DanmakuProviderResult.Success -> {
                     if (result.data.isEmpty()) continue
                     val scored = result.data
@@ -158,10 +161,13 @@ class RealDanmakuUseCase(
      * （驱动播放器内按源分 Tab 展示）。
      */
     override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> =
-        runWithSettingsGuard(OPERATION_MANUAL_SEARCH) { searchInner(query) }
+        withNewTrace { searchInner(query) }
 
     private suspend fun searchInner(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> {
-        val enabledEntries = getEnabledSourceEntries()
+        val enabledEntries = when (val sourcesResult = readEnabledSourceEntries(OPERATION_MANUAL_SEARCH)) {
+            is DomainResult.Success -> sourcesResult.value
+            is DomainResult.Failure -> return sourcesResult
+        }
         if (enabledEntries.isEmpty()) {
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
         }
@@ -169,7 +175,7 @@ class RealDanmakuUseCase(
         val results = mutableListOf<DanmakuSourceSearchResult>()
         for (entry in enabledEntries) {
             val provider = providers.find { it.id == entry.providerId } ?: continue
-            when (val result = provider.search(query, entry.address)) {
+            when (val result = safeProviderCall { provider.search(query, entry.address) }) {
                 is DanmakuProviderResult.Success -> {
                     // 用综合打分(标题相似度 + 季号 + 集号),而非仅标题相似度:仅标题会让同一番剧的
                     // 每一集都因 animeTitle 相同而得分恒为 100%,无法区分「哪一集更贴近当前播放集」。
@@ -224,7 +230,7 @@ class RealDanmakuUseCase(
      * episodeId 对 dandanplay-compatible 含 `address|realId` 编码，provider 内部解析定向。
      */
     override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> =
-        runWithSettingsGuard(OPERATION_LOAD) { manualFetchInner(providerId, episodeId) }
+        withNewTrace { manualFetchInner(providerId, episodeId) }
 
     private suspend fun manualFetchInner(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> {
         val provider = providers.find { it.id == providerId }
@@ -238,11 +244,18 @@ class RealDanmakuUseCase(
                 )
                 return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
             }
-        val sourceName = settingsRepository.getSources().find { it.providerId == providerId }?.name ?: providerId
+        val sources = when (val sourcesResult = readSettingsOrFailure(OPERATION_LOAD, "sources") { settingsRepository.getSources() }) {
+            is DomainResult.Success -> sourcesResult.value
+            is DomainResult.Failure -> return sourcesResult
+        }
+        val sourceName = sources.find { it.providerId == providerId }?.name ?: providerId
 
-        return when (val result = provider.fetch(episodeId)) {
+        return when (val result = safeProviderCall { provider.fetch(episodeId) }) {
             is DanmakuProviderResult.Success -> {
-                val filtered = applyFilters(result.data)
+                val filtered = when (val filteredResult = applyFilters(result.data, OPERATION_LOAD)) {
+                    is DomainResult.Success -> filteredResult.value
+                    is DomainResult.Failure -> return filteredResult
+                }
                 // 与自动匹配路径（fetchFromProvider）同操作名「加载弹幕」：对用户是同一件事——把某一集的
                 // 弹幕装上，差别只在怎么选中的；节点上已有「播放器」页面标签，无需再靠标题区分入口。
                 // 此前手动路径在用例层一条日志都不写，节点标题只能取到 client 的「获取弹幕」，多条并发
@@ -279,7 +292,7 @@ class RealDanmakuUseCase(
      * 手动选集列表用：拉取单集弹幕并返回过滤后条数。复用 fetch + applyFilters，与真正播放的弹幕口径一致。
      */
     override suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int> =
-        runWithSettingsGuard(OPERATION_COUNT) { countDanmakuInner(providerId, episodeId) }
+        withNewTrace { countDanmakuInner(providerId, episodeId) }
 
     private suspend fun countDanmakuInner(providerId: String, episodeId: String): DomainResult<Int> {
         val provider = providers.find { it.id == providerId }
@@ -293,9 +306,12 @@ class RealDanmakuUseCase(
                 )
                 return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
             }
-        return when (val result = provider.fetch(episodeId)) {
+        return when (val result = safeProviderCall { provider.fetch(episodeId) }) {
             is DanmakuProviderResult.Success -> {
-                val count = applyFilters(result.data).size
+                val count = when (val filteredResult = applyFilters(result.data, OPERATION_COUNT)) {
+                    is DomainResult.Success -> filteredResult.value.size
+                    is DomainResult.Failure -> return filteredResult
+                }
                 // 数量查询与真正加载分列不同操作名：切到某源 Tab 会对该源全部条目并发触发，若与「加载弹幕」
                 // 同名，会在查看器里与用户真正选中的那一集混作一片同名节点。
                 logger?.log(
@@ -324,9 +340,12 @@ class RealDanmakuUseCase(
         match: DanmakuMatch,
         sourceName: String,
     ): DomainResult<DanmakuResolveOutcome> {
-        return when (val result = provider.fetch(match.episodeId)) {
+        return when (val result = safeProviderCall { provider.fetch(match.episodeId) }) {
             is DanmakuProviderResult.Success -> {
-                val filtered = applyFilters(result.data)
+                val filtered = when (val filteredResult = applyFilters(result.data, OPERATION_LOAD)) {
+                    is DomainResult.Success -> filteredResult.value
+                    is DomainResult.Failure -> return filteredResult
+                }
                 logger?.log(
                     LogLevel.Info,
                     TAG,
@@ -363,12 +382,20 @@ class RealDanmakuUseCase(
         }
     }
 
-    private suspend fun getEnabledSourceEntries(): List<DanmakuSourceEntry> {
-        return settingsRepository.getSources().filter { it.enabled }
-    }
+    private suspend fun readEnabledSourceEntries(operation: String): DomainResult<List<DanmakuSourceEntry>> =
+        when (val result = readSettingsOrFailure(operation, "sources") { settingsRepository.getSources() }) {
+            is DomainResult.Success -> DomainResult.Success(result.value.filter { it.enabled })
+            is DomainResult.Failure -> result
+        }
 
-    private suspend fun applyFilters(danmakuList: List<Danmaku>): List<Danmaku> {
-        val config = settingsRepository.getConfig()
+    private suspend fun applyFilters(
+        danmakuList: List<Danmaku>,
+        operation: String,
+    ): DomainResult<List<Danmaku>> {
+        val config = when (val configResult = readSettingsOrFailure(operation, "config") { settingsRepository.getConfig() }) {
+            is DomainResult.Success -> configResult.value
+            is DomainResult.Failure -> return configResult
+        }
 
         var filtered = danmakuList
 
@@ -383,14 +410,14 @@ class RealDanmakuUseCase(
         }
 
         // 屏蔽词过滤已下移到渲染层（DanmakuHostState 的注入谓词），不在拉取时执行：这样在 overlay 面板
-        // 增删屏蔽词能即时作用于已显示/后续弹幕、且删词能恢复（原始弹幕仍在渲染层，不因拉取时过滤而丢失）。
+        // 增删屏蔽词能即时作用于已显示/后续弹幕、且删词可恢复（原始弹幕仍在渲染层，不因拉取时过滤而丢失）。
         // 见 fix report danmaku-blocklist-overlay-panel。类型开关与 mergeDuplicates 仍在此处（拉取口径）。
 
         if (config.mergeDuplicates) {
             filtered = mergeDuplicates(filtered)
         }
 
-        return filtered
+        return DomainResult.Success(filtered)
     }
 
     private fun mergeDuplicates(danmakuList: List<Danmaku>): List<Danmaku> {
@@ -409,24 +436,45 @@ class RealDanmakuUseCase(
         return result
     }
 
-    private suspend inline fun <T> runWithSettingsGuard(
+    /**
+     * 仅包裹持久化设置读取边界：取消原样传播，其余失败记录脱敏日志并转为 [DomainResult.Failure]，
+     * 绝不把原始异常 message（可能含地址、查询参数或原始存储内容）泄露给调用方。
+     */
+    private suspend fun <T> readSettingsOrFailure(
         operation: String,
-        crossinline block: suspend () -> DomainResult<T>,
-    ): DomainResult<T> = withNewTrace {
-        try {
-            block()
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Throwable) {
-            logger?.log(
-                LogLevel.Warning,
-                TAG,
-                "读取弹幕设置失败，操作中止: $operation",
-                cause = error,
-                context = LogContext(domain = LogDomain.Danmaku, operation = operation),
-            )
-            DomainResult.Failure(DomainError.ExternalFailure(error.message ?: "Failed to read danmaku settings"))
-        }
+        settingName: String,
+        read: suspend () -> T,
+    ): DomainResult<T> = try {
+        DomainResult.Success(read())
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        val errorType = error::class.simpleName ?: "Throwable"
+        logger?.log(
+            LogLevel.Warning,
+            TAG,
+            "读取弹幕设置失败，操作中止: operation=$operation, setting=$settingName, type=$errorType",
+            cause = null,
+            context = LogContext(domain = LogDomain.Danmaku, operation = operation),
+        )
+        DomainResult.Failure(
+            DomainError.ExternalFailure("Failed to read danmaku settings ($settingName: $errorType)"),
+        )
+    }
+
+    /**
+     * 包裹 provider 直接调用边界：取消原样传播，其余意外抛错按单源错误隔离并脱敏（仅保留异常类型名，
+     * 不透传可能含 URL/查询参数/原始响应体的异常 message 或 cause），避免被误归因于设置读取失败。
+     */
+    private suspend fun <T> safeProviderCall(
+        call: suspend () -> DanmakuProviderResult<T>,
+    ): DanmakuProviderResult<T> = try {
+        call()
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        val errorType = error::class.simpleName ?: "Throwable"
+        DanmakuProviderResult.Error("Provider failed ($errorType)", cause = null)
     }
 
     private companion object {

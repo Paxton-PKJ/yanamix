@@ -155,6 +155,10 @@ internal fun DanmakuControlPanel(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                YanamixTextButton(
+                    text = localizedAppText(simplifiedChinese = "重新加载", english = "Reload"),
+                    onClick = state::requestSettingsReload,
+                )
             }
         }
 

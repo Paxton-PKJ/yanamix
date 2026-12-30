@@ -8,8 +8,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
@@ -69,38 +71,55 @@ internal fun rememberPlayerDanmakuController(
     // 诊断场景对照：仅本次 Host 不画描边（strokeWidth=0），不写用户配置。普通播放为 false。
     diagnosticStrokeOff: Boolean = false,
     onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
+    onSettingsReadFailure: ((String, Throwable) -> Unit)? = null,
 ): PlayerDanmakuController {
     val panelState = remember { DanmakuPanelState() }
     val latestWriteFailure by rememberUpdatedState(onSettingsWriteFailure)
+    val latestReadFailure by rememberUpdatedState(onSettingsReadFailure)
     val reportWriteFailure: (String, Throwable) -> Unit = remember(logger) {
         { operation, error -> reportDanmakuSettingsWriteFailure(logger, latestWriteFailure, operation, error) }
+    }
+    val reportReadFailure: (String, Throwable) -> Unit = remember(logger) {
+        { operation, error -> reportDanmakuSettingsReadFailure(logger, latestReadFailure, operation, error) }
     }
     val settingsLoadErrorText = localizedAppText(
         simplifiedChinese = "弹幕设置读取失败，当前仅显示默认占位，原始配置未改动",
         english = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
     )
     val latestSettingsLoadErrorText by rememberUpdatedState(settingsLoadErrorText)
+    val reloadGeneration = panelState.settingsReloadGeneration
 
-    // 观察流遇解码/存储失败时保留占位展示并显式报告失败，绝不把占位写回；Flow.catch 自动放行 CancellationException。
-    val config by remember(settingsRepository) {
-        settingsRepository.observeConfig().catch { error ->
-            panelState.recordSettingsLoadFailure(latestSettingsLoadErrorText)
-            reportWriteFailure("读取弹幕配置", error)
-        }
+    // 观察流遇解码/存储失败时保留占位展示并按源记录失败，绝不把占位写回；
+    // Flow.catch 仅忽略与下游收集协程同源的取消，上游在当前 Job 仍活跃时主动抛出的 CancellationException
+    // 须在记录失败前显式重抛；各源仅在自身收到健康值时清除对应错误，避免其他健康流掩盖仍在失败的源。
+    val config by remember(settingsRepository, reloadGeneration) {
+        settingsRepository.observeConfig()
+            .onEach { panelState.clearSettingsLoadFailure(DanmakuSettingsSource.Config) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                panelState.recordSettingsLoadFailure(DanmakuSettingsSource.Config, latestSettingsLoadErrorText)
+                reportReadFailure("读取弹幕配置", error)
+            }
     }.collectAsState(initial = DanmakuConfig())
     // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
-    val fonts by remember(settingsRepository) {
-        settingsRepository.observeFonts().catch { error ->
-            panelState.recordSettingsLoadFailure(latestSettingsLoadErrorText)
-            reportWriteFailure("读取弹幕字体列表", error)
-        }
+    val fonts by remember(settingsRepository, reloadGeneration) {
+        settingsRepository.observeFonts()
+            .onEach { panelState.clearSettingsLoadFailure(DanmakuSettingsSource.Fonts) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                panelState.recordSettingsLoadFailure(DanmakuSettingsSource.Fonts, latestSettingsLoadErrorText)
+                reportReadFailure("读取弹幕字体列表", error)
+            }
     }.collectAsState(initial = emptyList())
     // 屏蔽词列表：在渲染层以谓词形式即时过滤（不重拉网络、不重排轨道），D5 设置页与 D6 overlay 面板共享同一持久化源。
-    val blocklist by remember(settingsRepository) {
-        settingsRepository.observeBlocklist().catch { error ->
-            panelState.recordSettingsLoadFailure(latestSettingsLoadErrorText)
-            reportWriteFailure("读取弹幕屏蔽词", error)
-        }
+    val blocklist by remember(settingsRepository, reloadGeneration) {
+        settingsRepository.observeBlocklist()
+            .onEach { panelState.clearSettingsLoadFailure(DanmakuSettingsSource.Blocklist) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                panelState.recordSettingsLoadFailure(DanmakuSettingsSource.Blocklist, latestSettingsLoadErrorText)
+                reportReadFailure("读取弹幕屏蔽词", error)
+            }
     }.collectAsState(initial = emptyList())
 
     panelState.updateConfig(config)
