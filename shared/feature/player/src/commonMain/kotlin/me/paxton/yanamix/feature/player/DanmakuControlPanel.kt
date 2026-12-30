@@ -148,6 +148,21 @@ internal fun DanmakuControlPanel(
             )
         }
 
+        state.settingsLoadError?.let { errorMessage ->
+            GroupCard(index = 1) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                YanamixTextButton(
+                    text = localizedAppText(simplifiedChinese = "重新加载", english = "Reload"),
+                    onClick = state::requestSettingsReload,
+                )
+            }
+        }
+
         // 弹幕总开关（第一张卡）
         GroupCard(index = 1) {
             YanamixSwitchRow(
@@ -877,7 +892,20 @@ private fun ManualSelectionSection(
 
     // 按源分 Tab 展示搜索结果（ADR-0032）。每个 DanmakuSourceSearchResult 一个 Tab。
     val results = state.manualSearchResults
+    val searchError = state.manualSearchError
     when {
+        // 首次搜索失败（尚无结果且不在加载中）：显式展示失败提示，避免回落到「输入番名开始搜索」空占位。
+        results.isEmpty() && !state.manualSearchLoading && searchError != null -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp)
+                    .padding(vertical = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                ManualSelectionHint(text = searchError, isError = true)
+            }
+        }
         // 空态（含首次搜索加载中）：统一为一个与占位等高的稳定容器。旧条件 `isEmpty && !loading`
         // 在「首次点击搜索、results 仍空但 loading=true」时两分支均不命中 → 占位消失 → 居中弹窗
         // 高度从 120dp 塌到 ~0、等结果来了再撑开，视觉「收缩」。此处始终渲染等高容器，按 loading
@@ -886,6 +914,10 @@ private fun ManualSelectionSection(
             ManualSelectionEmptyState(loading = state.manualSearchLoading)
         }
         results.isNotEmpty() -> {
+            // 有历史结果时再次搜索失败：在旧结果上方显式提示，避免用户误以为搜索成功或未触发。
+            if (searchError != null) {
+                ManualSelectionHint(text = searchError, isError = true)
+            }
             var selectedTab by remember(results) { mutableStateOf(0) }
             val tabCount = results.size
             val safeIndex = selectedTab.coerceIn(0, tabCount - 1)

@@ -740,6 +740,9 @@ class PendingOperationSynchronizer(
                 continueImmediately = true,
             )
         }
+        if (storedSessionUserId != null) {
+            tokenStore.invalidate(RealServerRepository.tokenKey(ServerId(operation.serverId)))
+        }
         logBlocked(operation, status, blockedErrorKind, detail)
         return blocked
     }
