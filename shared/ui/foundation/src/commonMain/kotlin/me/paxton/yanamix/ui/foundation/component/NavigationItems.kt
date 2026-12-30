@@ -42,15 +42,14 @@ internal fun PortraitNavigationAction(
         exit = fadeOut(),
         modifier = modifier,
     ) {
-        val openNavigationLabel = appStringResource(Res.string.nav_open_navigation)
         YanamixIconButton(
             onClick = onOpenNavigation,
-            contentDescription = openNavigationLabel,
+            contentDescription = appStringResource(Res.string.nav_open_navigation),
         ) {
             BadgedNavigationIcon(badge = badge, tagPrefix = PortraitNavigationBadgeTagPrefix) {
                 Icon(
                     imageVector = Icons.Filled.Menu,
-                    contentDescription = openNavigationLabel,
+                    contentDescription = null,
                 )
             }
         }

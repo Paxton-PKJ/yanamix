@@ -636,15 +636,14 @@ private fun ServerMenuButton(
         ServerIconPresentation.Background -> ServerIconPresentation.Leading
     }
 
-    val optionsMenuDescription = appStringResource(Res.string.server_options_menu)
     Box {
         YanamixIconButton(
             onClick = { expanded = true },
-            contentDescription = optionsMenuDescription,
+            contentDescription = appStringResource(Res.string.server_options_menu),
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
-                contentDescription = optionsMenuDescription,
+                contentDescription = null,
             )
         }
         YanamixDropdownMenu(

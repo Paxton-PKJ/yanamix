@@ -5400,6 +5400,182 @@ class CachingMediaRepositoryTest {
         )
     }
 
+    @Test
+    fun syncIncludesSeasonFavoritesWithoutAddingSeasonToWatchHistoryOrHydratingDetails() = runTest {
+        val season = mediaItem("fav-season-1", "Season 1").copy(
+            type = MediaType.Season,
+            seriesRef = MediaRef(serverId, MediaId("series-1")),
+            seriesTitle = "Series 1",
+            seasonNumber = 1,
+            isFavorite = true,
+        )
+        val movie = mediaItem("fav-movie-1", "Movie 1").copy(isFavorite = true)
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = emptyList(),
+            favoriteResults = listOf(SearchResult.Media(season), SearchResult.Media(movie)),
+            activityServerDate = Instant.parse("2026-09-12T08:00:00Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        assertEquals(
+            listOf(setOf(MediaType.Movie, MediaType.Series, MediaType.Episode)),
+            datasource.watchHistoryQueries.map { it.mediaTypes },
+            "watchHistory 同步必须保持仅拉取 Movie、Series、Episode",
+        )
+        assertEquals(
+            listOf(setOf(MediaType.Movie, MediaType.Series, MediaType.Season, MediaType.Episode)),
+            datasource.favoriteQueries.map { it.mediaTypes },
+            "favorites 同步必须包含 MediaType.Season",
+        )
+        assertEquals(0, datasource.detailsCalls, "Season 收藏不得触发 Episode 详情补取")
+        assertEquals(
+            setOf(season.ref.mediaId, movie.ref.mediaId),
+            MediaMembershipStore(fixture.cache).allMediaIds(serverId, userId).toSet(),
+            "收藏的 Season 必须进入 CachedMediaLibraryMembership",
+        )
+
+        val seasonFavorites = assertSuccess(
+            fixture.repository.favoritesOnce(
+                MediaQuery(serverId, mediaTypes = setOf(MediaType.Season), cachePolicy = CachePolicy.CacheOnly),
+            ),
+        ).map { (it as SearchResult.Media).item }
+        assertEquals(listOf(season.ref), seasonFavorites.map { it.ref })
+        assertTrue(seasonFavorites.single().isFavorite)
+
+        val watchHistory = assertSuccess(
+            fixture.repository.watchHistoryOnce(
+                MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly),
+            ),
+        )
+        assertEquals(emptyList(), watchHistory, "仅收藏的 Season 不得出现在继续观看派生列表中")
+    }
+
+    @Test
+    fun syncPreservesSeasonFavoritesAcrossReconciliationAndReleasesLocalIntent() = runTest {
+        var now = 1_000L
+        val syncedSeason = mediaItem("synced-season", "Synced Season").copy(
+            type = MediaType.Season,
+            seriesRef = MediaRef(serverId, MediaId("series-1")),
+            seriesTitle = "Series 1",
+            seasonNumber = 1,
+            isFavorite = true,
+        )
+        val localSeason = mediaItem("local-season", "Local Season").copy(
+            type = MediaType.Season,
+            seriesRef = MediaRef(serverId, MediaId("series-2")),
+            seriesTitle = "Series 2",
+            seasonNumber = 2,
+            isFavorite = false,
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(localSeason),
+            browseServerDate = Instant.parse("2026-09-10T08:00:00Z"),
+            watchHistoryItems = emptyList(),
+            favoriteResults = listOf(SearchResult.Media(syncedSeason)),
+            activityServerDate = Instant.parse("2026-09-12T08:00:00Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+
+        // First sync initializes membership with syncedSeason.
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        // Cache localSeason summary and favorite it locally so it enters membership with local_intent = 1.
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.setFavorite(localSeason.ref, favorite = true))
+        assertEquals(
+            1L,
+            fixture.driver.singleLong(
+                "SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = 'local-season'",
+            ),
+        )
+
+        // Second sync returns both syncedSeason and localSeason in favorites.
+        now = 2_000L
+        datasource.favoriteResults = listOf(
+            SearchResult.Media(syncedSeason),
+            SearchResult.Media(localSeason.copy(isFavorite = true)),
+        )
+        datasource.activityServerDate = Instant.parse("2026-09-12T09:00:00Z")
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        val seasonFavorites = assertSuccess(
+            fixture.repository.favoritesOnce(
+                MediaQuery(serverId, mediaTypes = setOf(MediaType.Season), cachePolicy = CachePolicy.CacheOnly),
+            ),
+        ).map { (it as SearchResult.Media).item.ref }.toSet()
+        assertEquals(
+            setOf(syncedSeason.ref, localSeason.ref),
+            seasonFavorites,
+            "后续成员同步对账不得清除仍处于收藏列表中的 Season",
+        )
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT is_favorite FROM CachedMediaUserState WHERE media_id = 'synced-season'"),
+        )
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT is_favorite FROM CachedMediaUserState WHERE media_id = 'local-season'"),
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong(
+                "SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = 'local-season'",
+            ),
+            "本机收藏的 Season 被远端清单观察后应释放 local_intent",
+        )
+    }
+
+    @Test
+    fun syncReconcilesSeasonFavoriteRemovedOnServer() = runTest {
+        var now = 1_000L
+        val season = mediaItem("removed-season", "Removed Season").copy(
+            type = MediaType.Season,
+            seriesRef = MediaRef(serverId, MediaId("series-1")),
+            seriesTitle = "Series 1",
+            seasonNumber = 1,
+            isFavorite = true,
+        )
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = emptyList(),
+            favoriteResults = listOf(SearchResult.Media(season)),
+            activityServerDate = Instant.parse("2026-09-12T08:00:00Z"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        assertEquals(
+            listOf(season.ref),
+            assertSuccess(
+                fixture.repository.favoritesOnce(
+                    MediaQuery(serverId, mediaTypes = setOf(MediaType.Season), cachePolicy = CachePolicy.CacheOnly),
+                ),
+            ).map { (it as SearchResult.Media).item.ref },
+        )
+
+        // Another device unfavorites the season on the server.
+        now = 2_000L
+        datasource.favoriteResults = emptyList()
+        datasource.activityServerDate = Instant.parse("2026-09-12T09:00:00Z")
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        assertEquals(
+            emptyList(),
+            assertSuccess(
+                fixture.repository.favoritesOnce(
+                    MediaQuery(serverId, mediaTypes = setOf(MediaType.Season), cachePolicy = CachePolicy.CacheOnly),
+                ),
+            ),
+            "远端取消收藏的 Season 必须在后续同步后从收藏列表中移除",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT is_favorite FROM CachedMediaUserState WHERE media_id = 'removed-season'"),
+            "远端取消收藏的 Season 的 committed is_favorite 必须被对账清零",
+        )
+    }
+
     /**
      * P5p.2 主判据（ADR-0069 §4.10 + favoritesCacheKey v2）：不同库的收藏快照各自独立。
      * HEAD 共用键（favorites:v1 不含 libraryId）⇒ B 的刷新覆盖 A ⇒ 红 expected:<[a]> but was:<[b]>。
@@ -14109,6 +14285,7 @@ class CachingMediaRepositoryTest {
             private set
         var watchHistoryCalls = 0
             private set
+        val watchHistoryQueries = mutableListOf<MediaQuery>()
         // 成员同步两次取数（watchHistory = 获取继续观看、favorites = 获取收藏列表）被调用时的协程
         // traceId：用于断言它们复用了成员同步的 trace，而非在查看器里另开一个孤立节点。
         var watchHistoryTraceId: String? = null
@@ -14124,6 +14301,7 @@ class CachingMediaRepositoryTest {
         // 收藏列表（ADR-0054）：媒体路径与演员路径都走缓存（后者自 ADR-0059 起），两者都靠这个计数区分。
         var favoritesCalls = 0
             private set
+        val favoriteQueries = mutableListOf<MediaQuery>()
         var favoriteCalls = 0
             private set
         var collectionCountUserId: String? = null
@@ -14233,6 +14411,7 @@ class CachingMediaRepositoryTest {
             query: MediaQuery,
         ): DatasourceResult<PagedResult<MediaItem>> {
             watchHistoryCalls += 1
+            watchHistoryQueries += query
             watchHistoryTraceId = currentTraceId()
             val filteredItems = watchHistoryItems.filterByMediaTypes(query.mediaTypes)
             return DatasourceResult.Success(PagedResult(filteredItems, totalRecordCount = filteredItems.size), serverDate = activityServerDate)
@@ -14252,6 +14431,7 @@ class CachingMediaRepositoryTest {
             query: MediaQuery,
         ): DatasourceResult<PagedResult<SearchResult>> {
             favoritesCalls += 1
+            favoriteQueries += query
             favoritesTraceId = currentTraceId()
             val filteredResults = if (query.mediaTypes.isEmpty()) favoriteResults else favoriteResults.filter { result ->
                 result is SearchResult.Media && result.item.type in query.mediaTypes

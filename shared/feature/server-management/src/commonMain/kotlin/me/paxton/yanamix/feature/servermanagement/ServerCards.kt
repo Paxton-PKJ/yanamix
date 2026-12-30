@@ -377,16 +377,15 @@ private fun ServerCardOptionsButton(
 ) {
     var expanded by remember { mutableStateOf(false) }
 
-    val serverOptionsDescription = appStringResource(Res.string.server_options)
     Box {
         YanamixIconButton(
             onClick = { expanded = true },
-            contentDescription = serverOptionsDescription,
+            contentDescription = appStringResource(Res.string.server_options),
             modifier = Modifier.size(36.dp),
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
-                contentDescription = serverOptionsDescription,
+                contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
         }
