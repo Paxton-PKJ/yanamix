@@ -50,6 +50,7 @@ import me.paxton.yanamix.ui.foundation.component.ObserveNavigationComposition
 import me.paxton.yanamix.ui.foundation.component.observeNavigationWork
 import me.paxton.yanamix.appshell.image.AppImageRuntimeInput
 import me.paxton.yanamix.appshell.image.appImageRuntimeOrSplash
+import me.paxton.yanamix.appshell.image.clearFailedImagesOnReconnect
 import me.paxton.yanamix.appshell.image.rememberAppImageRuntimeOwner
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.AppNavigationEntry
@@ -557,6 +558,12 @@ private fun AppShell(
     val cacheDir = appDirectories.cache.value
     val imagePlatformContext = coil3.compose.LocalPlatformContext.current
     val failedImageRegistry = remember { FailedImageRegistry() }
+    LaunchedEffect(platformServices.networkMonitor, failedImageRegistry) {
+        clearFailedImagesOnReconnect(
+            networkStates = platformServices.networkMonitor.state,
+            failedImageRegistry = failedImageRegistry,
+        )
+    }
     val imageRuntimeOwner = rememberAppImageRuntimeOwner(
         AppImageRuntimeInput(imagePlatformContext, cacheDir, tokenResolver, appLogger, startupProbe, imageRequestPolicy),
     )
@@ -576,7 +583,9 @@ private fun AppShell(
     val imageDiskCache = imageRuntime.diskCache
     // appImageRuntimeOrSplash registers this exact loader before composing any Coil consumer.
     val sqlCacheLifecycle = koinInject<SqlCacheLifecycle>()
-    val serverCardDetailsCacheStore = remember(settingsStore) { ServerCardDetailsCacheStoreImpl(settingsStore) }
+    val serverCardDetailsCacheStore = remember(settingsStore, appLogger) {
+        ServerCardDetailsCacheStoreImpl(settingsStore, logger = appLogger)
+    }
     val cacheCleaner = remember(
         sqlCacheLifecycle,
         imageDiskCache,

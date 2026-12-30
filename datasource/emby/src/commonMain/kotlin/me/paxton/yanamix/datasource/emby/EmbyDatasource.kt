@@ -210,6 +210,12 @@ internal class EmbyDatasource(
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         details.details(session, ref)
 
+    override suspend fun playbackSeriesContext(
+        session: DatasourceAuthSession,
+        seriesRef: MediaRef,
+    ): DatasourceResult<MediaDetail> =
+        details.playbackSeriesContext(session, seriesRef)
+
     override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> =
         details.personDetails(session, ref)
 

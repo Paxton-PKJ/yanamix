@@ -94,6 +94,16 @@ fun DanmakuSettingsScreen(
             .verticalScroll(rememberScrollState()),
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
+        state.loadError?.let { errorMessage ->
+            Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacingM, vertical = spacingS),
+            )
+        }
 
         SettingsSectionHeader(title = localizedAppText(simplifiedChinese = "弹幕源", english = "Danmaku sources"))
         SettingsGroup {
