@@ -124,15 +124,16 @@ class CacheInFlightCoordinator internal constructor(
                 }
             }
         } finally {
-            // 参与计数必须归还，否则 identity 永不移除；取消路径上同样不可被打断。
+            // 参与计数归还与 states 登记移除在 registryMutex → state.mutex 一致锁序下原子协调，
+            // 避免解锁后再删时把已被新参与者复用的 state 移走；取消路径上同样不可被打断。
             withContext(NonCancellable) {
-                val removable = state.mutex.withLock {
-                    state.participants -= 1
-                    state.participants == 0 && state.current == null
-                }
-                if (removable) {
-                    registryMutex.withLock {
-                        if (states[identity] === state) states.remove(identity)
+                registryMutex.withLock {
+                    val removable = state.mutex.withLock {
+                        state.participants -= 1
+                        state.participants == 0 && state.current == null
+                    }
+                    if (removable && states[identity] === state) {
+                        states.remove(identity)
                     }
                 }
             }

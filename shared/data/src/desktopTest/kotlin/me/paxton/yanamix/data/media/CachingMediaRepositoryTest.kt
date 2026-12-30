@@ -2380,6 +2380,188 @@ class CachingMediaRepositoryTest {
             readyJob.cancel()
         }
     }
+
+    @Test
+    fun membershipSyncCoordinatorExitRacePreventsDuplicateProducerAndStaleOverwrite() = runTest {
+        val otherServerId = ServerId("server-other")
+        val initialItem = mediaItem("member-initial", "Initial Member")
+        val bItem = mediaItem("member-b", "B Member")
+        val cItem = mediaItem("member-c-newer", "C Newer Member")
+        val initialDate = Instant.parse("2026-08-30T07:00:00Z")
+        val bDate = Instant.parse("2026-08-30T08:00:00Z")
+        val cDate = Instant.parse("2026-08-30T09:00:00Z")
+
+        val aEntered = CompletableDeferred<Unit>()
+        val releaseA = CompletableDeferred<Unit>()
+        val bEntered = CompletableDeferred<Unit>()
+        val releaseB = CompletableDeferred<Unit>()
+        val dCommitEntered = CompletableDeferred<Unit>()
+        val releaseDCommit = CompletableDeferred<Unit>()
+        var armNextSessionRead = false
+        var watchHistoryCalls = 0
+        var favoritesCalls = 0
+        val coordinatorEvents = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator { coordinatorEvents += it }
+
+        val settingsStore = object : MemorySettingsStore() {
+            override suspend fun readString(key: String): String? {
+                if (armNextSessionRead && key == "emby.servers") {
+                    armNextSessionRead = false
+                    dCommitEntered.complete(Unit)
+                    releaseDCommit.await()
+                }
+                return super.readString(key)
+            }
+        }
+        val base = CountingMediaDatasource(libraryItems = listOf(library("lib-other", "Other Lib")))
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> {
+                val result = base.libraries(session, query)
+                if (session.serverId == otherServerId) {
+                    armNextSessionRead = true
+                }
+                return result
+            }
+
+            override suspend fun watchHistory(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<MediaItem>> {
+                val attempt = ++watchHistoryCalls
+                return when (attempt) {
+                    1 -> {
+                        aEntered.complete(Unit)
+                        releaseA.await()
+                        DatasourceResult.Success(
+                            PagedResult(listOf(initialItem), totalRecordCount = 1),
+                            serverDate = initialDate,
+                        )
+                    }
+                    2 -> {
+                        bEntered.complete(Unit)
+                        releaseB.await()
+                        DatasourceResult.Success(
+                            PagedResult(listOf(bItem), totalRecordCount = 1),
+                            serverDate = bDate,
+                        )
+                    }
+                    else -> {
+                        DatasourceResult.Success(
+                            PagedResult(listOf(cItem), totalRecordCount = 1),
+                            serverDate = cDate,
+                        )
+                    }
+                }
+            }
+
+            override suspend fun favorites(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<SearchResult>> {
+                val attempt = ++favoritesCalls
+                val (item, date) = when (attempt) {
+                    1 -> initialItem to initialDate
+                    2 -> bItem to bDate
+                    else -> cItem to cDate
+                }
+                return DatasourceResult.Success(
+                    PagedResult(listOf(SearchResult.Media(item)), totalRecordCount = 1),
+                    serverDate = date,
+                )
+            }
+        }
+
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            settingsStore = settingsStore,
+            inFlightCoordinator = coordinator,
+        )
+        // Store two server sessions so D on otherServerId can hold its own identity state.mutex inside commitIfCurrent.
+        fixture.settingsStore.writeString(
+            "emby.servers",
+            """{"servers":[{"id":"${serverId.value}","name":"Primary","type":"Emby","baseUrl":"https://one.test","session":{"sessionId":"s1","userId":"${userId.value}","userName":"One"}},{"id":"${otherServerId.value}","name":"Other","type":"Emby","baseUrl":"https://other.test","session":{"sessionId":"s2","userId":"${userId.value}","userName":"Two"}}]}""",
+        )
+        fixture.tokenStore.write(RealServerRepository.tokenKey(serverId), "primary-token")
+        fixture.tokenStore.write(RealServerRepository.tokenKey(otherServerId), "other-token")
+
+        // 1. A occupies membership key K and suspends in watchHistory; D on otherServerId suspends inside commitIfCurrent holding state_X.mutex.
+        val syncA = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            fixture.repository.synchronizeLibraryMembership(serverId)
+        }
+        aEntered.await()
+
+        val taskD = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            fixture.repository.libraries(LibraryQuery(otherServerId, cachePolicy = CachePolicy.ForceRefresh))
+        }
+        dCommitEntered.await()
+
+        // 2. invalidateServer(otherServerId) holds registryMutex waiting on state_X.mutex; B on K queues on registryMutex.
+        val invOther = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            coordinator.invalidateServer(otherServerId.value)
+        }
+        val syncB = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            fixture.repository.synchronizeLibraryMembership(serverId)
+        }
+        testScheduler.runCurrent()
+
+        // 3. Release A so A commits and queues on registryMutex in finally BEHIND B, then release D so B enters watchHistory and A exits.
+        releaseA.complete(Unit)
+        testScheduler.runCurrent()
+        releaseDCommit.complete(Unit)
+        bEntered.await()
+        assertSuccess(syncA.await())
+        taskD.await()
+        invOther.await()
+        testScheduler.runCurrent()
+
+        // 4. While B is still suspended in watchHistory, start C for the exact same session and write epoch.
+        val syncC = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            fixture.repository.synchronizeLibraryMembership(serverId)
+        }
+        testScheduler.runCurrent()
+
+        // C must join B rather than launching a second concurrent producer that commits ahead of B.
+        assertFalse(syncC.isCompleted, "C must join in-flight B instead of starting an independent producer")
+        assertEquals(2, watchHistoryCalls, "Only A and B should have called watchHistory; C must coalesce with B")
+
+        // Release B and verify single commit with no reverse overwrite of members or watermark.
+        releaseB.complete(Unit)
+        assertSuccess(syncB.await())
+        assertSuccess(syncC.await())
+
+        assertEquals(2, watchHistoryCalls, "B and C must share a single watchHistory fetch")
+        assertEquals(2, favoritesCalls, "B and C must share a single favorites fetch")
+        assertEquals(
+            listOf(bItem.ref.mediaId.value),
+            fixture.cache.cachedMediaLibraryMembershipQueries
+                .selectAllMediaIds(serverId.value, userId.value)
+                .executeAsList(),
+            "Persisted membership rows must match B's single authoritative commit with no stale overwrite",
+        )
+        assertEquals(
+            (bDate - 1.seconds).toEpochMilliseconds(),
+            fixture.cache.cachedMediaSyncWatermarkQueries
+                .selectByScope(serverId.value, userId.value)
+                .executeAsOneOrNull()
+                ?.watermark_epoch_ms,
+            "Persisted watermark must match B's single authoritative commit with no stale overwrite",
+        )
+        val membershipEvents = coordinatorEvents.filter { it.identity.cacheKey.startsWith("membership:") }
+        assertTrue(
+            membershipEvents.any { it.coordination == LogContext.CACHE_COORDINATION_JOINED },
+            "C must be recorded as joined to B: $membershipEvents",
+        )
+
+        // 5. Verify registration was reclaimed after B and C exited (a fresh sync starts at generation 1).
+        val eventsBeforeFresh = coordinatorEvents.size
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        val freshEvent = coordinatorEvents.drop(eventsBeforeFresh).first { it.identity.cacheKey.startsWith("membership:") }
+        assertEquals(1L, freshEvent.generation, "Reclaimed membership IdentityState must restart at generation 1")
+    }
     @Test
     fun cacheOnlyMissesNeverCallDatasource() = runTest {
         val datasource = CountingMediaDatasource()
