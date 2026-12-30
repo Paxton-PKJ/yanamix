@@ -9,10 +9,15 @@ import com.sun.jna.ptr.PointerByReference
 import com.sun.jna.win32.StdCallLibrary
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.InetAddress
 import java.net.NetworkInterface
+import java.net.SocketException
 import java.time.Instant
 import java.util.Locale
 import java.util.Properties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,7 +63,7 @@ fun desktopPlatformModule(): Module = module {
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
 	single { DesktopSystemAppearanceProvider() }.onClose { it?.close() } bind SystemAppearanceProvider::class
-	single { DesktopNetworkMonitor() }.onClose { it?.close() } bind NetworkMonitor::class
+	single { DesktopNetworkMonitor(logger = get()) }.onClose { it?.close() } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
 	// 日志跨进程存活（ADR-0068「一条阶段间依赖」）：内存段容量沿用原先的 2000，另落盘到 logs 目录。
 	// 依赖 AppFileSystem 取目录，故其 init 已建好该目录；LaunchLogFileStore 仍会在首次写入前自行确认。
@@ -126,18 +131,64 @@ class DesktopSystemSecureStorage : SecureStorage {
 	override suspend fun remove(key: SecureStorageKey) = backend.remove(key)
 }
 
-class DesktopNetworkMonitor : NetworkMonitor {
+internal interface NetworkInterfaceSnapshot {
+	val isUp: Boolean
+	val isLoopback: Boolean
+	val isVirtual: Boolean
+	val inetAddresses: Sequence<InetAddress>
+}
+
+private fun readSystemNetworkInterfaces(): Sequence<NetworkInterfaceSnapshot>? =
+	NetworkInterface.getNetworkInterfaces()?.asSequence()?.map { networkInterface ->
+		object : NetworkInterfaceSnapshot {
+			override val isUp: Boolean
+				get() = networkInterface.isUp
+			override val isLoopback: Boolean
+				get() = networkInterface.isLoopback
+			override val isVirtual: Boolean
+				get() = networkInterface.isVirtual
+			override val inetAddresses: Sequence<InetAddress>
+				get() = networkInterface.inetAddresses?.asSequence().orEmpty()
+		}
+	}
+
+private fun InetAddress.isUsableNetworkAddress(): Boolean =
+	!isLoopbackAddress && !isAnyLocalAddress && !isLinkLocalAddress && !isMulticastAddress
+
+class DesktopNetworkMonitor internal constructor(
+	private val logger: AppLogger? = null,
+	private val pollIntervalMs: Long = DESKTOP_NETWORK_POLL_INTERVAL_MS,
+	dispatcher: CoroutineDispatcher = Dispatchers.IO,
+	private val interfaceProvider: () -> Sequence<NetworkInterfaceSnapshot>? = ::readSystemNetworkInterfaces,
+) : NetworkMonitor {
+	constructor(logger: AppLogger? = null) : this(
+		logger = logger,
+		pollIntervalMs = DESKTOP_NETWORK_POLL_INTERVAL_MS,
+		dispatcher = Dispatchers.IO,
+		interfaceProvider = ::readSystemNetworkInterfaces,
+	)
+
 	private val mutableState = MutableStateFlow(readCurrentState())
-	private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+	private val exceptionHandler = CoroutineExceptionHandler { _, failure ->
+		if (failure !is CancellationException) {
+			logger?.log(
+				level = LogLevel.Error,
+				tag = LOG_TAG,
+				message = "Uncaught failure in DesktopNetworkMonitor background scope.",
+				cause = failure,
+			)
+		}
+	}
+	internal val monitorScope = CoroutineScope(SupervisorJob() + dispatcher + exceptionHandler)
 
 	override val state: StateFlow<NetworkState> = mutableState.asStateFlow()
 
 	init {
 		monitorScope.launch {
 			while (true) {
-				mutableState.value = readCurrentState()
 				// The JDK has no cross-platform network-interface change callback; polling keeps desktop diagnostics current.
-				delay(DESKTOP_NETWORK_POLL_INTERVAL_MS)
+				delay(pollIntervalMs)
+				mutableState.value = readCurrentState()
 			}
 		}
 	}
@@ -145,11 +196,19 @@ class DesktopNetworkMonitor : NetworkMonitor {
 	fun close() = monitorScope.cancel()
 
 	private fun readCurrentState(): NetworkState {
-		val hasActiveInterface = NetworkInterface.getNetworkInterfaces()
-			.asSequence()
-			.any { networkInterface ->
-				networkInterface.isUp && !networkInterface.isLoopback && !networkInterface.isVirtual
-			}
+		val interfaces = try {
+			interfaceProvider()
+		} catch (e: SocketException) {
+			logInterfaceQueryFailure("Failed to enumerate network interfaces; reporting offline.", e)
+			return NetworkState(isOnline = false, type = NetworkType.Offline)
+		} ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
+
+		val hasActiveInterface = try {
+			interfaces.any(::isActiveUsableInterface)
+		} catch (e: SocketException) {
+			logInterfaceQueryFailure("Failed to iterate network interfaces; reporting offline.", e)
+			false
+		}
 
 		return if (hasActiveInterface) {
 			NetworkState(isOnline = true, type = NetworkType.Other)
@@ -158,8 +217,29 @@ class DesktopNetworkMonitor : NetworkMonitor {
 		}
 	}
 
+	private fun isActiveUsableInterface(networkInterface: NetworkInterfaceSnapshot): Boolean =
+		try {
+			networkInterface.isUp &&
+				!networkInterface.isLoopback &&
+				!networkInterface.isVirtual &&
+				networkInterface.inetAddresses.any(InetAddress::isUsableNetworkAddress)
+		} catch (e: SocketException) {
+			logInterfaceQueryFailure("Failed to inspect network interface; skipping interface.", e)
+			false
+		}
+
+	private fun logInterfaceQueryFailure(message: String, cause: SocketException) {
+		logger?.log(
+			level = LogLevel.Warning,
+			tag = LOG_TAG,
+			message = message,
+			cause = cause,
+		)
+	}
+
 	private companion object {
 		const val DESKTOP_NETWORK_POLL_INTERVAL_MS = 2_000L
+		const val LOG_TAG = "DesktopNetworkMonitor"
 	}
 }
 

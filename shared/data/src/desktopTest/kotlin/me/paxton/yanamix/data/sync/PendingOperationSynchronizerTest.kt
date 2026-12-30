@@ -1,5 +1,9 @@
 package me.paxton.yanamix.data.sync
 
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -192,6 +196,131 @@ class PendingOperationSynchronizerTest {
         assertTrue(store.pendingOperations().isEmpty(), "唤醒到期后队列必须排空")
         synchronizer.stop()
         syncScope.cancel()
+    }
+
+    @Test
+    fun startEntersWakeupsLoopWhenRecoverInFlightThrows() = runTest {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(delegate)
+        var failNextExecute = false
+        val driver = object : SqlDriver by delegate {
+            override fun execute(
+                identifier: Int?,
+                sql: String,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<Long> {
+                if (failNextExecute) {
+                    failNextExecute = false
+                    throw IllegalStateException("transient recoverInFlight failure")
+                }
+                return delegate.execute(identifier, sql, parameters, binders)
+            }
+        }
+        val store = PendingOperationStore(YanamixCache(driver), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+
+        val datasource = MultiServerDatasource()
+        val logger = RecordingLogger()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            logger = logger,
+        )
+
+        failNextExecute = true
+        synchronizer.start()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            logger.entries.any { entry ->
+                entry.level == LogLevel.Warning &&
+                    entry.tag == "PendingOperationSynchronizer" &&
+                    entry.message.contains("recoverInFlight")
+            },
+            "Startup recovery failure in recoverInFlight must be logged.",
+        )
+        assertEquals(1, datasource.favoriteCalls["server-1"], "Consumer loop must start and drain persisted operations.")
+        assertTrue(store.pendingOperations().isEmpty())
+
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-2", PendingOperationKind.SetFavorite, "false"))
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, datasource.favoriteCalls["server-1"], "Consumer loop must keep processing new enqueues.")
+
+        synchronizer.stop()
+        syncScope.cancel()
+        delegate.close()
+    }
+
+    @Test
+    fun startEntersWakeupsLoopWhenRestoreBlockedServersAndRescheduleDeferredRetriesThrow() = runTest {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(delegate)
+        var remainingQueryFailures = 0
+        val driver = object : SqlDriver by delegate {
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                if (remainingQueryFailures > 0) {
+                    remainingQueryFailures--
+                    throw IllegalStateException("transient startup query failure")
+                }
+                return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+        val store = PendingOperationStore(YanamixCache(driver), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-3", PendingOperationKind.SetFavorite, "true"))
+
+        val datasource = MultiServerDatasource()
+        val logger = RecordingLogger()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            logger = logger,
+        )
+
+        remainingQueryFailures = 3
+        synchronizer.start()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("recoverInFlight") },
+            "Startup recovery failure in recoverInFlight must be logged.",
+        )
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("restoreBlockedServers") },
+            "Startup recovery failure in restoreBlockedServers must be logged.",
+        )
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("rescheduleDeferredRetries") },
+            "Startup recovery failure in rescheduleDeferredRetries must be logged.",
+        )
+        assertEquals(1, datasource.favoriteCalls["server-1"], "Consumer loop must still start and drain operations.")
+        assertTrue(store.pendingOperations().isEmpty())
+
+        synchronizer.stop()
+        syncScope.cancel()
+        delegate.close()
     }
 
     /** P5o.5b 护栏 a：已到期的行不排唤醒——启动那一发 wakeup 直接排空它们。 */

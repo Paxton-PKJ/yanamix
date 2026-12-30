@@ -18,6 +18,9 @@ import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -198,6 +201,58 @@ class SettingsRepositoryTest {
 
         assertEquals(preferences, recreated.crossServerRecommendationPreferences.value)
         assertEquals(false, recreated.aggregationEnabled.value)
+    }
+
+    @Test
+    fun malformedRecommendationPreferencesFallBackToDefaultsAndStillLoadMediaImageQuality() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString(SettingsRepository.KeyCrossServerRecommendationPreferences, "{not-valid-json")
+        store.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.High.name)
+        val loggedWarnings = mutableListOf<Triple<LogLevel, String, Throwable?>>()
+        val logger = object : AppLogger {
+            override fun log(
+                level: LogLevel,
+                tag: String,
+                message: String,
+                cause: Throwable?,
+                context: LogContext?,
+            ) {
+                loggedWarnings += Triple(level, tag, cause)
+            }
+        }
+
+        val repository = SettingsRepository(
+            store = store,
+            scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+            logger = logger,
+        )
+
+        assertEquals(CrossServerRecommendationPreferences(), repository.crossServerRecommendationPreferences.value)
+        assertEquals(MediaImageQuality.High, repository.mediaImageQuality.value)
+        assertTrue(
+            loggedWarnings.any { (level, tag, cause) ->
+                level == LogLevel.Warning && tag == "SettingsRepository" && cause != null
+            },
+            "Malformed recommendation preferences should log a warning and fall back to defaults.",
+        )
+    }
+
+    @Test
+    fun unknownEnumInRecommendationPreferencesFallsBackToDefaultsAndStillLoadsMediaImageQuality() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString(
+            SettingsRepository.KeyCrossServerRecommendationPreferences,
+            """{"automaticServerRecommendationEnabled":true,"mode":"RemovedMode"}""",
+        )
+        store.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.Low.name)
+
+        val repository = SettingsRepository(
+            store = store,
+            scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+
+        assertEquals(CrossServerRecommendationPreferences(), repository.crossServerRecommendationPreferences.value)
+        assertEquals(MediaImageQuality.Low, repository.mediaImageQuality.value)
     }
 
     private class MemorySettingsStore : SettingsStore {

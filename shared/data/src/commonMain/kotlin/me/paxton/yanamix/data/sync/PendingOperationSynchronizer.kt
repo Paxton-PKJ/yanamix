@@ -117,9 +117,9 @@ class PendingOperationSynchronizer(
         worker?.let { return it }
         return scope.launch {
             coroutineScope {
-                store.recoverInFlight()
-                restoreBlockedServers()
-                rescheduleDeferredRetries()
+                runStartupRecoveryStep("recoverInFlight") { store.recoverInFlight() }
+                runStartupRecoveryStep("restoreBlockedServers") { restoreBlockedServers() }
+                runStartupRecoveryStep("rescheduleDeferredRetries") { rescheduleDeferredRetries() }
                 launch {
                     store.enqueueEvents.collect { wakeups.send(Unit) }
                 }
@@ -200,6 +200,7 @@ class PendingOperationSynchronizer(
         // （只有本循环与 drainOnce 顺序调用），InFlight 行只可能是上一轮 commit 失败或进程
         // 中断留下的，重置为 Pending 后本次排空即重发；不为此加轮询或定时器。
         store.recoverInFlight()
+        restoreBlockedServers()
         refreshBlockedServers()
         val networkState = networkMonitor.currentState
         if (networkState.isOnline) {
@@ -803,6 +804,37 @@ class PendingOperationSynchronizer(
                 LogContext.PENDING_OPERATION_STATUS_COMMIT_FAILED,
                 mapOf(
                     LogContext.EXTRA_PENDING_OPERATION_ERROR_KIND to (cause::class.simpleName ?: "Unknown"),
+                    LogContext.EXTRA_PENDING_OPERATION_ERROR_DETAIL to detail,
+                ),
+            ),
+        )
+    }
+
+    private suspend inline fun runStartupRecoveryStep(stepName: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logStartupRecoveryFailed(stepName, e)
+        }
+    }
+
+    private fun logStartupRecoveryFailed(stepName: String, error: Throwable) {
+        val detail = error.toString()
+        val message = localized(
+            simplifiedChinese = "待同步队列启动恢复失败：step=$stepName; errorDetail=$detail；继续启动消费循环",
+            fallback = "Pending queue startup recovery failed: step=$stepName; errorDetail=$detail; continuing to start consume loop",
+        )
+        logger?.log(
+            level = LogLevel.Warning,
+            tag = logTag,
+            message = message,
+            cause = error,
+            context = LogContext(
+                extras = mapOf(
+                    LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS to LogContext.PENDING_OPERATION_STATUS_DRAIN_FAILED,
+                    LogContext.EXTRA_PENDING_OPERATION_ERROR_KIND to (error::class.simpleName ?: "Unknown"),
                     LogContext.EXTRA_PENDING_OPERATION_ERROR_DETAIL to detail,
                 ),
             ),

@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.settings
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,8 @@ import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.ownedChildScope
 
@@ -27,6 +30,7 @@ import me.paxton.yanamix.data.ownedChildScope
 class SettingsRepository(
     private val store: SettingsStore,
     scope: CoroutineScope,
+    private val logger: AppLogger? = null,
 ) {
     private val scope = scope.ownedChildScope()
 
@@ -249,12 +253,27 @@ class SettingsRepository(
         }
 
     private suspend fun readCrossServerRecommendationPreferences(): CrossServerRecommendationPreferences {
-        val raw = store.readString(KeyCrossServerRecommendationPreferences)
-            ?: return CrossServerRecommendationPreferences()
-        return json.decodeFromString(CrossServerRecommendationPreferencesDto.serializer(), raw).toDomain()
+        return try {
+            val raw = store.readString(KeyCrossServerRecommendationPreferences)
+                ?: return CrossServerRecommendationPreferences()
+            json.decodeFromString(CrossServerRecommendationPreferencesDto.serializer(), raw).toDomain()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Malformed or incompatible persisted JSON/enum values must not abort startup loading
+            // of subsequent settings such as mediaImageQuality.
+            logger?.log(
+                level = LogLevel.Warning,
+                tag = LogTag,
+                message = "Failed to decode persisted cross-server recommendation preferences; falling back to defaults.",
+                cause = e,
+            )
+            CrossServerRecommendationPreferences()
+        }
     }
 
     companion object {
+        private const val LogTag = "SettingsRepository"
         const val KeyThemeMode = "theme_mode"
         const val KeyDynamicColorEnabled = "dynamic_color_enabled"
         const val KeySelectedPalette = "selected_palette"

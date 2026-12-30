@@ -61,7 +61,7 @@ import org.koin.dsl.module
 import org.koin.dsl.onClose
 
 val dataRealServerModule get() = module {
-    single { DataResources() } onClose { it?.close() }
+    single { DataResources(logger = getOrNull()) } onClose { it?.close() }
     // App-scoped mutation bus shared by every writer (media/user-data/session) and reader (holders).
     // See ADR-0041.
     single { RealDataChangeBus() } bind DataChangeBus::class
@@ -90,6 +90,7 @@ val dataRealServerModule get() = module {
         SettingsRepository(
             store = get<SettingsStore>(),
             scope = get<DataResources>().scope,
+            logger = getOrNull(),
         )
     } onClose { it?.close() }
     // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
