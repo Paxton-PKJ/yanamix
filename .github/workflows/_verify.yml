@@ -36,6 +36,16 @@ jobs:
       - name: Check UI i18n string resources and hardcoded CJK literals
         shell: pwsh
         run: python tools/ci/check_ui_i18n.py
+      - name: Review incoming Git objects
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
+        shell: pwsh
+        run: python tools/ci/check_repository.py --event
+      - name: Test documentation tools
+        shell: pwsh
+        run: python tools/tests/test_agent_docs.py
+      - name: Check documentation links and sources
+        shell: pwsh
+        run: python tools/agent_docs.py check --root .
       - id: scope
         shell: pwsh
         env:
