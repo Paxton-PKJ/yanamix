@@ -802,4 +802,57 @@ class SharedScopeMediaGcTest {
             assertFalse(extras.containsKey("cache.timing.gc_commits_ns"))
         }
     }
+
+    @Test
+    fun personDetailFilmographyRootsProtectUserStatesAndReclaimAfterRemoval() {
+        Fixture().use { f ->
+            val filmographyIds = listOf("person-movie", "person-series")
+            f.cache.transaction {
+                f.cache.cachedPersonDetailQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    person_id = "person-1",
+                    payload = "{}",
+                    payload_version = 2L,
+                    cached_at_epoch_ms = 1L,
+                )
+                filmographyIds.forEach { mediaId ->
+                    f.driver.insertUserState(MAIN_SCOPE, mediaId)
+                }
+            }
+
+            f.cache.transaction {
+                f.gc.deleteUnreferencedMediaRows(
+                    MAIN_SCOPE,
+                    DETAIL_ROOTS + filmographyIds + listOf("person-movie"),
+                )
+            }
+
+            assertEquals(
+                (PROTECTED_WITH_DETAILS + filmographyIds).sorted(),
+                f.idsOf("CachedMediaUserState"),
+                "人物参演作品的 user state 必须受 detailProtectedMediaIds 保护",
+            )
+            assertEquals(
+                1L,
+                f.cache.cachedPersonDetailQueries.countAll().executeAsOne(),
+                "SharedScopeMediaGc 不得删除 CachedPersonDetail 行",
+            )
+
+            f.cache.transaction {
+                f.cache.cachedPersonDetailQueries.deleteById(
+                    MAIN_SCOPE.serverId.value,
+                    MAIN_SCOPE.userId.value,
+                    "person-1",
+                )
+                f.gc.deleteUnreferencedMediaRows(MAIN_SCOPE, DETAIL_ROOTS)
+            }
+
+            assertEquals(
+                PROTECTED_WITH_DETAILS,
+                f.idsOf("CachedMediaUserState"),
+                "人物详情移除后，不再被引用的参演作品 user state 应被回收",
+            )
+        }
+    }
 }

@@ -8162,6 +8162,160 @@ class CachingMediaRepositoryTest {
         assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedPersonDetail(person.ref)))
     }
 
+    @Test
+    fun personDetailFilmographyUserStatesSurviveUnrelatedListGcAndStayReadable() = runTest {
+        val person = fullPersonDetail()
+        val filmographyIds = (person.movies + person.series).map { it.ref.mediaId.value }
+        val datasource = CountingMediaDatasource(
+            personDetailResult = person,
+            browseItems = listOf(mediaItem("unrelated", "Unrelated")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertEquals(
+            filmographyIds.toSet(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, filmographyIds)
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+        )
+
+        assertSuccess(
+            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+
+        assertEquals(
+            filmographyIds.toSet(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, filmographyIds)
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+            "常规列表写入触发 scope GC 后，人物参演作品的 user state 必须保留",
+        )
+        assertEquals(
+            person,
+            assertSuccess(fixture.repository.cachedPersonDetail(person.ref)),
+            "scope GC 后离线读取缓存的人物详情不得损坏",
+        )
+    }
+
+    @Test
+    fun corruptAndOldVersionPersonDetailRowsAreSkippedDuringListGcWithoutFailingWrites() = runTest {
+        val validPerson = fullPersonDetail()
+        val validFilmographyIds = (validPerson.movies + validPerson.series).map { it.ref.mediaId.value }
+        val oldVersionPerson = validPerson.copy(
+            ref = PersonRef(serverId, PersonId("person-old-version"), "Old Version Actor"),
+            name = "Old Version Actor",
+            movies = listOf(mediaItem("old-version-movie", "Old Version Movie")),
+            series = emptyList(),
+        )
+        val logger = RecordingAppLogger()
+        val datasource = CountingMediaDatasource(
+            personDetailResult = validPerson,
+            browseItems = listOf(mediaItem("unrelated", "Unrelated")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
+
+        assertSuccess(fixture.repository.personDetails(validPerson.ref))
+        datasource.personDetailResult = oldVersionPerson
+        assertSuccess(fixture.repository.personDetails(oldVersionPerson.ref))
+
+        val oldVersionRow = fixture.cache.cachedPersonDetailQueries
+            .selectById(serverId.value, userId.value, oldVersionPerson.ref.personId.value)
+            .executeAsOne()
+        fixture.cache.cachedPersonDetailQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            person_id = oldVersionPerson.ref.personId.value,
+            payload = oldVersionRow.payload,
+            payload_version = CachedPersonDetailPayload.VERSION - 1,
+            cached_at_epoch_ms = oldVersionRow.cached_at_epoch_ms,
+        )
+        fixture.cache.cachedPersonDetailQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            person_id = "person-corrupt",
+            payload = "{ not valid json",
+            payload_version = CachedPersonDetailPayload.VERSION,
+            cached_at_epoch_ms = 1L,
+        )
+
+        val browseResult = assertSuccess(
+            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+        assertEquals(datasource.browseItems, browseResult)
+
+        assertTrue(
+            logger.entries.any { entry ->
+                entry.level == LogLevel.Warning &&
+                    entry.tag == cacheLogTag &&
+                    entry.message.contains("person-corrupt")
+            },
+            "损坏的人物详情快照应记录 Warning 并跳过，日志: ${logger.entries.map { "${it.level} ${it.tag} ${it.message}" }}",
+        )
+        assertEquals(
+            validFilmographyIds.toSet(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, validFilmographyIds)
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+        )
+        assertEquals(validPerson, assertSuccess(fixture.repository.cachedPersonDetail(validPerson.ref)))
+        assertEquals(
+            emptyList(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, listOf("old-version-movie"))
+                .executeAsList(),
+            "旧版本人物详情快照不得继续保护未被引用的参演作品 user state",
+        )
+    }
+
+    @Test
+    fun personDetailFilmographyUserStatesAreReclaimedAfterPersonDetailRemoval() = runTest {
+        val person = fullPersonDetail()
+        val filmographyIds = (person.movies + person.series).map { it.ref.mediaId.value }
+        val datasource = CountingMediaDatasource(
+            personDetailResult = person,
+            browseItems = listOf(mediaItem("unrelated", "Unrelated")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertSuccess(
+            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+        assertEquals(
+            filmographyIds.toSet(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, filmographyIds)
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+        )
+
+        fixture.cache.cachedPersonDetailQueries.deleteById(
+            serverId.value,
+            userId.value,
+            person.ref.personId.value,
+        )
+        datasource.browseItems = listOf(mediaItem("unrelated-2", "Unrelated 2"))
+        assertSuccess(
+            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+
+        assertEquals(
+            emptyList(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, filmographyIds)
+                .executeAsList(),
+            "人物详情快照移除后，其不再被引用的参演作品 user state 应在下次 scope GC 中被回收",
+        )
+    }
+
     // endregion
 
     @Test

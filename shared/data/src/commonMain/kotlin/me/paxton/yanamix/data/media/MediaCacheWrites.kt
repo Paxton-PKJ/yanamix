@@ -917,6 +917,33 @@ internal class MediaCacheWrites(
                 payload.seasons.mapTo(this) { it.id }
                 payload.episodes.mapTo(this) { it.id }
             }
+        cache.cachedPersonDetailQueries
+            .selectByScope(scope.serverId.value, scope.userId.value)
+            .executeAsList()
+            .forEach { row ->
+                if (row.payload_version != CachedPersonDetailPayload.VERSION) return@forEach
+                val payload = try {
+                    json.decodeFromString<CachedPersonDetailPayload>(row.payload)
+                } catch (error: SerializationException) {
+                    logger?.log(
+                        LogLevel.Warning,
+                        cacheLogTag,
+                        "人物详情缓存根解码失败: ${row.person_id}",
+                        error,
+                    )
+                    return@forEach
+                } catch (error: IllegalArgumentException) {
+                    logger?.log(
+                        LogLevel.Warning,
+                        cacheLogTag,
+                        "人物详情缓存根格式无效: ${row.person_id}",
+                        error,
+                    )
+                    return@forEach
+                }
+                payload.movies.mapTo(this) { it.mediaId }
+                payload.series.mapTo(this) { it.mediaId }
+            }
     }.toList()
 
     private fun deleteUnreferencedImages(scope: CacheScope) {
