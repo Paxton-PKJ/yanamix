@@ -1,0 +1,204 @@
+name: Verification (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      docs_only:
+        description: Allow a conservatively classified prose-only PR to skip Gradle; never skips push, dispatch or release verification
+        type: boolean
+        default: false
+
+# Callers, including release.yml, must grant these read permissions. No secrets
+# are accepted or inherited; baseline lookup uses only the job's read-only token.
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    name: Check CI helpers and select scope
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Test all CI Python helpers
+        shell: pwsh
+        run: python -m unittest discover -s tools/ci -v
+      - id: scope
+        shell: pwsh
+        env:
+          ALLOW_DOCS_ONLY: ${{ inputs.docs_only }}
+        run: |
+          $arguments = @('tools/ci/fetch_baseline.py', 'classify')
+          if ($env:ALLOW_DOCS_ONLY -eq 'true') { $arguments += '--allow-docs-only' }
+          python @arguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  regression:
+    name: Regression (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [desktop, android]
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERIFY_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+      - name: Run full Gradle regression
+        id: gradle
+        run: |
+          $tasks = if ($env:VERIFY_TARGET -eq 'desktop') {
+            'desktopTest', ':app:desktop:test',
+            ':shared:danmaku:danmaku-ui:desktopAtlasDrawTypePreparationTest'
+          } else {
+            '--no-configuration-cache', '--init-script', 'tools/ci/build-model.init.gradle',
+            ':shared:platform:android:testAndroidHostTest',
+            ':shared:video-player:video-player-backend-mediamp:testAndroidHostTest',
+            ':app:android-mobile:processDebugMainManifest', ':app:android-tv:processDebugMainManifest',
+            ':app:android-mobile:compileDebugKotlin', ':app:android-tv:compileDebugKotlin',
+            ':app:android-mobile:assembleDebug', ':app:android-tv:assembleDebug'
+          }
+          Write-Output "Commit $env:GITHUB_SHA, Gradle tasks $tasks"
+          $env:PSModulePath = $env:YANAMIX_PS5_MODULE_PATH
+          $PSNativeCommandUseErrorActionPreference = $false
+          .\gradlew.bat @tasks --rerun-tasks --no-build-cache --continue --console=plain --stacktrace 2>&1 |
+            Tee-Object -FilePath gradle.log
+          $result = $LASTEXITCODE
+          "GRADLE_EXIT=$result" | Tee-Object -FilePath gradle.log -Append
+          exit $result
+      - name: Check production dependencies and merged Android manifests
+        if: matrix.target == 'android'
+        run: python tools/ci/check_build_model.py
+      - name: Check MediaMP native libraries in both APKs
+        if: matrix.target == 'android'
+        run: |
+          foreach ($app in 'android-mobile', 'android-tv') {
+            $apks = @(Get-ChildItem -Path "app/$app/build/outputs/apk/debug/*.apk")
+            if ($apks.Count -ne 1) { throw "Expected one debug APK for $app" }
+            $apk = [System.IO.Compression.ZipFile]::OpenRead($apks[0].FullName)
+            try {
+              $libs = $apk.Entries.FullName
+              if ($libs -match '^lib/[^/]+/lib(yanamix_mpv|mpv|mediampv)\.so$') {
+                throw "Legacy native player found in $app"
+              }
+              foreach ($abi in 'armeabi-v7a', 'arm64-v8a') {
+                if ($libs -notcontains "lib/$abi/libmediamp_wsola.so") { throw "Missing MediaMP $abi in $app" }
+              }
+            } finally { $apk.Dispose() }
+          }
+      - name: Collect actual task and testcase evidence
+        if: always() && steps.gradle.outcome != 'skipped'
+        run: |
+          python tools/ci/report_tests.py collect --target $env:VERIFY_TARGET --root . --output "ci-reports/$env:VERIFY_TARGET"
+          exit $LASTEXITCODE
+      - name: Record exact checkout and workflow identity
+        if: always() && steps.gradle.outcome != 'skipped'
+        run: |
+          python tools/ci/fetch_baseline.py identity --target $env:VERIFY_TARGET --output "ci-reports/$env:VERIFY_TARGET/identity.json"
+          exit $LASTEXITCODE
+      - name: Preserve target summary
+        if: always() && steps.gradle.outcome != 'skipped'
+        uses: actions/upload-artifact@v6
+        with:
+          name: verify-report-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ci-reports/${{ matrix.target }}/*
+          if-no-files-found: error
+      - name: Preserve raw failure and test evidence
+        if: always() && steps.gradle.outcome != 'skipped'
+        uses: actions/upload-artifact@v6
+        with:
+          name: verify-evidence-${{ matrix.target }}-${{ github.run_attempt }}
+          path: |
+            gradle.log
+            build/reports/build-model.json
+            app/**/build/test-results/**/TEST-*.xml
+            shared/**/build/test-results/**/TEST-*.xml
+            datasource/**/build/test-results/**/TEST-*.xml
+          if-no-files-found: error
+
+  comparison:
+    name: Aggregate reports and compare trusted dev baseline
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true'
+    needs: [plan, regression]
+    runs-on: windows-2025
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: verify-report-*-${{ github.run_attempt }}
+          path: ci-current
+      - name: Validate both current source identities
+        run: python tools/ci/fetch_baseline.py validate-current --root ci-current
+      - name: Locate exact trusted dev baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/fetch_baseline.py fetch --output ci-baseline
+      - name: Aggregate both targets and compare available evidence
+        if: always()
+        run: python tools/ci/report_tests.py compare --current ci-current --baseline ci-baseline --output ci-comparison
+      - name: Preserve comparison and baseline availability
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: verify-comparison-${{ github.run_attempt }}
+          path: |
+            ci-comparison/*
+            ci-baseline/baseline.json
+          if-no-files-found: error
+
+  complete:
+    name: Required verification results
+    if: always()
+    needs: [plan, regression, comparison]
+    runs-on: windows-2025
+    permissions: {}
+    steps:
+      - shell: pwsh
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          DOCS_ONLY: ${{ needs.plan.outputs.docs_only }}
+          REGRESSION_RESULT: ${{ needs.regression.result }}
+          COMPARISON_RESULT: ${{ needs.comparison.result }}
+        run: |
+          if ($env:PLAN_RESULT -ne 'success') { throw 'CI helper tests or scope selection did not succeed' }
+          if ($env:DOCS_ONLY -eq 'true') {
+            if ($env:REGRESSION_RESULT -ne 'skipped' -or $env:COMPARISON_RESULT -ne 'skipped') {
+              throw 'Unexpected docs-only job results'
+            }
+            'Prose-only PR: CI helper tests passed; Gradle regression was explicitly skipped by the conservative whitelist.' >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            if ($env:REGRESSION_RESULT -ne 'success' -or $env:COMPARISON_RESULT -ne 'success') {
+              throw "Required jobs did not succeed: regression=$env:REGRESSION_RESULT comparison=$env:COMPARISON_RESULT"
+            }
+          }

@@ -10,12 +10,27 @@ import java.util.UUID
 import jdk.jfr.consumer.RecordingFile
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import me.paxton.yanamix.platform.desktop.DesktopAppLogger
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace
 
 class UnifiedCaptureTest {
+    // File descriptor I/O (for example a process stream) can produce a JFR event
+    // with no path. Only the named file under this recording's UUID is evidence.
+    private fun matchesFixtureIo(directory: Path, recordedPath: String?): Boolean =
+        directory.resolve("fixture-io.txt").toString() == recordedPath
+
+    @Test
+    fun pathlessOrOtherRecordingIoDoesNotSatisfyFixtureCheck() {
+        val directory = Path.of("recordings", "current").toAbsolutePath()
+        val other = directory.resolveSibling("other").resolve("fixture-io.txt")
+        assertFalse(matchesFixtureIo(directory, null))
+        assertFalse(matchesFixtureIo(directory, other.toString()))
+        assertTrue(matchesFixtureIo(directory, directory.resolve("fixture-io.txt").toString()))
+    }
+
     @Test(timeout = 300_000) // Existing controlled-graphics budget, not a capture limit.
     fun realRecordingPreservesClockQueueIoLogsAndPlayerPair() {
         if (!System.getProperty("os.name").startsWith("Windows")) return
@@ -37,8 +52,10 @@ class UnifiedCaptureTest {
         assertTrue(dispatch.isNotEmpty())
         assertTrue(dispatch.all { it.getLong("enteredNano") >= it.getLong("postedNano") &&
             it.getLong("exitedNano") >= it.getLong("enteredNano") && it.thread.osThreadId > 0 })
-        assertTrue(events.any { it.eventType.name == "jdk.FileWrite" && it.getString("path").endsWith("fixture-io.txt") })
-        assertTrue(events.any { it.eventType.name == "jdk.FileRead" && it.getString("path").endsWith("fixture-io.txt") })
+        for (eventName in listOf("jdk.FileWrite", "jdk.FileRead")) {
+            assertTrue(events.any { it.eventType.name == eventName && matchesFixtureIo(directory, it.getString("path")) },
+                "Missing $eventName for this recording's fixture-io.txt")
+        }
         assertTrue(events.any { it.eventType.name == "jdk.SystemGC" })
         assertTrue(events.any { it.eventType.name == "yanamix.UserStutter" })
         assertTrue(events.any { it.eventType.name == "yanamix.SkikoSpan" &&

@@ -1,0 +1,70 @@
+name: Set up the Windows build environment
+description: Corretto 21, Python 3.11, catalog-selected Android SDK and read-only-by-default Gradle dependency caches
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v5
+      with:
+        distribution: corretto
+        java-version: '21'
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.11'
+    - uses: gradle/actions/setup-gradle@v5
+      with:
+        # PRs (including forks), manual builds and release tags cannot write.
+        cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
+        # Cache dependencies/tooling, never a previous local build-cache result.
+        # No project build directory or test-result cache is configured here.
+        gradle-home-cache-excludes: |
+          caches/build-cache-1
+        cache-cleanup: never
+    - name: Install the Android platform declared by the project
+      shell: pwsh
+      run: |
+        $api = python -c "import pathlib,tomllib; print(int(tomllib.loads(pathlib.Path('gradle/libs.versions.toml').read_text(encoding='utf-8'))['versions']['android-compileSdk']))"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($api -notmatch '^\d+$') { throw 'Invalid android-compileSdk in the version catalog' }
+        # API 37 is published as platforms;android-37.0.
+        $platform = if ([int]$api -eq 37) { 'android-37.0' } else { "android-$api" }
+        if (-not $env:ANDROID_HOME) { throw 'Windows runner did not provide ANDROID_HOME' }
+        if (-not (Test-Path -LiteralPath "$env:ANDROID_HOME/platforms/$platform/android.jar")) {
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" "platforms;$platform"
+          $sdkExit = $LASTEXITCODE
+          "SDKMANAGER_EXIT=$sdkExit"
+          if ($sdkExit -ne 0) { exit $sdkExit }
+        }
+        if (-not (Test-Path -LiteralPath "$env:ANDROID_HOME/platforms/$platform/android.jar")) {
+          throw "Android platform $platform was not installed"
+        }
+        "YANAMIX_ANDROID_PLATFORM=$platform" >> $env:GITHUB_ENV
+        "Android platform: $platform; SDK: $env:ANDROID_HOME"
+    - name: Preserve Windows PowerShell modules and record display capabilities
+      shell: pwsh
+      run: |
+        $originalModulePath = $env:PSModulePath
+        $ps5ModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+        if (-not (Test-Path -LiteralPath $ps5ModulePath)) { throw 'Windows PowerShell module directory is missing' }
+        # Gradle launches powershell.exe 5.1. Expose only its module path to
+        # those invocations, leaving subsequent pwsh 7 steps untouched.
+        try {
+          $env:PSModulePath = $ps5ModulePath
+          powershell.exe -NoProfile -NonInteractive -Command '$ErrorActionPreference="Stop"; $null=Get-Command Get-FileHash; $PSVersionTable.PSVersion.ToString()'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5 native-build module check failed' }
+        } finally {
+          $env:PSModulePath = $originalModulePath
+        }
+        "YANAMIX_PS5_MODULE_PATH=$ps5ModulePath" >> $env:GITHUB_ENV
+        $displays = @(Get-CimInstance Win32_VideoController)
+        $displays | Format-Table Name, AdapterCompatibility, CurrentRefreshRate | Out-Host
+        if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+            -not ($displays | Where-Object { $_.Name -notmatch 'Microsoft|Hyper-V' })) {
+          'YANAMIX_TEST_VIRTUAL_DISPLAY=true' >> $env:GITHUB_ENV
+          'Virtual/software display detected. Hardware rendering and display-sync checks cannot be inferred from this runner.'
+        }
+        "Runner: $env:RUNNER_OS/$env:RUNNER_ARCH; image: $env:ImageOS/$env:ImageVersion"
+        java -version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        python --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
