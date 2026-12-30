@@ -18,149 +18,99 @@ selectByMediaIds:
 SELECT * FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
 selectEffectiveByMediaIds:
-WITH pending_overlay AS (
-    SELECT
-        base.server_id,
-        base.user_id,
-        base.entity_id AS media_id,
-        (
-            SELECT candidate.payload
-            FROM PendingOperation AS candidate
-            WHERE candidate.server_id = base.server_id
-              AND candidate.user_id = base.user_id
-              AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind = 'SetFavorite'
-              AND candidate.state IN ('Pending', 'InFlight')
-            ORDER BY candidate.id DESC
-            LIMIT 1
-        ) AS favorite_payload,
-        (
-            SELECT candidate.payload
-            FROM PendingOperation AS candidate
-            WHERE candidate.server_id = base.server_id
-              AND candidate.user_id = base.user_id
-              AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind = 'SetWatched'
-              AND candidate.state IN ('Pending', 'InFlight')
-            ORDER BY candidate.id DESC
-            LIMIT 1
-        ) AS watched_payload,
-        (
-            SELECT candidate.id
-            FROM PendingOperation AS candidate
-            WHERE candidate.server_id = base.server_id
-              AND candidate.user_id = base.user_id
-              AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind = 'SetWatched'
-              AND candidate.state IN ('Pending', 'InFlight')
-            ORDER BY candidate.id DESC
-            LIMIT 1
-        ) AS watched_id,
-        (
-            SELECT candidate.id
-            FROM PendingOperation AS candidate
-            WHERE candidate.server_id = base.server_id
-              AND candidate.user_id = base.user_id
-              AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind IN ('SetProgress', 'ReportStop')
-              AND candidate.state IN ('Pending', 'InFlight')
-            ORDER BY candidate.id DESC
-            LIMIT 1
-        ) AS progress_id,
-        (
-            SELECT candidate.payload
-            FROM PendingOperation AS candidate
-            WHERE candidate.server_id = base.server_id
-              AND candidate.user_id = base.user_id
-              AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind IN ('SetProgress', 'ReportStop')
-              AND candidate.state IN ('Pending', 'InFlight')
-            ORDER BY candidate.id DESC
-            LIMIT 1
-        ) AS progress_payload,
-        (
-            SELECT candidate.created_at_epoch_ms
-            FROM PendingOperation AS candidate
-            WHERE candidate.server_id = base.server_id
-              AND candidate.user_id = base.user_id
-              AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
-              AND candidate.state IN ('Pending', 'InFlight')
-            ORDER BY candidate.id DESC
-            LIMIT 1
-        ) AS created_at_epoch_ms
+WITH candidate_outer AS (
+    SELECT server_id, user_id, media_id
     FROM (
-        SELECT server_id, user_id, entity_id
+        SELECT server_id, user_id, media_id
+        FROM CachedMediaUserState
+        UNION
+        SELECT server_id, user_id, entity_id AS media_id
         FROM PendingOperation
         WHERE op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
           AND state IN ('Pending', 'InFlight')
-        GROUP BY server_id, user_id, entity_id
-    ) AS base
+    ) AS candidate_outer
+    WHERE candidate_outer.server_id = :server_id
+      AND candidate_outer.user_id = :user_id
+      AND candidate_outer.media_id IN :media_id
+),
+scoped_pending AS (
+    SELECT
+        candidate_outer.server_id,
+        candidate_outer.user_id,
+        candidate_outer.media_id,
+        MAX(CASE WHEN p.op_kind = 'SetFavorite' THEN p.id END) AS favorite_id,
+        MAX(CASE WHEN p.op_kind = 'SetWatched' THEN p.id END) AS watched_id,
+        MAX(CASE WHEN p.op_kind IN ('SetProgress', 'ReportStop') THEN p.id END) AS progress_id,
+        MAX(p.id) AS latest_id
+    FROM candidate_outer
+    LEFT JOIN PendingOperation AS p
+        ON p.server_id = candidate_outer.server_id
+       AND p.user_id = candidate_outer.user_id
+       AND p.entity_id = candidate_outer.media_id
+       AND p.op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
+       AND p.state IN ('Pending', 'InFlight')
+    GROUP BY candidate_outer.server_id, candidate_outer.user_id, candidate_outer.media_id
 )
 SELECT
-    candidate_outer.server_id,
-    candidate_outer.user_id,
-    candidate_outer.media_id,
+    pending.server_id,
+    pending.user_id,
+    pending.media_id,
     CASE
         -- Keep the nullable confirmation branch first for every watched column. Literal-first CASE
         -- branches make SQLDelight infer a non-null generated type and insert !! before the mapper.
-        WHEN pending.watched_payload IS NULL THEN user_state.watched_status
-        WHEN pending.watched_payload = 'Watched' THEN 'Watched'
-        WHEN pending.watched_payload = 'Unwatched' THEN 'Unwatched'
+        WHEN watched_op.payload IS NULL THEN user_state.watched_status
+        WHEN watched_op.payload = 'Watched' THEN 'Watched'
+        WHEN watched_op.payload = 'Unwatched' THEN 'Unwatched'
         ELSE user_state.watched_status
     END AS watched_status,
     CASE
-        WHEN pending.watched_payload IS NULL THEN user_state.playback_position_ms
-        WHEN pending.watched_payload = 'Watched' THEN NULL
-        WHEN pending.watched_payload = 'Unwatched' THEN NULL
+        WHEN watched_op.payload IS NULL THEN user_state.playback_position_ms
+        WHEN watched_op.payload = 'Watched' THEN NULL
+        WHEN watched_op.payload = 'Unwatched' THEN NULL
         ELSE user_state.playback_position_ms
     END AS playback_position_ms,
     CASE
-        WHEN pending.watched_payload IS NULL THEN user_state.playback_duration_ms
-        WHEN pending.watched_payload = 'Watched' THEN NULL
-        WHEN pending.watched_payload = 'Unwatched' THEN NULL
+        WHEN watched_op.payload IS NULL THEN user_state.playback_duration_ms
+        WHEN watched_op.payload = 'Watched' THEN NULL
+        WHEN watched_op.payload = 'Unwatched' THEN NULL
         ELSE user_state.playback_duration_ms
     END AS playback_duration_ms,
     CASE
-        WHEN pending.watched_payload IS NULL THEN user_state.last_played_epoch_ms
-        WHEN pending.watched_payload = 'Watched' THEN NULL
-        WHEN pending.watched_payload = 'Unwatched' THEN NULL
+        WHEN watched_op.payload IS NULL THEN user_state.last_played_epoch_ms
+        WHEN watched_op.payload = 'Watched' THEN NULL
+        WHEN watched_op.payload = 'Unwatched' THEN NULL
         ELSE user_state.last_played_epoch_ms
     END AS last_played_epoch_ms,
     CASE
         -- Keep the nullable confirmation branch first so SQLDelight preserves Long? in generated
         -- code; putting the literal branches first makes it emit cursor.getLong(...)!! and turns
         -- an intentionally unknown confirmed value into an exception before legacy fallback.
-        WHEN pending.favorite_payload IS NULL THEN user_state.is_favorite
-        WHEN pending.favorite_payload = 'true' THEN 1
-        WHEN pending.favorite_payload = 'false' THEN 0
+        WHEN favorite_op.payload IS NULL THEN user_state.is_favorite
+        WHEN favorite_op.payload = 'true' THEN 1
+        WHEN favorite_op.payload = 'false' THEN 0
         ELSE user_state.is_favorite
     END AS is_favorite,
     user_state.unplayed_item_count,
     -- A pending-only row is a valid derived user-state candidate. Its enqueue time is retained
     -- for the row contract, but Resource freshness never reads this field: list/detail snapshots
     -- supply CacheRead.Hit.lastLoadedAtEpochMs from their own successful-load timestamps.
-    COALESCE(user_state.cached_at_epoch_ms, pending.created_at_epoch_ms) AS cached_at_epoch_ms,
+    COALESCE(user_state.cached_at_epoch_ms, latest_op.created_at_epoch_ms) AS cached_at_epoch_ms,
     pending.watched_id,
     pending.progress_id,
-    pending.progress_payload
-FROM (
-    SELECT server_id, user_id, media_id
-    FROM CachedMediaUserState
-    UNION
-    SELECT server_id, user_id, entity_id AS media_id
-    FROM PendingOperation
-    WHERE op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop') AND state IN ('Pending', 'InFlight')
-) AS candidate_outer
+    progress_op.payload AS progress_payload
+FROM scoped_pending AS pending
 LEFT JOIN CachedMediaUserState AS user_state
-    ON candidate_outer.server_id = user_state.server_id
-    AND candidate_outer.user_id = user_state.user_id
-    AND candidate_outer.media_id = user_state.media_id
-LEFT JOIN pending_overlay AS pending
-    ON pending.server_id = candidate_outer.server_id
-    AND pending.user_id = candidate_outer.user_id
-    AND pending.media_id = candidate_outer.media_id
-WHERE candidate_outer.server_id = ? AND candidate_outer.user_id = ? AND candidate_outer.media_id IN ?;
+    ON pending.server_id = user_state.server_id
+    AND pending.user_id = user_state.user_id
+    AND pending.media_id = user_state.media_id
+LEFT JOIN PendingOperation AS favorite_op
+    ON favorite_op.id = pending.favorite_id
+LEFT JOIN PendingOperation AS watched_op
+    ON watched_op.id = pending.watched_id
+LEFT JOIN PendingOperation AS progress_op
+    ON progress_op.id = pending.progress_id
+LEFT JOIN PendingOperation AS latest_op
+    ON latest_op.id = pending.latest_id;
 
 insertOrReplace:
 INSERT OR REPLACE INTO CachedMediaUserState (

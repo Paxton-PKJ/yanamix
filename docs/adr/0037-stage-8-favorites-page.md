@@ -5,7 +5,7 @@
 Accepted
 
 Builds on the per-tab backstack model of [ADR-0032](0032-stage-8-per-tab-backstack-and-page-transitions.md)
-/ [ADR-0033](0033-stage-8-nav3-adoption.md), reuses the search filter/display UI patterns from the
+/ [ADR-0033](0033-stage-8-navigation3-adoption.md), reuses the search filter/display UI patterns from the
 search page, and reuses the details-page card layouts (`SeasonCard` / `CreditCard` / `EpisodeCard`)
 and the library-browser poster card.
 
