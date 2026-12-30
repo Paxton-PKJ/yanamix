@@ -14646,7 +14646,9 @@ class CachingMediaRepositoryTest {
             "INSERT INTO temp.YanamixScopeGcRoots(media_id) SELECT media_id FROM CachedQueryResult " +
                 "WHERE server_id = ? AND user_id = ? UNION SELECT media_id FROM CachedMediaLibraryMembership " +
                 "WHERE server_id = ? AND user_id = ? UNION SELECT entity_id FROM PendingOperation " +
-                "WHERE server_id = ? AND user_id = ? AND state IN ('Pending', 'InFlight')"
+                "WHERE server_id = ? AND user_id = ? AND state IN ('Pending', 'InFlight') " +
+                "UNION SELECT ref_media_id FROM CachedMediaDetailRef " +
+                "WHERE server_id = ? AND user_id = ? AND payload_version = ?"
         const val SHARED_GC_DELETE_CONTRIBUTIONS =
             "DELETE FROM CachedMediaItemContribution WHERE server_id = ? AND user_id = ? AND media_id NOT IN " +
                 "(SELECT media_id FROM temp.YanamixScopeGcRoots)"
