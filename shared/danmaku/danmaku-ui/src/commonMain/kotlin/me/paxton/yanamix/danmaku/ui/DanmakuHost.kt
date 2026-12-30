@@ -114,19 +114,7 @@ fun DanmakuHost(
     // 的一个单位 = 缩放前 1 物理 px（scale(s) 才映射到最终物理），故 measuredWidth 直接用物理 px 宽即与 P 空间
     // 的 hostWidth(=size.width/s) 同口径，不再 ÷density。
     LaunchedEffect(state, frameTrace, textMeasurer, fontFamily, bold, textDrawExperiment, widthMeasurerOwner) {
-        state.setWidthMeasurer(
-            owner = widthMeasurerOwner,
-            codePointAdvanceMeasurer = { codePointText ->
-                measureSingleLine(
-                    measurer = textMeasurer,
-                    text = codePointText,
-                    fontSizePx = DanmakuHostState.BASE_FONT_SIZE,
-                    fontFamily = fontFamily,
-                    bold = bold,
-                    skipCache = true,
-                ).size.width.toFloat()
-            },
-        ) { text ->
+        state.setWidthMeasurer(widthMeasurerOwner) { text ->
             // 真实文本测量调用计数（探针关闭时不计数）；渲染 layout 缓存命中不经此闭包。
             frameTrace?.onWidthMeasure()
             textDrawExperiment?.widthMeasured()

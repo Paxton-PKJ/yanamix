@@ -9,8 +9,12 @@ import kotlin.time.TimeSource
 
 /**
  * Deterministic seek backfill benchmark on a 10,000-comment, 24-minute timeline seeking to 80%.
- * Compares unpruned (`codePointAdvanceMeasurer = null`) vs content-calibrated pruned runs and
- * verifies visibility parity, >95% reduction in `widthMeasurer` calls, and bounded `baseWidthCache`.
+ * Verifies:
+ * 1. Cold first seek uses exact full-string measurement while keeping `baseWidthCache` bounded to
+ *    in-flight/emitted comments (zero expired-comment cache pollution).
+ * 2. Subsequent seeks within the same `(dataGeneration, font, convertToSimplified)` generation use
+ *    mathematically proven prefix-max bounds to reduce `widthMeasurer` calls by >95% with exact
+ *    visibility parity.
  */
 class DanmakuSeekBackfillBenchmarkTest {
 
@@ -37,95 +41,89 @@ class DanmakuSeekBackfillBenchmarkTest {
         }
     }
 
-    private fun syntheticMeasure(text: String): Float {
-        var width = 0f
-        forEachCodePoint(text) { cp ->
-            width += if (cp > 127) 24f else 12f
-        }
-        return width
-    }
+    private fun syntheticMeasure(text: String): Float =
+        text.sumOf { if (it.code > 127) 24 else 12 }.toFloat()
 
-    private data class RunResult(
+    private data class SeekMetrics(
         val elapsedUs: Long,
         val measureCalls: Int,
-        val calibrationCalls: Int,
         val cacheSize: Int,
+        val provenPrefix: Int,
         val visibleSnapshot: List<Triple<String, Int, Long>>,
     )
 
-    private fun runSeek(dataset: List<Danmaku>, seekPosMs: Long, enablePruning: Boolean): RunResult {
-        var measureCalls = 0
-        var calibrationCalls = 0
-        val cpMeasurer: ((String) -> Float)? = if (enablePruning) {
-            { cp ->
-                calibrationCalls++
-                syntheticMeasure(cp)
-            }
-        } else {
-            null
-        }
-        val state = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
-            setWidthMeasurer(
-                codePointAdvanceMeasurer = cpMeasurer,
-                measurer = { text ->
-                    measureCalls++
-                    syntheticMeasure(text)
-                },
-            )
-            setHostSize(1920f, 1080f, 1f)
-            repopulate(dataset, 0L, enterFromRightEdge = true)
-            setPaused(false)
-        }
-
+    private fun measureSeek(
+        state: DanmakuHostState,
+        seekPosMs: Long,
+        counter: () -> Int,
+        resetCounter: () -> Unit,
+    ): SeekMetrics {
+        resetCounter()
         val mark = TimeSource.Monotonic.markNow()
         state.seek(seekPosMs)
         state.tick(1_000_000_000L + seekPosMs * 1_000_000L)
         val elapsed = mark.elapsedNow()
-
-        return RunResult(
+        return SeekMetrics(
             elapsedUs = elapsed.inWholeMicroseconds,
-            measureCalls = measureCalls,
-            calibrationCalls = calibrationCalls,
+            measureCalls = counter(),
             cacheSize = state.baseWidthCacheSize,
+            provenPrefix = state.provenRollingPrefixLength,
             visibleSnapshot = state.visibleDanmaku.map { Triple(it.danmaku.id, it.track, it.entryTimeMs) },
         )
     }
 
     @Test
-    fun benchmarkSeekAt80PercentOf10000Comments_reducesMeasuresOver95PercentAndMatchesExactVisibility() {
+    fun benchmarkSeekAt80PercentOf10000Comments_boundsCacheOnFirstSeekAndPrunesSubsequentSeeksOver95Percent() {
         val dataset = buildDataset()
-        val seekPosMs = (24L * 60L * 1000L * 80L) / 100L // 1,152,000 ms
+        val firstSeekPosMs = (24L * 60L * 1000L * 80L) / 100L // 1,152,000 ms
+        val secondSeekPosMs = firstSeekPosMs - 60_000L // 1,092,000 ms
 
-        // Warm-up to reduce JIT noise in timing output
-        runSeek(dataset, seekPosMs, enablePruning = false)
-        runSeek(dataset, seekPosMs, enablePruning = true)
+        var refMeasures = 0
+        val refState = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
+            setWidthMeasurer { text -> refMeasures++; syntheticMeasure(text) }
+            setHostSize(1920f, 1080f, 1f)
+            repopulate(dataset, 0L, enterFromRightEdge = true)
+            setPaused(false)
+        }
+        val coldSecondRef = measureSeek(refState, secondSeekPosMs, { refMeasures }, { refMeasures = 0 })
 
-        val unpruned = runSeek(dataset, seekPosMs, enablePruning = false)
-        val pruned = runSeek(dataset, seekPosMs, enablePruning = true)
+        var measures = 0
+        val state = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
+            setWidthMeasurer { text -> measures++; syntheticMeasure(text) }
+            setHostSize(1920f, 1080f, 1f)
+            repopulate(dataset, 0L, enterFromRightEdge = true)
+            setPaused(false)
+        }
+        val firstSeek = measureSeek(state, firstSeekPosMs, { measures }, { measures = 0 })
+        val secondSeek = measureSeek(state, secondSeekPosMs, { measures }, { measures = 0 })
 
-        val totalPrunedCalls = pruned.measureCalls + pruned.calibrationCalls
-        val reductionPct = if (unpruned.measureCalls > 0) {
-            (1.0 - totalPrunedCalls.toDouble() / unpruned.measureCalls.toDouble()) * 100.0
+        val reductionPct = if (coldSecondRef.measureCalls > 0) {
+            (1.0 - secondSeek.measureCalls.toDouble() / coldSecondRef.measureCalls.toDouble()) * 100.0
         } else {
             0.0
         }
 
         println(
-            "BENCHMARK_POST_FIX: " +
-                "unpruned(elapsedUs=${unpruned.elapsedUs}, measureCalls=${unpruned.measureCalls}, cacheSize=${unpruned.cacheSize}, visible=${unpruned.visibleSnapshot.size}) " +
-                "pruned(elapsedUs=${pruned.elapsedUs}, measureCalls=${pruned.measureCalls}, calibrationCalls=${pruned.calibrationCalls}, cacheSize=${pruned.cacheSize}, visible=${pruned.visibleSnapshot.size}) " +
-                "totalCallReductionPct=$reductionPct",
+            "BENCHMARK_PROVEN_BOUND: " +
+                "firstSeek(elapsedUs=${firstSeek.elapsedUs}, measureCalls=${firstSeek.measureCalls}, cacheSize=${firstSeek.cacheSize}, provenPrefix=${firstSeek.provenPrefix}, visible=${firstSeek.visibleSnapshot.size}) " +
+                "secondSeekColdRef(elapsedUs=${coldSecondRef.elapsedUs}, measureCalls=${coldSecondRef.measureCalls}, cacheSize=${coldSecondRef.cacheSize}, visible=${coldSecondRef.visibleSnapshot.size}) " +
+                "secondSeekProven(elapsedUs=${secondSeek.elapsedUs}, measureCalls=${secondSeek.measureCalls}, cacheSize=${secondSeek.cacheSize}, visible=${secondSeek.visibleSnapshot.size}) " +
+                "secondSeekCallReductionPct=$reductionPct",
         )
 
-        assertTrue(pruned.visibleSnapshot.isNotEmpty())
-        assertEquals(unpruned.visibleSnapshot, pruned.visibleSnapshot, "Pruned seek must produce exact same visible danmaku")
+        assertTrue(firstSeek.visibleSnapshot.isNotEmpty())
         assertTrue(
-            reductionPct > 95.0,
-            "Expected >95% reduction in total measurement calls, got $reductionPct% ($totalPrunedCalls vs ${unpruned.measureCalls})",
+            firstSeek.cacheSize <= firstSeek.visibleSnapshot.size,
+            "First seek baseWidthCache (${firstSeek.cacheSize}) must stay bounded to in-flight comments (${firstSeek.visibleSnapshot.size})",
+        )
+        assertEquals(
+            coldSecondRef.visibleSnapshot,
+            secondSeek.visibleSnapshot,
+            "Subsequent seek must match cold exact scan",
         )
         assertTrue(
-            pruned.cacheSize <= pruned.visibleSnapshot.size,
-            "baseWidthCache (${pruned.cacheSize}) must not grow with expired historical comments (visible=${pruned.visibleSnapshot.size})",
+            reductionPct > 95.0,
+            "Expected >95% reduction in measurement calls on subsequent seek, got $reductionPct% (${secondSeek.measureCalls} vs ${coldSecondRef.measureCalls})",
         )
     }
 }
