@@ -73,7 +73,7 @@ stage-1 核心契约（见 `stage-1-core-contract-plan.md`）已完成。本文�
 
 推迟理由：这些都是**行为**，且属于「局部、加起来便宜」的改动（加一个 use-case、给一个接口加方法、加一段 UI），事后补不会动到 domain/datasource-api 的核心契约——前提是 §3 的身份与比较键现在就备好。
 
-> **落地入口（回填）：** 本节全部推迟项已由 [ADR-0042 服务器聚合模式](../../adr/0042-server-aggregation-mode.md) 承接并落地：
+> **落地入口（回填）：** 本节全部推迟项已由 [ADR-0042 服务器聚合模式](../adr/0042-server-aggregation-mode.md) 承接并落地：
 > - 「多 server 扇出查询、聚合搜索 use-case、分区结果模型」→ ADR-0042 §4 / §10（`ServerPartitioned<T>` + `AggregateContentUseCase`，`shared/data`）。
 > - 「详情判同 use-case（强键 + 弱键 + 置信度 + 去其他 server 查）」→ ADR-0042 §7，实现见
 >   `shared/data/.../aggregation/RealFindSameMediaAcrossServersUseCase.kt`（弱键改为**确定性判等**，标定结果见 ADR-0042 §7 与 Revision History v1.1）。

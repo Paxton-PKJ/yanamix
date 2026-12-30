@@ -84,6 +84,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.toMediaItemFilterOptions
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeriesOrSeason
+import me.paxton.yanamix.ui.foundation.media.imageUrl
 import me.paxton.yanamix.ui.foundation.media.libraryMediaCardSubtitle
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
@@ -680,13 +682,6 @@ private fun BrowserCaption(title: String, subtitle: String?) {
         }
     }
 }
-
-private fun MediaItem.imageUrl(kind: MediaImageKind): String? =
-    images.firstOrNull { it.kind == kind }?.url
-
-/** 集数角标：剧集/季（与收藏页 episodeCountIfSeriesOrSeason 一致）。 */
-private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
-    if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
 
 @Composable
 private fun ContinueWatchingGrid(
