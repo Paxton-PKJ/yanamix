@@ -268,6 +268,59 @@ class DataModuleTest {
         }
     }
 
+    @Test
+    fun stopEnqueueLogOpensATrace() = runTest {
+        val logger = RecordingAppLogger()
+        val (driver, cache) = inMemoryCache()
+        val koin = startKoin {
+            modules(
+                productionSupportModule(logger),
+                dataRealServerModule,
+                module {
+                    single<SqlDriver> { driver }
+                    single { cache }
+                },
+            )
+        }.koin
+        try {
+            assertSame(cache, koin.get<YanamixCache>())
+            assertSame(driver, koin.get<SqlDriver>())
+            val manager = koin.get<PlaybackSessionManager>()
+            val prepared = assertIs<DomainResult.Success<PreparedPlaybackSession>>(
+                manager.prepare(
+                    PlaybackSessionPrepareRequest(
+                        ref = MediaRef(ServerId("server-1"), MediaId("media-stop-trace")),
+                        userId = UserId("user-1"),
+                        media = PlayerMedia(
+                            id = "media-stop-trace",
+                            sources = listOf(PlayerMediaSource(id = "source-1", uri = "https://example.test/video")),
+                            duration = 30.minutes,
+                        ),
+                        reporter = null,
+                    ),
+                ),
+            )
+            // Offline start failure + stop must enqueue ReportStop inside withNewTrace.
+            manager.reportStarted(prepared.value.ref, 1.minutes)
+            assertIs<DomainResult.Success<Unit>>(manager.reportStopped(prepared.value.ref, 5.minutes))
+
+            val enqueued = logger.entries.single {
+                it.context?.extras?.get(LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS) ==
+                    LogContext.PENDING_OPERATION_STATUS_ENQUEUED &&
+                    it.context?.extras?.get(LogContext.EXTRA_PENDING_OPERATION_KIND) ==
+                    PendingOperationKind.ReportStop.name
+            }
+            assertNotNull(
+                enqueued.traceId,
+                "停止入队日志必须带 traceId——${enqueued.message}",
+            )
+            assertEquals("上报播放停止", enqueued.context?.operation)
+        } finally {
+            koin.get<PendingOperationSynchronizer>().stop()
+            stopKoin()
+        }
+    }
+
     /**
      * 分支 2 第 4 项：删除服务器经生产装配的 `discardPendingOperations` 回调丢弃队列，内存阻塞集也必须一起清掉。
      * 修复前回调只调 `PendingOperationStore.deleteByServer`，SQL 行没了而 `blockedServers` 仍含该服务器：

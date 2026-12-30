@@ -813,6 +813,7 @@ class PendingOperationStoreTest {
         store.enqueue(input(payload = "true", kind = PendingOperationKind.SetFavorite))
         store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
         store.enqueue(input(payload = progressPayload(10_000L), kind = PendingOperationKind.SetProgress))
+        store.enqueue(input(payload = progressPayload(20_000L), kind = PendingOperationKind.ReportStop))
 
         val operations = logger.entries
             .filter {
@@ -821,10 +822,84 @@ class PendingOperationStoreTest {
             }
             .map { it.context?.operation }
         assertEquals(
-            listOf("设置收藏状态", "上报观看状态", "上报播放进度"),
+            listOf("设置收藏状态", "上报观看状态", "上报播放进度", "上报播放停止"),
             operations,
-            "三种 kind 的入队日志都必须带业务目的 operation，取值与数据源层写操作同字符串",
+            "四种 kind 的入队日志都必须带业务目的 operation，取值与数据源层写操作同字符串",
         )
+    }
+
+    @Test
+    fun reportStopUsesDistinctCoalesceKeyPreservesFifoAfterProgressAndUpdatesEffectiveUserState() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+
+        val progress = store.enqueueProgress(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = me.paxton.yanamix.domain.id.ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-1"),
+                position = 10_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 1_500L,
+        )
+        val firstStop = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = me.paxton.yanamix.domain.id.ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-1"),
+                position = 25_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 2_000L,
+        )
+        val coalescedStop = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = me.paxton.yanamix.domain.id.ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-1"),
+                position = 30_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 2_500L,
+        )
+
+        val bucket = store.pendingByBucket("server-1", "user-1", "media-1")
+        assertEquals(listOf(PendingOperationKind.SetProgress, PendingOperationKind.ReportStop), bucket.map { it.kind })
+        assertTrue(progress.id < firstStop.id)
+        assertTrue(firstStop.id < coalescedStop.id)
+        assertEquals(30_000L, decodePendingStopPayload(bucket.last().payload).positionMs)
+
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(30_000L, effective.playback_position_ms)
+        assertEquals(60_000L, effective.playback_duration_ms)
+        assertEquals(2_500L, effective.last_played_epoch_ms)
+
+        store.markInFlight(coalescedStop.id)
+        assertTrue(
+            store.completeStop(
+                id = coalescedStop.id,
+                positionMs = 30_000L,
+                durationMs = 60_000L,
+                lastPlayedEpochMs = 2_500L,
+                responseReceivedAtEpochMs = 3_000L,
+            ),
+        )
+        val confirmed = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(30_000L, confirmed.playback_position_ms)
+        assertEquals(60_000L, confirmed.playback_duration_ms)
+        assertEquals(2_500L, confirmed.last_played_epoch_ms)
+        assertNull(cache.pendingOperationQueries.selectById(coalescedStop.id).executeAsOneOrNull())
     }
 
     /**

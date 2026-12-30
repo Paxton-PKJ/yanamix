@@ -5,7 +5,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import me.paxton.yanamix.data.sync.PendingProgressPayload
+import me.paxton.yanamix.data.sync.PendingStopPayload
 import me.paxton.yanamix.data.sync.decodePendingProgressPayload
+import me.paxton.yanamix.data.sync.decodePendingStopPayload
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -49,6 +51,24 @@ class DataJsonCompatibilityTest {
         assertFailsWith<SerializationException> {
             decodePendingProgressPayload(
                 """{"positionMs":null,"durationMs":null,"lastPlayedEpochMs":null,"futureField":true}""",
+            )
+        }
+    }
+
+    @Test
+    fun strictQueueSerializesPendingStopPayloadAndRejectsUnknownFields() {
+        val value = PendingStopPayload(
+            positionMs = 45_000L,
+            durationMs = 600_000L,
+            lastPlayedEpochMs = 1_700_000_000_000L,
+            playSessionId = "ps-1",
+            mediaSourceId = "ms-1",
+        )
+        val encoded = DataJson.strictQueuePayload.encodeToString(value)
+        assertEquals(value, decodePendingStopPayload(encoded))
+        assertFailsWith<SerializationException> {
+            decodePendingStopPayload(
+                """{"positionMs":45000,"durationMs":600000,"lastPlayedEpochMs":1700000000000,"futureField":true}""",
             )
         }
     }

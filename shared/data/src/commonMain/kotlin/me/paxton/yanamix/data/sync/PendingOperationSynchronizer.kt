@@ -25,6 +25,7 @@ import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.WatchStateReport
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.ServerId
@@ -309,6 +310,7 @@ class PendingOperationSynchronizer(
                     PendingOperationKind.SetFavorite -> processFavorite(operation, session, sessionGeneration)
                     PendingOperationKind.SetWatched -> processWatched(operation, session, sessionGeneration)
                     PendingOperationKind.SetProgress -> processProgress(operation, session, sessionGeneration)
+                    PendingOperationKind.ReportStop -> processStop(operation, session, sessionGeneration)
                 }
             }
         }
@@ -383,6 +385,118 @@ class PendingOperationSynchronizer(
         val disposition = when (result) {
             is DatasourceResult.Success -> {
                 store.completeProgress(
+                    id = operation.id,
+                    positionMs = positionMs,
+                    durationMs = payload.durationMs,
+                    lastPlayedEpochMs = lastPlayedEpochMs,
+                    responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                )
+                PendingOperationDisposition.Completed
+            }
+            is DatasourceResult.Failure -> {
+                val error = result.error.toDomainError()
+                if (error.isTransientSyncFailure()) {
+                    val delayDuration = RetryBackoffSpec.delayFor(operation.attemptCount)
+                    scheduleRetry(delayDuration)
+                    PendingOperationDisposition.Retry(
+                        nextAttemptAtEpochMs = responseReceivedAtEpochMs + delayDuration.inWholeMilliseconds,
+                        errorKind = error.kindName(),
+                        errorDetail = error.message,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    )
+                } else if (error is DomainError.Unauthorized) {
+                    block(
+                        operation,
+                        error.message,
+                        storedSessionUserId = session.user.id.value,
+                        expectedSessionGeneration = sessionGeneration,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    )
+                } else {
+                    PendingOperationDisposition.Failed(
+                        errorKind = error.kindName(),
+                        errorDetail = error.message,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    )
+                }
+            }
+        }
+        logRequestFinished(
+            operation = operation,
+            disposition = disposition,
+            originalErrorDetail = (result as? DatasourceResult.Failure)?.error?.toString(),
+        )
+        return disposition
+    }
+
+    private suspend fun processStop(
+        operation: PendingOperationRecord,
+        session: DatasourceAuthSession,
+        sessionGeneration: Long,
+    ): PendingOperationDisposition {
+        val payload = try {
+            decodePendingStopPayload(operation.payload)
+        } catch (error: SerializationException) {
+            return PendingOperationDisposition.Failed(
+                errorKind = "Validation",
+                errorDetail = "ReportStop payload is not valid JSON: ${error.message}",
+                responseReceivedAtEpochMs = clock(),
+            )
+        }
+        if (payload.positionMs == null && payload.durationMs == null && payload.lastPlayedEpochMs == null) {
+            return PendingOperationDisposition.Failed(
+                errorKind = "Validation",
+                errorDetail = "ReportStop payload must contain at least one playback value.",
+                responseReceivedAtEpochMs = clock(),
+            )
+        }
+        val reporter = datasource.playbackReporter(session)
+            ?: return PendingOperationDisposition.Failed(
+                errorKind = "Unsupported",
+                errorDetail = "Datasource does not support playback stop writes.",
+                responseReceivedAtEpochMs = clock(),
+            )
+        val positionMs = payload.positionMs
+            ?: return PendingOperationDisposition.Failed(
+                errorKind = "Validation",
+                errorDetail = "ReportStop payload is missing positionMs.",
+                responseReceivedAtEpochMs = clock(),
+            )
+        val lastPlayedEpochMs = payload.lastPlayedEpochMs
+            ?: return PendingOperationDisposition.Failed(
+                errorKind = "Validation",
+                errorDetail = "ReportStop payload is missing lastPlayedEpochMs.",
+                responseReceivedAtEpochMs = clock(),
+            )
+        logRequestStarted(operation)
+        val result = try {
+            reporter.reportStop(
+                PlaybackStopReport(
+                    serverId = session.serverId,
+                    userId = session.user.id,
+                    mediaId = me.paxton.yanamix.domain.id.MediaId(operation.entityId),
+                    position = positionMs.milliseconds,
+                    duration = payload.durationMs?.milliseconds,
+                    playSessionId = payload.playSessionId,
+                    mediaSourceId = payload.mediaSourceId,
+                ),
+            )
+        } catch (error: CancellationException) {
+            logRequestCancelled(operation, error)
+            throw error
+        } catch (error: Throwable) {
+            val disposition = PendingOperationDisposition.Failed(
+                errorKind = "StorageFailure",
+                errorDetail = error.message,
+                responseReceivedAtEpochMs = clock(),
+            )
+            logRequestFinished(operation, disposition, error.toString())
+            return disposition
+        }
+        val responseReceivedAtEpochMs = clock()
+        val disposition = when (result) {
+            is DatasourceResult.Success -> {
+                store.completeStop(
                     id = operation.id,
                     positionMs = positionMs,
                     durationMs = payload.durationMs,
@@ -853,7 +967,10 @@ class PendingOperationSynchronizer(
 
     private fun PendingOperationKind.logDomain(): LogDomain = when (this) {
         PendingOperationKind.SetFavorite -> LogDomain.Favorites
-        PendingOperationKind.SetWatched, PendingOperationKind.SetProgress -> LogDomain.Playback
+        PendingOperationKind.SetWatched,
+        PendingOperationKind.SetProgress,
+        PendingOperationKind.ReportStop,
+        -> LogDomain.Playback
     }
 
     private fun PendingOperationKind.operationLabel(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
@@ -861,11 +978,13 @@ class PendingOperationSynchronizer(
             PendingOperationKind.SetFavorite -> "同步收藏队列操作"
             PendingOperationKind.SetWatched -> "同步已看队列操作"
             PendingOperationKind.SetProgress -> "同步播放进度队列操作"
+            PendingOperationKind.ReportStop -> "同步播放停止队列操作"
         }
         else -> when (this) {
             PendingOperationKind.SetFavorite -> "Sync queued favorite operation"
             PendingOperationKind.SetWatched -> "Sync queued watched operation"
             PendingOperationKind.SetProgress -> "Sync queued playback progress"
+            PendingOperationKind.ReportStop -> "Sync queued playback stop"
         }
     }
 

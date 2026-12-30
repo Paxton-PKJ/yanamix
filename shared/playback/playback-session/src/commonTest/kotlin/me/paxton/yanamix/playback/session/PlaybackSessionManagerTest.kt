@@ -12,6 +12,7 @@ import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
@@ -22,6 +23,8 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.playback.testing.FakePlaybackReporter
 import me.paxton.yanamix.playback.testing.FakePlaybackSessionIdFactory
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -444,6 +447,131 @@ class PlaybackSessionManagerTest {
 
         assertEquals(listOf(2.seconds), reports.map { it.position })
         assertEquals(0, reporter.progresses.size)
+    }
+
+    @Test
+    fun localStopSinkEnqueuesStopForStoppedCompletedCloseAndReplacementAndEmitsDataChange() {
+        val reporter = FakePlaybackReporter()
+        val stops = mutableListOf<PlaybackStopReport>()
+        val recordedEvents = mutableListOf<DataChangeEvent>()
+        val bus = object : DataChangeBus {
+            override val events = kotlinx.coroutines.flow.MutableSharedFlow<DataChangeEvent>()
+            override fun emit(event: DataChangeEvent) {
+                recordedEvents += event
+            }
+        }
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            stopSink = PlaybackStopSink { report ->
+                stops += report
+                DomainResult.Success(Unit)
+            },
+            dataChangeBus = bus,
+        )
+
+        // reportStopped
+        val s1 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m1"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(s1, 5.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(s1, 45.seconds) })
+        // Duplicate stop after close succeeds without enqueuing a second time (lastClosedSessionRef recorded).
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(s1, 45.seconds) })
+
+        // reportCompleted
+        val s2 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m2"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(s2, 10.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportCompleted(s2, 10.minutes) })
+
+        // close
+        val s3 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m3"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(s3, 10.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(s3, 55.seconds, PlaybackProgressReportReason.Checkpoint) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(s3) })
+
+        // session replacement
+        val s4 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m4"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(s4, 10.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(s4, 70.seconds, PlaybackProgressReportReason.Checkpoint) })
+        val s5 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m5"), reporter = reporter)) })
+
+        assertEquals(null, s5.replacedSessionStopFailure)
+        assertEquals(0, reporter.stops.size)
+        assertEquals(
+            listOf(
+                MediaId("m1") to 45.seconds,
+                MediaId("m2") to 10.minutes,
+                MediaId("m3") to 55.seconds,
+                MediaId("m4") to 70.seconds,
+            ),
+            stops.map { it.mediaId to it.position },
+        )
+        assertEquals<List<DataChangeEvent>>(
+            listOf("m1", "m2", "m3", "m4").map { DataChangeEvent.PlaybackProgressChanged(mediaRef(it)) },
+            recordedEvents,
+        )
+    }
+
+    @Test
+    fun offlineStartFailureStillEnqueuesReportStopWhenStopSinkConfigured() {
+        val reporter = FakePlaybackReporter(
+            startResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("offline", cause = "offline")),
+        )
+        val stops = mutableListOf<PlaybackStopReport>()
+        val progressReports = mutableListOf<PlaybackProgressReport>()
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            progressSink = PlaybackProgressSink { report ->
+                progressReports += report
+                DomainResult.Success(Unit)
+            },
+            stopSink = PlaybackStopSink { report ->
+                stops += report
+                DomainResult.Success(Unit)
+            },
+        )
+
+        // Start fails offline, progress advances, then stop enqueues ReportStop.
+        val s1 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m1"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Failure>(runSuspend { manager.reportStarted(s1, 1.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(s1, 33.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(s1, 40.seconds) })
+
+        // Start fails offline, then close without intermediate progress still enqueues ReportStop at start position.
+        val s2 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m2"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Failure>(runSuspend { manager.reportStarted(s2, 12.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(s2) })
+
+        // Unstarted session with neither start attempt nor progress does NOT enqueue ReportStop.
+        val s3 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m3"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(s3) })
+
+        assertEquals(0, reporter.stops.size)
+        assertEquals(
+            listOf(MediaId("m1") to 40.seconds, MediaId("m2") to 12.seconds),
+            stops.map { it.mediaId to it.position },
+        )
+    }
+
+    @Test
+    fun stopSinkExceptionReturnsStorageFailureAndKeepsActiveSessionForRetry() {
+        var shouldThrow = true
+        val stops = mutableListOf<PlaybackStopReport>()
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            stopSink = PlaybackStopSink { report ->
+                if (shouldThrow) error("disk full")
+                stops += report
+                DomainResult.Success(Unit)
+            },
+        )
+        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = FakePlaybackReporter())) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
+
+        val failed = assertIs<DomainResult.Failure>(runSuspend { manager.close(session) })
+        assertIs<PlaybackError.StorageFailure>(failed.error)
+
+        shouldThrow = false
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(session) })
+        assertEquals(listOf(5.seconds), stops.map { it.position })
     }
 
     private fun manager(clock: FakePlaybackReportClock = FakePlaybackReportClock()): DefaultPlaybackSessionManager {

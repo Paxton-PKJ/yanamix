@@ -861,6 +861,152 @@ class PendingOperationSynchronizerTest {
         syncScope.cancel()
     }
 
+    @Test
+    fun offlineReportStopReplaysAfterEarlierProgressAndConfirmsCacheOnReconnect() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        val datasource = MultiServerDatasource()
+        val monitor = ControlledNetworkMonitor(online = false)
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = monitor,
+            scope = syncScope,
+            clock = { 5_000L },
+            backoffDelay = { _ -> },
+        )
+        synchronizer.start()
+        store.enqueueProgress(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-stop"),
+                position = 15_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 2_000L,
+        )
+        store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-stop"),
+                position = 45_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 3_000L,
+        )
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(0, datasource.reporter("server-1").stops.size)
+        assertEquals(2L, store.countByBucket("server-1", "user-1", "media-stop"))
+
+        monitor.setOnline(true)
+        testScheduler.advanceUntilIdle()
+
+        val reporter = datasource.reporter("server-1")
+        assertEquals(listOf(15_000L), reporter.progresses.map { it.position.inWholeMilliseconds })
+        val stop = reporter.stops.single()
+        assertEquals(45_000L, stop.position.inWholeMilliseconds)
+        assertEquals(60_000L, stop.duration?.inWholeMilliseconds)
+        assertEquals("ps-1", stop.playSessionId)
+        assertEquals("ms-1", stop.mediaSourceId)
+        assertEquals(0L, store.countByBucket("server-1", "user-1", "media-stop"))
+
+        val confirmed = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-stop"))
+            .executeAsOne()
+        assertEquals(45_000L, confirmed.playback_position_ms)
+        assertEquals(60_000L, confirmed.playback_duration_ms)
+        assertEquals(3_000L, confirmed.last_played_epoch_ms)
+
+        synchronizer.stop()
+        syncScope.cancel()
+    }
+
+    @Test
+    fun reportStopAppliesTransientRetryBackoffAndAuthBlockHandling() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        val datasource = MultiServerDatasource()
+        val reporter = datasource.reporter("server-1")
+        val recordedDelays = mutableListOf<kotlin.time.Duration>()
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = backgroundScope,
+            clock = { 1_000L },
+            backoffDelay = { delayDuration -> recordedDelays += delayDuration },
+        )
+
+        store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-retry"),
+                position = 20_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 1_000L,
+        )
+
+        // Transient 503 schedules backoff retry.
+        reporter.stopResult = DatasourceResult.Failure(DatasourceError.ResponseFailure("unavailable", statusCode = 503))
+        synchronizer.drainOnce()
+        val afterTransient = store.pendingOperations().single()
+        assertEquals("ResponseFailure", afterTransient.lastErrorKind)
+        assertTrue(afterTransient.nextAttemptAtEpochMs != null && afterTransient.nextAttemptAtEpochMs > 1_000L)
+
+        // 401 blocks server until session updated.
+        val database2 = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database2)
+        val store2 = PendingOperationStore(YanamixCache(database2), clock = { 1_000L })
+        val datasource2 = MultiServerDatasource()
+        datasource2.reporter("server-1").stopResult = DatasourceResult.Failure(DatasourceError.InvalidSession("expired"))
+        val synchronizer2 = PendingOperationSynchronizer(
+            store = store2,
+            datasource = datasource2,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = backgroundScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        store2.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-auth"),
+                position = 20_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 1_000L,
+        )
+        synchronizer2.drainOnce()
+        assertTrue(synchronizer2.isBlocked(ServerId("server-1")))
+        assertEquals("Blocked", store2.pendingOperations().single().lastErrorKind)
+    }
+
     /**
      * P5p.5a 主判据（ADR-0068 v1.13）：任何一次操作的**落库**异常不得杀死消费协程——
      * 请求已成功、completeX 落库失败时：留 commit_failed 日志（含异常原文）、行保持 InFlight、

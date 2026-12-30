@@ -62,7 +62,7 @@ WITH pending_overlay AS (
             WHERE candidate.server_id = base.server_id
               AND candidate.user_id = base.user_id
               AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind = 'SetProgress'
+              AND candidate.op_kind IN ('SetProgress', 'ReportStop')
               AND candidate.state IN ('Pending', 'InFlight')
             ORDER BY candidate.id DESC
             LIMIT 1
@@ -73,7 +73,7 @@ WITH pending_overlay AS (
             WHERE candidate.server_id = base.server_id
               AND candidate.user_id = base.user_id
               AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind = 'SetProgress'
+              AND candidate.op_kind IN ('SetProgress', 'ReportStop')
               AND candidate.state IN ('Pending', 'InFlight')
             ORDER BY candidate.id DESC
             LIMIT 1
@@ -84,7 +84,7 @@ WITH pending_overlay AS (
             WHERE candidate.server_id = base.server_id
               AND candidate.user_id = base.user_id
               AND candidate.entity_id = base.entity_id
-              AND candidate.op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress')
+              AND candidate.op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
               AND candidate.state IN ('Pending', 'InFlight')
             ORDER BY candidate.id DESC
             LIMIT 1
@@ -92,7 +92,7 @@ WITH pending_overlay AS (
     FROM (
         SELECT server_id, user_id, entity_id
         FROM PendingOperation
-        WHERE op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress')
+        WHERE op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
           AND state IN ('Pending', 'InFlight')
         GROUP BY server_id, user_id, entity_id
     ) AS base
@@ -150,7 +150,7 @@ FROM (
     UNION
     SELECT server_id, user_id, entity_id AS media_id
     FROM PendingOperation
-    WHERE op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress') AND state IN ('Pending', 'InFlight')
+    WHERE op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop') AND state IN ('Pending', 'InFlight')
 ) AS candidate_outer
 LEFT JOIN CachedMediaUserState AS user_state
     ON candidate_outer.server_id = user_state.server_id

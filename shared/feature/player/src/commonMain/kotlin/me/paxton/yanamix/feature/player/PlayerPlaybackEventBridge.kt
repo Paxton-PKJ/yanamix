@@ -1,6 +1,8 @@
 package me.paxton.yanamix.feature.player
 
 import kotlin.time.Duration
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
@@ -24,6 +26,8 @@ class PlayerPlaybackEventBridge(
     private var started: Boolean = false
     private var playingObserved: Boolean = false
     private var terminalReported: Boolean = false
+    private var terminalInFlight: Boolean = false
+    private val terminalMutex = Mutex()
 
     // 播放上报全程发生在播放器内，故在本桥的两个公开入口（onEvent / close）统一绑定播放器页面归属，
     // 使上报链路（PlaybackUseCase → EmbyPlaybackReporter → HTTP）的日志自动带上「播放器」
@@ -39,7 +43,7 @@ class PlayerPlaybackEventBridge(
     private suspend fun dispatchEvent(event: PlayerEvent): DomainResult<Unit> = when (event) {
         is PlayerEvent.PositionChanged -> {
             currentPosition = event.position.position
-            if ((started || playingObserved) && !terminalReported) {
+            if ((started || playingObserved) && !terminalReported && !terminalInFlight) {
                 playbackUseCase.reportProgress(
                     session = session,
                     position = currentPosition,
@@ -79,10 +83,8 @@ class PlayerPlaybackEventBridge(
         closeInner()
     }
 
-    private suspend fun closeInner(): DomainResult<Unit> {
-        if (terminalReported) return DomainResult.Success(Unit)
-        terminalReported = true
-        return playbackUseCase.close(session)
+    private suspend fun closeInner(): DomainResult<Unit> = reportTerminalOnce {
+        playbackUseCase.close(session)
     }
 
     // Player-internal track changes are a valid selection origin (see ADR-0023). Only persist when
@@ -103,7 +105,7 @@ class PlayerPlaybackEventBridge(
     }
 
     private suspend fun reportStartedOnce(): DomainResult<Unit> {
-        if (started || terminalReported) return DomainResult.Success(Unit)
+        if (started || terminalReported || terminalInFlight) return DomainResult.Success(Unit)
         return when (val result = playbackUseCase.reportStarted(session, currentPosition)) {
             is DomainResult.Success -> {
                 started = true
@@ -113,14 +115,12 @@ class PlayerPlaybackEventBridge(
         }
     }
 
-    private suspend fun reportStoppedOnce(): DomainResult<Unit> {
-        if (terminalReported) return DomainResult.Success(Unit)
-        terminalReported = true
-        return playbackUseCase.reportStopped(session, currentPosition)
+    private suspend fun reportStoppedOnce(): DomainResult<Unit> = reportTerminalOnce {
+        playbackUseCase.reportStopped(session, currentPosition)
     }
 
     private suspend fun reportProgressCheckpoint(isPaused: Boolean): DomainResult<Unit> {
-        if ((!started && !playingObserved) || terminalReported) return DomainResult.Success(Unit)
+        if ((!started && !playingObserved) || terminalReported || terminalInFlight) return DomainResult.Success(Unit)
         return playbackUseCase.reportProgress(
             session = session,
             position = currentPosition,
@@ -137,9 +137,25 @@ class PlayerPlaybackEventBridge(
         return reportProgressCheckpoint(isPaused)
     }
 
-    private suspend fun reportCompletedOnce(): DomainResult<Unit> {
-        if (terminalReported) return DomainResult.Success(Unit)
-        terminalReported = true
-        return playbackUseCase.reportCompleted(session, currentPosition)
+    private suspend fun reportCompletedOnce(): DomainResult<Unit> = reportTerminalOnce {
+        playbackUseCase.reportCompleted(session, currentPosition)
+    }
+
+    private suspend fun reportTerminalOnce(
+        report: suspend () -> DomainResult<Unit>,
+    ): DomainResult<Unit> = terminalMutex.withLock {
+        if (terminalReported) return@withLock DomainResult.Success(Unit)
+        terminalInFlight = true
+        try {
+            when (val result = report()) {
+                is DomainResult.Success -> {
+                    terminalReported = true
+                    result
+                }
+                is DomainResult.Failure -> result
+            }
+        } finally {
+            terminalInFlight = false
+        }
     }
 }

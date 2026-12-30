@@ -33,6 +33,7 @@ enum class PendingOperationKind {
     SetFavorite,
     SetWatched,
     SetProgress,
+    ReportStop,
 }
 
 enum class PendingOperationState {
@@ -423,13 +424,45 @@ class PendingOperationStore(
         durationMs: Long?,
         lastPlayedEpochMs: Long,
         responseReceivedAtEpochMs: Long,
+    ): Boolean = completePlaybackPosition(
+        id = id,
+        expectedKind = PendingOperationKind.SetProgress,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        lastPlayedEpochMs = lastPlayedEpochMs,
+        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+    )
+
+    /** Atomically writes confirmed playback stop position and removes its successful queue row. */
+    suspend fun completeStop(
+        id: Long,
+        positionMs: Long,
+        durationMs: Long?,
+        lastPlayedEpochMs: Long,
+        responseReceivedAtEpochMs: Long,
+    ): Boolean = completePlaybackPosition(
+        id = id,
+        expectedKind = PendingOperationKind.ReportStop,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        lastPlayedEpochMs = lastPlayedEpochMs,
+        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+    )
+
+    private suspend fun completePlaybackPosition(
+        id: Long,
+        expectedKind: PendingOperationKind,
+        positionMs: Long,
+        durationMs: Long?,
+        lastPlayedEpochMs: Long,
+        responseReceivedAtEpochMs: Long,
     ): Boolean = writeMutex.withLock {
         withContext(storageContext) {
             var completed = false
             cache.transaction {
                 val operation = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
                 if (operation == null || operation.state != PendingOperationState.InFlight.name ||
-                    operation.op_kind != PendingOperationKind.SetProgress.name
+                    operation.op_kind != expectedKind.name
                 ) {
                     return@transaction
                 }
@@ -714,7 +747,10 @@ class PendingOperationStore(
             message = message,
             context = LogContext(domain = when (kind) {
                 PendingOperationKind.SetFavorite -> LogDomain.Favorites
-                PendingOperationKind.SetWatched, PendingOperationKind.SetProgress -> LogDomain.Playback
+                PendingOperationKind.SetWatched,
+                PendingOperationKind.SetProgress,
+                PendingOperationKind.ReportStop,
+                -> LogDomain.Playback
             }),
         )
     }
@@ -739,7 +775,10 @@ class PendingOperationStore(
             context = LogContext(
                 domain = when (record.kind) {
                     PendingOperationKind.SetFavorite -> LogDomain.Favorites
-                    PendingOperationKind.SetWatched, PendingOperationKind.SetProgress -> LogDomain.Playback
+                    PendingOperationKind.SetWatched,
+                    PendingOperationKind.SetProgress,
+                    PendingOperationKind.ReportStop,
+                    -> LogDomain.Playback
                 },
                 // operation 是操作节点标题的唯一来源（查看器取组内时间最晚的非空 operation，无则回退 tag）。
                 // 写入口包上 trace 后，入队盒子内往往只有这一条日志，缺它标题就退化成类名
@@ -760,7 +799,8 @@ class PendingOperationStore(
      *
      * - [PendingOperationKind.SetFavorite] → `EmbyDatasource.setFavorite` 的「设置收藏状态」；
      * - [PendingOperationKind.SetWatched] → `EmbyPlaybackReporter.reportWatchState` 的「上报观看状态」；
-     * - [PendingOperationKind.SetProgress] → `EmbyPlaybackReporter.reportProgress` 的「上报播放进度」。
+     * - [PendingOperationKind.SetProgress] → `EmbyPlaybackReporter.reportProgress` 的「上报播放进度」；
+     * - [PendingOperationKind.ReportStop] → `EmbyPlaybackReporter.reportStop` 的「上报播放停止」。
      *
      * 为什么必须同字符串：入队盒子（带页面 chip）与队列补发盒子（带「同步」chip）描述的是同一件事的
      * 两端，换个词会让用户以为它们是两种操作。补发侧自己的编排 operation 是 `PendingOperationSynchronizer`
@@ -774,11 +814,13 @@ class PendingOperationStore(
             PendingOperationKind.SetFavorite -> "设置收藏状态"
             PendingOperationKind.SetWatched -> "上报观看状态"
             PendingOperationKind.SetProgress -> "上报播放进度"
+            PendingOperationKind.ReportStop -> "上报播放停止"
         }
         else -> when (this) {
             PendingOperationKind.SetFavorite -> "Set favorite state"
             PendingOperationKind.SetWatched -> "Report watch state"
             PendingOperationKind.SetProgress -> "Report playback progress"
+            PendingOperationKind.ReportStop -> "Report playback stop"
         }
     }
 }
