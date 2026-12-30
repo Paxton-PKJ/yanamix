@@ -3,11 +3,14 @@ package me.paxton.yanamix.data.playback
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.serialization.DataJson
+import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.CachedPlaybackTracksPayload
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
 import me.paxton.yanamix.data.cache.toCachedPlaybackPayload
@@ -53,6 +56,7 @@ class PlaybackTracksCacheStore(
      * 生产值 `Dispatchers.IO` 由 `DataModule` 显式传入，并由 `DataModuleTest` 钉住。
      */
     private val storageContext: CoroutineContext = EmptyCoroutineContext,
+    private val sqlCacheLifecycle: SqlCacheLifecycle? = null,
 ) : PlaybackTracksCache {
     /**
      * 读回文件固有部分。返回 null 表示未命中（含版本不认 / 解码失败），**不抛**——
@@ -85,6 +89,19 @@ class PlaybackTracksCacheStore(
      * 缓存写不进去只是下次少一次首屏加速。不静默吞异常，否则「缓存从来没生效」无从排查。
      */
     override suspend fun write(ref: MediaRef, userId: UserId, playback: DatasourcePlayback, media: PlayerMedia) {
+        writeFenced(ref = ref, userId = userId, playback = playback, media = media)
+    }
+
+    internal suspend fun writeFenced(
+        ref: MediaRef,
+        userId: UserId,
+        playback: DatasourcePlayback,
+        media: PlayerMedia,
+        expectedWriteEpoch: SqlCacheLifecycle.WriteEpoch? = null,
+        validateSession: (suspend () -> Boolean)? = null,
+    ): Boolean {
+        val scope = CacheScope(ref.serverId, userId)
+        val writeEpoch = expectedWriteEpoch ?: sqlCacheLifecycle?.currentWriteEpoch(scope)
         val sourcePayloads = playback.sources
             .mapNotNull { source -> source.mediaSourceId?.takeIf { it.isNotBlank() }?.let { it to source } }
             .groupBy(keySelector = { it.first }, valueTransform = { it.second })
@@ -99,30 +116,46 @@ class PlaybackTracksCacheStore(
                     ?.toCachedPlaybackSourcePayload(sourceKey)
             }
         // 没有可证明文件身份的 source 时不覆盖旧集合；否则会把「本次协议资料不足」伪装成空集合真值。
-        if (sourcePayloads.isEmpty()) return
-        // 整段「删旧 + 插新」是一次事务，一起搬进存储上下文。块内没有挂起点，故要么没开始、
-        // 要么整段执行完——调用方此时被取消也不会留下半套行。
-        withContext(storageContext) {
+        if (sourcePayloads.isEmpty()) return false
+        // 整段「删旧 + 插新」是一次事务，一起搬进存储上下文。在写锁内复核生命周期代际与会话指纹，
+        // 确保清缓存或删服务器之后在途播放解析不会把旧行写回。
+        return withContext(storageContext) {
             try {
-                cache.transaction {
-                    cache.cachedPlaybackTracksQueries.deleteByMedia(
-                        ref.serverId.value,
-                        userId.value,
-                        ref.mediaId.value,
-                    )
-                    sourcePayloads.forEachIndexed { position, source ->
-                        cache.cachedPlaybackTracksQueries.insertOrReplace(
-                            server_id = ref.serverId.value,
-                            user_id = userId.value,
-                            media_id = ref.mediaId.value,
-                            source_key = source.sourceKey,
-                            position = position.toLong(),
-                            // 会话字段未进入 SourcePayload；同文件 direct/transcoded 在 distinctBy 前已合并。
-                            payload = json.encodeToString(source.toCachedPlaybackPayload(media.duration)),
-                            payload_version = CachedPlaybackTracksPayload.VERSION,
-                            cached_at_epoch_ms = clock(),
-                        )
+                suspend fun commitIfValid(): Boolean {
+                    if (sqlCacheLifecycle != null && writeEpoch != null &&
+                        !sqlCacheLifecycle.isCurrentWriteEpoch(scope, writeEpoch)
+                    ) {
+                        return false
                     }
+                    if (validateSession != null && !validateSession()) {
+                        return false
+                    }
+                    cache.transaction {
+                        cache.cachedPlaybackTracksQueries.deleteByMedia(
+                            ref.serverId.value,
+                            userId.value,
+                            ref.mediaId.value,
+                        )
+                        sourcePayloads.forEachIndexed { position, source ->
+                            cache.cachedPlaybackTracksQueries.insertOrReplace(
+                                server_id = ref.serverId.value,
+                                user_id = userId.value,
+                                media_id = ref.mediaId.value,
+                                source_key = source.sourceKey,
+                                position = position.toLong(),
+                                // 会话字段未进入 SourcePayload；同文件 direct/transcoded 在 distinctBy 前已合并。
+                                payload = json.encodeToString(source.toCachedPlaybackPayload(media.duration)),
+                                payload_version = CachedPlaybackTracksPayload.VERSION,
+                                cached_at_epoch_ms = clock(),
+                            )
+                        }
+                    }
+                    return true
+                }
+                if (sqlCacheLifecycle != null) {
+                    sqlCacheLifecycle.writeMutex.withLock { commitIfValid() }
+                } else {
+                    commitIfValid()
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -133,6 +166,7 @@ class PlaybackTracksCacheStore(
                     message = "播放信息缓存写入失败，本次播放不受影响、下次进入无首屏加速: ${error.message}",
                     context = LogContext(domain = LogDomain.Playback, operation = writeOperation),
                 )
+                false
             }
         }
     }

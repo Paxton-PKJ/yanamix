@@ -320,6 +320,175 @@ class CacheInFlightCoordinatorTest {
     }
 
     @Test
+    fun invalidatingAllRevokesInFlightCommitsAcrossAllServersAndUsers() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val enteredA = CompletableDeferred<Unit>()
+        val enteredB = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var committedA = false
+        var committedB = false
+
+        val requestA = async {
+            coordinator.execute(
+                identity = CacheIdentity("server-1", "user-1", "browse", "browse:a"),
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    enteredA.complete(Unit)
+                    release.await()
+                    commitIfCurrent {
+                        committedA = true
+                        true
+                    }
+                },
+            )
+        }
+        val requestB = async {
+            coordinator.execute(
+                identity = CacheIdentity("server-2", "user-2", "libraries", "libraries:b"),
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    enteredB.complete(Unit)
+                    release.await()
+                    commitIfCurrent {
+                        committedB = true
+                        true
+                    }
+                },
+            )
+        }
+
+        enteredA.await()
+        enteredB.await()
+        coordinator.invalidateAll()
+        release.complete(Unit)
+
+        assertFalse(requestA.await())
+        assertFalse(requestB.await())
+        assertFalse(committedA)
+        assertFalse(committedB)
+    }
+
+    @Test
+    fun invalidatingUserRevokesOnlyMatchingServerAndUser() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val enteredTarget = CompletableDeferred<Unit>()
+        val enteredSiblingUser = CompletableDeferred<Unit>()
+        val enteredOtherServer = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val committed = mutableListOf<String>()
+
+        val target = async {
+            coordinator.execute(
+                identity = CacheIdentity("server-1", "user-1", "browse", "k"),
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    enteredTarget.complete(Unit)
+                    release.await()
+                    commitIfCurrent {
+                        committed += "target"
+                        true
+                    }
+                },
+            )
+        }
+        val siblingUser = async {
+            coordinator.execute(
+                identity = CacheIdentity("server-1", "user-2", "browse", "k"),
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    enteredSiblingUser.complete(Unit)
+                    release.await()
+                    commitIfCurrent {
+                        committed += "siblingUser"
+                        true
+                    }
+                },
+            )
+        }
+        val otherServer = async {
+            coordinator.execute(
+                identity = CacheIdentity("server-2", "user-1", "browse", "k"),
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    enteredOtherServer.complete(Unit)
+                    release.await()
+                    commitIfCurrent {
+                        committed += "otherServer"
+                        true
+                    }
+                },
+            )
+        }
+
+        enteredTarget.await()
+        enteredSiblingUser.await()
+        enteredOtherServer.await()
+        coordinator.invalidateUser("server-1", "user-1")
+        release.complete(Unit)
+
+        assertFalse(target.await())
+        assertTrue(siblingUser.await())
+        assertTrue(otherServer.await())
+        assertEquals(setOf("siblingUser", "otherServer"), committed.toSet())
+    }
+
+    @Test
+    fun concurrentCompletionAndReentryNeverDetachesActiveStateFromInvalidation() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val identity = CacheIdentity("server-1", "user-1", "browse", "browse:race")
+
+        repeat(40) { round ->
+            val firstStarted = CompletableDeferred<Unit>()
+            val firstRelease = CompletableDeferred<Unit>()
+            val secondStarted = CompletableDeferred<Unit>()
+            val secondRelease = CompletableDeferred<Unit>()
+            var secondCommitted = false
+
+            val first = async {
+                coordinator.execute(
+                    identity = identity,
+                    intent = CacheRefreshIntent.DefaultMiss,
+                    produce = { commitIfCurrent ->
+                        firstStarted.complete(Unit)
+                        firstRelease.await()
+                        commitIfCurrent { true }
+                    },
+                )
+            }
+            firstStarted.await()
+            firstRelease.complete(Unit)
+
+            // Re-enter the same identity concurrently with first's finally cleanup.
+            val second = async {
+                coordinator.execute(
+                    identity = identity,
+                    intent = CacheRefreshIntent.ForceRefresh,
+                    produce = { commitIfCurrent ->
+                        secondStarted.complete(Unit)
+                        secondRelease.await()
+                        commitIfCurrent {
+                            secondCommitted = true
+                            true
+                        }
+                    },
+                )
+            }
+            first.await()
+            secondStarted.await()
+
+            if (round % 2 == 0) {
+                coordinator.invalidateServer("server-1")
+            } else {
+                coordinator.invalidateAll()
+            }
+            secondRelease.complete(Unit)
+
+            assertFalse(second.await(), "round $round: re-entered producer must not detach from invalidation")
+            assertFalse(secondCommitted, "round $round: invalidated producer must not commit")
+        }
+    }
+
+    @Test
     fun exitingParticipantDoesNotRemoveReusedRegistrationWhenEntryContendsOnRegistryMutex() = runTest {
         val events = mutableListOf<CacheCoordinationEvent>()
         val coordinator = CacheInFlightCoordinator(events::add)

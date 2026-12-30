@@ -13,7 +13,9 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.time.Duration.Companion.minutes
+import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.CachedPlaybackTracksPayload
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.datasource.api.DatasourceAudioTrack
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
@@ -225,6 +227,72 @@ class PlaybackTracksCacheStoreTest {
         write(playback(sources = emptyList()))
 
         assertNull(store.read(ref, userId))
+    }
+
+    @Test
+    fun writeFencedRejectsCommitAfterClearAllOrServerInvalidationOrSessionMismatch() = runTest {
+        val lifecycle = SqlCacheLifecycle(cache)
+        val fencedStore = PlaybackTracksCacheStore(
+            cache = cache,
+            sqlCacheLifecycle = lifecycle,
+            clock = { 1_000L },
+        )
+        val scope = CacheScope(serverId, userId)
+        val samplePlayback = playback()
+        val sampleMedia = samplePlayback.toPlayerMedia()
+
+        val epochBeforeClear = lifecycle.currentWriteEpoch(scope)
+        lifecycle.clearAll()
+        assertFalse(
+            fencedStore.writeFenced(
+                ref = ref,
+                userId = userId,
+                playback = samplePlayback,
+                media = sampleMedia,
+                expectedWriteEpoch = epochBeforeClear,
+            ),
+        )
+        assertNull(fencedStore.read(ref, userId))
+
+        val epochBeforeServerInvalidation = lifecycle.currentWriteEpoch(scope)
+        lifecycle.invalidateServer(serverId)
+        assertFalse(
+            fencedStore.writeFenced(
+                ref = ref,
+                userId = userId,
+                playback = samplePlayback,
+                media = sampleMedia,
+                expectedWriteEpoch = epochBeforeServerInvalidation,
+            ),
+        )
+        assertNull(fencedStore.read(ref, userId))
+
+        val epochBeforeSessionReject = lifecycle.currentWriteEpoch(scope)
+        assertFalse(
+            fencedStore.writeFenced(
+                ref = ref,
+                userId = userId,
+                playback = samplePlayback,
+                media = sampleMedia,
+                expectedWriteEpoch = epochBeforeSessionReject,
+                validateSession = { false },
+            ),
+        )
+        assertNull(fencedStore.read(ref, userId))
+
+        val epochForUnrelatedInvalidation = lifecycle.currentWriteEpoch(scope)
+        lifecycle.invalidateServer(ServerId("other-server"))
+        assertTrue(
+            fencedStore.writeFenced(
+                ref = ref,
+                userId = userId,
+                playback = samplePlayback,
+                media = sampleMedia,
+                expectedWriteEpoch = epochForUnrelatedInvalidation,
+                validateSession = { true },
+            ),
+        )
+        assertNotNull(fencedStore.read(ref, userId))
     }
 
     /**

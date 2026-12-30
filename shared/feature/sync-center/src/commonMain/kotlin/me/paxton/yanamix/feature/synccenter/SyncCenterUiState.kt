@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.synccenter
 
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationState
+import me.paxton.yanamix.domain.error.SyncErrorKind
 
 /**
  * 同步中心 sheet 的内容状态：`SyncQueueObserver` 快照的 UI 投影（ADR-0072 决策 C）。
@@ -45,8 +46,8 @@ data class RowUi(
     val kind: PendingOperationKind,
     val state: PendingOperationState,
     val summary: RowSummary,
-    /** 最后一次失败的错误分类（`last_error_kind` 原文，机器可读取值，不是用户文案）。 */
-    val lastErrorKind: String?,
+    /** 最后一次失败的错误分类（类型化枚举，UI 层经 [presentSyncFailure] 本地化展示）。 */
+    val lastErrorKind: SyncErrorKind?,
     val attemptCount: Long,
     /** 退避截止时刻（`next_attempt_at_epoch_ms`）；非空表示该行被退避推迟过。 */
     val backoffUntilEpochMs: Long?,
