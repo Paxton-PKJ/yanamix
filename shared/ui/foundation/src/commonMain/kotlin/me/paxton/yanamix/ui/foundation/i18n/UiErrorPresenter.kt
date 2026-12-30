@@ -100,6 +100,10 @@ fun presentDomainErrorCode(
         }
         DomainErrorCode.IconPackLocalStorageFailed ->
             if (isChinese) "图标包本地存储失败。" else "Failed to store icon pack locally."
+        DomainErrorCode.IconPackChangedDuringCaching ->
+            if (isChinese) "图标包在缓存期间已更新，请重试。" else "Icon pack changed while caching icons. Please try again."
+        DomainErrorCode.IconPackChangedDuringUpdate ->
+            if (isChinese) "图标包在更新期间已变更，请重试。" else "Icon pack changed while updating. Please try again."
         DomainErrorCode.MembershipNonMediaItem ->
             if (isChinese) "用户活动同步返回了非媒体条目。" else "User activity synchronization returned a non-media item."
         DomainErrorCode.MembershipForeignMediaRef ->

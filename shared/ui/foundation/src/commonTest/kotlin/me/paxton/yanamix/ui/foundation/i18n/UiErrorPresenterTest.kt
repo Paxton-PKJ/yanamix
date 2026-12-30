@@ -88,6 +88,8 @@ class UiErrorPresenterTest {
             DomainErrorCode.IconPackIconDownloadFailed(httpStatusCode = 500),
             DomainErrorCode.IconPackIconDownloadFailed(httpStatusCode = null),
             DomainErrorCode.IconPackLocalStorageFailed,
+            DomainErrorCode.IconPackChangedDuringCaching,
+            DomainErrorCode.IconPackChangedDuringUpdate,
             DomainErrorCode.MembershipNonMediaItem,
             DomainErrorCode.MembershipForeignMediaRef,
             DomainErrorCode.MembershipIncompleteDetails,

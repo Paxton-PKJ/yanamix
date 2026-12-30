@@ -168,9 +168,9 @@ internal class EmbyRecommendationsResource(private val runtime: EmbyDatasourceRu
         }
     }
 
-    // /Users/{UserId}/Suggestions 查询参数（ADR-0036）：该端点一步返回完整条目，
-    // 因此字段集对齐 latestDetailQueryParameters（完整元数据），并额外携带 IncludeItemTypes/Limit
-    // 以复用推荐页的媒体类型与分页约束。EnableUserData/EnableImages 打开以驱动首页 Hero 展示。
+    // /Users/{UserId}/Suggestions 查询参数（Step 1 仅取 ID 列表）：
+    // Step 1 仅保留条目 Id，完整元数据统一由 Step 2 的 hydrateLatestDetails 按 Ids 补全；
+    // 因此与回退路径 toEmbyLatestIdsQueryParameters 对齐，关闭图片且不请求 UserData / ImageTypes / Fields。
     private fun MediaQuery.toEmbySuggestionsQueryParameters(): List<EmbyQueryParameter> = buildList {
         val includeItemTypes = mediaTypes.toIncludeItemTypes()
         includeItemTypes?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
@@ -180,10 +180,7 @@ internal class EmbyRecommendationsResource(private val runtime: EmbyDatasourceRu
         // 时 Suggestions 返回 15 条全为 Series，无文件夹/未知类型。显式 recursive 优先，缺省默认 true。
         recursive?.let { add(EmbyQueryParameter("Recursive", it.toString())) }
             ?: add(EmbyQueryParameter("Recursive", "true"))
-        add(EmbyQueryParameter("EnableUserData", "true"))
-        add(EmbyQueryParameter("EnableImages", "true"))
-        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", EmbyFields.recommendations))
+        add(EmbyQueryParameter("EnableImages", "false"))
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
         addTotalRecordCountParameter(this@toEmbySuggestionsQueryParameters)
     }

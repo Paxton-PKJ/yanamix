@@ -63,20 +63,24 @@ internal class DandanplayCompatibleClient(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
+                    val safeUrl = requestBuilder.attributes.getOrNull(REQUEST_LOG_URL) ?: REDACTED_SOURCE_LABEL
+                    val baseUrl = requestBuilder.attributes.getOrNull(REQUEST_BASE_URL)
+                    val safeReason = redactFailureReason(error, baseUrl)
                     appLogger.log(
                         AppLogLevel.Warning,
                         TAG,
-                        message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
-                        cause = error,
+                        message = "${requestBuilder.method.value} $safeUrl → 请求失败: $safeReason",
+                        cause = null,
                         context = LogContext(),
                     )
                     throw error
                 }
                 val status = call.response.status.value
+                val safeUrl = call.request.attributes.getOrNull(REQUEST_LOG_URL) ?: REDACTED_SOURCE_LABEL
                 appLogger.log(
                     AppLogLevel.Verbose,
                     TAG,
-                    message = "${call.request.method.value} ${call.request.url} → $status",
+                    message = "${call.request.method.value} $safeUrl → $status",
                     context = LogContext(
                         extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
                     ),
@@ -148,16 +152,21 @@ internal class DandanplayCompatibleClient(
     ): DanmakuProviderResult<T> = withNewRequest {
         // 仅去尾斜杠规范化（ADR-0032）：不智能剥离用户多填的路径，填错由日志暴露真实原因。
         val normalizedBaseUrl = baseUrl.trimEnd('/')
+        val safeEndpointLabel = "$REDACTED_SOURCE_LABEL${redactPathForLog(path)}"
         try {
             val response = ktorClient.get("$normalizedBaseUrl$path") {
                 configure()
-                logger?.let { attributes.put(REQUEST_LOGGER, it) }
+                logger?.let {
+                    attributes.put(REQUEST_LOGGER, it)
+                    attributes.put(REQUEST_LOG_URL, safeEndpointLabel)
+                    attributes.put(REQUEST_BASE_URL, normalizedBaseUrl)
+                }
             }
             if (!response.status.isSuccess()) {
                 logger?.log(
                     AppLogLevel.Warning,
                     TAG,
-                    "请求失败: $normalizedBaseUrl$path -> HTTP ${response.status.value}",
+                    "请求失败: $safeEndpointLabel -> HTTP ${response.status.value}",
                     context = LogContext(
                         domain = LogDomain.Danmaku,
                         extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
@@ -169,27 +178,49 @@ internal class DandanplayCompatibleClient(
                     httpStatusCode = response.status.value,
                 )
             } else {
-                val result = parse(response)
-                val businessError = (result as? DandanplayCompatibleResponse)?.businessError()
-                if (businessError != null) {
+                val result = try {
+                    parse(response)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val safeReason = formatParseFailureReason(e)
                     logger?.log(
-                        AppLogLevel.Warning,
+                        AppLogLevel.Error,
                         TAG,
-                        businessError,
+                        "请求异常: $safeEndpointLabel: $safeReason",
+                        cause = null,
                         context = LogContext(
                             domain = LogDomain.Danmaku,
                             extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
                         ),
                     )
                     return@withNewRequest DanmakuProviderResult.Error(
-                        message = businessError,
+                        message = safeReason,
+                        cause = null,
+                        code = DanmakuProviderErrorCode.NetworkOrRequestFailure,
+                    )
+                }
+                val businessError = (result as? DandanplayCompatibleResponse)?.businessError()
+                if (businessError != null) {
+                    val safeBusinessError = redactSensitiveText(businessError, normalizedBaseUrl)
+                    logger?.log(
+                        AppLogLevel.Warning,
+                        TAG,
+                        safeBusinessError,
+                        context = LogContext(
+                            domain = LogDomain.Danmaku,
+                            extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
+                        ),
+                    )
+                    return@withNewRequest DanmakuProviderResult.Error(
+                        message = safeBusinessError,
                         code = DanmakuProviderErrorCode.ProviderError,
                     )
                 }
                 logger?.log(
                     AppLogLevel.Debug,
                     TAG,
-                    "获取弹幕成功: $normalizedBaseUrl$path",
+                    "获取弹幕成功: $safeEndpointLabel",
                     context = LogContext(
                         domain = LogDomain.Danmaku,
                         extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
@@ -200,19 +231,20 @@ internal class DandanplayCompatibleClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val safeReason = redactFailureReason(e, normalizedBaseUrl)
             logger?.log(
                 AppLogLevel.Error,
                 TAG,
-                "请求异常: $baseUrl$path",
-                e,
-                LogContext(
+                "请求异常: $safeEndpointLabel: $safeReason",
+                cause = null,
+                context = LogContext(
                     domain = LogDomain.Danmaku,
                     extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
                 ),
             )
             DanmakuProviderResult.Error(
-                message = e.message ?: "Unknown error",
-                cause = e,
+                message = safeReason,
+                cause = null,
                 code = DanmakuProviderErrorCode.NetworkOrRequestFailure,
             )
         }
@@ -221,6 +253,77 @@ internal class DandanplayCompatibleClient(
     companion object {
         private val HTTP_LOGGING_INSTALLED = AttributeKey<Unit>("dandanplay-compatible.httpLoggingInstalled")
         private val REQUEST_LOGGER = AttributeKey<AppLogger>("dandanplay-compatible.requestLogger")
+        private val REQUEST_LOG_URL = AttributeKey<String>("dandanplay-compatible.requestLogUrl")
+        private val REQUEST_BASE_URL = AttributeKey<String>("dandanplay-compatible.requestBaseUrl")
+        private const val REDACTED_SOURCE_LABEL = "<compatible-source>"
+        private val URL_REGEX = Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+""")
+        private val AUTH_HEADER_REGEX = Regex(
+            """(?i)\b(authorization|proxy-authorization)\s*([:=])\s*[^;,\r\n]+""",
+        )
+        private val AUTH_SCHEME_VALUE_REGEX = Regex(
+            """(?i)\b(Bearer|Basic|Digest)\s+[^\s,;'"&}]+""",
+        )
+        private val SENSITIVE_PAIR_REGEX = Regex(
+            """(?i)\b(token|api[_-]?key|secret|password|passwd|auth|authorization|signature|x-signature|x-appid|sign|cookie)\s*([:=])\s*(?:(?:bearer|basic|digest|token)\s+)?[^\s,;'"&}]+""",
+        )
+        private val INLINE_QUERY_REGEX = Regex("""\?[^\s"'<>]+""")
+
+        private fun formatParseFailureReason(error: Throwable): String {
+            val errorType = error::class.simpleName ?: "Exception"
+            return "响应解析失败 ($errorType)"
+        }
+
+        private fun redactPathForLog(path: String): String {
+            if ("://" in path) return "/<redacted>"
+            val withoutQuery = path.substringBefore('?').substringBefore('#')
+            return if (withoutQuery.startsWith('/')) withoutQuery else "/$withoutQuery"
+        }
+
+        private fun redactFailureReason(error: Throwable, baseUrl: String?): String {
+            val rawMessage = error.message?.trim().orEmpty()
+            if (rawMessage.isEmpty()) return error::class.simpleName ?: "Unknown error"
+            val sanitized = redactSensitiveText(rawMessage, baseUrl).trim()
+            return sanitized.ifEmpty { error::class.simpleName ?: "Unknown error" }
+        }
+
+        private fun redactSensitiveText(text: String, baseUrl: String?): String {
+            var redacted = URL_REGEX.replace(text, "<redacted-url>")
+            if (!baseUrl.isNullOrBlank()) {
+                redacted = redacted.replace(baseUrl, "<redacted-url>", ignoreCase = true)
+                val withoutScheme = baseUrl.substringAfter("://", baseUrl)
+                val authority = withoutScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+                val userInfo = authority.substringBefore('@', "").takeIf { '@' in authority }
+                if (!userInfo.isNullOrBlank()) {
+                    redacted = redacted.replace(userInfo, "<redacted>", ignoreCase = true)
+                }
+                val host = authority.substringAfter('@').substringBefore(':')
+                if (host.isNotBlank()) {
+                    redacted = redacted.replace(host, "<redacted-host>", ignoreCase = true)
+                }
+                val queryPart = baseUrl.substringAfter('?', "").substringBefore('#')
+                if (queryPart.isNotBlank()) {
+                    redacted = redacted.replace(queryPart, "<redacted>", ignoreCase = true)
+                    queryPart.split('&').forEach { pair ->
+                        val value = pair.substringAfter('=', "").trim()
+                        if (value.length >= 3) {
+                            redacted = redacted.replace(value, "<redacted>", ignoreCase = true)
+                        }
+                    }
+                }
+            }
+            redacted = AUTH_HEADER_REGEX.replace(redacted) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}<redacted>"
+            }
+            redacted = AUTH_SCHEME_VALUE_REGEX.replace(redacted) { match ->
+                "${match.groupValues[1]} <redacted>"
+            }
+            redacted = SENSITIVE_PAIR_REGEX.replace(redacted) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}<redacted>"
+            }
+            redacted = INLINE_QUERY_REGEX.replace(redacted, "?<redacted>")
+            return redacted
+        }
+
         @PublishedApi
         internal const val TAG = "DandanplayCompatibleClient"
         // 自部署弹幕源 HTTP 超时默认值（毫秒）。自部署源可能部署在低配机器/弱网络，比官方源

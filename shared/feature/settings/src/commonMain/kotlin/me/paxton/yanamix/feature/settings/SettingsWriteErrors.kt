@@ -23,6 +23,12 @@ class SettingsWriteErrors(
         logger?.log(LogLevel.Error, tag, "设置写入失败: $operation", cause = error)
         onFailure(error)
     }
+
+    /** 持久化设置读取失败日志出口：与写入失败区分，不标为「设置写入失败」，且不透传原始异常消息以防泄露路径或私有配置。 */
+    fun reportRead(tag: String, operation: String, error: Throwable) {
+        val errorType = error::class.simpleName ?: "Throwable"
+        logger?.log(LogLevel.Error, tag, "设置读取失败: $operation (type=$errorType)", cause = null)
+    }
 }
 
 /** 启动一次设置写入；失败经 [errors] 上报，取消原样传播。 */

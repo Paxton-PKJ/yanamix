@@ -66,6 +66,10 @@ sealed interface DomainErrorCode {
 
     data object IconPackLocalStorageFailed : DomainErrorCode
 
+    data object IconPackChangedDuringCaching : DomainErrorCode
+
+    data object IconPackChangedDuringUpdate : DomainErrorCode
+
     // Media cache membership synchronization
     data object MembershipNonMediaItem : DomainErrorCode
 

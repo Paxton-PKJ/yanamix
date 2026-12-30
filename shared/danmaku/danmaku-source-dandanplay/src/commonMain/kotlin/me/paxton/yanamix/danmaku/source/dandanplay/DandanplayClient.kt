@@ -155,6 +155,10 @@ internal class DandanplayClient(
             }
 
             if (!response.status.isSuccess()) {
+                if (response.status.value == 401 || response.status.value == 403) {
+                    tokenStore.invalidate(TOKEN_KEY_APP_ID)
+                    tokenStore.invalidate(TOKEN_KEY_APP_SECRET)
+                }
                 logger?.log(
                     AppLogLevel.Warning,
                     TAG,

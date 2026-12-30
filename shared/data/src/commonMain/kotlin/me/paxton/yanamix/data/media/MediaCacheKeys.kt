@@ -8,13 +8,32 @@ import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaQuery
 
+private const val BROWSE_V8_PAYLOAD_SEGMENT_COUNT = 11
+private const val BROWSE_V9_PAYLOAD_SEGMENT_COUNT = 13
+
 internal fun cacheFamilyKey(cacheKey: String): String {
     val parts = cacheKey.split(':')
-    return if (parts.size >= 2 && parts[1].startsWith("v") && parts[1].drop(1).all(Char::isDigit)) {
-        (listOf(parts.first()) + parts.drop(2)).joinToString(":")
-    } else {
-        cacheKey
+    if (parts.size < 2 || !parts[1].startsWith("v") || !parts[1].drop(1).all(Char::isDigit)) {
+        return cacheKey
     }
+    val version = parts[1].drop(1).toIntOrNull()
+    val payload = parts.drop(2)
+    val normalizedPayload = if (
+        parts.first() == "browse" &&
+        version != null &&
+        version >= 9 &&
+        payload.size == BROWSE_V9_PAYLOAD_SEGMENT_COUNT &&
+        payload[BROWSE_V8_PAYLOAD_SEGMENT_COUNT].isEmpty() &&
+        payload[BROWSE_V8_PAYLOAD_SEGMENT_COUNT + 1].isEmpty()
+    ) {
+        // v9 在 v8 末尾追加了 genreName 与 tagId 两段；两者皆空时归一化回 v8 的 family_key，
+        // 使升级后首次写入未筛选 v9 快照能按 family_key 等值查询命中并退休真实 v8 快照，
+        // 同时保持所有非空 genreName/tagId 组合拥有各自独立的 family_key。
+        payload.dropLast(2)
+    } else {
+        payload
+    }
+    return (listOf(parts.first()) + normalizedPayload).joinToString(":")
 }
 
 internal fun LibraryQuery.librariesCacheKey(scope: CacheScope): String = buildString {
@@ -65,6 +84,9 @@ internal fun MediaQuery.favoritesCacheKey(scope: CacheScope): String = buildStri
     append(":").append(favoritePeople)
 }
 
+private fun escapeCacheKeySegment(value: String): String =
+    value.replace("%", "%25").replace(":", "%3A")
+
 internal fun MediaQuery.browseCacheKey(scope: CacheScope): String = buildString {
     // v2：ADR-0040 v1.1 缓存表新增 episode_count / community_rating 列，且 browse Fields 在
     //   ADR-0040 v1.0 已补 CommunityRating；v1 缓存行既无该列数据、表中也无新列，递增使其失效，
@@ -83,7 +105,9 @@ internal fun MediaQuery.browseCacheKey(scope: CacheScope): String = buildString 
     //   使「播放状态」筛选把所有条目判为未观看，故递增使其失效后重拉。
     // v7：图片改双 URL（服务端缩略图 url + 原图 full_size_url，见 ADR-0030/0045）；v6 行只存无尺寸原图 url，
     //   命中会让约束卡片继续拉原图客户端降采样发糊，故递增使旧行失效后按新策略重拉。
-    append("browse:v8:").append(scope.serverId.value).append(":").append(scope.userId.value)
+    // v9：补齐 genreName（空白归一并转义 `%`/`:`）与 tagId 段——v8 键省略两者，导致详情页流派筛选、
+    //   标签筛选与无筛选库浏览碰撞同一快照，故递增使既有 v8 行立即失效。
+    append("browse:v9:").append(scope.serverId.value).append(":").append(scope.userId.value)
     append(":").append(libraryId?.value.orEmpty())
     append(":").append(genreId?.value.orEmpty())
     append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
@@ -93,4 +117,6 @@ internal fun MediaQuery.browseCacheKey(scope: CacheScope): String = buildString 
     append(":").append(page.offset)
     append(":").append(page.limit?.toString().orEmpty())
     append(":").append(favoritePeople)
+    append(":").append(escapeCacheKeySegment(genreName?.takeIf { it.isNotBlank() }.orEmpty()))
+    append(":").append(tagId?.value.orEmpty())
 }
