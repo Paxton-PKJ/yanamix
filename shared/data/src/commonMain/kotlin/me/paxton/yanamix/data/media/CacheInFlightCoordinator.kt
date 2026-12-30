@@ -8,6 +8,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.platform.api.logging.LogContext
 
 /**
@@ -186,12 +187,29 @@ internal class SessionCoordinationKey private constructor(
     }
 }
 
+internal class WriteEpochCoordinationKey private constructor(
+    private val epoch: SqlCacheLifecycle.WriteEpoch,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is WriteEpochCoordinationKey && epoch == other.epoch
+
+    override fun hashCode(): Int = epoch.hashCode()
+
+    override fun toString(): String = "WriteEpochCoordinationKey(redacted)"
+
+    companion object {
+        fun of(epoch: SqlCacheLifecycle.WriteEpoch): WriteEpochCoordinationKey =
+            WriteEpochCoordinationKey(epoch)
+    }
+}
+
 internal data class CacheIdentity(
     val serverId: String,
     val userId: String,
     val kind: String,
     val cacheKey: String,
     val sessionScope: SessionCoordinationKey? = null,
+    val writeEpoch: WriteEpochCoordinationKey? = null,
 )
 
 internal fun CacheIdentity.stableLogId(): String =

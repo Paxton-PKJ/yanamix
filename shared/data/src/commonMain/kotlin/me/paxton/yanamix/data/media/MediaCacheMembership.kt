@@ -89,12 +89,14 @@ internal class MediaCacheMembership(
             fingerprint = session.fingerprint(),
         )
         val userKey = membershipCacheKey(snapshot.scope)
+        val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
         val identity = CacheIdentity(
             serverId = snapshot.scope.serverId.value,
             userId = snapshot.scope.userId.value,
             kind = CachedContentKind.Browse.name,
             cacheKey = userKey,
             sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
+            writeEpoch = WriteEpochCoordinationKey.of(writeEpoch),
         )
         val store = MediaMembershipStore(cache)
         commits.measuredExecute(
@@ -102,7 +104,6 @@ internal class MediaCacheMembership(
             identity,
             CacheRefreshIntent.ForceRefresh,
         ) { commitIfCurrent, participation ->
-            val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
             val lists = when (val result = pullActivityLists(session)) {
                 is DomainResult.Success -> result.value
                 is DomainResult.Failure -> return@measuredExecute result
