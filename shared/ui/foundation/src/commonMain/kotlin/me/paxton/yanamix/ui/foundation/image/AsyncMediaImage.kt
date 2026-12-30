@@ -185,7 +185,13 @@ fun AsyncMediaImage(
         return
     }
 
-    if (requestMode == ImageRequestMode.Standard && failedRegistry.isGivenUp(failureKey)) {
+    val isGivenUp = requestMode == ImageRequestMode.Standard && failedRegistry.isGivenUp(failureKey)
+    LaunchedEffect(identity, isGivenUp) {
+        if (!isGivenUp) {
+            terminalErrorReported = false
+        }
+    }
+    if (isGivenUp) {
         errorContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
         LaunchedEffect(identity) {
             onError()

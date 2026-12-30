@@ -1,17 +1,17 @@
--- 清理历史非快照写入残留的 CachedQueryResult 与 CacheMetadata 行（schema 11 → 12）。
+-- 为 CachedQueryResult 与 CachedMediaImage 补复合索引（schema 11 → 12）。
 --
--- 背景：synchronizeLibraryMembership（membership:<server>:<user>:user）与
--- materializeEpisodeSummaryFromCachedSeries（detail-episodes:<server>:<user>:<seriesId>）
--- 此前在 replaceSnapshot = false 路径下仍写入 CachedQueryResult 与 CacheMetadata，
--- 而 SharedScopeMediaGc 将所有 CachedQueryResult 行视为存活 GC 根，导致已退出收藏/续播
--- 清单或已脱离详情的条目永久钉死在 SQLite 缓存中。
+-- 背景：
+-- 1. CachedQueryResult 的 selectByKey 与 selectReactiveSnapshotByKey 按 (server_id, user_id, cache_key)
+--    过滤并按 position 排序；仅有主键 (cache_key, media_id, server_id, user_id) 与 (server_id, user_id, media_id)
+--    二级索引时，SQLite 只能按 scope 全量扫描并建立临时 B-tree 排序/分组。
+-- 2. CachedMediaImage 的 source_key 退休与清理查询（selectMediaOwnerIdsBySourceKeys / deleteBySourceKey /
+--    deleteBySourceKeys / deleteNonMediaBySourceKeys）按 (server_id, user_id, source_key) 过滤；
+--    缺少以 source_key 为前缀的二级索引时会扫描整个用户 scope 下的全部图片行。
 --
--- 本迁移仅删除这两类非快照历史键，不动普通查询快照、membership:<server>:<user>（无 :user 后缀）、
--- 成员表或待同步队列；后续常规 GC 即可回收不再被其他根引用的媒体行。
-DELETE FROM CachedQueryResult
-WHERE cache_key LIKE 'membership:%:user'
-   OR cache_key LIKE 'detail-episodes:%';
+-- 本迁移**只建索引**：不 DROP 重建、不搬业务数据、不清缓存行、不改 sqlite_sequence。
+-- 索引本身对既有行内容与世界可见语义无影响。
+CREATE INDEX CachedQueryResult_scope_key_pos_idx
+ON CachedQueryResult(server_id, user_id, cache_key, position, media_id);
 
-DELETE FROM CacheMetadata
-WHERE cache_key LIKE 'membership:%:user'
-   OR cache_key LIKE 'detail-episodes:%';
+CREATE INDEX CachedMediaImage_scope_source_idx
+ON CachedMediaImage(server_id, user_id, source_key, owner_kind, owner_id);
