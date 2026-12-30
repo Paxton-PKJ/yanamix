@@ -124,7 +124,14 @@ val dataRealServerModule get() = module {
             inFlightCoordinator = get<CacheInFlightCoordinator>(),
         )
     }
-    single { PendingOperationStore(get<YanamixCache>(), logger = getOrNull(), storageContext = Dispatchers.IO) }
+    single {
+        PendingOperationStore(
+            cache = get<YanamixCache>(),
+            logger = getOrNull(),
+            storageContext = Dispatchers.IO,
+            sqlCacheLifecycle = get<SqlCacheLifecycle>(),
+        )
+    }
     single(createdAtStart = true) {
         PendingOperationSynchronizer(
             store = get<PendingOperationStore>(),

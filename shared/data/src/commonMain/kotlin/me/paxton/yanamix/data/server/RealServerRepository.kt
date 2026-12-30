@@ -7,7 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
@@ -303,7 +306,7 @@ class RealServerRepository(
                     val pendingCleanupToken = pendingCleanups[serverId.value]
                     if (previousRecord == null && pendingCleanupToken != null) {
                         val cleanupFailure = withContext(NonCancellable) {
-                            withActiveCleanupToken(pendingCleanupToken) {
+                            withActiveCleanupToken(serverId.value, pendingCleanupToken) {
                                 try {
                                     tokenStore.write(tokenKey(serverId), null)
                                     invalidateInFlightCache(serverId)
@@ -462,7 +465,7 @@ class RealServerRepository(
                 val existingCleanupToken = initialPendingCleanups[serverId.value]
                     ?: return@withLock DomainResult.Success(Unit)
                 return@withLock withContext(NonCancellable) {
-                    withActiveCleanupToken(existingCleanupToken) {
+                    withActiveCleanupToken(serverId.value, existingCleanupToken) {
                         try {
                             tokenStore.write(tokenKey(serverId), null)
                             invalidateInFlightCache(serverId)
@@ -505,7 +508,7 @@ class RealServerRepository(
                 val session = record.session
                 val cleanupToken = initialPendingCleanups[serverId.value] ?: nextCleanupToken()
 
-                withActiveCleanupToken(cleanupToken) {
+                withActiveCleanupToken(serverId.value, cleanupToken) {
                     val remaining = records.filterNot { it.id == serverId.value }
                     val remainingPinnedIds = previousPinnedIds.filterNot { it == serverId.value }
                     var cleanupMarkerWriteAttempted = false
@@ -968,20 +971,40 @@ class RealServerRepository(
 
         private val json = DataJson.preferences
         private val cleanupTokenSequence = MutableStateFlow(0L)
-        private val activeCleanupTokens = MutableStateFlow<Set<String>>(emptySet())
+        private val activeCleanupTokens = MutableStateFlow<Map<String, String>>(emptyMap())
+        private val serverCleanupActivityEpochs = MutableStateFlow<Map<String, Long>>(emptyMap())
+        private val _serverCleanupFinished = MutableSharedFlow<String>(extraBufferCapacity = 64)
+        internal val serverCleanupFinishedEvents: SharedFlow<String> = _serverCleanupFinished.asSharedFlow()
 
         private fun nextCleanupToken(): String = "cleanup-${cleanupTokenSequence.updateAndGet { it + 1L }}"
 
-        private suspend inline fun <T> withActiveCleanupToken(token: String, block: suspend () -> T): T {
-            activeCleanupTokens.update { it + token }
+        private suspend inline fun <T> withActiveCleanupToken(
+            serverId: String,
+            token: String,
+            block: suspend () -> T,
+        ): T {
+            activeCleanupTokens.update { it + (token to serverId) }
+            serverCleanupActivityEpochs.update { epochs ->
+                epochs + (serverId to ((epochs[serverId] ?: 0L) + 1L))
+            }
             return try {
                 block()
             } finally {
                 activeCleanupTokens.update { it - token }
+                serverCleanupActivityEpochs.update { epochs ->
+                    epochs + (serverId to ((epochs[serverId] ?: 0L) + 1L))
+                }
+                _serverCleanupFinished.tryEmit(serverId)
             }
         }
 
         internal fun isCleanupTokenActive(token: String): Boolean = token in activeCleanupTokens.value
+
+        internal fun isServerCleanupActive(serverId: String): Boolean =
+            activeCleanupTokens.value.values.any { it == serverId }
+
+        internal fun serverCleanupActivityEpoch(serverId: String): Long =
+            serverCleanupActivityEpochs.value[serverId] ?: 0L
 
         internal suspend fun readPendingDeletedServerCleanupTokens(settingsStore: SettingsStore): Map<String, String> {
             val stored = settingsStore.readString(pendingDeletedServerCleanupsKey) ?: return emptyMap()
