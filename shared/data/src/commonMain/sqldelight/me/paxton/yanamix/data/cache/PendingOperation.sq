@@ -68,7 +68,7 @@ INSERT INTO PendingOperation (
     last_error_kind, last_error_detail
 ) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, 0, NULL, NULL, NULL, NULL);
 
--- DELETE+INSERT moves a coalesced or retried intent to the bucket tail; see ADR-0068 §4 ordering invariant.
+-- DELETE+INSERT moves a coalesced intent to the bucket tail; see ADR-0068 §4 ordering invariant.
 deletePendingAndFailedByCoalesceKey:
 DELETE FROM PendingOperation WHERE coalesce_key = ? AND state IN ('Pending', 'Failed');
 
@@ -119,6 +119,12 @@ DELETE FROM PendingOperation WHERE id = ? AND state = 'InFlight';
 
 deleteFailed:
 DELETE FROM PendingOperation WHERE id = ? AND state = 'Failed';
+
+retryFailed:
+UPDATE PendingOperation SET state = 'Pending', updated_at_epoch_ms = ?,
+    next_attempt_at_epoch_ms = NULL, response_received_at_epoch_ms = NULL,
+    last_error_kind = NULL, last_error_detail = NULL
+WHERE id = ? AND state = 'Failed';
 
 markFailed:
 UPDATE PendingOperation SET state = 'Failed', updated_at_epoch_ms = ?,

@@ -502,9 +502,9 @@ class PendingOperationStore(
     /**
      * Requeue one Failed row without violating the partial unique index.
      * If a newer Pending/InFlight intent already owns the coalesce key, the Failed row is obsolete and
-     * is deleted inside the same transaction. Otherwise the row is deleted and reinserted at the
-     * bucket tail with a fresh AUTOINCREMENT id, preserving its original creation time and attempt
-     * count while clearing error fields and next_attempt_at_epoch_ms.
+     * is deleted inside the same transaction. Otherwise the row keeps its id, created_at_epoch_ms,
+     * and attempt count in place and is made immediately eligible by clearing next_attempt_at_epoch_ms,
+     * response_received_at_epoch_ms, last_error_kind, and last_error_detail.
      */
     suspend fun retryFailed(id: Long): FailedRetryResult = writeMutex.withLock {
         withContext(storageContext) {
@@ -519,22 +519,8 @@ class PendingOperationStore(
                     queries.deleteFailed(id)
                     result = FailedRetryResult.Superseded
                 } else {
-                    queries.deleteFailed(id)
-                    queries.insertReplacement(
-                        server_id = failed.server_id,
-                        user_id = failed.user_id,
-                        entity_id = failed.entity_id,
-                        op_kind = failed.op_kind,
-                        payload = failed.payload,
-                        coalesce_key = failed.coalesce_key,
-                        created_at_epoch_ms = failed.created_at_epoch_ms,
-                        updated_at_epoch_ms = now,
-                        attempt_count = failed.attempt_count,
-                        response_received_at_epoch_ms = null,
-                        last_error_kind = null,
-                        last_error_detail = null,
-                    )
-                    result = queries.selectPendingByCoalesceKey(failed.coalesce_key).executeAsOneOrNull()
+                    queries.retryFailed(now, id)
+                    result = queries.selectById(id).executeAsOneOrNull()
                         ?.let { FailedRetryResult.Requeued(it.toRecord()) }
                         ?: FailedRetryResult.NotFound
                 }
