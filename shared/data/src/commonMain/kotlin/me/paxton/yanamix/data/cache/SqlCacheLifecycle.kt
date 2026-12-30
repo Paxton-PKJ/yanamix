@@ -40,6 +40,8 @@ class SqlCacheLifecycle(
     internal var membershipGeneration: Any = Any()
         private set
 
+    internal val mutationMutex: Mutex get() = writeMutex
+    internal var onBeforeWriterAcquireMutationLock: (suspend () -> Unit)? = null
     /**
      * 失效代际与成员投影就绪集合（ADR-0069 §4.7）合存在同一个 [MutableStateFlow] 内：
      *
@@ -53,6 +55,9 @@ class SqlCacheLifecycle(
 
     internal fun observeReadGeneration(scope: CacheScope): Flow<ReadGeneration> =
         lifecycleState.map { it.invalidations.forScope(scope) }.distinctUntilChanged()
+
+    internal fun currentReadGeneration(scope: CacheScope): ReadGeneration =
+        lifecycleState.value.invalidations.forScope(scope)
 
     internal fun isCurrentReadGeneration(scope: CacheScope, generation: ReadGeneration): Boolean =
         !generation.isClearing && lifecycleState.value.invalidations.forScope(scope) == generation

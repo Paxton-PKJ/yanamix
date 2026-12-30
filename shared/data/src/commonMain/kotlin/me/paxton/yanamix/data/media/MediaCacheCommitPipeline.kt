@@ -585,7 +585,8 @@ internal class MediaCacheCommitPipeline(
     } else {
         DomainResult.Failure(
             DomainError.ExternalFailure(
-                "Cache refresh result was superseded before commit.",
+                message = "Cache refresh result was superseded before commit.",
+                superseded = true,
             ),
         )
     }
