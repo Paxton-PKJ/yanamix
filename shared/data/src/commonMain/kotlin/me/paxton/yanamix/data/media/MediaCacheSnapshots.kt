@@ -321,12 +321,18 @@ internal class MediaCacheSnapshots(
         return CacheRead.Hit(page, lastLoadedAtEpochMs)
     }
 
-    private fun MediaItem.hasResumeActivity(): Boolean =
-        watchedState?.status == me.paxton.yanamix.domain.playback.WatchStatus.InProgress ||
+    private fun MediaItem.hasResumeActivity(): Boolean {
+        val state = watchedState ?: return false
+        val position = state.position?.position
+        if (position != null) {
             // SetProgress deliberately does not rewrite watched_status (ADR-0068). Nonzero effective
             // position is resume activity; a later SetWatched clears it through the existing overlay.
+            // An explicit zero or negative position is not resumable even if status is InProgress.
             // Do not infer completion from any playback percentage or elapsed-time threshold.
-            watchedState?.position?.position?.let { it > kotlin.time.Duration.ZERO } == true
+            return position > kotlin.time.Duration.ZERO
+        }
+        return state.status == me.paxton.yanamix.domain.playback.WatchStatus.InProgress
+    }
 
     private fun derivedLastLoadedAt(scope: CacheScope): Long? =
         MediaMembershipStore(cache).state(scope.serverId, scope.userId).lastRefreshEpochMs

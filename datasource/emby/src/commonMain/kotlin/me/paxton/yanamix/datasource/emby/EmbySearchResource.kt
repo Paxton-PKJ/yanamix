@@ -327,8 +327,8 @@ internal class EmbySearchResource(private val runtime: EmbyDatasourceRuntime) {
         add(EmbyQueryParameter("SearchTerm", keyword))
         add(EmbyQueryParameter("UserId", userId))
         add(EmbyQueryParameter("EnableImages", "true"))
-        add(EmbyQueryParameter("EnableImageTypes", "Primary"))
-        add(EmbyQueryParameter("Fields", EmbyFields.person))
+        add(EmbyQueryParameter("EnableImageTypes", embyPrimaryImageType))
+        add(EmbyQueryParameter("Fields", EmbyFields.personSearch))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }

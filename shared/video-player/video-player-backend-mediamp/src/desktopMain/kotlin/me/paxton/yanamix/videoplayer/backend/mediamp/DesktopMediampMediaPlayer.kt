@@ -15,10 +15,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -39,6 +37,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshotSupport
+import me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot
+import me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshotSupport
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerStatsOverlayVisibilitySupport
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
@@ -139,7 +139,7 @@ internal class DesktopMediampMediaPlayer(
      * 只区分播放器实例、跨集不变。故只有这里知道「一次新的播放开始了」。
      */
     private val logSink: MpvLogSink = MpvLogSink.Noop,
-) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport {
+) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport, PlayerSessionSnapshotSupport {
     private val handle: DesktopMpvHandle =
         (mediamp.impl as? DesktopMpvHandle) ?: MpvHandleAdapter(mediamp.impl as MPVHandle)
     private val enhancementController = MpvVideoEnhancementController(handle) { line ->
@@ -201,8 +201,12 @@ internal class DesktopMediampMediaPlayer(
     private val _state = MutableStateFlow(PlayerState.Idle)
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
-    private val eventSink = MutableSharedFlow<PlayerEvent>(replay = 32)
-    override val events: Flow<PlayerEvent> = eventSink.asSharedFlow()
+    // 统一事件可靠性契约：非挂起发射、相邻 PositionChanged 原地合并（无 Int.MAX_VALUE 无界积压）、
+    // 关键事件无损按因果序送达，避免在 commandMutex / bufferingMutex / stateMutex 下挂起死锁。
+    private val eventBus = DesktopMediampEventBus()
+    override val events: Flow<PlayerEvent> = eventBus.events
+
+    override fun currentSessionSnapshot(): PlayerSessionSnapshot = eventBus.currentSessionSnapshot()
 
     @Volatile
     private var currentMedia: PlayerMedia? = null
@@ -382,6 +386,7 @@ internal class DesktopMediampMediaPlayer(
                 // 放在最前面（transitionTo(Loading) 之前）：mpv 在 loadfile 早期就会发解析类日志，晚打点会把
                 // 它们记到上一次会话里。
                 logSink.beginSession(media.title ?: media.id)
+                eventBus.beginSession()
                 currentMedia = null
                 session = null
                 // 先取消并等待上一会话的全部观察协程与速率订阅，再清空速率并发出 Loading：
@@ -576,6 +581,8 @@ internal class DesktopMediampMediaPlayer(
 
     override suspend fun stop(): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
+        // 停止前同步补发当前有效播放位置，使事件总线会话快照与订阅者在 Stopped 之前拿到最新位置。
+        emitFinalPositionIfActiveLocked()
         // 先清空会话、作废装载代际并停掉旧会话观察协程，再停播：
         // 既取消任何在途 openJob，又避免 stopPlayback 切回 Idle 或延迟回调向 Stopped 之后注入状态/事件。
         session = null
@@ -866,6 +873,7 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun release(): PlayerResult<Unit> = withContext(NonCancellable) {
         commandMutex.withLock {
             if (isReleased()) return@withLock PlayerResult.Success(Unit)
+            emitFinalPositionIfActiveLocked()
             activeSurfaceHandle = null
             currentMedia = null
             session = null
@@ -1382,16 +1390,26 @@ internal class DesktopMediampMediaPlayer(
         }
     }
 
-    private suspend fun emitForEpoch(epochId: Long, event: PlayerEvent) {
+    private fun emitForEpoch(epochId: Long, event: PlayerEvent) {
         if (!loadEpoch.ownsActive(epochId)) return
         emit(event)
     }
 
-    private suspend fun emit(event: PlayerEvent) {
+    private fun emitFinalPositionIfActiveLocked() {
+        if (loadEpoch.loading || session == null || isReleased()) return
+        val positionMillis = mediamp.currentPositionMillis.value
+        if (positionMillis <= 0L) return
+        val duration = mediamp.mediaProperties.value?.durationMillis
+            ?.takeIf { it > 0 }?.milliseconds
+            ?: currentMedia?.duration
+        emit(PlayerEvent.PositionChanged(PlayerPosition(positionMillis.milliseconds, duration)))
+    }
+
+    private fun emit(event: PlayerEvent) {
         val diagnosticId = me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.begin("mediamp.emit", event)
         var completed = false
         try {
-            eventSink.emit(event)
+            eventBus.emit(event)
             completed = true
         } finally {
             me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.end("mediamp.emit", event, diagnosticId, completed)
