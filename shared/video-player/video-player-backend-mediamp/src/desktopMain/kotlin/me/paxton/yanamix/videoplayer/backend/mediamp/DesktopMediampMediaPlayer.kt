@@ -1,8 +1,10 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -53,6 +55,7 @@ import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
 import me.paxton.yanamix.videoplayer.api.mpv.DiskCacheCutoff
 import org.openani.mediamp.ExperimentalMediampApi
 import org.openani.mediamp.MediaStatus
+import org.openani.mediamp.MediampPlayer
 import org.openani.mediamp.PlaybackEvent
 import org.openani.mediamp.PlaybackException
 import org.openani.mediamp.features.NetworkStats
@@ -117,7 +120,7 @@ import org.openani.mediamp.source.UriMediaData
  * 统计 OSD 的抑制/恢复只取 [statsOverlayMutex]（不取 commandMutex），见该字段的说明。
  */
 internal class DesktopMediampMediaPlayer(
-    internal val mediamp: MpvMediampPlayer,
+    internal val mediamp: MediampPlayer,
     override val capabilities: PlayerCapabilities,
     private val enhancementMode: VideoEnhancementMode = VideoEnhancementMode.Off,
     private val enhancementSettings: Flow<me.paxton.yanamix.videoplayer.api.PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
@@ -135,7 +138,8 @@ internal class DesktopMediampMediaPlayer(
      */
     private val logSink: MpvLogSink = MpvLogSink.Noop,
 ) : MediaPlayer, VideoEnhancementSupport, PlayerScreenshotSupport, PlayerStatsOverlayVisibilitySupport {
-    private val handle: MPVHandle = mediamp.impl as MPVHandle
+    private val handle: DesktopMpvHandle =
+        (mediamp.impl as? DesktopMpvHandle) ?: MpvHandleAdapter(mediamp.impl as MPVHandle)
     private val enhancementController = MpvVideoEnhancementController(handle) { line ->
         logSink.write(
             rawLevel = MpvLogLevels.INFO,
@@ -195,7 +199,9 @@ internal class DesktopMediampMediaPlayer(
     private val eventSink = MutableSharedFlow<PlayerEvent>(replay = 32)
     override val events: Flow<PlayerEvent> = eventSink.asSharedFlow()
 
+    @Volatile
     private var currentMedia: PlayerMedia? = null
+    @Volatile
     private var session: MediampLoadSession? = null
     private var activeSurfaceHandle: PlayerSurfaceHandle? = null
 
@@ -204,12 +210,11 @@ internal class DesktopMediampMediaPlayer(
     private var desiredPlaying = false
 
     /**
-     * 装载窗口标志：setMediaData 挂起期间，MediaMP 会先经 Idle 再进 Opening。若把那一瞬的 Idle
-     * 直译为 Yanamix 的 Idle，UI 会在换集时闪一次「未装载」。装载由命令路径主导，因此窗口内
-     * 屏蔽状态收集器的 Idle/Opening 直译，统一由命令路径给出 Loading→Ready。
+     * 单调装载代际门：setMediaData 挂起期间不持有 [commandMutex]，由代际号区分当前有效装载与
+     * 已被取代/中止的旧装载；[DesktopMediampLoadEpoch.loading] 屏蔽装载窗口内的 Idle/Opening 与
+     * 换源复位位置，且取消或失败时只清理仍持有当前代际的装载。
      */
-    @Volatile
-    private var loadInProgress = false
+    private val loadEpoch = DesktopMediampLoadEpoch()
 
     /** 本次装载是否已发出 FirstFrameRendered。 */
     @Volatile
@@ -297,58 +302,105 @@ internal class DesktopMediampMediaPlayer(
 
     // ---------------------------------------------------------------- load
 
+    private sealed interface PreparedLoad {
+        data class Ready(
+            val epochId: Long,
+            val media: PlayerMedia,
+            val session: MediampLoadSession,
+        ) : PreparedLoad
+
+        data class Failed(val result: PlayerResult.Failure) : PreparedLoad
+    }
+
+    private sealed interface SessionValidation {
+        data class Valid(
+            val media: PlayerMedia,
+            val session: MediampLoadSession,
+        ) : SessionValidation
+
+        data class Rejected(val result: PlayerResult.Failure) : SessionValidation
+    }
+
     override suspend fun load(media: PlayerMedia, startPosition: PlayerPosition?): PlayerResult<Unit> =
-        commandMutex.withLock {
-            if (isReleased()) return@withLock invalidReleased()
+        executeLoad {
             val source = media.sources.firstOrNull()
-                ?: return@withLock fail(PlayerError.MediaLoadFailed("Media ${media.id} has no playable sources."))
+                ?: return@executeLoad SessionValidation.Rejected(
+                    fail(PlayerError.MediaLoadFailed("Media ${media.id} has no playable sources.")),
+                )
             setVideoEnhancementVideoSize(
                 media.tracks.video.firstOrNull()?.width,
                 media.tracks.video.firstOrNull()?.height,
             )
-            executeLoadLocked(media, buildMediampLoadSession(media, source, startPosition))
+            SessionValidation.Valid(media, buildMediampLoadSession(media, source, startPosition))
         }
 
     /**
-     * 共享的装载路径（首载 / 换集 / 换清晰度）。调用方须持有 [commandMutex]。
+     * 共享的装载路径（首载 / 换集 / 换清晰度）。
+     *
+     * 分为三阶段：持 [commandMutex] 准备并分配新代际 → 释放锁执行网络阻塞的 `mediamp.setMediaData(...)` →
+     * 重新持锁并校验代际归属后提交会话与终态。这样并发的 `pause()` / `stop()` / `release()` 或新装载
+     * 可立即获取 [commandMutex]，无需等待旧网络打开结束；被取代或取消的旧装载也无法覆盖新会话或泄漏播放。
      */
-    private suspend fun executeLoadLocked(
-        media: PlayerMedia,
-        newSession: MediampLoadSession,
+    private suspend fun executeLoad(
+        prepareSession: suspend () -> SessionValidation,
     ): PlayerResult<Unit> {
-        // 会话边界：首载 / 换集 / 换清晰度都经本路径，故这一处即覆盖全部「新一次播放」。
-        // 放在最前面（transitionTo(Loading) 之前）：mpv 在 loadfile 早期就会发解析类日志，晚打点会把
-        // 它们记到上一次会话里。
-        logSink.beginSession(media.title ?: media.id)
-        currentMedia = null
-        session = null
-        firstFrameEmitted = false
-        loadInProgress = true
-        // 新媒体＝全新的临时文件预算：mpv 在媒体关闭时删除缓存文件，上一集的用量不该拖累下一集。
-        // 若上一集触达上限关闭过落盘，这里需重新开启，否则整个会话只有第一集能用磁盘缓存。
-        if (diskCacheCutOff) {
-            diskCacheCutOff = false
-            if (diskCacheFileSizeLimitBytes != null && !handle.setPropertyString("cache-on-disk", "yes")) {
-                System.err.println("[Yanamix mediamp][warn] failed to re-enable cache-on-disk for the new media")
+        val prepared = commandMutex.withLock {
+            if (isReleased()) return@withLock PreparedLoad.Failed(invalidReleased())
+            val validated = when (val validation = prepareSession()) {
+                is SessionValidation.Rejected -> return@withLock PreparedLoad.Failed(validation.result)
+                is SessionValidation.Valid -> validation
+            }
+            val media = validated.media
+            val newSession = validated.session
+            val epochId = loadEpoch.begin()
+            try {
+                // 会话边界：首载 / 换集 / 换清晰度都经本路径，故这一处即覆盖全部「新一次播放」。
+                // 放在最前面（transitionTo(Loading) 之前）：mpv 在 loadfile 早期就会发解析类日志，晚打点会把
+                // 它们记到上一次会话里。
+                logSink.beginSession(media.title ?: media.id)
+                currentMedia = null
+                session = null
+                firstFrameEmitted = false
+                // 新媒体＝全新的临时文件预算：mpv 在媒体关闭时删除缓存文件，上一集的用量不该拖累下一集。
+                // 若上一集触达上限关闭过落盘，这里需重新开启，否则整个会话只有第一集能用磁盘缓存。
+                if (diskCacheCutOff) {
+                    diskCacheCutOff = false
+                    if (diskCacheFileSizeLimitBytes != null && !handle.setPropertyString("cache-on-disk", "yes")) {
+                        System.err.println("[Yanamix mediamp][warn] failed to re-enable cache-on-disk for the new media")
+                    }
+                }
+                // 媒体边界：先停掉上一媒体仍在收集的速率订阅（join 不在 bufferingMutex 内），再在同一把锁下
+                // 清空速率并发出 Loading——旧媒体的值不可能跨过这个边界（见类注释「缓冲速率」）。
+                cancelNetworkStatsCollector()
+                clearNetworkRateAndTransition(PlayerState.Loading)
+
+                // 轨道预选以 mpv 属性形式先行写入（idle 态下 aid/vid/sid 属性对下一次 loadfile 生效）：
+                // 显式选择写序数；未选择写回 "auto" 恢复 mpv 默认自动选择，防止上一集的显式选择残留。
+                // 外挂字幕无序数，待首帧后经 sub-add 注入（见 observePosition）。
+                // 预选失败不阻断装载（文件仍可按 mpv 默认轨道播放），但显式记录，不静默吞掉。
+                val selected = newSession.selectedTracks
+                applyPreloadTrackProperty("vid", selected.videoTrackId?.let(newSession::mpvVideoId) ?: "auto")
+                applyPreloadTrackProperty("aid", selected.audioTrackId?.let(newSession::mpvAudioId) ?: "auto")
+                applyPreloadTrackProperty("sid", selected.subtitleTrackId?.let(newSession::mpvSubtitleId) ?: "auto")
+
+                PreparedLoad.Ready(epochId = epochId, media = media, session = newSession)
+            } catch (error: Throwable) {
+                loadEpoch.invalidateIfCurrent(epochId)
+                throw error
             }
         }
-        // 媒体边界：先停掉上一媒体仍在收集的速率订阅（join 不在 bufferingMutex 内），再在同一把锁下
-        // 清空速率并发出 Loading——旧媒体的值不可能跨过这个边界（见类注释「缓冲速率」）。
-        cancelNetworkStatsCollector()
-        clearNetworkRateAndTransition(PlayerState.Loading)
-
-        // 轨道预选以 mpv 属性形式先行写入（idle 态下 aid/vid/sid 属性对下一次 loadfile 生效）：
-        // 显式选择写序数；未选择写回 "auto" 恢复 mpv 默认自动选择，防止上一集的显式选择残留。
-        // 外挂字幕无序数，待首帧后经 sub-add 注入（见 observePosition）。
-        // 预选失败不阻断装载（文件仍可按 mpv 默认轨道播放），但显式记录，不静默吞掉。
-        val selected = newSession.selectedTracks
-        applyPreloadTrackProperty("vid", selected.videoTrackId?.let(newSession::mpvVideoId) ?: "auto")
-        applyPreloadTrackProperty("aid", selected.audioTrackId?.let(newSession::mpvAudioId) ?: "auto")
-        applyPreloadTrackProperty("sid", selected.subtitleTrackId?.let(newSession::mpvSubtitleId) ?: "auto")
+        val ready = when (prepared) {
+            is PreparedLoad.Failed -> return prepared.result
+            is PreparedLoad.Ready -> prepared
+        }
+        val epochId = ready.epochId
+        val media = ready.media
+        val newSession = ready.session
 
         try {
             // v2 eager open：loadfile 在本调用内完成并挂起到 file-loaded，起播位置与播放意图
             // 作为 open 的一部分原生下发（无帧 0 闪现，无需再写 mpv `start` 选项）。
+            // 不持有 commandMutex，允许 stop / pause / release 与替代 load 立即介入。
             mediamp.setMediaData(
                 UriMediaData(
                     uri = newSession.uri,
@@ -358,48 +410,86 @@ internal class DesktopMediampMediaPlayer(
                 playWhenReady = desiredPlaying,
                 startPositionMillis = newSession.startPosition?.position?.inWholeMilliseconds ?: 0L,
             )
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            // MediaLoadCancellationException（被新装载取代 / 被 stop 中止）也是 CancellationException：
-            // 若本协程仍活跃，说明是 MediaMP 侧的装载取消而非调用方取消，按装载失败处理。
+            return commandMutex.withLock {
+                if (isReleased() || !loadEpoch.owns(epochId)) {
+                    return@withLock supersededLoadFailure(newSession.mediaId)
+                }
+                currentMedia = media
+                session = newSession
+                loadEpoch.complete(epochId)
+                // setMediaData 已成功返回：上游在 open 内完成过 NetworkStats reset 并按 URI 判定了网络源，
+                // 此刻开始订阅才读得到**本媒体**的速率。失败/取消的装载不会走到这里，速率保持边界清空值。
+                startNetworkStatsCollector()
+                // setMediaData 返回即 Ready 已提交（媒体已打开、元数据可读）。播放意图已随 open 下发，
+                // 因此这里按意图直接给出终态，无需再补一次 resume（v1 的 loadfile-on-resume 已废除）。
+                transitionTo(if (desiredPlaying) PlayerState.Playing else PlayerState.Ready)
+                emit(PlayerEvent.SourceChanged(newSession.sourceId))
+                emitTracksChanged(newSession.tracks, newSession.selectedTracks, TrackChangeOrigin.System)
+                PlayerResult.Success(Unit)
+            }
+        } catch (error: CancellationException) {
+            // MediaLoadCancellationException（被新装载取代 / 被 stop 中止）也是 CancellationException。
+            // 清理必须在 NonCancellable + commandMutex 下先于 ensureActive() 执行，且仅当本装载仍持有
+            // 当前代际时才清装载标志、停止 libmpv 并切 Stopped，避免误伤新代际或已释放实例。
+            withContext(NonCancellable) {
+                commandMutex.withLock {
+                    if (loadEpoch.invalidateIfCurrent(epochId)) {
+                        currentMedia = null
+                        session = null
+                        cancelNetworkStatsCollector()
+                        try {
+                            onMachineThread { mediamp.stopPlayback() }
+                            clearNetworkRateAndTransition(PlayerState.Stopped)
+                        } catch (cleanupError: Exception) {
+                            clearNetworkRateAndTransition(PlayerState.Error)
+                            emit(
+                                PlayerEvent.ErrorOccurred(
+                                    PlayerError.BackendFailure(
+                                        message = "MediaMP could not abort the cancelled load.",
+                                        cause = cleanupError.message ?: cleanupError::class.qualifiedName,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
             currentCoroutineContext().ensureActive()
-            loadInProgress = false
-            return fail(
-                PlayerError.MediaLoadFailed(
-                    message = "MediaMP load of ${newSession.mediaId} was superseded or aborted.",
-                    cause = error.message ?: error::class.qualifiedName,
-                ),
-            )
+            return supersededLoadFailure(newSession.mediaId, error)
         } catch (error: PlaybackException) {
-            loadInProgress = false
-            return fail(
-                PlayerError.MediaLoadFailed(
-                    message = "MediaMP failed to open media ${newSession.mediaId}.",
-                    cause = "${error.code}: ${error.message}",
-                ),
-            )
+            return commandMutex.withLock {
+                if (!loadEpoch.invalidateIfCurrent(epochId)) {
+                    return@withLock supersededLoadFailure(newSession.mediaId, error)
+                }
+                fail(
+                    PlayerError.MediaLoadFailed(
+                        message = "MediaMP failed to open media ${newSession.mediaId}.",
+                        cause = "${error.code}: ${error.message}",
+                    ),
+                )
+            }
         } catch (error: Exception) {
-            loadInProgress = false
-            return fail(
-                PlayerError.MediaLoadFailed(
-                    message = "MediaMP failed to open media ${newSession.mediaId}.",
-                    cause = error.message ?: error::class.qualifiedName,
-                ),
-            )
+            return commandMutex.withLock {
+                if (!loadEpoch.invalidateIfCurrent(epochId)) {
+                    return@withLock supersededLoadFailure(newSession.mediaId, error)
+                }
+                fail(
+                    PlayerError.MediaLoadFailed(
+                        message = "MediaMP failed to open media ${newSession.mediaId}.",
+                        cause = error.message ?: error::class.qualifiedName,
+                    ),
+                )
+            }
         }
-
-        currentMedia = media
-        session = newSession
-        loadInProgress = false
-        // setMediaData 已成功返回：上游在 open 内完成过 NetworkStats reset 并按 URI 判定了网络源，
-        // 此刻开始订阅才读得到**本媒体**的速率。失败/取消的装载不会走到这里，速率保持边界清空值。
-        startNetworkStatsCollector()
-        // setMediaData 返回即 Ready 已提交（媒体已打开、元数据可读）。播放意图已随 open 下发，
-        // 因此这里按意图直接给出终态，无需再补一次 resume（v1 的 loadfile-on-resume 已废除）。
-        transitionTo(if (desiredPlaying) PlayerState.Playing else PlayerState.Ready)
-        emit(PlayerEvent.SourceChanged(newSession.sourceId))
-        emitTracksChanged(newSession.tracks, newSession.selectedTracks, TrackChangeOrigin.System)
-        return PlayerResult.Success(Unit)
     }
+
+    private fun supersededLoadFailure(mediaId: String, cause: Throwable? = null): PlayerResult.Failure =
+        actionFailure(
+            PlayerError.MediaLoadFailed(
+                message = "MediaMP load of $mediaId was superseded or aborted.",
+                cause = cause?.let { it.message ?: it::class.qualifiedName },
+            ),
+        )
 
     // ------------------------------------------------------- playback control
 
@@ -424,11 +514,13 @@ internal class DesktopMediampMediaPlayer(
 
     override suspend fun stop(): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
+        // 先清空会话再作废装载代际并停播：避免 stopPlayback 切回 MediaStatus.Idle 时被观察协程译为 Idle。
+        session = null
+        currentMedia = null
+        loadEpoch.invalidate()
         // stop 不清 desiredPlaying：唯一的调用方是换集流程（stop→load 下一集，播放意图延续）
         // 与保留的命令链（overlay 已移除 stop 按钮）。
         onMachineThread { mediamp.stopPlayback() }
-        session = null
-        currentMedia = null
         // 会话边界：清空速率并停用，且先于 Stopped 事件（见类注释「缓冲速率」）。
         cancelNetworkStatsCollector()
         clearNetworkRateAndTransition(PlayerState.Stopped)
@@ -514,18 +606,17 @@ internal class DesktopMediampMediaPlayer(
         PlayerResult.Success(Unit)
     }
 
-    override suspend fun selectSource(sourceId: String): PlayerResult<Unit> = commandMutex.withLock {
-        if (isReleased()) return@withLock invalidReleased()
-        // 前置校验失败时尚未触碰当前媒体，属动作级失败；进入重载后的失败仍由 executeLoadLocked 按装载失败处理。
-        val media = currentMedia ?: return@withLock actionFailure(
-            PlayerError.InvalidState("Cannot select a source before media is loaded."),
+    override suspend fun selectSource(sourceId: String): PlayerResult<Unit> = executeLoad {
+        // 前置校验失败时尚未触碰当前媒体，属动作级失败；进入重载后的失败仍由 executeLoad 按装载失败处理。
+        val media = currentMedia ?: return@executeLoad SessionValidation.Rejected(
+            actionFailure(PlayerError.InvalidState("Cannot select a source before media is loaded.")),
         )
         val source = media.sources.firstOrNull { it.id == sourceId }
-            ?: return@withLock actionFailure(
-                PlayerError.InvalidState("Source $sourceId is not available in the current media."),
+            ?: return@executeLoad SessionValidation.Rejected(
+                actionFailure(PlayerError.InvalidState("Source $sourceId is not available in the current media.")),
             )
         // 与 backend-mpv 语义一致：换清晰度为整体重载（startPosition=null，从头解码）。
-        executeLoadLocked(media, buildMediampLoadSession(media, source, startPosition = null))
+        SessionValidation.Valid(media, buildMediampLoadSession(media, source, startPosition = null))
     }
 
     private suspend fun updateSelectedTracksLocked(
@@ -708,53 +799,77 @@ internal class DesktopMediampMediaPlayer(
 
     // --------------------------------------------------------------- release
 
-    override suspend fun release(): PlayerResult<Unit> {
+    override suspend fun release(): PlayerResult<Unit> = withContext(NonCancellable) {
         commandMutex.withLock {
-            if (isReleased()) return@withLock
-            // 释放边界前置：先停速率订阅并在 bufferingMutex 下清空/停用速率，再停观察协程与 close
-            // （见类注释「缓冲速率」：清空先于边界事件）。这里只清字段、不改变公共状态：Released 的发出留在末尾。
-            cancelNetworkStatsCollector()
-            bufferingMutex.withLock {
-                downloadRateBytesPerSec = null
-                networkRateActive = false
-            }
-            // 统计 OSD 关闭门：在 close 之前经 stats 锁立起显式关闭位。任何**已进入**
-            // setStatsOverlaySuppressed 的 native 写会先完成（本 withLock 与之串行），此后新来的抑制/恢复
-            // 一律被拒，不再触碰即将拆除的 handle。不能只依赖异步 state==Released（见字段说明）。
-            statsOverlayMutex.withLock { statsOverlayClosed = true }
-            // close 之后不得再访问 handle（native 拆除交给上游后台线程）。因此 close **之前**：
-            // 1. 停掉并等待全部观察协程——缓冲采样、视频诊断与 mediaProperties 收集都会读 handle；
-            //    它们只取 bufferingMutex/stateMutex，从不取 commandMutex，故在此 join 不会死锁；
-            // 2. 停掉增强命令域并等待在途命令，再在状态机线程上恢复增强属性（restore 写 handle）。
-            // 原顺序（close → restore → scope.cancel）会让 restore 与仍在运行的观察协程触碰已关闭的 handle。
-            scope.coroutineContext[Job]?.cancelAndJoin()
-            enhancementCommandScope.coroutineContext[Job]?.cancelAndJoin()
-            withContext(mediamp.mainDispatcher) {
-                try {
-                    enhancementController.restore()
-                } catch (error: IllegalStateException) {
-                    // restore 内部对被拒的 shader 移除 check()。实例即将销毁，不能因此跳过 close 泄漏 native 句柄；
-                    // 显式记录，不静默吞掉。
-                    System.err.println("[Yanamix mediamp][warn] video enhancement restore failed before close: ${error.message}")
-                }
-            }
-            // 本身可在任意线程调用且幂等；仍切 IO 线程，避免宿主主线程承担任何同步部分。
-            withContext(Dispatchers.IO) {
-                mediamp.close()
-            }
+            if (isReleased()) return@withLock PlayerResult.Success(Unit)
             activeSurfaceHandle = null
             currentMedia = null
             session = null
-            // 释放边界状态事件：观察协程已停止，Released 只由这里发出一次。
-            clearNetworkRateAndTransition(PlayerState.Released)
+            loadEpoch.release()
+            try {
+                // 释放边界前置：先停速率订阅并在 bufferingMutex 下清空/停用速率，再停观察协程与 close
+                // （见类注释「缓冲速率」：清空先于边界事件）。这里只清字段、不改变公共状态：Released 的发出留在末尾。
+                try {
+                    cancelNetworkStatsCollector()
+                } finally {
+                    bufferingMutex.withLock {
+                        downloadRateBytesPerSec = null
+                        networkRateActive = false
+                    }
+                }
+            } finally {
+                try {
+                    // 统计 OSD 关闭门：在 close 之前经 stats 锁立起显式关闭位。任何**已进入**
+                    // setStatsOverlaySuppressed 的 native 写会先完成（本 withLock 与之串行），此后新来的抑制/恢复
+                    // 一律被拒，不再触碰即将拆除的 handle。不能只依赖异步 state==Released（见字段说明）。
+                    statsOverlayMutex.withLock { statsOverlayClosed = true }
+                } finally {
+                    try {
+                        // close 之后不得再访问 handle（native 拆除交给上游后台线程）。因此 close **之前**：
+                        // 1. 停掉并等待全部观察协程——缓冲采样、视频诊断与 mediaProperties 收集都会读 handle；
+                        //    它们只取 bufferingMutex/stateMutex，从不取 commandMutex，故在此 join 不会死锁；
+                        // 2. 停掉增强命令域并等待在途命令，再在状态机线程上恢复增强属性（restore 写 handle）。
+                        // 原顺序（close → restore → scope.cancel）会让 restore 与仍在运行的观察协程触碰已关闭的 handle。
+                        try {
+                            scope.coroutineContext[Job]?.cancelAndJoin()
+                        } finally {
+                            enhancementCommandScope.coroutineContext[Job]?.cancelAndJoin()
+                        }
+                        withContext(mediamp.mainDispatcher) {
+                            try {
+                                enhancementController.restore()
+                            } catch (error: IllegalStateException) {
+                                // restore 内部对被拒的 shader 移除 check()。实例即将销毁，不能因此跳过 close 泄漏 native 句柄；
+                                // 显式记录，不静默吞掉。
+                                System.err.println(
+                                    "[Yanamix mediamp][warn] video enhancement restore failed before close: ${error.message}",
+                                )
+                            }
+                        }
+                    } finally {
+                        try {
+                            // 本身可在任意线程调用且幂等；仍切 IO 线程，避免宿主主线程承担任何同步部分。
+                            withContext(Dispatchers.IO) {
+                                mediamp.close()
+                            }
+                        } finally {
+                            // 释放边界状态事件：观察协程已停止，Released 只由这里发出一次。
+                            clearNetworkRateAndTransition(PlayerState.Released)
+                        }
+                    }
+                }
+            }
+            PlayerResult.Success(Unit)
         }
-        return PlayerResult.Success(Unit)
     }
 
     /** 测试钩子：release 返回后观察协程与增强命令都已结束（不再访问 handle）。 */
     internal fun backgroundWorkStoppedForTest(): Boolean =
         scope.coroutineContext[Job]?.isCompleted == true &&
             enhancementCommandScope.coroutineContext[Job]?.isCompleted == true
+
+    /** 测试钩子：当前是否处于装载窗口内。 */
+    internal fun isLoadInProgressForTest(): Boolean = loadEpoch.loading
 
     // ------------------------------------------------------------- observers
 
@@ -767,8 +882,8 @@ internal class DesktopMediampMediaPlayer(
             mediamp.state.collect { snapshot ->
                 when (val status = snapshot.mediaStatus) {
                     // 装载窗口内的 Idle/Opening 是换源过程量，由命令路径统一给出 Loading。
-                    MediaStatus.Idle -> if (!loadInProgress && session != null) transitionTo(PlayerState.Idle)
-                    MediaStatus.Opening -> if (!loadInProgress) transitionTo(PlayerState.Loading)
+                    MediaStatus.Idle -> if (!loadEpoch.loading && session != null) transitionTo(PlayerState.Idle)
+                    MediaStatus.Opening -> if (!loadEpoch.loading) transitionTo(PlayerState.Loading)
                     MediaStatus.Ready -> when {
                         snapshot.isBuffering -> transitionTo(PlayerState.Buffering)
                         snapshot.playWhenReady -> transitionTo(PlayerState.Playing)
@@ -824,7 +939,7 @@ internal class DesktopMediampMediaPlayer(
             // drop(1)：跳过 StateFlow 的当前值重放（构造时恒 0）。
             mediamp.currentPositionMillis.drop(1).collect { positionMillis ->
                 // 装载期间的位置更新是换源复位产物（归 0），不外发。
-                if (loadInProgress || session == null) return@collect
+                if (loadEpoch.loading || session == null) return@collect
                 val duration = mediamp.mediaProperties.value?.durationMillis
                     ?.takeIf { it > 0 }?.milliseconds
                     ?: currentMedia?.duration
@@ -1112,9 +1227,9 @@ internal class DesktopMediampMediaPlayer(
         }
     }
 
-    private fun isReleased(): Boolean = _state.value == PlayerState.Released
+    private fun isReleased(): Boolean = loadEpoch.released || _state.value == PlayerState.Released
 
-    private fun <T> invalidReleased(): PlayerResult<T> = PlayerResult.Failure(
+    private fun invalidReleased(): PlayerResult.Failure = PlayerResult.Failure(
         PlayerError.InvalidState("Cannot use MediaMP player after release."),
     )
 }
