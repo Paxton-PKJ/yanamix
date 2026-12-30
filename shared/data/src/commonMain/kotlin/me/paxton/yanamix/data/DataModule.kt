@@ -12,7 +12,7 @@ import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
 import me.paxton.yanamix.data.sync.SyncQueueObserver
-import me.paxton.yanamix.data.sync.enqueueProgress
+import me.paxton.yanamix.data.sync.enqueueProgressIfCurrent
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.icon.RealIconPackRepository
@@ -79,8 +79,16 @@ val dataRealServerModule get() = module {
                 // enqueueProgress，前者的字面量搜不到它。
                 // 注：本注释刻意不写出那两个带括号的调用形态，免得下次同款 grep 被这行命中。
                 withNewTrace {
-                    get<PendingOperationStore>().enqueueProgress(report)
-                    me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
+                    val enqueued = get<PendingOperationStore>().enqueueProgressIfCurrent(report)
+                    if (enqueued == null) {
+                        me.paxton.yanamix.domain.error.DomainResult.Failure(
+                            me.paxton.yanamix.domain.error.DomainError.Unauthorized(
+                                "No active Emby session for server: ${report.serverId.value}",
+                            ),
+                        )
+                    } else {
+                        me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
+                    }
                 }
             },
         )
@@ -112,9 +120,22 @@ val dataRealServerModule get() = module {
     single { SharedScopeMediaGc(get<SqlDriver>()) }
     // 两处 storageContext 的生产值都是 Dispatchers.IO（ADR-0051 v1.2）：队列写入口与缓存清理
     // 都由页面 Holder / LaunchedEffect 发起，即 Compose 主线程调度器。
-    single { SqlCacheLifecycle(get<YanamixCache>(), storageContext = Dispatchers.IO) }
+    single {
+        SqlCacheLifecycle(
+            sqlCache = get<YanamixCache>(),
+            storageContext = Dispatchers.IO,
+            inFlightCoordinator = get<CacheInFlightCoordinator>(),
+        )
+    }
     single { AuthSessionLifecycle() }
-    single { PendingOperationStore(get<YanamixCache>(), logger = getOrNull(), storageContext = Dispatchers.IO) }
+    single {
+        PendingOperationStore(
+            cache = get<YanamixCache>(),
+            logger = getOrNull(),
+            storageContext = Dispatchers.IO,
+            sqlCacheLifecycle = get<SqlCacheLifecycle>(),
+        )
+    }
     single(createdAtStart = true) {
         PendingOperationSynchronizer(
             store = get<PendingOperationStore>(),
@@ -268,6 +289,7 @@ val dataRealServerModule get() = module {
             cache = get<YanamixCache>(),
             logger = getOrNull<AppLogger>(),
             storageContext = Dispatchers.IO,
+            sqlCacheLifecycle = get<SqlCacheLifecycle>(),
         )
     }
     single {
@@ -282,6 +304,8 @@ val dataRealServerModule get() = module {
             trackSelectionRepository = get<TrackSelectionRepository>(),
             playbackTracksCache = get<PlaybackTracksCacheStore>(),
             playbackCacheCoordinator = get<CacheInFlightCoordinator>(),
+            sqlCacheLifecycle = get<SqlCacheLifecycle>(),
+            pendingOperationStore = get<PendingOperationStore>(),
             seriesDetailCache = get<PlaybackSeriesDetailCache>(),
             authSessionLifecycle = get<AuthSessionLifecycle>(),
         )
