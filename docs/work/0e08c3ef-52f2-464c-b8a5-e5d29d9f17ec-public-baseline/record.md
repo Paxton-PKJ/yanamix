@@ -14,4 +14,6 @@
 
 文档工具的 42 项测试在 Windows Python 3.11.9 下通过。修正公开基线的 6 处失效链接，其中一处原引 ADR 不可得，已标明原文件名和可核对的本文章节。保留旧 ADR 重号提示，按完整文件名区分。
 
+首次[远端验证](https://github.com/Paxton-PKJ/yanamix/actions/runs/52697845856)在 `c11eaa9c` 暴露路径断言问题。Windows 运行器的临时目录采用 8.3 短名，Git 返回长路径。两者指向同一个仓库。本机将 `TMPDIR`、`TMP` 和 `TEMP` 同时指向真实短名后，`test_inspect_identity_and_default_command` 在原断言下失败，改为检查绝对路径和文件系统身份后通过。仍校验仓库 HEAD，其他汇总检查保持原有失败传播行为。
+
 公开验证可按[工具说明](../../../tools/README.md)复跑。应用的实际播放、设备体验与历史性能采样不在本次仓库治理的本地验收范围内。

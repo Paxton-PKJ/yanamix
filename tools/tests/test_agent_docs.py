@@ -120,7 +120,10 @@ class AgentDocsTests(unittest.TestCase):
         code, result = self.invoke(None, default_root=True)
         self.assertEqual(code, 0)
         self.assertEqual(result["command"], "Inspect")
-        self.assertEqual(Path(result["repository"]["root"]), self.repo)
+        # The Windows runner may use an 8.3 TEMP alias while Git returns the long path.
+        reported_root = Path(result["repository"]["root"])
+        self.assertTrue(reported_root.is_absolute(), reported_root)
+        self.assertTrue(reported_root.samefile(self.repo), (reported_root, self.repo))
         self.assertEqual(result["repository"]["head"], self.git("rev-parse", "HEAD"))
         self.assertEqual(result["documents"], [])
 
