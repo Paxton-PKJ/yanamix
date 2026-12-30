@@ -1753,6 +1753,151 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @Test
+    fun staleFirstImportAfterConcurrentCreateAndDeleteDoesNotResurrectPack() = runTest {
+        val manifestA = packJson("from-a" to firstIconUrl)
+        val manifestB = packJson("from-b" to replacementIconUrl)
+        val manifestC = packJson("from-c" to secondIconUrl)
+        val staleImportReached = CompletableDeferred<Unit>()
+        val releaseStaleImport = CompletableDeferred<Unit>()
+        var requestCount = 0
+        val requestMutex = Mutex()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    rawPackUrl -> {
+                        val callIndex = requestMutex.withLock { ++requestCount }
+                        when (callIndex) {
+                            1 -> {
+                                staleImportReached.complete(Unit)
+                                releaseStaleImport.await()
+                                respond(
+                                    content = manifestA,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                            }
+                            2 -> respond(
+                                content = manifestB,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                            else -> respond(
+                                content = manifestC,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = MemoryFileSystem(),
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+
+            // 1. No pack exists for rawPackUrl; suspend first import A.
+            assertEquals(emptyList(), assertSuccess<List<IconPack>>(repository.iconPacks()))
+            val staleImportA = async { repository.importOrUpdate(rawPackUrl) }
+            staleImportReached.await()
+
+            // 2. Concurrent second import B creates the pack for the same source, then user deletes B.
+            val createdB = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            assertEquals(listOf("from-b"), createdB.icons.map { it.name })
+            assertSuccess<Unit>(repository.delete(createdB.id, clearServerIcons = false))
+            assertEquals(emptyList(), assertSuccess<List<IconPack>>(repository.iconPacks()))
+
+            // 3. Release A: must fail with Validation and must NOT resurrect the deleted pack.
+            releaseStaleImport.complete(Unit)
+            val staleResult = assertIs<DomainResult.Failure>(staleImportA.await())
+            assertIs<DomainError.Validation>(staleResult.error)
+            assertEquals(
+                emptyList(),
+                assertSuccess<List<IconPack>>(repository.iconPacks()),
+                "Expected stale first import A not to resurrect pack deleted after import B",
+            )
+
+            // 4. Subsequent legitimate import C for the same source must still succeed.
+            val createdC = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            assertEquals(listOf("from-c"), createdC.icons.map { it.name })
+            assertEquals(listOf(createdC.id), assertSuccess<List<IconPack>>(repository.iconPacks()).map { it.id })
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @Test
+    fun firstImportSucceedsAfterUnrelatedPackUpdateReorderAndFailedSameSourceImport() = runTest {
+        val firstImportReached = CompletableDeferred<Unit>()
+        val releaseFirstImport = CompletableDeferred<Unit>()
+        var rawPackAttempts = 0
+        var packAManifest = packJson("a-v1" to firstIconUrl)
+        val requestMutex = Mutex()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    packAUrl -> respond(
+                        content = packAManifest,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    packBUrl -> respond(
+                        content = packJson("b-v1" to secondIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    rawPackUrl -> {
+                        val attempt = requestMutex.withLock { ++rawPackAttempts }
+                        when (attempt) {
+                            1 -> {
+                                firstImportReached.complete(Unit)
+                                releaseFirstImport.await()
+                                respond(
+                                    content = packJson("target-v1" to replacementIconUrl),
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                            }
+                            else -> respondError(HttpStatusCode.InternalServerError)
+                        }
+                    }
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = MemoryFileSystem(),
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+
+            val packA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+            val packB = assertSuccess<IconPack>(repository.importOrUpdate(packBUrl))
+
+            // Suspend first import of rawPackUrl (initially absent).
+            val targetImportJob = async { repository.importOrUpdate(rawPackUrl) }
+            firstImportReached.await()
+
+            // Perform unrelated pack update, reorder, and a failed same-source import while targetImportJob is in flight.
+            packAManifest = packJson("a-v2" to firstIconUrl)
+            assertSuccess<IconPack>(repository.update(packA.id))
+            assertSuccess<List<IconPack>>(repository.reorder(listOf(packB.id, packA.id)))
+            assertIs<DomainResult.Failure>(repository.importOrUpdate(rawPackUrl))
+
+            // Releasing the original first import must still succeed and preserve unrelated mutations.
+            releaseFirstImport.complete(Unit)
+            val importedTarget = assertSuccess<IconPack>(targetImportJob.await())
+            assertEquals(listOf("target-v1"), importedTarget.icons.map { it.name })
+
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks())
+            assertEquals(listOf(packB.id, packA.id, importedTarget.id), persisted.map { it.id })
+            assertEquals(listOf("a-v2"), persisted.first { it.id == packA.id }.icons.map { it.name })
+        } finally {
+            httpClient.close()
+        }
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,

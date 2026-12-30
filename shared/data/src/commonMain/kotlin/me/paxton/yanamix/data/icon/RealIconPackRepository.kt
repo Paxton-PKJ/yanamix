@@ -65,9 +65,12 @@ class RealIconPackRepository(
     // 保护元数据短临界区与已失去所有权的目录递归清理，绝不跨网络下载持锁，避免滚动缓存阻塞重排与选图标，同时防止删除/更新清理误删并发重建的新缓存。
     private val cacheMutationMutex = Mutex()
     private var nextBatchId: Long = 0L
-    // 单调递增的包生命周期版本号（按 packId 映射，仅在 cacheMutationMutex 内读写），用于识别删除后重建与清单 A->B->A 边界，防止旧下载批次将过期字节提交到新包。
+    // 单调递增的包/来源生命周期版本号（仅在 cacheMutationMutex 内读写）：
+    // 按 packId 与 normalized sourceUrl 同步推进，并在创建、元数据变更及删除时递增（删除不移除条目），
+    // 以拦截首次导入期间「创建→删除」后的 null->null 复活、删除后重建以及清单 A->B->A 边界，同时不影响无关包更新、重排或失败导入。
     private var nextPackRevision: Long = 0L
     private val packRevisions = mutableMapOf<String, Long>()
+    private val sourceRevisions = mutableMapOf<String, Long>()
 
     override suspend fun iconPacks(): DomainResult<List<IconPack>> = withStorageErrorMapping {
         DomainResult.Success(readRecords().map { it.toDomain() })
@@ -82,13 +85,11 @@ class RealIconPackRepository(
                 withStorageErrorMapping {
                     val existing = readRecords().firstOrNull { it.sourceUrl == normalizedUrl }
                     DomainResult.Success(
-                        existing?.let {
-                            PackUpdateSnapshot(
-                                packId = it.id,
-                                sourceUrl = it.sourceUrl,
-                                packRevision = currentPackRevisionLocked(it.id),
-                            )
-                        },
+                        ImportOrUpdateSnapshot(
+                            existingPackId = existing?.id,
+                            existingPackRevision = existing?.let { currentPackRevisionLocked(it.id) },
+                            sourceRevision = currentSourceRevisionLocked(normalizedUrl),
+                        ),
                     )
                 }
             }
@@ -104,12 +105,14 @@ class RealIconPackRepository(
             withStorageErrorMapping {
                 val current = readRecords()
                 val existing = current.firstOrNull { it.sourceUrl == normalizedUrl }
-                val lifecycleChanged = when (snapshot) {
-                    null -> existing != null
-                    else -> existing == null ||
-                        existing.id != snapshot.packId ||
-                        currentPackRevisionLocked(existing.id) != snapshot.packRevision
-                }
+                val lifecycleChanged =
+                    currentSourceRevisionLocked(normalizedUrl) != snapshot.sourceRevision ||
+                        when (val expectedPackId = snapshot.existingPackId) {
+                            null -> existing != null
+                            else -> existing == null ||
+                                existing.id != expectedPackId ||
+                                currentPackRevisionLocked(existing.id) != snapshot.existingPackRevision
+                        }
                 if (lifecycleChanged) {
                     return@withStorageErrorMapping DomainResult.Failure(
                         DomainError.Validation(strings.packChangedDuringUpdate),
@@ -120,7 +123,7 @@ class RealIconPackRepository(
                 val updated = replaceRecordInList(current, next)
                 writeRecords(updated)
                 if (existing == null || packMetadataChanged(existing, next)) {
-                    bumpPackRevisionLocked(next.id)
+                    bumpPackLifecycleRevisionLocked(next.id, next.sourceUrl)
                 }
                 deleteGenerationDirectoriesLocked(staleGenerations)
                 DomainResult.Success(next.toDomain())
@@ -174,7 +177,7 @@ class RealIconPackRepository(
                 val updated = replaceRecordInList(current, next)
                 writeRecords(updated)
                 if (packMetadataChanged(existing, next)) {
-                    bumpPackRevisionLocked(next.id)
+                    bumpPackLifecycleRevisionLocked(next.id, next.sourceUrl)
                 }
                 deleteGenerationDirectoriesLocked(staleGenerations)
                 DomainResult.Success(next.toDomain())
@@ -218,7 +221,7 @@ class RealIconPackRepository(
             withStorageErrorMapping {
                 val current = readRecords()
                 val staleGenerations = linkedSetOf<String>()
-                val changedPackIds = linkedSetOf<String>()
+                val changedPacks = linkedMapOf<String, String>()
                 val next = current.map { record ->
                     val fetched = fetchedById[record.id] ?: return@map record
                     if (
@@ -229,13 +232,13 @@ class RealIconPackRepository(
                     }
                     val updated = buildPackRecord(record.sourceUrl, fetched.remotePack, record)
                     if (packMetadataChanged(record, updated)) {
-                        changedPackIds += updated.id
+                        changedPacks[updated.id] = updated.sourceUrl
                     }
                     staleGenerations += unreferencedGenerationDirectories(record, updated)
                     updated
                 }
                 writeRecords(next)
-                changedPackIds.forEach(::bumpPackRevisionLocked)
+                changedPacks.forEach { (id, sourceUrl) -> bumpPackLifecycleRevisionLocked(id, sourceUrl) }
                 deleteGenerationDirectoriesLocked(staleGenerations)
                 DomainResult.Success(next.map { it.toDomain() })
             }
@@ -298,7 +301,7 @@ class RealIconPackRepository(
                     }
                 }
                 writeRecords(records.filterNot { it.id == target.id })
-                packRevisions.remove(target.id)
+                bumpPackLifecycleRevisionLocked(target.id, target.sourceUrl)
                 fileSystem.deleteRecursively(
                     directory = FileRef(packDirectory),
                     allowedRoot = FileRef(iconPackCacheRoot()),
@@ -643,10 +646,17 @@ class RealIconPackRepository(
         previous.description != next.description
 
     private fun currentPackRevisionLocked(packId: String): Long =
-        packRevisions.getOrPut(packId) { ++nextPackRevision }
+        packRevisions[packId] ?: 0L
 
-    private fun bumpPackRevisionLocked(packId: String): Long =
-        (++nextPackRevision).also { packRevisions[packId] = it }
+    private fun currentSourceRevisionLocked(sourceUrl: String): Long =
+        sourceRevisions[sourceUrl] ?: 0L
+
+    private fun bumpPackLifecycleRevisionLocked(packId: String, sourceUrl: String): Long {
+        val nextRevision = ++nextPackRevision
+        packRevisions[packId] = nextRevision
+        sourceRevisions[sourceUrl] = nextRevision
+        return nextRevision
+    }
 
     private suspend fun fetchRemotePack(sourceUrl: String): DomainResult<ParsedRemotePack> {
         val strings = iconPackRepositoryStrings()
@@ -935,6 +945,12 @@ class RealIconPackRepository(
         fun iconPackIdFor(sourceUrl: String): IconPackId = IconPackId("icon-pack-${stableHash(sourceUrl)}")
     }
 }
+
+private data class ImportOrUpdateSnapshot(
+    val existingPackId: String?,
+    val existingPackRevision: Long?,
+    val sourceRevision: Long,
+)
 
 private data class PackUpdateSnapshot(
     val packId: String,
