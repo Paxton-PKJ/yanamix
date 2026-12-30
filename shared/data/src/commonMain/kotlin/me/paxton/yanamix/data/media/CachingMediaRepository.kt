@@ -9,6 +9,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,13 +30,17 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Instant
 import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
 import me.paxton.yanamix.data.cache.CachedMediaItem
+import kotlinx.coroutines.flow.update
+import me.paxton.yanamix.domain.repository.SessionIdentity
 import me.paxton.yanamix.data.cache.CachedPersonList
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CacheScope
@@ -134,7 +141,17 @@ class CachingMediaRepository internal constructor(
      * 的替身牵着走。做成可注入是为了让测试能用**可控**时间源造出确定的阶段时长，而不靠 sleep。
      */
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
+    /**
+     * 批量归属解析（[resolveItemLibraryIds]）未命中缓存时并发回源 `GET /Items/{Id}/Ancestors` 的并发上限。
+     * 必须设限：避免冷缓存 100+ 条目同时扇出压垮媒体服务端或耗尽连接池；做成可注入参数便于测试与调优。
+     */
+    private val attributionResolveConcurrency: Int = DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY,
 ) : MediaRepository, CachedMediaSummarySource {
+    init {
+        require(attributionResolveConcurrency > 0) {
+            "attributionResolveConcurrency must be positive, got $attributionResolveConcurrency"
+        }
+    }
     private val cache = sqlCacheLifecycle.sqlCache
     private val commits = MediaCacheCommitPipeline(inFlightCoordinator, monotonicClock, logger, ::readSession)
     private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
@@ -148,6 +165,91 @@ class CachingMediaRepository internal constructor(
         membership.synchronizeLibraryMembership(serverId)
 
     internal fun onSessionUpdated(serverId: ServerId) = membership.onSessionUpdated(serverId)
+
+    private data class ServerSessionIdentityState(
+        var activeDigest: SessionDigest? = null,
+        var activeIdentity: String? = null,
+        var lastAppliedToken: Long = 0L,
+    )
+
+    private val sessionIdentityMutex = Mutex()
+    private val sessionIdentityByServer = mutableMapOf<ServerId, ServerSessionIdentityState>()
+    private var nextSessionIdentityGeneration: Long = 0L
+    private var nextSessionReadToken: Long = 0L
+    private val sessionGenerationsByServer = MutableStateFlow<Map<ServerId, Long>>(emptyMap())
+
+    /**
+     * 真实会话变更钩子（登录换号、登出、删除服务器、或恢复出不同用户/会话 ID）：
+     * 立即撤销该服务器旧会话身份并释放摘要，推进单调令牌阻止迟到读取回写，并广播代际递增。
+     */
+    internal suspend fun onSessionChanged(serverId: ServerId) {
+        sessionIdentityMutex.withLock {
+            val token = ++nextSessionReadToken
+            val state = sessionIdentityByServer.getOrPut(serverId) { ServerSessionIdentityState() }
+            state.activeDigest = null
+            state.activeIdentity = null
+            state.lastAppliedToken = token
+        }
+        bumpSessionGeneration(serverId)
+    }
+
+    private fun bumpSessionGeneration(serverId: ServerId) {
+        sessionGenerationsByServer.update { current ->
+            current + (serverId to ((current[serverId] ?: 0L) + 1L))
+        }
+    }
+
+    override fun observeSessionGeneration(serverId: ServerId): Flow<Long> =
+        sessionGenerationsByServer.map { it[serverId] ?: 0L }.distinctUntilChanged()
+
+    override suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+        withContext(storageContext) {
+            try {
+                val readToken = sessionIdentityMutex.withLock { ++nextSessionReadToken }
+                val digest = readSession(serverId)?.fingerprint()?.toDigest()
+                var generationChanged = false
+                val resolved = sessionIdentityMutex.withLock {
+                    val state = sessionIdentityByServer.getOrPut(serverId) { ServerSessionIdentityState() }
+                    if (readToken < state.lastAppliedToken) {
+                        return@withLock state.activeIdentity
+                            ?.let(SessionIdentity::Active)
+                            ?: SessionIdentity.LoggedOut
+                    }
+                    state.lastAppliedToken = readToken
+                    if (digest == null) {
+                        val hadActive = state.activeIdentity != null || state.activeDigest != null
+                        state.activeDigest = null
+                        state.activeIdentity = null
+                        if (hadActive) generationChanged = true
+                        SessionIdentity.LoggedOut
+                    } else if (state.activeDigest == digest && state.activeIdentity != null) {
+                        SessionIdentity.Active(state.activeIdentity!!)
+                    } else {
+                        val hadActive = state.activeIdentity != null
+                        val generation = ++nextSessionIdentityGeneration
+                        val identity = "session-$generation"
+                        state.activeDigest = digest
+                        state.activeIdentity = identity
+                        if (hadActive) generationChanged = true
+                        SessionIdentity.Active(identity)
+                    }
+                }
+                if (generationChanged) {
+                    bumpSessionGeneration(serverId)
+                }
+                DomainResult.Success(resolved)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                // 不透出 error.message：JsonDecodingException 等异常消息可能包含 emby.servers 原始配置。
+                DomainResult.Failure(
+                    DomainError.StorageFailure(
+                        message = "Failed to read session identity.",
+                        cause = error::class.simpleName,
+                    ),
+                )
+            }
+        }
 
     internal fun materializeEpisodeSummaryFromCachedSeries(scope: CacheScope, mediaId: MediaId): Boolean =
         writes.materializeEpisodeSummaryFromCachedSeries(scope, mediaId)
@@ -1165,7 +1267,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.search(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.search(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search result was superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -1187,7 +1294,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchResults(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchResults(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search results were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -1221,7 +1333,12 @@ class CachingMediaRepository internal constructor(
      */
     override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchSuggestions(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchSuggestions(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search suggestions were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -1229,7 +1346,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchFilterOptions(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchFilterOptions(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search filter options were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -1275,7 +1397,7 @@ class CachingMediaRepository internal constructor(
                     )
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
                         DomainResult.Failure(
-                            DomainError.ExternalFailure("Detail result was superseded before cache commit."),
+                            DomainError.ExternalFailure("Detail result was superseded before cache commit.", superseded = true),
                         ),
                         committedAtEpochMs = null,
                     )
@@ -1416,7 +1538,7 @@ class CachingMediaRepository internal constructor(
                     )
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
                         DomainResult.Failure(
-                            DomainError.ExternalFailure("Person detail result was superseded before cache commit."),
+                            DomainError.ExternalFailure("Person detail result was superseded before cache commit.", superseded = true),
                         ),
                         committedAtEpochMs = null,
                     )
@@ -1515,33 +1637,65 @@ class CachingMediaRepository internal constructor(
             // 归因写入是成功 browse/resolve 后的可选缓存副作用。若调用期间 session 已被清除，
             // 必须跳过而不能写入无用户作用域的行，业务数据结果本身仍保持成功。
             val session = readSession(serverId) ?: return@withContext
-            val scope = CacheScope(serverId, session.user.id)
-            val now = clock()
-            // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
-            val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
-            try {
-                commits.runObservedCacheWriteLock(writeLock) {
-                    cache.transaction {
-                        entries.forEach { (itemId, libraryId) ->
-                            val existing = cache.itemLibraryAttributionQueries
-                                .selectByServerAndItem(scope.serverId.value, scope.userId.value, itemId.value)
-                                .executeAsOneOrNull()
-                            // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
-                            if (existing == libraryId.value) return@forEach
-                            cache.itemLibraryAttributionQueries.insertOrReplace(
-                                server_id = scope.serverId.value,
-                                user_id = scope.userId.value,
-                                item_id = itemId.value,
-                                library_id = libraryId.value,
-                                cached_at_epoch_ms = now,
-                            )
+            writeItemLibraryAttribution(
+                scope = CacheScope(serverId, session.user.id),
+                expectedFingerprint = session.fingerprint(),
+                entries = entries,
+            )
+        }
+    }
+
+    private fun supersededSessionFailure(message: String): DomainResult.Failure = DomainResult.Failure(
+        DomainError.ExternalFailure(message, superseded = true),
+    )
+
+    private fun supersededAttributionFailure(): DomainResult.Failure =
+        supersededSessionFailure("Item library attribution result was superseded before commit.")
+
+    private suspend fun writeItemLibraryAttribution(
+        scope: CacheScope,
+        expectedFingerprint: SessionFingerprint,
+        entries: Map<MediaId, LibraryId>,
+    ): Boolean {
+        if (entries.isEmpty()) return true
+        val now = clock()
+        // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
+        val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
+        var committed = false
+        try {
+            commits.runObservedCacheWriteLock(writeLock) {
+                // 持锁后再次校验当前活跃会话指纹，防止在等待写锁期间发生切号导致跨账号缓存污染。
+                if (readSession(scope.serverId)?.fingerprint() != expectedFingerprint) {
+                    return@runObservedCacheWriteLock
+                }
+                cache.transaction {
+                    // 分批查询已有归属以去重（每批 <= 500 避开 SQLite 999 参数上限），单次事务内完成写入。
+                    val existingByItemId = buildMap<String, String> {
+                        entries.keys.map { it.value }.chunked(ATTRIBUTION_QUERY_CHUNK_SIZE).forEach { chunk ->
+                            cache.itemLibraryAttributionQueries
+                                .selectLibraryIdByItemIds(scope.serverId.value, scope.userId.value, chunk)
+                                .executeAsList()
+                                .forEach { row -> put(row.item_id, row.library_id) }
                         }
                     }
+                    entries.forEach { (itemId, libraryId) ->
+                        // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
+                        if (existingByItemId[itemId.value] == libraryId.value) return@forEach
+                        cache.itemLibraryAttributionQueries.insertOrReplace(
+                            server_id = scope.serverId.value,
+                            user_id = scope.userId.value,
+                            item_id = itemId.value,
+                            library_id = libraryId.value,
+                            cached_at_epoch_ms = now,
+                        )
+                    }
                 }
-            } finally {
-                commits.emitCacheWriteLockAttempt(writeLock)
+                committed = true
             }
+        } finally {
+            commits.emitCacheWriteLockAttempt(writeLock)
         }
+        return committed
     }
 
     // 解析条目所属顶层库（ADR-0035）：先查本地归属缓存，未命中再走数据源祖先链兜底，兜底结果写回缓存。
@@ -1550,22 +1704,111 @@ class CachingMediaRepository internal constructor(
         val session = readSession(ref.serverId)
             ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         val scope = CacheScope(ref.serverId, session.user.id)
+        val expectedFingerprint = session.fingerprint()
         val cached = cache.itemLibraryAttributionQueries
             .selectByServerAndItem(scope.serverId.value, scope.userId.value, ref.mediaId.value)
             .executeAsOneOrNull()
         if (cached != null) {
             return@withStorageErrorMapping DomainResult.Success(LibraryId(cached))
         }
-        when (val result = datasource.resolveLibraryId(session, ref)) {
+        val result = datasource.resolveLibraryId(session, ref)
+        if (readSession(ref.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededAttributionFailure()
+        }
+        when (result) {
             is DatasourceResult.Success -> {
                 val libraryId = result.value
                 if (libraryId != null) {
-                    // 兜底解析成功即写回缓存，后续该条目稳态零请求。
-                    cacheItemLibraryAttribution(ref.serverId, mapOf(ref.mediaId to libraryId))
+                    // 兜底解析成功且活跃会话未切换时才写回缓存，避免跨账号污染，后续该条目稳态零请求。
+                    val committed = writeItemLibraryAttribution(scope, expectedFingerprint, mapOf(ref.mediaId to libraryId))
+                    if (!committed) {
+                        return@withStorageErrorMapping supersededAttributionFailure()
+                    }
                 }
                 DomainResult.Success(libraryId)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    // 批量解析条目所属顶层库（ADR-0035）：单次读会话 + 分块批量读本地归属缓存 + 仅对未命中条目做有界并发回源
+    // + 单次写锁事务落库。单条语义与 [resolveItemLibraryId] 完全等价。
+    override suspend fun resolveItemLibraryIds(
+        serverId: ServerId,
+        itemIds: Set<MediaId>,
+    ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+        if (itemIds.isEmpty()) return DomainResult.Success(emptyMap())
+        return withStorageErrorMapping(storageContext) {
+            val session = readSession(serverId)
+                ?: return@withStorageErrorMapping unauthorized(serverId)
+            val scope = CacheScope(serverId, session.user.id)
+            val expectedFingerprint = session.fingerprint()
+            val cachedById = LinkedHashMap<MediaId, LibraryId>()
+            // 按 500 分块：SQLite 旧版本（Android < 3.32）单条语句绑定参数上限为 999，
+            // 叠加 server_id/user_id 后 500 留足安全余量，且分块不截断、不改变语义。
+            itemIds.map { it.value }.chunked(ATTRIBUTION_QUERY_CHUNK_SIZE).forEach { chunk ->
+                cache.itemLibraryAttributionQueries
+                    .selectLibraryIdByItemIds(scope.serverId.value, scope.userId.value, chunk)
+                    .executeAsList()
+                    .forEach { row -> cachedById[MediaId(row.item_id)] = LibraryId(row.library_id) }
+            }
+
+            val missedIds = ArrayList<MediaId>()
+            for (itemId in itemIds) {
+                if (itemId !in cachedById) {
+                    missedIds += itemId
+                }
+            }
+
+            val resolvedById = HashMap<MediaId, DomainResult<LibraryId?>>(missedIds.size)
+            if (missedIds.isNotEmpty()) {
+                val semaphore = Semaphore(attributionResolveConcurrency)
+                val resolvedFromDatasource = coroutineScope {
+                    missedIds.map { itemId ->
+                        async {
+                            semaphore.withPermit {
+                                val ref = MediaRef(serverId, itemId)
+                                val resolved = when (val dsResult = datasource.resolveLibraryId(session, ref)) {
+                                    is DatasourceResult.Success -> DomainResult.Success(dsResult.value)
+                                    is DatasourceResult.Failure -> DomainResult.Failure(dsResult.error.toDomainError())
+                                }
+                                itemId to resolved
+                            }
+                        }
+                    }.awaitAll()
+                }
+                if (readSession(serverId)?.fingerprint() != expectedFingerprint) {
+                    return@withStorageErrorMapping supersededAttributionFailure()
+                }
+                val toCache = LinkedHashMap<MediaId, LibraryId>()
+                for ((itemId, resolved) in resolvedFromDatasource) {
+                    resolvedById[itemId] = resolved
+                    if (resolved is DomainResult.Success) {
+                        val libraryId = resolved.value
+                        if (libraryId != null) {
+                            toCache[itemId] = libraryId
+                        }
+                    }
+                }
+                if (toCache.isNotEmpty()) {
+                    val committed = writeItemLibraryAttribution(scope, expectedFingerprint, toCache)
+                    if (!committed) {
+                        return@withStorageErrorMapping supersededAttributionFailure()
+                    }
+                }
+            }
+
+            val results = LinkedHashMap<MediaId, DomainResult<LibraryId?>>(itemIds.size)
+            for (itemId in itemIds) {
+                val cached = cachedById[itemId]
+                results[itemId] = if (cached != null) {
+                    DomainResult.Success(cached)
+                } else {
+                    resolvedById.getValue(itemId)
+                }
+            }
+
+            DomainResult.Success(results)
         }
     }
 
@@ -2309,5 +2552,10 @@ class CachingMediaRepository internal constructor(
     private fun sessionVerificationStorageFailure(): DomainError.StorageFailure =
         DomainError.StorageFailure("Failed to verify active session from local storage.")
 
-
+    companion object {
+        // 单条 selectLibraryIdByItemIds 语句的 item_id 分块上限（远低于 SQLite 999 参数上限）。
+        internal const val ATTRIBUTION_QUERY_CHUNK_SIZE = 500
+        // 冷缓存归属回源的默认并发上限（6~8 区间，避免压垮媒体服务器连接池）。
+        internal const val DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY = 8
+    }
 }

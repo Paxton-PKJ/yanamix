@@ -1966,6 +1966,95 @@ class RealServerRepositoryTest {
         assertEquals(UserId("user-b"), current?.profile?.id)
     }
 
+    @Test
+    fun failedLogoutAndDeleteDoNotFireOnSessionIdentityChangedDespiteEarlyInFlightInvalidation() = runTest {
+        val serverId = ServerId("s1")
+        val backing = seededServerStore()
+        val settingsStore = object : SettingsStore by backing {
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == "emby.servers") error("disk full")
+                backing.writeString(key, value)
+            }
+        }
+        val tokenStore = seededTokenStore()
+        val inFlightInvalidations = mutableListOf<ServerId>()
+        val identityChanges = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateInFlightCache = { inFlightInvalidations += it },
+            onSessionIdentityChanged = { identityChanges += it },
+        )
+
+        assertIs<DomainResult.Failure>(repository.logout(serverId))
+        assertIs<DomainResult.Failure>(repository.deleteServer(serverId))
+
+        assertEquals(listOf(serverId, serverId), inFlightInvalidations)
+        assertTrue(identityChanges.isEmpty(), "Failed logout/delete must not fire onSessionIdentityChanged")
+    }
+
+    @Test
+    fun successfulLogoutAndDeleteFireOnSessionIdentityChangedOnceOutsideStorageLock() = runTest {
+        val serverId = ServerId("s1")
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val identityChanges = mutableListOf<Pair<ServerId, Boolean>>()
+        lateinit var repository: RealServerRepository
+        repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionIdentityChanged = { id ->
+                // Calling servers() acquires sidebarStorageMutex; succeeds only if notification is outside the lock.
+                val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                    repository.servers(),
+                ).value
+                identityChanges += id to (servers.find { it.id == id }?.loggedIn == true)
+            },
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.logout(serverId))
+        assertEquals(listOf(serverId to false), identityChanges)
+
+        // Second logout on already-logged-out server should not fire duplicate session identity change.
+        assertIs<DomainResult.Success<Unit>>(repository.logout(serverId))
+        assertEquals(1, identityChanges.size)
+
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(serverId))
+        assertEquals(2, identityChanges.size)
+        assertEquals(serverId to false, identityChanges[1])
+    }
+
+    @Test
+    fun failedLoginRollbackDoesNotFireOnSessionIdentityChanged() = runTest {
+        val backing = MemorySettingsStore()
+        val settingsStore = object : SettingsStore by backing {
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == "emby.servers") error("disk full")
+                backing.writeString(key, value)
+            }
+        }
+        val tokenStore = MemoryTokenStore()
+        val identityChanges = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionIdentityChanged = { identityChanges += it },
+        )
+
+        val result = repository.login(
+            ServerLoginRequest(
+                serverUrl = "https://one.test",
+                username = "demo",
+                password = "secret",
+            ),
+        )
+        assertIs<DomainResult.Failure>(result)
+        assertTrue(identityChanges.isEmpty(), "Failed login rollback must not fire onSessionIdentityChanged")
+    }
+
     private fun Throwable.hasSuppressedMatching(predicate: (Throwable) -> Boolean): Boolean {
         var current: Throwable? = this
         while (current != null) {
@@ -1997,6 +2086,7 @@ class RealServerRepositoryTest {
         invalidateInFlightCache: suspend (ServerId) -> Unit = {},
         discardPendingOperations: suspend (ServerId) -> Unit = {},
         onSessionUpdated: suspend (ServerId) -> Unit = {},
+        onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
     ): RealServerRepository = RealServerRepository(
         datasource = datasource,
         settingsStore = settingsStore,
@@ -2006,6 +2096,7 @@ class RealServerRepositoryTest {
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = StandardTestDispatcher(testScheduler),
         onSessionUpdated = onSessionUpdated,
+        onSessionIdentityChanged = onSessionIdentityChanged,
     )
 
     private class FakeAuthDatasource(
