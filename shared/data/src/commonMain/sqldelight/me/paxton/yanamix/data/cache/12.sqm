@@ -1,17 +1,16 @@
--- 清理历史非快照写入残留的 CachedQueryResult 与 CacheMetadata 行（schema 12 → 13）。
+-- 为 CachedMediaDetail 补持久化保护引用索引表（schema 12 → 13）。
 --
--- 背景：synchronizeLibraryMembership（membership:<server>:<user>:user）与
--- materializeEpisodeSummaryFromCachedSeries（detail-episodes:<server>:<user>:<seriesId>）
--- 此前在 replaceSnapshot = false 路径下仍写入 CachedQueryResult 与 CacheMetadata，
--- 而 SharedScopeMediaGc 将所有 CachedQueryResult 行视为存活 GC 根，导致已退出收藏/续播
--- 清单或已脱离详情的条目永久钉死在 SQLite 缓存中。
---
--- 本迁移仅删除这两类非快照历史键，不动普通查询快照、membership:<server>:<user>（无 :user 后缀）、
--- 成员表或待同步队列；后续常规 GC 即可回收不再被其他根引用的媒体行。
-DELETE FROM CachedQueryResult
-WHERE cache_key LIKE 'membership:%:user'
-   OR cache_key LIKE 'detail-episodes:%';
+-- 本迁移仅以增量方式建表与建索引（兼容 SQLite 3.9.2+ / Android API 24+，不使用 JSON1 或 ON CONFLICT DO NOTHING），
+-- 不改写既有 CachedMediaDetail 行；存量详情行的引用在 MediaCacheWrites 的按 scope 惰性反连接回填中一次性补齐。
+CREATE TABLE CachedMediaDetailRef (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    detail_media_id TEXT NOT NULL,
+    ref_media_id TEXT NOT NULL,
+    ref_kind TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, detail_media_id, ref_media_id, ref_kind, payload_version)
+);
 
-DELETE FROM CacheMetadata
-WHERE cache_key LIKE 'membership:%:user'
-   OR cache_key LIKE 'detail-episodes:%';
+CREATE INDEX CachedMediaDetailRef_scope_version_ref_idx
+ON CachedMediaDetailRef(server_id, user_id, payload_version, ref_media_id);

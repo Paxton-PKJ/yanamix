@@ -26,6 +26,9 @@ ON PendingOperation(server_id, user_id, entity_id, id);
 selectPendingByCoalesceKey:
 SELECT * FROM PendingOperation WHERE coalesce_key = ? AND state = 'Pending' LIMIT 1;
 
+selectPendingAndFailedByCoalesceKey:
+SELECT * FROM PendingOperation WHERE coalesce_key = ? AND state IN ('Pending', 'Failed');
+
 selectById:
 SELECT * FROM PendingOperation WHERE id = ?;
 
@@ -66,8 +69,11 @@ INSERT INTO PendingOperation (
 ) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, 0, NULL, NULL, NULL, NULL);
 
 -- DELETE+INSERT moves a coalesced intent to the bucket tail; see ADR-0068 §4 ordering invariant.
-deleteCoalescedPending:
-DELETE FROM PendingOperation WHERE id = ? AND state = 'Pending';
+deletePendingAndFailedByCoalesceKey:
+DELETE FROM PendingOperation WHERE coalesce_key = ? AND state IN ('Pending', 'Failed');
+
+deleteFailedByCoalesceKey:
+DELETE FROM PendingOperation WHERE coalesce_key = ? AND state = 'Failed';
 
 insertReplacement:
 INSERT INTO PendingOperation (

@@ -61,6 +61,7 @@ internal class MediaCacheMembership(
     private val writes: MediaCacheWrites,
     private val commits: MediaCacheCommitPipeline,
     private val readSession: suspend (ServerId) -> DatasourceAuthSession?,
+    private val beforePublishMembershipReady: suspend (CacheScope) -> Unit = {},
 ) {
     private val cache = sqlCacheLifecycle.sqlCache
     private val json = cachedMediaJson
@@ -70,10 +71,9 @@ internal class MediaCacheMembership(
     private var initializedMembershipScopes: MembershipScopes? = null
     private data class MembershipScopes(val generation: Any, val scopes: Set<CacheScope>)
     /**
-     * Synchronizes the local membership projection (P5p.2, ADR-0069 §4.10). Network work happens
-     * before the commit; the member replacement, reconciliation and server Date watermark are
-     * committed through the same commitOrReject/commitRefresh transaction boundary used by
-     * ordinary cache refreshes.
+     * Synchronizes the local membership projection (P5p.2, ADR-0069 §4.10). The full fetch,
+     * hydration, and commit lifecycle executes inside a single [CacheInFlightCoordinator] slot
+     * keyed by scope so overlapping syncs coalesce and stale/pre-clear fetches cannot commit.
      *
      * 唯一路径，无首次/增量分叉：每台服务器每次同步只拉 Resume 与收藏两份**完整清单**
      * （各自分页）+ 剧集 `Ids=` 批量补齐——零库枚举、零 MinDate 增量、零逐条 Ancestors
@@ -82,68 +82,113 @@ internal class MediaCacheMembership(
     internal suspend fun synchronizeLibraryMembership(
         serverId: ServerId,
     ): DomainResult<Unit> = withStorageErrorMapping(storageContext) {
-        val membershipGeneration = sqlCacheLifecycle.membershipGeneration
         val session = readSession(serverId) ?: return@withStorageErrorMapping unauthorized(serverId)
         val snapshot = SessionSnapshot(
             session = session,
             scope = CacheScope(serverId, session.user.id),
             fingerprint = session.fingerprint(),
         )
+        val userKey = membershipCacheKey(snapshot.scope)
+        val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+        val identity = CacheIdentity(
+            serverId = snapshot.scope.serverId.value,
+            userId = snapshot.scope.userId.value,
+            kind = CachedContentKind.Browse.name,
+            cacheKey = userKey,
+            sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
+            writeEpoch = WriteEpochCoordinationKey.of(writeEpoch),
+        )
         val store = MediaMembershipStore(cache)
-        val lists = when (val result = pullActivityLists(session)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return@withStorageErrorMapping result
-        }
-        val hydrated = when (val result = hydrateMembershipEpisodes(snapshot, lists.items)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return@withStorageErrorMapping result
-        }
-        val userKey = lists.cacheKey + ":user"
-        val committed = commitMembershipRefresh(snapshot, userKey) { timing ->
-            // 这条外层事务是本次尝试拥有的最外层事务，故它是第二层记录的归属者；里面那次
-            // writeCachedItems 的事务与之嵌套，只贡献第三、四层，不另记一条第二层。
-            writes.timingTransaction(timing) {
-                hydrated.details.forEach { prepared ->
-                    writes.writeCachedDetailRows(snapshot.scope, prepared.detail.ref, prepared.detail,
-                        prepared.payload, prepared.receivedAtEpochMs)
-                }
-                writes.writeCachedItems(
-                    snapshot.scope,
-                    userKey,
-                    hydrated.items,
-                    ItemCacheSource.Browse,
-                    lists.receivedAtEpochMs,
-                    replaceSnapshot = false,
-                    retireAbsentContributions = true,
-                    runScopeGc = false,
-                    timing = timing,
-                )
-                // 对账必须先于成员替换：范围是「本次同步前的成员集」，含被本次清单移出的
-                // 条目（别的设备取消收藏/看完移出续播 ⇒ committed 清零，这是移除型变更唯一
-                // 的带回通道）。清单内条目的行刚以 receivedAt 写入，被 cached_at 守卫排除。
-                store.reconcileCommittedState(
-                    scope = snapshot.scope,
-                    favoriteIds = lists.favoriteIds,
-                    resumableIds = lists.resumableIds,
-                    responseReceivedAtEpochMs = lists.receivedAtEpochMs,
-                )
-                // 完整清单 ⇒ 替换是正确语义：清单外的远端成员退休；local_intent=1 的本机声明
-                // 保留、被清单观察到时释放（P5o.4）。双轴水位同取清单 serverDate（含 -1s 重叠）。
-                store.replaceMembersAndWatermark(
-                    serverId, session.user.id,
-                    members = hydrated.items.map { it.ref.mediaId },
-                    // P7.5：双轴水位合并为单值（serverDate−1s，含 RFC 9110 一秒精度的 -1s
-                    // 重叠边界）——值零生产读点，唯一作用是「非空 = 投影就绪」。
-                    watermark = MediaSyncWatermark(lists.serverDate.toSyncWatermark()),
-                    lastRefreshEpochMs = clock(),
-                )
-                // 成员替换完成后在同一事务内执行作用域 GC，使刚移出成员表且无其他根引用的条目立即可回收。
-                writes.runScopeMediaGc(snapshot.scope, timing)
+        commits.measuredExecute(
+            CacheParticipationSite.Membership,
+            identity,
+            CacheRefreshIntent.ForceRefresh,
+        ) { commitIfCurrent, participation ->
+            val lists = when (val result = pullActivityLists(session)) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> return@measuredExecute result
             }
+            val hydrated = when (val result = hydrateMembershipEpisodes(snapshot, lists.items)) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> return@measuredExecute result
+            }
+            var written = false
+            val committed = commits.commitOrReject(
+                context = CacheRefreshContext(
+                    snapshot = snapshot,
+                    cacheKey = userKey,
+                    commitIfCurrent = commitIfCurrent,
+                    kind = CachedContentKind.Browse,
+                    intent = CacheRefreshIntent.ForceRefresh,
+                    participationTiming = participation,
+                ),
+                value = Unit,
+                path = CommitWritePath.Membership,
+                canCommit = { sqlCacheLifecycle.isCurrentWriteEpoch(snapshot.scope, writeEpoch) },
+            ) { timing ->
+                // 这条外层事务是本次尝试拥有的最外层事务，故它是第二层记录的归属者；里面那次
+                // writeCachedItems 的事务与之嵌套，只贡献第三、四层，不另记一条第二层。
+                writes.timingTransaction(timing) {
+                    if (!sqlCacheLifecycle.isCurrentWriteEpoch(snapshot.scope, writeEpoch)) {
+                        return@timingTransaction
+                    }
+                    hydrated.details.forEach { prepared ->
+                        writes.writeCachedDetailRows(
+                            snapshot.scope, prepared.detail.ref, prepared.detail,
+                            prepared.payload, prepared.receivedAtEpochMs,
+                        )
+                    }
+                    writes.writeCachedItems(
+                        snapshot.scope,
+                        userKey,
+                        hydrated.items,
+                        ItemCacheSource.Browse,
+                        lists.receivedAtEpochMs,
+                        replaceSnapshot = false,
+                        retireAbsentContributions = true,
+                        runScopeGc = false,
+                        timing = timing,
+                    )
+                    // 对账必须先于成员替换：范围是「本次同步前的成员集」，含被本次清单移出的
+                    // 条目（别的设备取消收藏/看完移出续播 ⇒ committed 清零，这是移除型变更唯一
+                    // 的带回通道）。清单内条目的行刚以 receivedAt 写入，被 cached_at 守卫排除。
+                    store.reconcileCommittedState(
+                        scope = snapshot.scope,
+                        favoriteIds = lists.favoriteIds,
+                        resumableIds = lists.resumableIds,
+                        responseReceivedAtEpochMs = lists.receivedAtEpochMs,
+                    )
+                    // 完整清单 ⇒ 替换是正确语义：清单外的远端成员退休；local_intent=1 的本机声明
+                    // 保留、被清单观察到时释放（P5o.4）。双轴水位同取清单 serverDate（含 -1s 重叠）。
+                    store.replaceMembersAndWatermark(
+                        serverId, session.user.id,
+                        members = hydrated.items.map { it.ref.mediaId },
+                        // P7.5：双轴水位合并为单值（serverDate−1s，含 RFC 9110 一秒精度的 -1s
+                        // 重叠边界）——值零生产读点，唯一作用是「非空 = 投影就绪」。
+                        watermark = MediaSyncWatermark(lists.serverDate.toSyncWatermark()),
+                        lastRefreshEpochMs = clock(),
+                    )
+                    // 成员替换完成后在同一事务内执行作用域 GC，使刚移出成员表且无其他根引用的条目立即可回收。
+                    writes.runScopeMediaGc(snapshot.scope, timing)
+                    written = true
+                }
+            }
+            val result = if (committed is DomainResult.Success && !written) {
+                DomainResult.Failure(
+                    DomainError.ExternalFailure("Cache refresh result was superseded before commit."),
+                )
+            } else {
+                committed
+            }
+            if (result is DomainResult.Success) {
+                markMembershipProjectionInitialized(snapshot.scope, writeEpoch)
+            }
+            result
         }
-        if (committed is DomainResult.Success) markMembershipProjectionInitialized(snapshot.scope, membershipGeneration)
-        committed
     }
+
+    private fun membershipCacheKey(scope: CacheScope): String =
+        "membership:${scope.serverId.value}:${scope.userId.value}:user"
 
     /**
      * 拉取 Resume 与收藏两份**完整清单**（P5p.2，ADR-0069 §4.10；原 `fetchInitialUserMembership`
@@ -152,12 +197,13 @@ internal class MediaCacheMembership(
      * Resume 清单 = 服务器认定的续播全集；items 按 ref 去重合并。
      */
     private suspend fun pullActivityLists(session: DatasourceAuthSession): DomainResult<ActivityLists> {
-        val types = setOf(MediaType.Movie, MediaType.Series, MediaType.Episode)
-        val resume = when (val result = fetchMembershipItems(session, types, request = { datasource.watchHistory(session, it) })) {
+        val watchHistoryTypes = setOf(MediaType.Movie, MediaType.Series, MediaType.Episode)
+        val favoriteTypes = setOf(MediaType.Movie, MediaType.Series, MediaType.Season, MediaType.Episode)
+        val resume = when (val result = fetchMembershipItems(session, watchHistoryTypes, request = { datasource.watchHistory(session, it) })) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
-        val favorites = when (val result = fetchMembershipItems(session, types, request = { query ->
+        val favorites = when (val result = fetchMembershipItems(session, favoriteTypes, request = { query ->
             when (val result = datasource.favorites(session, query)) {
                 is DatasourceResult.Failure -> result
                 is DatasourceResult.Success -> if (result.value.items.any { it !is SearchResult.Media }) {
@@ -175,7 +221,6 @@ internal class MediaCacheMembership(
         // receivedAt 取最晚（对账守卫的「响应到达时刻」不得早于任一清单的实际到达）。
         return DomainResult.Success(
             ActivityLists(
-                cacheKey = resume.cacheKey,
                 items = (resume.items + favorites.items).associateBy { it.ref }.values.toList(),
                 favoriteIds = favorites.items.map { it.ref.mediaId }.toSet(),
                 resumableIds = resume.items.map { it.ref.mediaId }.toSet(),
@@ -362,30 +407,37 @@ internal class MediaCacheMembership(
         }
     }
 
-    private suspend fun markMembershipProjectionInitialized(scope: CacheScope, generation: Any) {
+    private suspend fun markMembershipProjectionInitialized(
+        scope: CacheScope,
+        writeEpoch: SqlCacheLifecycle.WriteEpoch,
+    ) {
         // Volatile alone does not make set + scope atomic. Use the same lock as initial loading
         // so concurrent servers cannot lose each other's publication or race a stale initial read.
         val readable = membershipStateMutex.withLock {
+            val currentMemoGeneration = sqlCacheLifecycle.membershipGeneration
+            val epochCurrent = sqlCacheLifecycle.isCurrentWriteEpoch(scope, writeEpoch)
             // An unloaded memo stays unloaded: the committed row will be read on first demand.
             initializedMembershipScopes?.let { memo ->
-                initializedMembershipScopes = if (
-                    generation === sqlCacheLifecycle.membershipGeneration && memo.generation === generation
-                ) {
+                initializedMembershipScopes = if (epochCurrent && memo.generation === currentMemoGeneration) {
                     memo.copy(scopes = memo.scopes + scope)
                 } else {
-                    // A clear crossed this sync. Read committed state on next demand instead of
-                    // publishing a scope from an older generation into a newly loaded memo.
+                    // A clear crossed this sync (either this scope or another scope that bumped
+                    // the memo generation). Read committed state on next demand instead of
+                    // publishing a scope into a stale memo.
                     null
                 }
             }
-            generation === sqlCacheLifecycle.membershipGeneration
+            epochCurrent
         }
         // ADR-0069 §4.7：让已存活的列表订阅重选 SQL 上游。**这一行必须严格排在上面临界区之后**：
         // 就绪信号只是重选触发器，分支仍由 isMembershipProjectionInitialized 读取的状态决定，
         // 所以早发一格（memo 尚未写入就发信号）会让重选时仍读到旧备忘录 ⇒ 又选回 legacy 分支，
         // 而此后再没有第二个信号会到来 ⇒ 该订阅永久绑死 legacy，即本节要修的缺陷原样复现。
-        // 仅在代际未被清除穿插时发布，判据与上面的备忘录发布一致。
-        if (readable) sqlCacheLifecycle.publishMembershipReady(scope)
+        // 发布与清除在 SqlCacheLifecycle 内以同一写代际原子协调，避免解锁后、发布前被当前作用域清除穿插导致重新发布旧 ready。
+        if (readable) {
+            beforePublishMembershipReady(scope)
+            sqlCacheLifecycle.publishMembershipReady(scope, writeEpoch)
+        }
     }
 
     private suspend fun fetchMembershipItems(
@@ -430,7 +482,6 @@ internal class MediaCacheMembership(
         return serverDate?.let { date ->
             DomainResult.Success(
                 MembershipFetch(
-                    cacheKey = "membership:${session.serverId.value}:${session.user.id.value}",
                     items = items,
                     serverDate = date,
                     receivedAtEpochMs = clock(),
@@ -441,36 +492,7 @@ internal class MediaCacheMembership(
         )
     }
 
-    private suspend fun commitMembershipRefresh(
-        snapshot: SessionSnapshot,
-        cacheKey: String,
-        write: suspend (CacheCommitTiming) -> Unit,
-    ): DomainResult<Unit> {
-        val identity = CacheIdentity(
-            serverId = snapshot.scope.serverId.value,
-            userId = snapshot.scope.userId.value,
-            kind = CachedContentKind.Browse.name,
-            cacheKey = cacheKey,
-        )
-        return commits.measuredExecute(CacheParticipationSite.Membership, identity, CacheRefreshIntent.ForceRefresh) { commitIfCurrent, participation ->
-            commits.commitOrReject(
-                context = CacheRefreshContext(
-                    snapshot = snapshot,
-                    cacheKey = cacheKey,
-                    commitIfCurrent = commitIfCurrent,
-                    kind = CachedContentKind.Browse,
-                    intent = CacheRefreshIntent.ForceRefresh,
-                    participationTiming = participation,
-                ),
-                value = Unit,
-                path = CommitWritePath.Membership,
-                write = write,
-            )
-        }
-    }
-
     private data class MembershipFetch(
-        val cacheKey: String,
         val items: List<MediaItem>,
         val serverDate: Instant,
         val receivedAtEpochMs: Long,
@@ -485,7 +507,6 @@ internal class MediaCacheMembership(
      * 供 [MediaMembershipStore.reconcileCommittedState] 对账；[items] 按 ref 去重合并。
      */
     private data class ActivityLists(
-        val cacheKey: String,
         val items: List<MediaItem>,
         val favoriteIds: Set<MediaId>,
         val resumableIds: Set<MediaId>,

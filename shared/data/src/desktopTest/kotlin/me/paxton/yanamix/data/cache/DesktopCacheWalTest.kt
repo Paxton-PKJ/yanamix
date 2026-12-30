@@ -126,7 +126,7 @@ class DesktopCacheWalTest {
             externalConnection(directory).use { external ->
                 assertEquals("wal", external.journalMode(), "既有回滚日志库必须被切到 WAL")
             }
-            assertEquals(13L, driver.singleLong("PRAGMA user_version"), "user_version 不得因切 WAL 或迁移变化")
+            assertEquals(14L, driver.singleLong("PRAGMA user_version"), "user_version 不得因切 WAL 或迁移变化")
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'db2-w2a'"))
             assertEquals(1234L, driver.singleLong("SELECT last_refresh_epoch_ms FROM CacheMetadata"))
             assertEquals(1, logger.entries.count { it.level == LogLevel.Info }, "切到 WAL 必须记一条就绪 Info")
@@ -151,7 +151,7 @@ class DesktopCacheWalTest {
 
         val driver = createDesktopCacheDriver(directory.toAbsolutePath().toString(), WalRecordingLogger())
         try {
-            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
             assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CacheMetadata"), "新建库不得有数据行")
             externalConnection(directory).use { external ->
                 assertEquals("wal", external.journalMode(), "新建库必须直接落在 WAL 模式")
@@ -174,6 +174,70 @@ class DesktopCacheWalTest {
             schemaSnapshot(directory),
             "新库的 schema 必须由 Schema.create 产出，而不是由迁移链重放出来",
         )
+    }
+
+    /**
+     * W2c：一个 **schema 11 的回滚日志库** 经生产工厂打开后，顺序走完 11→12（11.sqm）→13（12.sqm）
+     * 并切到 WAL，保留既有数据，PR #29 索引与 PR #36 引用表/索引全部生效且 `PRAGMA integrity_check == ok`。
+     */
+    @Test
+    fun w2cProductionFactoryMigratesSchemaElevenRollbackDatabaseToSchemaThirteenInWal() {
+        val directory = createTempDirectory("db2-w2c-v11-to-v13")
+        val database = directory.resolve(CACHE_DATABASE_FILE_NAME)
+        Files.copy(File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}").use { setup ->
+            YanamixCache.Schema.migrate(setup, 1L, 11L)
+            setup.execute(null, "PRAGMA user_version = 11", 0, null)
+            setup.execute(
+                null,
+                "INSERT INTO CacheMetadata(cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)" +
+                    " VALUES ('db2-w2c', 's', 'u', 'browse', 5678)",
+                0,
+                null,
+            )
+            setup.execute(
+                null,
+                "INSERT INTO CachedMediaDetail(server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms)" +
+                    " VALUES ('s', 'u', 'detail-1', '{}', ${CachedMediaDetailPayload.VERSION}, 5678)",
+                0,
+                null,
+            )
+        }
+        externalConnection(directory).use { external ->
+            assertEquals("delete", external.journalMode(), "前置：schema 11 库在工厂打开前必须是回滚日志模式")
+        }
+
+        val logger = WalRecordingLogger()
+        val driver = createDesktopCacheDriver(directory.toAbsolutePath().toString(), logger)
+        try {
+            assertIs<SerializedWriteSqliteDriver>(driver)
+            externalConnection(directory).use { external ->
+                assertEquals("wal", external.journalMode(), "迁移后的 schema 13 库必须运行在 WAL 模式")
+            }
+            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals("ok", driver.singleString("PRAGMA integrity_check"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'db2-w2c'"))
+            assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaDetail WHERE media_id = 'detail-1'"))
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'CachedQueryResult_scope_key_pos_idx'"),
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'CachedMediaImage_scope_source_idx'"),
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CachedMediaDetailRef'"),
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'CachedMediaDetailRef_scope_version_ref_idx'"),
+            )
+            assertEquals(1, logger.entries.count { it.level == LogLevel.Info }, "切到 WAL 必须记一条就绪 Info")
+        } finally {
+            driver.close()
+        }
     }
 
     // ---------- W3：读事务不再阻挡普通提交 ----------
@@ -492,7 +556,7 @@ class DesktopCacheWalTest {
 
             val restored = createDesktopCacheDriver(snapshot.toAbsolutePath().toString(), WalRecordingLogger())
             try {
-                assertEquals(13L, restored.singleLong("PRAGMA user_version"))
+                assertEquals(14L, restored.singleLong("PRAGMA user_version"))
                 assertEquals(
                     listOf("checkpointed-base", "wal-only-marker"),
                     probeValues(restored),
@@ -950,7 +1014,7 @@ class DesktopCacheWalTest {
         val second = createDesktopCacheDriver(directory.toAbsolutePath().toString(), WalRecordingLogger())
         try {
             assertEquals(listOf("persisted"), probeValues(second))
-            assertEquals(13L, second.singleLong("PRAGMA user_version"))
+            assertEquals(14L, second.singleLong("PRAGMA user_version"))
             assertEquals(WAL_JOURNAL_SIZE_LIMIT, second.singleLong("PRAGMA journal_size_limit"))
             externalConnection(directory).use { external ->
                 assertEquals("wal", external.journalMode())

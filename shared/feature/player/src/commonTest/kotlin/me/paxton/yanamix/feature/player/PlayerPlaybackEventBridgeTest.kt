@@ -205,6 +205,32 @@ class PlayerPlaybackEventBridgeTest {
     }
 
     @Test
+    fun closePersistsFinalPositionWhenPlaybackWasObserved() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val bridge = bridge(useCase, initialPosition = 5.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Success<Unit>>(bridge.close(finalPosition = 95.seconds, playbackStarted = true))
+
+        assertEquals(listOf(5.seconds), useCase.startedPositions)
+        assertEquals(listOf(95.seconds), useCase.stoppedPositions)
+        assertEquals(0, useCase.closedSessions.size)
+    }
+
+    @Test
+    fun closeFailureRollsBackTerminalReportedSoRetryDoesNotReturnFalseSuccess() = runTest {
+        val useCase = RecordingPlaybackUseCase(
+            stopResult = DomainResult.Failure(me.paxton.yanamix.domain.error.PlaybackError.NetworkFailure("offline")),
+        )
+        val bridge = bridge(useCase, initialPosition = 5.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Failure>(bridge.close(finalPosition = 95.seconds, playbackStarted = true))
+        assertIs<DomainResult.Failure>(bridge.close(finalPosition = 95.seconds, playbackStarted = true))
+        assertEquals(listOf(95.seconds, 95.seconds), useCase.stoppedPositions)
+    }
+
+    @Test
     fun userTrackChangeWithMappedTracksWritesSelection() = runTest {
         val useCase = RecordingPlaybackUseCase()
         val trackRepo = RecordingTrackSelectionRepository()

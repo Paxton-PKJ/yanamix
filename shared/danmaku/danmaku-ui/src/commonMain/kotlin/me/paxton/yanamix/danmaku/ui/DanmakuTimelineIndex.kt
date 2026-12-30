@@ -42,7 +42,10 @@ internal class DanmakuTimelineIndex private constructor(
 
     companion object {
         /** 空索引（未装载/已清空数据）。语义等同「没有可发射条目」。 */
-        val EMPTY = DanmakuTimelineIndex(emptyList(), LongArray(0))
+        val EMPTY = DanmakuTimelineIndex(
+            entries = emptyList(),
+            effectiveEntryBaseMs = LongArray(0),
+        )
 
         /**
          * 构建索引。[keyOf] 对每条**只调用一次**（错峰 hash 不在排序与取键之间重复计算）。
