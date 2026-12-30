@@ -218,5 +218,6 @@ private fun presentRollbackTarget(
         ServerStorageRollbackTarget.ServerRecord -> if (isChinese) "服务器记录回滚失败" else "server rollback failed"
         ServerStorageRollbackTarget.SidebarPin -> if (isChinese) "侧边栏钉选回滚失败" else "sidebar pin rollback failed"
         ServerStorageRollbackTarget.ActiveServer -> if (isChinese) "当前服务器回滚失败" else "active server rollback failed"
+        ServerStorageRollbackTarget.PendingCleanupMarker -> if (isChinese) "待清理标记回滚失败" else "pending cleanup marker rollback failed"
     }
 }

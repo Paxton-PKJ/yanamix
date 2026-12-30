@@ -961,7 +961,11 @@ class RealServerRepository(
         }
         // 仅当服务器记录未被删除或已成功恢复时，才撤回待清理标记；若记录回滚失败，必须保留标记以便重试/重启/重加完成清理。
         if (cleanupMarkerWriteAttempted && recordsRestored) {
-            recorder.attempt("pending cleanup marker", affectsSessionConsistency = false) {
+            recorder.attempt(
+                ServerStorageRollbackTarget.PendingCleanupMarker,
+                "pending cleanup marker",
+                affectsSessionConsistency = false,
+            ) {
                 writePendingDeletedServerCleanups(previousPendingCleanups)
             }
         }

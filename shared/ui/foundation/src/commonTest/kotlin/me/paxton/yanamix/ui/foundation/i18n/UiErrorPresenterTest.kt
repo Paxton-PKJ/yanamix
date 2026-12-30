@@ -72,6 +72,7 @@ class UiErrorPresenterTest {
                 rollbackFailures = listOf(
                     ServerStorageRollbackFailure(ServerStorageRollbackTarget.SidebarPin, "IOException"),
                     ServerStorageRollbackFailure(ServerStorageRollbackTarget.ActiveServer, "IOException"),
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.PendingCleanupMarker, "IOException"),
                 ),
             ),
             DomainErrorCode.ServerStorageFailure,
@@ -135,6 +136,25 @@ class UiErrorPresenterTest {
             logoutEn,
         )
 
+        val deleteCode = codes[1]
+        val deleteZh = presentDomainError(
+            DomainError.ExternalFailure("Failed to delete Emby server.", code = deleteCode),
+            AppDisplayLanguage.SimplifiedChinese,
+        )
+        assertEquals(
+            "删除服务器失败：无法清理本地 Emby 数据。回滚失败：侧边栏钉选回滚失败；当前服务器回滚失败；待清理标记回滚失败",
+            deleteZh,
+        )
+
+        val deleteEn = presentDomainError(
+            DomainError.ExternalFailure("Failed to delete Emby server.", code = deleteCode),
+            AppDisplayLanguage.English,
+        )
+        assertEquals(
+            "Failed to delete server: unable to clear local Emby data. Rollback failed: sidebar pin rollback failed; active server rollback failed; pending cleanup marker rollback failed",
+            deleteEn,
+        )
+
         assertTrue(
             presentDomainErrorCode(DomainErrorCode.IconPackNotFound("pack-1"), AppDisplayLanguage.SimplifiedChinese) !=
                 presentDomainErrorCode(DomainErrorCode.IconPackIconNotFound("pack-1", "hash"), AppDisplayLanguage.SimplifiedChinese),
@@ -181,6 +201,7 @@ class UiErrorPresenterTest {
                 rollbackFailures = listOf(
                     ServerStorageRollbackFailure(ServerStorageRollbackTarget.SidebarPin, "IOException: $signedUrl"),
                     ServerStorageRollbackFailure(ServerStorageRollbackTarget.ActiveServer, "IOException: $windowsPath"),
+                    ServerStorageRollbackFailure(ServerStorageRollbackTarget.PendingCleanupMarker, "IOException: $unixPath?$signedUrl"),
                 ),
             ),
         )
@@ -198,7 +219,7 @@ class UiErrorPresenterTest {
 
         val cases = listOf(
             logoutError to (listOf("退出登录失败", "回滚失败", "令牌回滚失败", "服务器记录回滚失败") to listOf("Failed to sign out", "Rollback failed", "token rollback failed", "server rollback failed")),
-            deleteError to (listOf("删除服务器失败", "回滚失败", "侧边栏钉选回滚失败", "当前服务器回滚失败") to listOf("Failed to delete server", "Rollback failed", "sidebar pin rollback failed", "active server rollback failed")),
+            deleteError to (listOf("删除服务器失败", "回滚失败", "侧边栏钉选回滚失败", "当前服务器回滚失败", "待清理标记回滚失败") to listOf("Failed to delete server", "Rollback failed", "sidebar pin rollback failed", "active server rollback failed", "pending cleanup marker rollback failed")),
             packNotFoundError to (listOf("未找到指定的图标包") to listOf("Icon pack not found")),
             iconNotFoundError to (listOf("所选图标已不在当前图标包中") to listOf("selected icon is no longer in this icon pack")),
         )

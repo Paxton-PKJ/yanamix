@@ -5,6 +5,7 @@ enum class ServerStorageRollbackTarget {
     ServerRecord,
     SidebarPin,
     ActiveServer,
+    PendingCleanupMarker,
 }
 
 data class ServerStorageRollbackFailure(
