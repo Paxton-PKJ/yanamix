@@ -24,6 +24,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerSessionHandoverSupport
+import me.paxton.yanamix.videoplayer.api.PlayerSessionTerminalSnapshot
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
@@ -664,7 +666,7 @@ class AndroidMediampMediaPlayerStateTest {
         // Switch and activate episode 2 before resuming the paused consumer.
         activeBridge = bridge2Events
         val session2 = epoch.begin()
-        val supersededTerminal = dispatcher.beginSession(session2)
+        dispatcher.beginSession(session2)
         // Late terminal event from session 1 after session 2 has begun must be rejected.
         assertFalse(dispatcher.emitTerminalForSession(session1, PlayerEvent.StateChanged(PlayerState.Error, PlayerState.Stopped)))
 
@@ -682,18 +684,17 @@ class AndroidMediampMediaPlayerStateTest {
 
         assertEquals(listOf(ep2Loading, ep2Playing, ep2Pos0), bridge2Events)
 
-        // Old session's terminal state must still be preserved after superseding switch.
+        // Old session's terminal snapshot remains available via lastEndedTerminalState() for handover.
         assertEquals(
-            AndroidMediampEventDispatcher.SessionTerminalState(
+            PlayerSessionTerminalSnapshot(
                 sessionEpoch = session1,
                 finalPosition = PlayerPosition(20_000.milliseconds),
                 terminalState = PlayerState.Error,
                 playbackCompleted = true,
                 error = oldError,
             ),
-            supersededTerminal,
+            dispatcher.lastEndedTerminalState(),
         )
-        assertEquals(supersededTerminal, dispatcher.terminalState(session1))
     }
 
     @Test
@@ -770,7 +771,9 @@ class AndroidMediampMediaPlayerStateTest {
         val tracks = PlayerTracks(audio = listOf(PlayerAudioTrack("a1", language = "ja")))
         val userSelection = SelectedTrackState(sourceId = "s1", audioTrackId = "a1")
 
-        // Sustained interleaved high-frequency position/buffering + critical events while stalled.
+        // Sustained interleaved high-frequency telemetry (position, buffering, Playing<->Buffering
+        // jitter, speed) + critical events while stalled.
+        val seekCheckpoint = PlayerEvent.SeekCompleted(PlayerPosition(5_050.milliseconds))
         for (i in 1..200) {
             assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition((i * 100L).milliseconds))))
             assertTrue(
@@ -781,9 +784,9 @@ class AndroidMediampMediaPlayerStateTest {
             )
             assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Buffering)))
             assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
-            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.SeekCompleted(PlayerPosition((i * 100L + 50L).milliseconds))))
             assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.SpeedChanged(PlaybackSpeed(1.0f + (i % 4) * 0.25f))))
             if (i == 50) {
+                assertTrue(dispatcher.emitForSession(sessionEpoch, seekCheckpoint))
                 assertTrue(
                     dispatcher.emitForSession(
                         sessionEpoch,
@@ -806,10 +809,9 @@ class AndroidMediampMediaPlayerStateTest {
             "Subscriber queue grew unbounded: ${dispatcher.maxSubscriberQueueSize()}",
         )
         assertTrue(
-            dispatcher.replaySnapshot().size <= AndroidMediampEventDispatcher.DEFAULT_REPLAY_COMPACTION_WATERMARK,
+            dispatcher.replaySnapshot().size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS,
             "Replay buffer grew unbounded: ${dispatcher.replaySnapshot().size}",
         )
-        assertTrue(dispatcher.replayCompactionCount() > 0, "Expected replay compaction to run under sustained load")
         assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected subscriber compaction to run under sustained load")
 
         gate.complete(Unit)
@@ -818,14 +820,14 @@ class AndroidMediampMediaPlayerStateTest {
 
         // Irreplaceable critical & terminal facts must still be delivered in causal order (never DROP_OLDEST).
         assertTrue(collected.contains(PlayerEvent.TracksChanged(tracks, userSelection, TrackChangeOrigin.User)))
-        assertTrue(collected.contains(PlayerEvent.SeekCompleted(PlayerPosition(20_050.milliseconds))))
+        assertTrue(collected.contains(seekCheckpoint))
         assertTrue(collected.contains(PlayerEvent.PlaybackCompleted))
         assertTrue(collected.contains(PlayerEvent.ErrorOccurred(terminalError)))
         val completedIndex = collected.indexOf(completedState)
         assertTrue(completedIndex > 0)
         assertEquals(finalPosition, collected[completedIndex - 1])
 
-        // Late subscriber joining after sustained load must observe bounded replay with critical facts intact.
+        // Late subscriber joining after sustained load must observe bounded O(1) state replay with critical facts intact.
         val lateCollected = mutableListOf<PlayerEvent>()
         val lateCollector = launch(start = CoroutineStart.UNDISPATCHED) {
             dispatcher.events.collect { lateCollected += it }
@@ -833,10 +835,325 @@ class AndroidMediampMediaPlayerStateTest {
         testScheduler.advanceUntilIdle()
         lateCollector.cancel()
 
-        assertTrue(lateCollected.size <= AndroidMediampEventDispatcher.DEFAULT_REPLAY_COMPACTION_WATERMARK)
+        assertTrue(lateCollected.size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS)
         assertTrue(lateCollected.contains(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
         assertTrue(lateCollected.contains(PlayerEvent.TracksChanged(tracks, userSelection, TrackChangeOrigin.User)))
         assertTrue(lateCollected.contains(PlayerEvent.PlaybackCompleted))
         assertTrue(lateCollected.contains(PlayerEvent.ErrorOccurred(terminalError)))
+    }
+
+    @Test
+    fun pausedExistingSubscriberPreservesAllDistinctSeekPauseAndResumeCheckpointsInCausalOrderAcrossCompaction() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val sessionEpoch = 1L
+        dispatcher.beginSession(sessionEpoch)
+
+        val gate = CompletableDeferred<Unit>()
+        val firstReceived = CompletableDeferred<Unit>()
+        val collected = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                collected += event
+                if (collected.size == 1) {
+                    firstReceived.complete(Unit)
+                    gate.await()
+                }
+            }
+        }
+
+        assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        firstReceived.await()
+
+        val expectedCheckpoints = mutableListOf<PlayerEvent>()
+        val expectedPausePositions = mutableListOf<PlayerPosition>()
+        for (round in 1..20) {
+            val baseMs = round * 10_000L
+            // Position ticks before seek
+            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition((baseMs + 100L).milliseconds))))
+            assertTrue(
+                dispatcher.emitForSession(
+                    sessionEpoch,
+                    PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false, cachedRanges = null, downloadRateBytesPerSec = round.toLong())),
+                ),
+            )
+            val seek = PlayerEvent.SeekCompleted(PlayerPosition((baseMs + 500L).milliseconds))
+            assertTrue(dispatcher.emitForSession(sessionEpoch, seek))
+            expectedCheckpoints += seek
+
+            // Position ticks before pause
+            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition((baseMs + 1_000L).milliseconds))))
+            val pausePos = PlayerPosition((baseMs + 1_500L).milliseconds)
+            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(pausePos)))
+            val pauseState = PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)
+            assertTrue(dispatcher.emitForSession(sessionEpoch, pauseState))
+            val pauseCheckpoint = PlayerEvent.PauseCheckpoint(pausePos)
+            assertTrue(dispatcher.emitForSession(sessionEpoch, pauseCheckpoint))
+            expectedCheckpoints += pauseState
+            expectedCheckpoints += pauseCheckpoint
+            expectedPausePositions += pausePos
+
+            // Resume playback + trailing position updates
+            val resumeState = PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Playing)
+            assertTrue(dispatcher.emitForSession(sessionEpoch, resumeState))
+            expectedCheckpoints += resumeState
+            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition((baseMs + 2_000L).milliseconds))))
+            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition((baseMs + 2_500L).milliseconds))))
+        }
+
+        assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected subscriber compaction to trigger")
+
+        // New subscriber state replay is strictly O(1) bounded and separate from existing subscriber reliable delivery.
+        assertTrue(
+            dispatcher.replaySnapshot().size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS,
+            "New-subscriber state replay grew unbounded: ${dispatcher.replaySnapshot().size}",
+        )
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        // Existing subscriber must receive ALL irreplaceable checkpoints in exact causal order.
+        val actualCheckpoints = collected.filter {
+            it is PlayerEvent.SeekCompleted ||
+                it is PlayerEvent.PauseCheckpoint ||
+                it == PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused) ||
+                it == PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Playing)
+        }
+        assertEquals(expectedCheckpoints, actualCheckpoints)
+
+        // Every Paused transition must remain immediately preceded by its causal PositionChanged.
+        val actualPausePrecedingPositions = collected.indices
+            .filter { collected[it] == PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused) }
+            .map { idx -> (collected[idx - 1] as PlayerEvent.PositionChanged).position }
+        assertEquals(expectedPausePositions, actualPausePrecedingPositions)
+    }
+
+    @Test
+    fun distinctActionFailedFloodDoesNotRescanOnEveryAppendAndKeepsReplayBounded() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val sessionEpoch = 1L
+        dispatcher.beginSession(sessionEpoch)
+
+        val gate = CompletableDeferred<Unit>()
+        val firstReceived = CompletableDeferred<Unit>()
+        val collected = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                collected += event
+                if (collected.size == 1) {
+                    firstReceived.complete(Unit)
+                    gate.await()
+                }
+            }
+        }
+
+        assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        firstReceived.await()
+
+        val expectedFailures = (1..200).map { i ->
+            PlayerEvent.ActionFailed(PlayerError.BackendFailure("action-failed-$i", "detail-$i"))
+        }
+        for (failure in expectedFailures) {
+            assertTrue(dispatcher.emitForSession(sessionEpoch, failure))
+        }
+
+        // Replay for new subscribers must stay strictly O(1) bounded even under distinct ActionFailed flood.
+        assertTrue(
+            dispatcher.replaySnapshot().size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS,
+            "Replay buffer grew unbounded under distinct ActionFailed flood: ${dispatcher.replaySnapshot().size}",
+        )
+        // Subscriber compaction must NOT rescan on every append (geometric backoff -> O(log N) scans).
+        assertTrue(
+            dispatcher.totalSubscriberCompactionCount() <= 10,
+            "Subscriber queue rescanned on every append: compactions=${dispatcher.totalSubscriberCompactionCount()}",
+        )
+        // Explicit overload telemetry must be raised while stalled irreplaceable backlog exceeds watermark.
+        assertTrue(dispatcher.hasOverloadedSubscriber(), "Expected overload flag to be raised")
+        assertTrue(dispatcher.totalSubscriberOverloadCount() > 0, "Expected overload count > 0")
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        // Existing subscriber must still receive every ActionFailed in exact causal order (zero drops).
+        assertEquals(expectedFailures, collected.filterIsInstance<PlayerEvent.ActionFailed>())
+        assertFalse(dispatcher.hasOverloadedSubscriber(), "Expected overload flag to clear after drain/unsubscribe")
+    }
+
+    @Test
+    fun androidMediampMediaPlayerImplementsPlayerSessionHandoverSupport() {
+        assertTrue(
+            PlayerSessionHandoverSupport::class.java.isAssignableFrom(AndroidMediampMediaPlayer::class.java),
+            "AndroidMediampMediaPlayer must implement PlayerSessionHandoverSupport for production handover",
+        )
+    }
+
+    @Test
+    fun productionEpisodeSwitchHandoverReportsFinalPositionExactlyOnceWhenCollectorIsStalledAndIsolatesNewBridge() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val handoverSupport = object : PlayerSessionHandoverSupport {
+            override fun lastEndedSessionTerminal(): PlayerSessionTerminalSnapshot? = dispatcher.lastEndedTerminalState()
+        }
+        val epoch = AndroidMediampMediaPlayerEpoch()
+
+        val reportedStops = mutableListOf<Pair<String, PlayerPosition>>()
+        val bridge1 = HandoverBridgeStub(episodeId = "ep1", onReportStopped = { id, pos -> reportedStops += id to pos })
+        val bridge2 = HandoverBridgeStub(episodeId = "ep2", onReportStopped = { id, pos -> reportedStops += id to pos })
+        var activeBridge: HandoverBridgeStub? = bridge1
+
+        val slowHttpGate = CompletableDeferred<Unit>()
+        val ep1PlayingObserved = CompletableDeferred<Unit>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                val bridge = activeBridge ?: return@collect
+                bridge.onEvent(event)
+                if (bridge === bridge1 && event == PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)) {
+                    ep1PlayingObserved.complete(Unit)
+                    // Simulate collector stalled on slow Emby HTTP while episode 1 continues playing.
+                    slowHttpGate.await()
+                }
+            }
+        }
+
+        // Episode 1 starts and plays; collector stalls after Playing (before later position ticks).
+        val session1 = epoch.begin()
+        dispatcher.beginSession(session1)
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading)))
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        ep1PlayingObserved.await()
+
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(PlayerPosition(10_000.milliseconds))))
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(PlayerPosition(25_000.milliseconds))))
+
+        // Production episode-switch step 1: activePlayer.stop() emits final position, ends session, emits Stopped.
+        val finalEp1Position = PlayerPosition(42_500.milliseconds)
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(finalEp1Position)))
+        epoch.invalidate()
+        dispatcher.endSession()
+        assertTrue(dispatcher.emitTerminalForSession(session1, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped)))
+
+        // Production episode-switch step 2: route reads PlayerSessionHandoverSupport before closing bridge1.
+        val handover = handoverSupport.lastEndedSessionTerminal()
+        activeBridge = null
+        bridge1.close(finalPosition = handover?.finalPosition)
+
+        // Old episode's exact final position must already be handed over and reported once before episode 2 loads.
+        assertEquals(listOf("ep1" to finalEp1Position), reportedStops)
+
+        // Production episode-switch step 3: route installs bridge2 and calls activePlayer.load(ep2) -> beginSession(session2).
+        activeBridge = bridge2
+        val session2 = epoch.begin()
+        dispatcher.beginSession(session2)
+        val ep2Loading = PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading)
+        val ep2Playing = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
+        val ep2Pos0 = PlayerEvent.PositionChanged(PlayerPosition(0.milliseconds))
+        assertTrue(dispatcher.emitForSession(session2, ep2Loading))
+        assertTrue(dispatcher.emitForSession(session2, ep2Playing))
+        assertTrue(dispatcher.emitForSession(session2, ep2Pos0))
+
+        // Resume stalled collector: zero ep1 events reach bridge2, and ep1 final position is STILL reported exactly once.
+        slowHttpGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        assertEquals(listOf("ep1" to finalEp1Position), reportedStops)
+        assertEquals(listOf(ep2Loading, ep2Playing, ep2Pos0), bridge2.receivedEvents)
+    }
+
+    @Test
+    fun productionEpisodeSwitchHandoverReportsFinalPositionExactlyOnceWhenCollectorIsCaughtUp() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val handoverSupport = object : PlayerSessionHandoverSupport {
+            override fun lastEndedSessionTerminal(): PlayerSessionTerminalSnapshot? = dispatcher.lastEndedTerminalState()
+        }
+        val epoch = AndroidMediampMediaPlayerEpoch()
+
+        val reportedStops = mutableListOf<Pair<String, PlayerPosition>>()
+        val bridge1 = HandoverBridgeStub(episodeId = "ep1", onReportStopped = { id, pos -> reportedStops += id to pos })
+        val bridge2 = HandoverBridgeStub(episodeId = "ep2", onReportStopped = { id, pos -> reportedStops += id to pos })
+        var activeBridge: HandoverBridgeStub? = bridge1
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                activeBridge?.onEvent(event)
+            }
+        }
+
+        // Episode 1 plays and stops while collector is caught up.
+        val session1 = epoch.begin()
+        dispatcher.beginSession(session1)
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading)))
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        val finalEp1Position = PlayerPosition(42_500.milliseconds)
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(finalEp1Position)))
+        epoch.invalidate()
+        dispatcher.endSession()
+        assertTrue(dispatcher.emitTerminalForSession(session1, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped)))
+
+        // Collector drains Stopped before route calls bridge1.close(handover?.finalPosition).
+        testScheduler.advanceUntilIdle()
+        val handover = handoverSupport.lastEndedSessionTerminal()
+        activeBridge = null
+        bridge1.close(finalPosition = handover?.finalPosition)
+
+        // Switch to episode 2.
+        activeBridge = bridge2
+        val session2 = epoch.begin()
+        dispatcher.beginSession(session2)
+        val ep2Loading = PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading)
+        val ep2Playing = PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)
+        assertTrue(dispatcher.emitForSession(session2, ep2Loading))
+        assertTrue(dispatcher.emitForSession(session2, ep2Playing))
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        // Must be reported EXACTLY ONCE (no duplicate reportStopped from close() after collector already handled Stopped).
+        assertEquals(listOf("ep1" to finalEp1Position), reportedStops)
+        assertEquals(listOf<PlayerEvent>(ep2Loading, ep2Playing), bridge2.receivedEvents)
+    }
+
+    /**
+     * Minimal mirror of [me.paxton.yanamix.feature.player.PlayerPlaybackEventBridge]'s idempotent
+     * `terminalReported` + `close(finalPosition)` handover semantics for verifying the backend contract.
+     */
+    private class HandoverBridgeStub(
+        private val episodeId: String,
+        private val onReportStopped: (String, PlayerPosition) -> Unit,
+    ) {
+        val receivedEvents = mutableListOf<PlayerEvent>()
+        private var currentPosition: PlayerPosition = PlayerPosition(0.milliseconds)
+        private var playingObserved: Boolean = false
+        private var terminalReported: Boolean = false
+
+        fun onEvent(event: PlayerEvent) {
+            receivedEvents += event
+            when (event) {
+                is PlayerEvent.PositionChanged -> currentPosition = event.position
+                is PlayerEvent.StateChanged -> when (event.to) {
+                    PlayerState.Playing -> playingObserved = true
+                    PlayerState.Stopped -> reportStoppedOnce()
+                    else -> Unit
+                }
+                else -> Unit
+            }
+        }
+
+        fun close(finalPosition: PlayerPosition?) {
+            if (finalPosition != null) {
+                currentPosition = finalPosition
+            }
+            if (playingObserved) {
+                reportStoppedOnce()
+            }
+        }
+
+        private fun reportStoppedOnce() {
+            if (terminalReported) return
+            terminalReported = true
+            onReportStopped(episodeId, currentPosition)
+        }
     }
 }
