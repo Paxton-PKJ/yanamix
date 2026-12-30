@@ -18,34 +18,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
-import me.paxton.yanamix.data.aggregation.ServerResourceUpdate
-import me.paxton.yanamix.domain.aggregation.PartitionStatus
+import me.paxton.yanamix.data.retry.AggregatePartitionCoordinator
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
-import me.paxton.yanamix.domain.aggregation.preserveItemsFrom
-import me.paxton.yanamix.domain.aggregation.replacePartitionKeepingItems
 import me.paxton.yanamix.domain.error.DomainError
-import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
-import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.foundation.component.FallbackNotice
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
+import me.paxton.yanamix.ui.foundation.component.ServerPartitionSection
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
@@ -57,14 +51,9 @@ import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.data.retry.PartitionRetryTracker
-import me.paxton.yanamix.data.retry.retryContentLoad
-import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import kotlin.time.Duration.Companion.milliseconds
 
 // 进页面时缓存命中的加载态抑制（ADR-0054，沿用 LibraryBrowserScreen 的同名常量与同一数值）：
@@ -115,19 +104,7 @@ class AggregateHistoryStateHolder(
     val state: StateFlow<AggregateHistoryUiState> = _state.asStateFlow()
 
     private var dirty = false
-    private var loadJob: Job? = null
-    private var loadGeneration = 0L
-    private val partitionRetries = PartitionRetryTracker<String>()
-
-    // 手动刷新的页级 isRefreshing 归属（ADR-0043）：它表示「用户那次刷新还没拿到答复」，
-    // 与数据层的 Resource.isRevalidating 是两个轴，不得合并（ADR-0066 §2）。
-    //
-    // 为什么要按服务器记账而不是「首次发射即清」：迁移前 forceRefresh 走一次 suspend 扇出，
-    // 第一条结果本身就是网络答复；响应式路径的第一条发射来自本地缓存、几乎与订阅同时到达，
-    // 沿用旧写法会让刷新指示器一闪而过。故记下本代号下还有哪些服务器在重新校验，
-    // 全部到达终态才清。这不是超时或次数限制：清除完全由各分区自己的终态驱动。
-    private val revalidatingServers = mutableSetOf<String>()
-    private var userRefreshActive = false
+    private val coordinator = AggregatePartitionCoordinator<MediaItem, String>(scope)
 
     init {
         startLoad()
@@ -159,30 +136,17 @@ class AggregateHistoryStateHolder(
 
     /** 单分区刷新 / 重试：与页级手动刷新同理走 `ForceRefresh`，否则这个按钮什么都刷不到（ADR-0054）。 */
     fun retryPartition(server: ServerProfile) {
-        val current = _state.value as? AggregateHistoryUiState.Content ?: return
-        val generation = loadGeneration
-        val key = server.id.value
-        val retryToken = partitionRetries.begin(key)
-        replacePartitionIfCurrent(
-            generation = generation,
-            partition = current.partitions.firstOrNull { it.server.id == server.id }
-                ?.copy(status = PartitionStatus.Loading)
-                ?: return,
-        )
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            val result = retryContentLoad(
-                initialFailureCount = 0,
-                isRetryableFailure = { it.hasRetryableContentFailure() },
-            ) {
+        coordinator.retryPartition(
+            server = server,
+            key = server.id.value,
+            currentPartitions = { (_state.value as? AggregateHistoryUiState.Content)?.partitions },
+            onSnapshot = { snapshot, isRefreshing ->
+                _state.value = snapshot.toContentState(isRefreshing)
+            },
+            fetchPartition = {
                 aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.ForceRefresh)
-            }
-            if (partitionRetries.isCurrent(key, retryToken)) {
-                replacePartitionIfCurrent(generation, result)
-            }
-            partitionRetries.finish(key, retryToken)
-        }
-        partitionRetries.attach(key, job)
-        job.start()
+            },
+        )
     }
 
     /**
@@ -218,161 +182,31 @@ class AggregateHistoryStateHolder(
         cachePolicy: CachePolicy = CachePolicy.Default,
         preserveContent: AggregateHistoryUiState.Content? = null,
     ) {
-        val generation = invalidateActiveRequests()
-        userRefreshActive = preserveContent != null
         if (preserveContent == null) {
             _state.value = AggregateHistoryUiState.Loading
         }
-        loadJob = scope.launch {
-            aggregateContentUseCase.observeContinueWatching(cachePolicy).collect { result ->
-                if (generation != loadGeneration) return@collect
-                when (result) {
-                    is DomainResult.Failure -> {
-                        userRefreshActive = false
-                        _state.value = preserveContent?.copy(isRefreshing = false)
-                            ?: AggregateHistoryUiState.Error(result.error.message)
-                    }
-                    is DomainResult.Success -> when (val update = result.value) {
-                        is ServerResourceUpdate.Initialized -> {
-                            // 骨架先按「本地还没读到」建立：每台服务器一个 Loading 分区。
-                            // 手动刷新时沿用旧内容，避免刷新过程中已在屏幕上的内容消失。
-                            revalidatingServers += update.servers.map { it.id.value }
-                            val skeleton = ServerPartitioned(
-                                update.servers.map { server ->
-                                    ServerPartition(
-                                        server = server,
-                                        items = emptyList<MediaItem>(),
-                                        status = PartitionStatus.Loading,
-                                    )
-                                },
-                            )
-                            val snapshot = if (preserveContent == null) {
-                                skeleton
-                            } else {
-                                skeleton.preserveItemsFrom(preserveContent.partitions)
-                            }
-                            _state.value = snapshot.toContentState()
-                        }
-                        is ServerResourceUpdate.Updated -> handlePartitionUpdate(
-                            generation = generation,
-                            cachePolicy = cachePolicy,
-                            server = update.server,
-                            resource = update.resource,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun handlePartitionUpdate(
-        generation: Long,
-        cachePolicy: CachePolicy,
-        server: ServerProfile,
-        resource: Resource<List<MediaItem>>,
-    ) {
-        if (!resource.isRevalidating) revalidatingServers -= server.id.value
-        val partition = resource.toPartition(server)
-        if (shouldAutoRetry(partition, resource, cachePolicy, server)) {
-            replacePartitionIfCurrent(generation, partition.copy(status = PartitionStatus.Loading))
-            launchAutomaticPartitionRetry(generation, server)
-        } else {
-            replacePartitionIfCurrent(generation, partition)
-        }
-    }
-
-    /**
-     * 自动分区重试的触发判据。**它控制发不发网络请求**，因此这里刻意写全，不让它随
-     * `Resource` 的字段语义漂移（ADR-0066 §2 保留 [PartitionStatus] 的直接原因）。
-     *
-     * [hasRetryableContentFailure] 单独用是**不够**的：响应式路径下「本地有陈旧内容 + 后台重新校验
-     * 失败」也会带着 `lastFailure` 发出来，而迁移前这种情况根本不重试（陈旧命中返回 `Success`，
-     * 后台刷新失败只记日志）。只靠 `Degraded` 判断等于把触发条件放宽。
-     *
-     * 于是显式收敛为「迁移前那次 suspend 读会返回 Failure」的两种情形，一个不多、一个不少：
-     * - [Resource.value] 为 null：本地没有内容，对应旧的未命中回源失败；
-     * - `cachePolicy == ForceRefresh`：holder 明确要服务器真值，旧路径直接跳过缓存回源，
-     *   失败即 Failure（即便本地有陈旧内容）。
-     *
-     * 另外要求 `!isRevalidating`：还在重新校验中的失败不是终态答复，等它自己走完。
-     * 同一服务器已有重试链在跑时不再另起一条——这是自然收敛，不是次数上限。
-     */
-    private fun shouldAutoRetry(
-        partition: ServerPartition<MediaItem>,
-        resource: Resource<List<MediaItem>>,
-        cachePolicy: CachePolicy,
-        server: ServerProfile,
-    ): Boolean {
-        if (!partition.hasRetryableContentFailure()) return false
-        if (resource.isRevalidating) return false
-        if (partitionRetries.contains(server.id.value)) return false
-        return resource.value == null || cachePolicy == CachePolicy.ForceRefresh
-    }
-
-    /**
-     * 把一台服务器的 [Resource] 投影成该分区的 [PartitionStatus]（ADR-0066 §1 的四条判据）。
-     *
-     * - 从未成功加载过且没有失败 ⇒ [PartitionStatus.Loading]：这是「还没读到」，不是「读到空」。
-     * - 有失败 ⇒ [PartitionStatus.Degraded]：有内容时 UI 渲染内容 + 轻提示，无内容时只有提示 +
-     *   重试（决策 11：绝不清空已有内容）。
-     * - 其余 ⇒ [PartitionStatus.Success]：**已加载且为空**落在这里，UI 显示真实空态，
-     *   与上面的 Loading 明确区分。
-     */
-    private fun <T> Resource<List<T>>.toPartition(server: ServerProfile): ServerPartition<T> {
-        val failure = lastFailure
-        return ServerPartition(
-            server = server,
-            items = value ?: emptyList(),
-            status = when {
-                failure != null -> PartitionStatus.Degraded(failure)
-                value == null && lastLoadedAt == null -> PartitionStatus.Loading
-                else -> PartitionStatus.Success
+        coordinator.observeResourceStream(
+            cachePolicy = cachePolicy,
+            preservePartitions = preserveContent?.partitions,
+            retryKey = { it.id.value },
+            currentPartitions = { (_state.value as? AggregateHistoryUiState.Content)?.partitions },
+            onSnapshot = { snapshot, isRefreshing ->
+                _state.value = snapshot.toContentState(isRefreshing)
+            },
+            onFailure = { error ->
+                _state.value = preserveContent?.copy(isRefreshing = false)
+                    ?: AggregateHistoryUiState.Error(error.message)
+            },
+            fetchPartition = { server ->
+                aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.ForceRefresh)
+            },
+            stream = {
+                aggregateContentUseCase.observeContinueWatching(cachePolicy)
             },
         )
     }
 
-    private fun launchAutomaticPartitionRetry(generation: Long, server: ServerProfile) {
-        val key = server.id.value
-        val retryToken = partitionRetries.begin(key)
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            val result = retryContentLoad(
-                initialFailureCount = 1,
-                isRetryableFailure = { it.hasRetryableContentFailure() },
-            ) {
-                // 自动重试同样走 ForceRefresh：本分区刚失败过，要的是服务器真值而不是本地快照（ADR-0054）。
-                aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.ForceRefresh)
-            }
-            if (partitionRetries.isCurrent(key, retryToken)) {
-                replacePartitionIfCurrent(generation, result)
-            }
-            partitionRetries.finish(key, retryToken)
-        }
-        partitionRetries.attach(key, job)
-        job.start()
-    }
-
-    private fun replacePartitionIfCurrent(
-        generation: Long,
-        partition: ServerPartition<MediaItem>,
-    ) {
-        if (generation != loadGeneration) return
-        val current = _state.value as? AggregateHistoryUiState.Content ?: return
-        val snapshot = ServerPartitioned(current.partitions).replacePartitionKeepingItems(partition)
-        _state.value = snapshot.toContentState()
-    }
-
-    private fun invalidateActiveRequests(): Long {
-        loadGeneration++
-        loadJob?.cancel()
-        loadJob = null
-        partitionRetries.cancelAll()
-        // 新意图会重建全部订阅，旧代号的重新校验记账一并作废，否则上一次的残留会让刷新指示器不落。
-        revalidatingServers.clear()
-        userRefreshActive = false
-        return loadGeneration
-    }
-
-    private fun ServerPartitioned<MediaItem>.toContentState(): AggregateHistoryUiState =
+    private fun ServerPartitioned<MediaItem>.toContentState(isRefreshing: Boolean): AggregateHistoryUiState =
         if (partitions.isEmpty()) {
             AggregateHistoryUiState.Empty
         } else {
@@ -380,20 +214,9 @@ class AggregateHistoryStateHolder(
                 partitions = partitions,
                 // 参与聚合服务器 < 2 时显式提示「聚合回退单服务器」，不静默假装聚合（ADR-0042 §3）。
                 singleServerFallback = partitions.size < 2,
-                isRefreshing = isUserRefreshStillPending(),
+                isRefreshing = isRefreshing,
             )
         }
-
-    /**
-     * 页级手动刷新指示器是否仍应亮着：只在用户确实发起过刷新、且本代号下还有服务器在重新校验时。
-     * 一旦全部分区到达终态就清——由数据自己驱动，不设时限。
-     */
-    private fun isUserRefreshStillPending(): Boolean {
-        if (!userRefreshActive) return false
-        if (revalidatingServers.isNotEmpty()) return true
-        userRefreshActive = false
-        return false
-    }
 }
 
 sealed interface AggregateHistoryUiState {
@@ -500,96 +323,17 @@ private fun AggregateHistoryContent(
             item(key = "partition-${partition.server.id.value}") {
                 ServerPartitionSection(
                     partition = partition,
-                    strings = strings,
+                    retryContentDescription = strings.retry,
+                    emptyMessage = strings.partitionEmpty,
+                    degradedMessage = strings::partitionDegraded,
                     onRetry = { onPartitionRetry(partition.server) },
-                    onMediaClick = onMediaClick,
-                    onEpisodeClick = onEpisodeClick,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FallbackNotice(message: String) {
-    Text(
-        text = message,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacingL, vertical = spacingXS),
-    )
-}
-
-@Composable
-private fun ServerPartitionSection(
-    partition: ServerPartition<MediaItem>,
-    strings: AggregateHistoryStrings,
-    onRetry: () -> Unit,
-    onMediaClick: (MediaRef) -> Unit,
-    onEpisodeClick: (MediaRef, MediaRef) -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(spacingS),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = spacingL),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start,
-        ) {
-            YanamixRefreshButton(
-                isRefreshing = partition.status == PartitionStatus.Loading,
-                onRefresh = onRetry,
-                contentDescription = strings.retry,
-            )
-            Text(
-                text = partition.server.name.ifBlank { partition.server.baseUrl },
-                // 分区（媒体库）标题加大：与收藏聚合面统一为 titleLarge（ADR-0042 卡片/标题统一）。
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        when (val status = partition.status) {
-            is PartitionStatus.Degraded -> {
-                if (partition.items.isNotEmpty()) {
-                    ContinueWatchingRail(partition.items, onMediaClick, onEpisodeClick)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacingL),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = strings.partitionDegraded(status.error),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
+                ) { items ->
+                    ContinueWatchingRail(
+                        items = items,
+                        onMediaClick = onMediaClick,
+                        onEpisodeClick = onEpisodeClick,
                     )
                 }
-            }
-            PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
-                ContinueWatchingRail(partition.items, onMediaClick, onEpisodeClick)
-            }
-            PartitionStatus.Success -> if (partition.items.isEmpty()) {
-                Text(
-                    text = strings.partitionEmpty,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = spacingL),
-                )
-            } else {
-                ContinueWatchingRail(
-                    items = partition.items,
-                    onMediaClick = onMediaClick,
-                    onEpisodeClick = onEpisodeClick,
-                )
             }
         }
     }

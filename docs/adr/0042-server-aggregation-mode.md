@@ -10,7 +10,7 @@ Accepted
   推迟到「多 server 真实可用之后」的聚合 / 判同**行为**层，其身份基座（`MediaRef` / `MediaDetail.externalIds` /
   `ExternalIdSource`）已在 stage-1 补充阶段落地，本 ADR 不回改。
 - 沿用 [ADR-0032](0032-stage-8-per-tab-backstack-and-page-transitions.md) /
-  [ADR-0033](0033-stage-8-nav3-adoption.md) 的 per-tab 独立回退栈模型（聚合历史作为新顶层 tab）。
+  [ADR-0033](0033-stage-8-navigation3-adoption.md) 的 per-tab 独立回退栈模型（聚合历史作为新顶层 tab）。
 - 复用 [ADR-0037](0037-stage-8-favorites-page.md) 的收藏页五标签分段控件与卡片布局（聚合收藏在其上加服务器分区）。
 - 关联导航契约 [`docs/architecture/01-navigation-map.md`](../architecture/01-navigation-map.md)、
   自适应呈现 [`docs/architecture/03-adaptive-ui.md`](../architecture/03-adaptive-ui.md)、

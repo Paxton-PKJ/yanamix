@@ -10,6 +10,9 @@ CREATE TABLE CachedQueryResult (
 CREATE INDEX CachedQueryResult_scope_media_idx
 ON CachedQueryResult(server_id, user_id, media_id);
 
+CREATE INDEX CachedQueryResult_scope_key_pos_idx
+ON CachedQueryResult(server_id, user_id, cache_key, position, media_id);
+
 selectByKey:
 SELECT media_id, server_id FROM CachedQueryResult
 WHERE cache_key = ? AND server_id = ? AND user_id = ?
@@ -67,7 +70,7 @@ LEFT JOIN CachedMediaImage AS image
 WHERE metadata.cache_key = :cacheKey
     AND metadata.server_id = :serverId
     AND metadata.user_id = :userId
-GROUP BY metadata.last_refresh_epoch_ms, result.media_id, result.server_id, result.position
+GROUP BY result.position, result.media_id, result.server_id, metadata.last_refresh_epoch_ms
 ORDER BY result.position ASC;
 
 insertOrReplace:
