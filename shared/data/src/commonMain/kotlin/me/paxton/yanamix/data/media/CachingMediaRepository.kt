@@ -457,7 +457,16 @@ class CachingMediaRepository internal constructor(
             )
             val stateLock = Mutex()
             var confirmedCommitEpochMs: Long? = null
+            var unpersistedFallback: UnpersistedFallback<T>? = null
             var lastSent: Resource<T>? = null
+
+            suspend fun isSameActiveAccount(): Boolean = try {
+                readSession(serverId)?.user?.id == scope.userId
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                false
+            }
 
             suspend fun emitStateLocked(nextState: RealtimeState<T>) {
                 state = nextState
@@ -476,56 +485,114 @@ class CachingMediaRepository internal constructor(
                 snapshots.collect { read ->
                     stateLock.withLock {
                         val current = state
+                        val activeUnpersisted = unpersistedFallback
                         val confirmed = confirmedCommitEpochMs
-                        val effectiveRead = if (
-                            confirmed != null &&
-                            (read !is CacheRead.Hit || read.lastLoadedAtEpochMs < confirmed)
-                        ) {
-                            val verified = try {
-                                readCached(scope)
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (error: Throwable) {
-                                logger?.log(
-                                    LogLevel.Warning,
-                                    tag = cacheLogTag,
-                                    message = "详情快照复核读取失败：${error.message ?: error::class.simpleName}",
-                                    context = LogContext(domain = LogDomain.Library),
-                                )
-                                emitStateLocked(
-                                    current.copy(
-                                        revalidation = RealtimeRevalidation.Failed(
-                                            DomainError.StorageFailure(
-                                                "Detail cache verification failed after refresh.",
-                                                error.message,
+                        val effectiveRead = when {
+                            activeUnpersisted != null -> when (read) {
+                                is CacheRead.Hit -> if (
+                                    activeUnpersisted.baselinePersistedEpochMs != null &&
+                                    read.lastLoadedAtEpochMs <= activeUnpersisted.baselinePersistedEpochMs
+                                ) {
+                                    val reoverlaid = try {
+                                        applyEffectiveUserStates(scope, activeUnpersisted.serverValue)
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Throwable) {
+                                        logger?.log(
+                                            LogLevel.Warning,
+                                            tag = cacheLogTag,
+                                            message = "详情缓存写失败后的后续用户态叠加读取失败：${error.message ?: error::class.simpleName}",
+                                            context = LogContext(domain = LogDomain.Library),
+                                        )
+                                        emitStateLocked(
+                                            current.copy(
+                                                revalidation = RealtimeRevalidation.Failed(
+                                                    DomainError.StorageFailure(
+                                                        "Failed to read effective user states after detail cache write failure.",
+                                                        error.message,
+                                                    ),
+                                                ),
+                                            ),
+                                        )
+                                        return@withLock
+                                    }
+                                    CacheRead.Hit(reoverlaid, activeUnpersisted.loadedAtEpochMs)
+                                } else {
+                                    unpersistedFallback = null
+                                    read
+                                }
+                                CacheRead.Miss, is CacheRead.Corrupt -> {
+                                    unpersistedFallback = null
+                                    read
+                                }
+                            }
+                            confirmed != null && (
+                                read !is CacheRead.Hit ||
+                                    read.lastLoadedAtEpochMs < confirmed ||
+                                    (read.lastLoadedAtEpochMs == confirmed && read != current.snapshot)
+                                ) -> {
+                                val verified = try {
+                                    readCached(scope)
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Throwable) {
+                                    logger?.log(
+                                        LogLevel.Warning,
+                                        tag = cacheLogTag,
+                                        message = "详情快照复核读取失败：${error.message ?: error::class.simpleName}",
+                                        context = LogContext(domain = LogDomain.Library),
+                                    )
+                                    emitStateLocked(
+                                        current.copy(
+                                            revalidation = RealtimeRevalidation.Failed(
+                                                DomainError.StorageFailure(
+                                                    "Detail cache verification failed after refresh.",
+                                                    error.message,
+                                                ),
                                             ),
                                         ),
-                                    ),
-                                )
-                                return@withLock
+                                    )
+                                    return@withLock
+                                }
+                                if (verified is CacheRead.Hit && verified.lastLoadedAtEpochMs >= confirmed) {
+                                    if (verified.lastLoadedAtEpochMs > confirmed) {
+                                        confirmedCommitEpochMs = verified.lastLoadedAtEpochMs
+                                    }
+                                    verified
+                                } else {
+                                    confirmedCommitEpochMs = null
+                                    verified
+                                }
                             }
-                            if (verified is CacheRead.Hit && verified.lastLoadedAtEpochMs >= confirmed) {
-                                verified
-                            } else {
-                                confirmedCommitEpochMs = null
-                                verified
+                            else -> {
+                                if (confirmed != null && read is CacheRead.Hit && read.lastLoadedAtEpochMs > confirmed) {
+                                    confirmedCommitEpochMs = read.lastLoadedAtEpochMs
+                                }
+                                read
                             }
-                        } else {
-                            read
                         }
-                        val nextRevalidation = if (
+                        val nextRetainedHit = when (effectiveRead) {
+                            is CacheRead.Hit -> effectiveRead
+                            CacheRead.Miss, is CacheRead.Corrupt ->
+                                if (isSameActiveAccount()) current.retainedHit else null
+                        }
+                        val nextRevalidation = when {
+                            current.revalidation is RealtimeRevalidation.Running -> current.revalidation
+                            effectiveRead is CacheRead.Miss -> RealtimeRevalidation.Failed(
+                                DomainError.NotFound("Cached detail snapshot was cleared or is no longer available."),
+                            )
+                            effectiveRead is CacheRead.Corrupt -> RealtimeRevalidation.Failed(
+                                DomainError.Validation(effectiveRead.reason),
+                            )
                             current.revalidation is RealtimeRevalidation.Failed &&
-                            effectiveRead is CacheRead.Hit &&
-                            effectiveRead != current.snapshot
-                        ) {
-                            RealtimeRevalidation.Idle
-                        } else {
-                            current.revalidation
+                                effectiveRead is CacheRead.Hit &&
+                                effectiveRead != current.snapshot -> RealtimeRevalidation.Idle
+                            else -> current.revalidation
                         }
                         emitStateLocked(
                             RealtimeState(
                                 snapshot = effectiveRead,
-                                retainedHit = (effectiveRead as? CacheRead.Hit<T>) ?: current.retainedHit,
+                                retainedHit = nextRetainedHit,
                                 revalidation = nextRevalidation,
                             ),
                         )
@@ -646,6 +713,7 @@ class CachingMediaRepository internal constructor(
                         }
                     } else {
                         stateLock.withLock {
+                            val baselinePersistedEpochMs = (state.snapshot as? CacheRead.Hit<T>)?.lastLoadedAtEpochMs
                             val overlaid = try {
                                 applyEffectiveUserStates(scope, result.value)
                             } catch (error: CancellationException) {
@@ -670,6 +738,11 @@ class CachingMediaRepository internal constructor(
                                 return@withLock
                             }
                             val loadedAtEpochMs = clock()
+                            unpersistedFallback = UnpersistedFallback(
+                                serverValue = result.value,
+                                loadedAtEpochMs = loadedAtEpochMs,
+                                baselinePersistedEpochMs = baselinePersistedEpochMs,
+                            )
                             val syntheticHit = CacheRead.Hit(overlaid, loadedAtEpochMs)
                             emitStateLocked(
                                 RealtimeState(
@@ -1773,20 +1846,46 @@ class CachingMediaRepository internal constructor(
                 isRevalidating = false,
                 lastFailure = null,
             )
-            CacheRead.Miss -> Resource(
-                value = null,
-                origin = Resource.Origin.None,
-                lastLoadedAt = null,
-                isRevalidating = false,
-                lastFailure = null,
-            )
-            is CacheRead.Corrupt -> Resource(
-                value = null,
-                origin = Resource.Origin.None,
-                lastLoadedAt = null,
-                isRevalidating = false,
-                lastFailure = DomainError.Validation(read.reason),
-            )
+            CacheRead.Miss -> {
+                val hit = retainedHit
+                if (hit != null) {
+                    Resource(
+                        value = hit.value,
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = Instant.fromEpochMilliseconds(hit.lastLoadedAtEpochMs),
+                        isRevalidating = false,
+                        lastFailure = DomainError.NotFound("Cached detail snapshot is no longer available."),
+                    )
+                } else {
+                    Resource(
+                        value = null,
+                        origin = Resource.Origin.None,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = DomainError.NotFound("Cached detail snapshot is no longer available."),
+                    )
+                }
+            }
+            is CacheRead.Corrupt -> {
+                val hit = retainedHit
+                if (hit != null) {
+                    Resource(
+                        value = hit.value,
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = Instant.fromEpochMilliseconds(hit.lastLoadedAtEpochMs),
+                        isRevalidating = false,
+                        lastFailure = DomainError.Validation(read.reason),
+                    )
+                } else {
+                    Resource(
+                        value = null,
+                        origin = Resource.Origin.None,
+                        lastLoadedAt = null,
+                        isRevalidating = false,
+                        lastFailure = DomainError.Validation(read.reason),
+                    )
+                }
+            }
         }
     }
 
@@ -1983,6 +2082,12 @@ class CachingMediaRepository internal constructor(
     private data class RealtimeRefresh<T>(
         val result: DomainResult<T>,
         val committedAtEpochMs: Long? = null,
+    )
+
+    private data class UnpersistedFallback<T>(
+        val serverValue: T,
+        val loadedAtEpochMs: Long,
+        val baselinePersistedEpochMs: Long?,
     )
 
 
