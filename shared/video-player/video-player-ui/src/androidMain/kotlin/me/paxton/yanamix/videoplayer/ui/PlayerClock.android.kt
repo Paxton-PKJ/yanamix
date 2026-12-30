@@ -1,10 +1,25 @@
 package me.paxton.yanamix.videoplayer.ui
 
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 
-// 24 小时制 HH:mm，跟随系统默认时区。Locale.getDefault() 仅影响数字字形，HH:mm 本身语言中立。
-private val wallClockFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+@Composable
+internal actual fun rememberWallClockFormatter(
+    nowMillis: () -> Long,
+): () -> String =
+    remember(nowMillis) {
+        {
+            formatWallClockTime(epochMillis = nowMillis())
+        }
+    }
 
-internal actual fun formatWallClockTime(): String = wallClockFormat.format(Date())
+internal actual fun currentWallClockEpochMillis(): Long = System.currentTimeMillis()
+
+internal actual fun formatWallClockTime(
+    epochMillis: Long?,
+): String = LocaleFormatters.formatWallClockForTag(
+    epochMillis = epochMillis ?: System.currentTimeMillis(),
+    is24Hour = true,
+    languageTag = "und",
+)
