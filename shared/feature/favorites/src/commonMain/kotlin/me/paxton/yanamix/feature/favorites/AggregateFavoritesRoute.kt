@@ -1,7 +1,5 @@
 package me.paxton.yanamix.feature.favorites
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,7 +7,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -21,58 +18,49 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
-import me.paxton.yanamix.data.aggregation.ServerResourceUpdate
-import me.paxton.yanamix.domain.aggregation.PartitionStatus
+import me.paxton.yanamix.data.retry.AggregatePartitionCoordinator
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
-import me.paxton.yanamix.domain.aggregation.preserveItemsFrom
-import me.paxton.yanamix.domain.aggregation.replacePartitionKeepingItems
 import me.paxton.yanamix.domain.error.DomainError
-import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
-import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.CachePolicy
-import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
-import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
-import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.foundation.component.FallbackNotice
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
+import me.paxton.yanamix.ui.foundation.component.ServerPartitionSection
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
-import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
-import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
+import me.paxton.yanamix.ui.foundation.media.episodeMainTitle
+import me.paxton.yanamix.ui.foundation.media.episodeSubtitle
+import me.paxton.yanamix.ui.foundation.media.imageUrl
+import me.paxton.yanamix.ui.foundation.media.open
+import me.paxton.yanamix.ui.foundation.media.stableKey
+import me.paxton.yanamix.ui.foundation.media.title
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.data.retry.PartitionRetryTracker
-import me.paxton.yanamix.data.retry.retryContentLoad
-import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 /**
  * 聚合收藏页 Route（ADR-0042 §5）：聚合模式开启时替代单服务器 [FavoritesRoute]。
@@ -132,18 +120,7 @@ class AggregateFavoritesStateHolder(
     // 本次访问内被数据变更标记为「需重读」的标签集合（ADR-0041）。
     // 事件仅携带 ref 不含媒体类型，无法判定归属哪个标签，因此命中即标记所有已加载标签。
     private val dirtyTabs = mutableSetOf<FavoritesTab>()
-    private var loadJob: Job? = null
-    private var loadGeneration = 0L
-    private val partitionRetries = PartitionRetryTracker<PartitionRetryKey>()
-
-    // 页级手动刷新 isRefreshing 的归属（ADR-0043）：它表示「用户那次刷新还没拿到答复」，与数据层
-    // Resource.isRevalidating 是两个轴，不得合并（ADR-0066 §2）。
-    //
-    // 按服务器记账而非「首次发射即清」的理由与聚合历史页一致：响应式路径的第一条发射来自本地缓存、
-    // 几乎与订阅同时到达，沿用旧写法会让刷新指示器一闪而过。清除完全由各分区自己的终态驱动，
-    // 不是超时也不是次数限制。
-    private val revalidatingServers = mutableSetOf<String>()
-    private var userRefreshActive = false
+    private val coordinator = AggregatePartitionCoordinator<SearchResult, PartitionRetryKey>(scope)
 
     init {
         startLoad(_state.value.selectedTab)
@@ -152,7 +129,7 @@ class AggregateFavoritesStateHolder(
 
     fun selectTab(tab: FavoritesTab) {
         if (tab == _state.value.selectedTab) return
-        invalidateActiveRequests()
+        coordinator.invalidateActiveRequests()
         _state.value = _state.value.copy(selectedTab = tab, isRefreshing = false)
         // 目标标签被标脏则重读；否则本次访问内已加载过就复用缓存，不重复请求。
         if (tab in dirtyTabs) {
@@ -204,36 +181,25 @@ class AggregateFavoritesStateHolder(
     /** 单分区刷新 / 重试：与页级手动刷新同理走 `ForceRefresh`，否则这个按钮什么都刷不到（ADR-0054）。 */
     fun retryPartition(server: ServerProfile) {
         val tab = _state.value.selectedTab
-        val current = _state.value.currentTabState as? AggregateFavoritesTabState.Content ?: return
-        val generation = loadGeneration
-        val key = PartitionRetryKey(tab, server.id.value)
-        val retryToken = partitionRetries.begin(key)
-        replacePartitionIfCurrent(
-            generation = generation,
-            tab = tab,
-            partition = current.partitions.firstOrNull { it.server.id == server.id }
-                ?.copy(status = PartitionStatus.Loading)
-                ?: return,
-        )
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            val result = retryContentLoad(
-                initialFailureCount = 0,
-                isRetryableFailure = { it.hasRetryableContentFailure() },
-            ) {
+        coordinator.retryPartition(
+            server = server,
+            key = PartitionRetryKey(tab, server.id.value),
+            isCurrent = { _state.value.selectedTab == tab },
+            currentPartitions = { (_state.value.tabStates[tab] as? AggregateFavoritesTabState.Content)?.partitions },
+            onSnapshot = { snapshot, isRefreshing ->
+                _state.value = _state.value
+                    .withTabState(tab, snapshot.toTabState())
+                    .copy(isRefreshing = isRefreshing)
+            },
+            fetchPartition = {
                 aggregateContentUseCase.favoritesPartition(
                     server,
                     tab.mediaTypes,
                     tab.favoritePeople,
                     CachePolicy.ForceRefresh,
                 )
-            }
-            if (partitionRetries.isCurrent(key, retryToken)) {
-                replacePartitionIfCurrent(generation, tab, result)
-            }
-            partitionRetries.finish(key, retryToken)
-        }
-        partitionRetries.attach(key, job)
-        job.start()
+            },
+        )
     }
 
     private fun observeDataChanges() {
@@ -259,196 +225,43 @@ class AggregateFavoritesStateHolder(
         cachePolicy: CachePolicy = CachePolicy.Default,
         preserveContent: AggregateFavoritesTabState.Content? = null,
     ) {
-        val generation = invalidateActiveRequests()
-        userRefreshActive = preserveContent != null
         if (preserveContent == null) {
             _state.value = _state.value.withTabState(tab, AggregateFavoritesTabState.Loading)
         }
-        loadJob = scope.launch {
-            aggregateContentUseCase.observeFavorites(
-                mediaTypes = tab.mediaTypes,
-                favoritePeople = tab.favoritePeople,
-                cachePolicy = cachePolicy,
-            ).collect { result ->
-                if (!isCurrentRequest(generation, tab)) return@collect
-                when (result) {
-                    is DomainResult.Failure -> {
-                        userRefreshActive = false
-                        _state.value = if (preserveContent == null) {
-                            _state.value.withTabState(tab, AggregateFavoritesTabState.Error(result.error.message))
-                        } else {
-                            _state.value.withTabState(tab, preserveContent).copy(isRefreshing = false)
-                        }
-                    }
-                    is DomainResult.Success -> when (val update = result.value) {
-                        is ServerResourceUpdate.Initialized -> {
-                            // 骨架先按「本地还没读到」建立；手动刷新时沿用旧内容，
-                            // 避免刷新过程中已在屏幕上的内容消失。
-                            revalidatingServers += update.servers.map { it.id.value }
-                            val skeleton = ServerPartitioned(
-                                update.servers.map { server ->
-                                    ServerPartition(
-                                        server = server,
-                                        items = emptyList<SearchResult>(),
-                                        status = PartitionStatus.Loading,
-                                    )
-                                },
-                            )
-                            val snapshot = if (preserveContent == null) {
-                                skeleton
-                            } else {
-                                skeleton.preserveItemsFrom(preserveContent.partitions)
-                            }
-                            _state.value = _state.value
-                                .withTabState(tab, snapshot.toTabState())
-                                .copy(isRefreshing = isUserRefreshStillPending())
-                        }
-                        is ServerResourceUpdate.Updated -> handlePartitionUpdate(
-                            generation = generation,
-                            tab = tab,
-                            cachePolicy = cachePolicy,
-                            server = update.server,
-                            resource = update.resource,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun handlePartitionUpdate(
-        generation: Long,
-        tab: FavoritesTab,
-        cachePolicy: CachePolicy,
-        server: ServerProfile,
-        resource: Resource<List<SearchResult>>,
-    ) {
-        if (!resource.isRevalidating) revalidatingServers -= server.id.value
-        val partition = resource.toPartition(server)
-        if (shouldAutoRetry(partition, resource, cachePolicy, tab, server)) {
-            replacePartitionIfCurrent(generation, tab, partition.copy(status = PartitionStatus.Loading))
-            launchAutomaticPartitionRetry(generation, tab, server)
-        } else {
-            replacePartitionIfCurrent(generation, tab, partition)
-        }
-    }
-
-    /**
-     * 自动分区重试的触发判据。**它控制发不发网络请求**，因此这里刻意写全，不让它随
-     * `Resource` 的字段语义漂移（ADR-0066 §2 保留 [PartitionStatus] 的直接原因）。
-     *
-     * [hasRetryableContentFailure] 单独用是**不够**的：响应式路径下「本地有陈旧内容 + 后台重新校验
-     * 失败」也会带着 `lastFailure` 发出来，而迁移前这种情况根本不重试（陈旧命中返回 `Success`，
-     * 后台刷新失败只记日志）。只靠 `Degraded` 判断等于把触发条件放宽。
-     *
-     * 于是显式收敛为「迁移前那次 suspend 读会返回 Failure」的两种情形，一个不多、一个不少：
-     * - [Resource.value] 为 null：本地没有内容，对应旧的未命中回源失败；
-     * - `cachePolicy == ForceRefresh`：holder 明确要服务器真值，旧路径直接跳过缓存回源，
-     *   失败即 Failure（即便本地有陈旧内容）。
-     *
-     * 另外要求 `!isRevalidating`：还在重新校验中的失败不是终态答复，等它自己走完。
-     * 同一（标签, 服务器）已有重试链在跑时不再另起一条——自然收敛，不是次数上限。
-     */
-    private fun shouldAutoRetry(
-        partition: ServerPartition<SearchResult>,
-        resource: Resource<List<SearchResult>>,
-        cachePolicy: CachePolicy,
-        tab: FavoritesTab,
-        server: ServerProfile,
-    ): Boolean {
-        if (!partition.hasRetryableContentFailure()) return false
-        if (resource.isRevalidating) return false
-        if (partitionRetries.contains(PartitionRetryKey(tab, server.id.value))) return false
-        return resource.value == null || cachePolicy == CachePolicy.ForceRefresh
-    }
-
-    /**
-     * 把一台服务器的 [Resource] 投影成该分区的 [PartitionStatus]（ADR-0066 §1 的四条判据）。
-     *
-     * - 从未成功加载过且没有失败 ⇒ [PartitionStatus.Loading]：这是「还没读到」，不是「读到空」。
-     * - 有失败 ⇒ [PartitionStatus.Degraded]：有内容时 UI 渲染内容 + 轻提示，无内容时只有提示 +
-     *   重试（决策 11：绝不清空已有内容）。
-     * - 其余 ⇒ [PartitionStatus.Success]：**已加载且为空**落在这里，UI 显示真实空态，
-     *   与上面的 Loading 明确区分。
-     */
-    private fun <T> Resource<List<T>>.toPartition(server: ServerProfile): ServerPartition<T> {
-        val failure = lastFailure
-        return ServerPartition(
-            server = server,
-            items = value ?: emptyList(),
-            status = when {
-                failure != null -> PartitionStatus.Degraded(failure)
-                value == null && lastLoadedAt == null -> PartitionStatus.Loading
-                else -> PartitionStatus.Success
+        coordinator.observeResourceStream(
+            cachePolicy = cachePolicy,
+            preservePartitions = preserveContent?.partitions,
+            isCurrent = { _state.value.selectedTab == tab },
+            retryKey = { PartitionRetryKey(tab, it.id.value) },
+            currentPartitions = { (_state.value.tabStates[tab] as? AggregateFavoritesTabState.Content)?.partitions },
+            onSnapshot = { snapshot, isRefreshing ->
+                _state.value = _state.value
+                    .withTabState(tab, snapshot.toTabState())
+                    .copy(isRefreshing = isRefreshing)
             },
-        )
-    }
-
-    /**
-     * 页级手动刷新指示器是否仍应亮着：只在用户确实发起过刷新、且本代号下还有服务器在重新校验时。
-     * 一旦全部分区到达终态就清——由数据自己驱动，不设时限。
-     */
-    private fun isUserRefreshStillPending(): Boolean {
-        if (!userRefreshActive) return false
-        if (revalidatingServers.isNotEmpty()) return true
-        userRefreshActive = false
-        return false
-    }
-
-    private fun launchAutomaticPartitionRetry(
-        generation: Long,
-        tab: FavoritesTab,
-        server: ServerProfile,
-    ) {
-        val key = PartitionRetryKey(tab, server.id.value)
-        val retryToken = partitionRetries.begin(key)
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            val result = retryContentLoad(
-                initialFailureCount = 1,
-                isRetryableFailure = { it.hasRetryableContentFailure() },
-            ) {
-                // 自动重试同样走 ForceRefresh：本分区刚失败过，要的是服务器真值而不是本地快照（ADR-0054）。
+            onFailure = { error ->
+                _state.value = if (preserveContent == null) {
+                    _state.value.withTabState(tab, AggregateFavoritesTabState.Error(error.message))
+                } else {
+                    _state.value.withTabState(tab, preserveContent).copy(isRefreshing = false)
+                }
+            },
+            fetchPartition = { server ->
                 aggregateContentUseCase.favoritesPartition(
                     server,
                     tab.mediaTypes,
                     tab.favoritePeople,
                     CachePolicy.ForceRefresh,
                 )
-            }
-            if (partitionRetries.isCurrent(key, retryToken)) {
-                replacePartitionIfCurrent(generation, tab, result)
-            }
-            partitionRetries.finish(key, retryToken)
-        }
-        partitionRetries.attach(key, job)
-        job.start()
-    }
-
-    private fun replacePartitionIfCurrent(
-        generation: Long,
-        tab: FavoritesTab,
-        partition: ServerPartition<SearchResult>,
-    ) {
-        if (!isCurrentRequest(generation, tab)) return
-        val current = _state.value.tabStates[tab] as? AggregateFavoritesTabState.Content ?: return
-        val snapshot = ServerPartitioned(current.partitions).replacePartitionKeepingItems(partition)
-        _state.value = _state.value
-            .withTabState(tab, snapshot.toTabState())
-            .copy(isRefreshing = isUserRefreshStillPending())
-    }
-
-    private fun isCurrentRequest(generation: Long, tab: FavoritesTab): Boolean =
-        generation == loadGeneration && _state.value.selectedTab == tab
-
-    private fun invalidateActiveRequests(): Long {
-        loadGeneration++
-        loadJob?.cancel()
-        loadJob = null
-        partitionRetries.cancelAll()
-        // 新意图会重建全部订阅，旧代号的重新校验记账一并作废，否则上一次的残留会让刷新指示器不落。
-        revalidatingServers.clear()
-        userRefreshActive = false
-        return loadGeneration
+            },
+            stream = {
+                aggregateContentUseCase.observeFavorites(
+                    mediaTypes = tab.mediaTypes,
+                    favoritePeople = tab.favoritePeople,
+                    cachePolicy = cachePolicy,
+                )
+            },
+        )
     }
 
     private fun ServerPartitioned<SearchResult>.toTabState(): AggregateFavoritesTabState =
@@ -532,7 +345,6 @@ internal fun AggregateFavoritesScreen(
                 AggregateFavoritesContent(
                     tab = state.selectedTab,
                     content = tabState,
-                    favoritesStrings = favoritesStrings,
                     strings = strings,
                     onPartitionRetry = onPartitionRetry,
                     onMediaClick = onMediaClick,
@@ -561,7 +373,6 @@ private fun CenteredNotice(message: String) {
 private fun AggregateFavoritesContent(
     tab: FavoritesTab,
     content: AggregateFavoritesTabState.Content,
-    favoritesStrings: FavoritesStrings,
     strings: AggregateFavoritesStrings,
     onPartitionRetry: (ServerProfile) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
@@ -581,117 +392,18 @@ private fun AggregateFavoritesContent(
         content.partitions.forEach { partition ->
             item(key = "partition-${partition.server.id.value}") {
                 ServerPartitionSection(
-                    tab = tab,
                     partition = partition,
-                    favoritesStrings = favoritesStrings,
-                    strings = strings,
+                    retryContentDescription = strings.retry,
+                    emptyMessage = strings.partitionEmpty,
+                    degradedMessage = strings::partitionDegraded,
                     onRetry = { onPartitionRetry(partition.server) },
-                    onMediaClick = onMediaClick,
-                    onPersonClick = onPersonClick,
-                    onEpisodeClick = onEpisodeClick,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FallbackNotice(message: String) {
-    Text(
-        text = message,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacingL, vertical = spacingXS),
-    )
-}
-
-@Composable
-private fun ServerPartitionSection(
-    tab: FavoritesTab,
-    partition: ServerPartition<SearchResult>,
-    favoritesStrings: FavoritesStrings,
-    strings: AggregateFavoritesStrings,
-    onRetry: () -> Unit,
-    onMediaClick: (MediaRef) -> Unit,
-    onPersonClick: (PersonRef) -> Unit,
-    onEpisodeClick: (MediaRef, MediaRef) -> Unit,
-) {
-    val isEpisodeTab = tab == FavoritesTab.Episodes
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(spacingS),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = spacingL),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start,
-        ) {
-            YanamixRefreshButton(
-                isRefreshing = partition.status == PartitionStatus.Loading,
-                onRefresh = onRetry,
-                contentDescription = strings.retry,
-            )
-            Text(
-                text = partition.server.name.ifBlank { partition.server.baseUrl },
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        when (val status = partition.status) {
-            is PartitionStatus.Degraded -> {
-                if (partition.items.isNotEmpty()) {
-                    if (isEpisodeTab) {
-                        EpisodeRail(partition.items, onEpisodeClick, onMediaClick)
+                ) { items ->
+                    if (tab == FavoritesTab.Episodes) {
+                        EpisodeRail(items, onEpisodeClick, onMediaClick)
                     } else {
-                        PosterRail(partition.items, onMediaClick, onPersonClick)
+                        PosterRail(items, onMediaClick, onPersonClick)
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacingL),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = strings.partitionDegraded(status.error),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
-                if (isEpisodeTab) {
-                    EpisodeRail(partition.items, onEpisodeClick, onMediaClick)
-                } else {
-                    PosterRail(partition.items, onMediaClick, onPersonClick)
-                }
-            }
-            PartitionStatus.Success -> if (partition.items.isEmpty()) {
-                Text(
-                    text = strings.partitionEmpty,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = spacingL),
-                )
-            } else if (isEpisodeTab) {
-                EpisodeRail(
-                    items = partition.items,
-                    onEpisodeClick = onEpisodeClick,
-                    onMediaClick = onMediaClick,
-                )
-            } else {
-                PosterRail(
-                    items = partition.items,
-                    onMediaClick = onMediaClick,
-                    onPersonClick = onPersonClick,
-                )
             }
         }
     }
@@ -825,91 +537,6 @@ private fun EpisodeRail(
         )
     }
 }
-
-// region 展示辅助
-
-private fun SearchResult.stableKey(): String = when (this) {
-    is SearchResult.Media -> "media:${item.ref.serverId.value}:${item.ref.mediaId.value}"
-    is SearchResult.Person -> "person:${person.ref.serverId.value}:${person.ref.personId.value}:${person.name}"
-}
-
-private fun SearchResult.title(): String = when (this) {
-    is SearchResult.Media -> item.title
-    is SearchResult.Person -> person.name
-}
-
-private fun SearchResult.imageUrl(kind: MediaImageKind): String? {
-    val images = when (this) {
-        is SearchResult.Media -> item.images
-        is SearchResult.Person -> person.images
-    }
-    return images.firstOrNull { it.kind == kind }?.url
-}
-
-private fun SearchResult.images(): List<MediaImage> = when (this) {
-    is SearchResult.Media -> item.images
-    is SearchResult.Person -> person.images
-}
-
-// 集数角标仅剧集 / 季（电影不需要集数），与单服务器收藏 / 搜索一致。
-private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
-    if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
-
-private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (this) {
-    is SearchResult.Media -> item.yearRangeLabel(strings.language)
-    is SearchResult.Person -> null
-}
-
-private fun SearchResult.open(
-    onMediaClick: (MediaRef) -> Unit,
-    onPersonClick: (PersonRef) -> Unit,
-) {
-    when (this) {
-        is SearchResult.Media -> onMediaClick(item.ref)
-        is SearchResult.Person -> onPersonClick(person.ref)
-    }
-}
-
-// 与单服务器收藏页的展示辅助保持一致的本地副本（FavoritesRoute.kt 中同名 private 函数），
-// 避免为跨文件复用而扩大私有 API 面。
-
-private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
-    val startYear = productionYear
-    val endYear = productionEndYear
-    return when {
-        startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
-        startYear != null -> startYear.toString()
-        endYear != null -> endYear.toString()
-        else -> null
-    }
-}
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String =
-    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
-
-// 「集」主标题=剧名（无剧名时回退到集自身标题，避免空标题）。
-private fun MediaItem.episodeMainTitle(): String = seriesTitle ?: title
-
-// 「集」副标题=SxEx + 集标题；缺季/集编号时仅显示已有部分，缺则回退到集标题。
-private fun MediaItem.episodeSubtitle(): String? {
-    val marker = seasonEpisodeMarker()
-    return when {
-        marker != null -> "$marker · $title"
-        else -> title
-    }
-}
-
-private fun MediaItem.seasonEpisodeMarker(): String? {
-    val season = seasonNumber
-    val episode = episodeNumber
-    if (season == null && episode == null) return null
-    val seasonPart = season?.let { "S" + it.toString().padStart(2, '0') } ?: ""
-    val episodePart = episode?.let { "E" + it.toString().padStart(2, '0') } ?: ""
-    return (seasonPart + episodePart).ifEmpty { null }
-}
-
-// endregion
 
 // region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
 

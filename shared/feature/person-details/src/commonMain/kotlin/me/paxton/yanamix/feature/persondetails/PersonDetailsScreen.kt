@@ -227,7 +227,7 @@ private fun PersonHero(
             // 背景层：同一图片放大 + 模糊，模拟图片边缘色扩展填充。
             AsyncMediaImage(
                 url = photoUrl,
-                contentDescription = "",
+                contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
                     // 离屏 layer（人物头区）：BlurEffect。

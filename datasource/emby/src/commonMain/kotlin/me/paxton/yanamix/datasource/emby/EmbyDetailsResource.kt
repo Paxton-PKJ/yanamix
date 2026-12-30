@@ -40,6 +40,19 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
         return loadDetails(session, ref)
     }
 
+    suspend fun playbackSeriesContext(
+        session: DatasourceAuthSession,
+        seriesRef: MediaRef,
+    ): DatasourceResult<MediaDetail> {
+        runtime.logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取播放剧集上下文: seriesId=${seriesRef.mediaId.value}",
+            context = embyLogContext(LogDomain.Playback, "获取播放剧集上下文", session),
+        )
+        return loadPlaybackSeriesContext(session, seriesRef)
+    }
+
     suspend fun details(
         session: DatasourceAuthSession,
         refs: List<MediaRef>,
@@ -114,7 +127,7 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
                                 client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
                                     request = EmbyRequest.get(
                                         endpoint = EmbyEndpoint.seasons(ref.mediaId.value),
-                                        queryParameters = seriesChildQueryParameters(session.user.id.value, "Season"),
+                                        queryParameters = seriesSeasonsQueryParameters(session.user.id.value),
                                     ),
                                     authContext = context,
                                 )
@@ -123,7 +136,7 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
                                 client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
                                     request = EmbyRequest.get(
                                         endpoint = EmbyEndpoint.episodes(ref.mediaId.value),
-                                        queryParameters = seriesChildQueryParameters(session.user.id.value, "Episode"),
+                                        queryParameters = seriesEpisodesQueryParameters(session.user.id.value),
                                     ),
                                     authContext = context,
                                 )
@@ -158,6 +171,73 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
                         ?: DatasourceResult.Failure(DatasourceError.ResponseFailure("Emby detail response is missing item id."))
                 }
             }
+        }
+    }
+
+    private suspend fun loadPlaybackSeriesContext(
+        session: DatasourceAuthSession,
+        seriesRef: MediaRef,
+    ): DatasourceResult<MediaDetail> {
+        return withEmbyAuth(session) { context ->
+            val client = runtime.client(session.serverUrl)
+            val (seriesResult, seasonsResult, episodesResult) = coroutineScope {
+                val seriesDeferred = async {
+                    client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                        request = EmbyRequest.get(
+                            endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                            queryParameters = playbackSeriesQueryParameters(seriesRef.mediaId.value),
+                        ),
+                        authContext = context,
+                    )
+                }
+                val seasonsDeferred = async {
+                    client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                        request = EmbyRequest.get(
+                            endpoint = EmbyEndpoint.seasons(seriesRef.mediaId.value),
+                            queryParameters = playbackSeasonsQueryParameters(session.user.id.value),
+                        ),
+                        authContext = context,
+                    )
+                }
+                val episodesDeferred = async {
+                    client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                        request = EmbyRequest.get(
+                            endpoint = EmbyEndpoint.episodes(seriesRef.mediaId.value),
+                            queryParameters = playbackEpisodesQueryParameters(session.user.id.value),
+                        ),
+                        authContext = context,
+                    )
+                }
+                Triple(seriesDeferred.await(), seasonsDeferred.await(), episodesDeferred.await())
+            }
+            val seriesItem = when (seriesResult) {
+                is DatasourceResult.Success -> seriesResult.value.items.firstOrNull()
+                    ?: return DatasourceResult.Failure(
+                        DatasourceError.ResponseFailure("Emby detail response is missing item id."),
+                    )
+                is DatasourceResult.Failure -> return seriesResult
+            }
+            val seasons = when (seasonsResult) {
+                is DatasourceResult.Success -> seasonsResult.value.items.mapNotNull {
+                    it.toSeasonSummary(seriesRef.serverId, session.user.id, client::imageUrl)
+                }
+                is DatasourceResult.Failure -> return seasonsResult
+            }
+            val episodes = when (episodesResult) {
+                is DatasourceResult.Success -> episodesResult.value.items.mapNotNull {
+                    it.toEpisodeSummary(seriesRef.serverId, session.user.id, client::imageUrl, client::chapterImageUrl)
+                }
+                is DatasourceResult.Failure -> return episodesResult
+            }
+            seriesItem.toMediaDetail(
+                serverId = seriesRef.serverId,
+                userId = session.user.id,
+                imageUrlFactory = client::imageUrl,
+                chapterImageUrlFactory = client::chapterImageUrl,
+                seasons = seasons.withEpisodeCounts(episodes),
+                episodes = episodes,
+            )?.let { DatasourceResult.Success(it) }
+                ?: DatasourceResult.Failure(DatasourceError.ResponseFailure("Emby detail response is missing item id."))
         }
     }
 
@@ -252,7 +332,7 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        EmbyQueryParameter("Fields", EmbyFields.mediaOverview),
+        EmbyQueryParameter("Fields", EmbyFields.personWorks),
     )
 
     private fun batchDetailQueryParameters(ids: List<String>): List<EmbyQueryParameter> = listOf(
@@ -266,14 +346,44 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
         ),
     )
 
-    private fun seriesChildQueryParameters(userId: String, includeItemTypes: String): List<EmbyQueryParameter> = listOf(
+    private fun seriesSeasonsQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
         EmbyQueryParameter("UserId", userId),
-        EmbyQueryParameter("IncludeItemTypes", includeItemTypes),
+        EmbyQueryParameter("IncludeItemTypes", "Season"),
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
-        EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        // CommunityRating/OfficialRating 为 Emby Fields 门控字段：季/集详情的评分、分级依赖它们才返回。
-        // Genres 同为门控：详情 hero 流派行依赖。
-        EmbyQueryParameter("Fields", EmbyFields.seriesChildren),
+        EmbyQueryParameter("EnableImageTypes", embyPrimaryImageType),
+        EmbyQueryParameter("Fields", EmbyFields.seriesSeasons),
+    )
+
+    private fun seriesEpisodesQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("IncludeItemTypes", "Episode"),
+        EmbyQueryParameter("EnableUserData", "true"),
+        EmbyQueryParameter("EnableImages", "true"),
+        EmbyQueryParameter("EnableImageTypes", embyPrimaryImageType),
+        EmbyQueryParameter("Fields", EmbyFields.seriesEpisodes),
+    )
+
+    private fun playbackSeriesQueryParameters(seriesId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("Ids", seriesId),
+        EmbyQueryParameter("EnableImages", "false"),
+        // PremiereDate 为 Emby Fields 门控字段：Series 缺失 ProductionYear 时，
+        // EmbyMediaMapper.toMediaDetail 依赖 PremiereDate 回退提取首播年份，供弹幕匹配 seriesYear 使用。
+        EmbyQueryParameter("Fields", EmbyFields.playbackSeriesHeader),
+    )
+
+    private fun playbackSeasonsQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("IncludeItemTypes", "Season"),
+        EmbyQueryParameter("EnableImages", "false"),
+    )
+
+    private fun playbackEpisodesQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("IncludeItemTypes", "Episode"),
+        EmbyQueryParameter("EnableUserData", "true"),
+        EmbyQueryParameter("EnableImages", "true"),
+        EmbyQueryParameter("EnableImageTypes", embyPrimaryImageType),
+        EmbyQueryParameter("Fields", EmbyFields.playbackSeriesEpisodes),
     )
 }

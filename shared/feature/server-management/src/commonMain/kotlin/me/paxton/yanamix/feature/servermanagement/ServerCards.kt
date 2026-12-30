@@ -58,6 +58,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.component.toLocalImageModel
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
@@ -374,12 +375,12 @@ private fun ServerCardOptionsButton(
     Box {
         YanamixIconButton(
             onClick = { expanded = true },
-            contentDescription = "服务器选项",
+            contentDescription = localizedAppText("服务器选项", "Server options"),
             modifier = Modifier.size(36.dp),
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
-                contentDescription = "服务器选项",
+                contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
         }
