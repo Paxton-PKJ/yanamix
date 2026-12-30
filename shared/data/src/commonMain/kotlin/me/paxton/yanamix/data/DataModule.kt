@@ -92,6 +92,7 @@ val dataRealServerModule get() = module {
         SettingsRepository(
             store = get<SettingsStore>(),
             scope = get<DataResources>().scope,
+            logger = getOrNull(),
         )
     } onClose { it?.close() }
     // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
@@ -192,6 +193,9 @@ val dataRealServerModule get() = module {
             onSessionUpdated = { serverId ->
                 get<PendingOperationSynchronizer>().onSessionUpdated(serverId)
                 get<CachingMediaRepository>().onSessionUpdated(serverId)
+            },
+            onSessionIdentityChanged = { serverId ->
+                get<CachingMediaRepository>().onSessionChanged(serverId)
             },
             authSessionLifecycle = get<AuthSessionLifecycle>(),
         )

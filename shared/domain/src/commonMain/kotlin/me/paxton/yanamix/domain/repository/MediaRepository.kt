@@ -1,6 +1,7 @@
 package me.paxton.yanamix.domain.repository
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.DomainError
@@ -127,6 +128,51 @@ interface MediaRepository {
      */
     suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
         DomainResult.Success(null)
+
+    /**
+     * 批量解析同一服务器上多个条目所属的顶层库 libraryId（ADR-0035）。
+     * 外层 [DomainResult] 承载会话缺失或本地存储故障；内层按 [MediaId] 保留逐条解析结果，
+     * 使各调用方（搜索 / 收藏 / 首页 / 多服聚合）维持各自既有错误处理语义。
+     * 默认实现逐条委托给 [resolveItemLibraryId]，便于测试桩沿用。
+     */
+    suspend fun resolveItemLibraryIds(
+        serverId: ServerId,
+        itemIds: Set<MediaId>,
+    ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+        if (itemIds.isEmpty()) return DomainResult.Success(emptyMap())
+        val results = LinkedHashMap<MediaId, DomainResult<LibraryId?>>(itemIds.size)
+        for (itemId in itemIds) {
+            results[itemId] = resolveItemLibraryId(MediaRef(serverId, itemId))
+        }
+        return DomainResult.Success(results)
+    }
+
+    /**
+     * 返回指定服务器当前活跃会话的不透明身份（不含凭据/token），用于在跨多次仓储调用的
+     * 复合批次（如搜索结果 → 归属解析 → 筛选项加载，或媒体库加载）中校验整批请求归属同一会话。
+     *
+     * 明确区分四种状态：
+     * - `Success(SessionIdentity.Active(...))`：存在活跃会话；
+     * - `Success(SessionIdentity.LoggedOut)`：已登出 / 无活跃会话；
+     * - `Failure(DomainError.Unsupported)`：该仓储未提供会话身份校验（默认实现，便于测试桩沿用）；
+     * - `Failure(DomainError.StorageFailure / 其它)`：本地会话存储读取失败，调用方必须显式结束当前请求并允许重试。
+     */
+    suspend fun currentSessionIdentity(serverId: ServerId): DomainResult<SessionIdentity> =
+        DomainResult.Failure(DomainError.Unsupported("Session identity is not supported by this repository."))
+
+    /**
+     * 观察指定服务器的真实会话变化信号（登录换号、登出、删除服务器等）。
+     * 每次发射携带单调递增的会话代际号，不含凭据；默认返回 `emptyFlow()`（不触发壳层重建）。
+     */
+    fun observeSessionGeneration(serverId: ServerId): Flow<Long> = emptyFlow()
+}
+
+/**
+ * 某台服务器当前会话的不透明身份（不含凭据/token/原始用户 ID）。
+ */
+sealed interface SessionIdentity {
+    data class Active(val value: String) : SessionIdentity
+    data object LoggedOut : SessionIdentity
 }
 
 private fun <T> unsupportedResourceFlow(message: String): Flow<Resource<T>> =
