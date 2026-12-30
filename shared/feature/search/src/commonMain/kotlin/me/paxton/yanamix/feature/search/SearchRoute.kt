@@ -1,7 +1,6 @@
 package me.paxton.yanamix.feature.search
 
 import androidx.compose.animation.core.Animatable
-import me.paxton.yanamix.ui.foundation.media.productionYearRangeLabel
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -112,6 +111,13 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeries
+import me.paxton.yanamix.ui.foundation.media.imageUrl
+import me.paxton.yanamix.ui.foundation.media.images
+import me.paxton.yanamix.ui.foundation.media.open
+import me.paxton.yanamix.ui.foundation.media.stableKey
+import me.paxton.yanamix.ui.foundation.media.title
+import me.paxton.yanamix.ui.foundation.media.yearRangeLabel
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
@@ -1828,34 +1834,17 @@ private fun SearchResult.resultType(): SearchResultType = when (this) {
     is SearchResult.Person -> SearchResultType.Actor
 }
 
-private fun SearchResult.stableKey(): String = when (this) {
-    is SearchResult.Media -> "media:${item.ref.serverId.value}:${item.ref.mediaId.value}"
-    is SearchResult.Person -> "person:${person.ref.serverId.value}:${person.ref.personId.value}:${person.name}"
-}
-
-private fun SearchResult.title(): String = when (this) {
-    is SearchResult.Media -> item.title
-    is SearchResult.Person -> person.name
-}
-
 private fun SearchResult.subtitle(strings: SearchStrings): String = when (this) {
     is SearchResult.Media -> {
         val typeName = strings.mediaTypeLabel(item.type)
-        val yearLabel = item.searchYearRangeLabel(strings.language)
+        val yearLabel = item.yearRangeLabel(strings.language)
         yearLabel?.let { "$typeName · $it" } ?: typeName
     }
     is SearchResult.Person -> strings.actorResult
 }
 
 internal fun MediaItem.searchYearRangeLabel(language: AppDisplayLanguage): String? =
-    productionYearRangeLabel(language)
-
-private fun SearchResult.images(): List<MediaImage> = when (this) {
-    is SearchResult.Media -> item.images
-    is SearchResult.Person -> person.images
-}
-
-private fun SearchResult.imageUrl(kind: MediaImageKind): String? = images().firstOrNull { it.kind == kind }?.url
+    yearRangeLabel(language)
 
 // 海报角标：集数仅剧集（电影不传），评分有即显示。Person 无角标。
 @Composable
@@ -1865,16 +1854,6 @@ private fun BoxScope.posterBadges(result: SearchResult) {
         episodeCount = item.episodeCountIfSeries(),
         communityRating = item.communityRating,
     )
-}
-
-private fun MediaItem.episodeCountIfSeries(): Int? =
-    if (type == MediaType.Series) episodeCount else null
-
-private fun SearchResult.open(onMediaClick: (MediaRef) -> Unit, onPersonClick: (PersonRef) -> Unit) {
-    when (this) {
-        is SearchResult.Media -> onMediaClick(item.ref)
-        is SearchResult.Person -> onPersonClick(person.ref)
-    }
 }
 
 private fun SearchUiState.withQuery(query: String): SearchUiState = when (this) {
