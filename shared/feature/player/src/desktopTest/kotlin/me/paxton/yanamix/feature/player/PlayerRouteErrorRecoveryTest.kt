@@ -1241,6 +1241,56 @@ class PlayerRouteErrorRecoveryTest {
         assertEquals(PlayerState.Playing, f.player.state.value)
     }
 
+    @Test
+    fun queuedOldSourceCompletionBehindSlowInFlightEventIsDroppedAfterSameEpisodeSourceSwitch() = runComposeUiTest {
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+        val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+        // 1) 让旧源 A 的一条进度上报卡在慢网络上，随后在同一队列中入队一条旧源 A 的 PlaybackCompleted。
+        val progressGate = CompletableDeferred<Unit>()
+        f.useCase.progressReportGatePosition = 12.seconds
+        f.useCase.progressReportGate = progressGate
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(12.seconds, 30.seconds),
+                sessionEpoch = epochA,
+            ),
+        )
+        waitUntil { f.useCase.progressReportSuspended }
+        f.player.injectBufferedEvent(PlayerEvent.PlaybackCompleted(sessionEpoch = epochA))
+        waitForIdle()
+
+        // 2) 在旧源 A 仍占着 worker 期间完成同集换源 A -> B。
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitUntil { f.player.selectSourceSuccessCount == 1 && f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochB = checkNotNull(f.player.currentSessionEpoch)
+        assertTrue(epochB > epochA)
+
+        // 3) 放行旧源 A 的慢网络进度：排在后面的旧源 A PlaybackCompleted 必须被丢弃，
+        //    不得上报 completed、不得消费 terminalReported，也不得触发自动续播。
+        progressGate.complete(Unit)
+        waitUntil { !f.useCase.progressReportSuspended }
+        waitForIdle()
+        assertTrue(f.useCase.completedSessions.isEmpty(), "已入队的旧源 PlaybackCompleted 不得在换源后执行上报")
+        assertTrue(f.episodeSwitchTargets.isEmpty(), "已入队的旧源 PlaybackCompleted 不得触发新源自动续播")
+        assertEquals(ref("ep1"), f.currentRef)
+
+        // 4) 新源 B 自然播完后仍可正常上报并触发自动续播（证明 terminalReported 未被旧源误消耗）。
+        f.player.completePlayback()
+        waitUntil { f.currentRef == ref("ep2") && f.useCase.prepareCalls == 2 }
+        waitForIdle()
+        assertEquals(1, f.useCase.completedSessions.size)
+        assertEquals(listOf(ref("ep2")), f.episodeSwitchTargets)
+    }
+
     // ---------------------------------------------------------------- Fixtures
 
     private fun episodeMediaWithTwoSources(id: String): PlayerMedia = episodeMedia(id).copy(

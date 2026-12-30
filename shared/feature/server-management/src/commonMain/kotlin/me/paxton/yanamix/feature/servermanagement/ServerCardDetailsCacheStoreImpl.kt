@@ -1,8 +1,13 @@
 package me.paxton.yanamix.feature.servermanagement
 
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 /**
@@ -13,14 +18,22 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 class ServerCardDetailsCacheStoreImpl(
     private val settingsStore: SettingsStore,
     private val json: Json = Json { ignoreUnknownKeys = true },
+    private val logger: AppLogger? = null,
 ) : ServerCardDetailsCacheStore {
     override suspend fun read(serverId: ServerId): ServerCardDetailsCache? {
         val key = cacheKey(serverId)
         val jsonString = settingsStore.readString(key) ?: return null
         return try {
             json.decodeFromString(jsonString)
-        } catch (e: Exception) {
-            // 反序列化失败视为缓存无效，删除并返回 null
+        } catch (e: SerializationException) {
+            // 仅对反序列化失败记录告警并清理损坏缓存；协程取消与存储 I/O 异常向上传播，避免误删有效缓存。
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "服务器卡片缓存解码失败，已清理损坏条目: serverId=${serverId.value}",
+                cause = e,
+                context = LogContext(domain = LogDomain.Server),
+            )
             settingsStore.writeString(key, null)
             null
         }
@@ -42,4 +55,8 @@ class ServerCardDetailsCacheStoreImpl(
 
     private fun cacheKey(serverId: ServerId): String =
         "server_card_details_cache_${serverId.value}"
+
+    private companion object {
+        const val TAG = "ServerCardDetailsCacheStoreImpl"
+    }
 }

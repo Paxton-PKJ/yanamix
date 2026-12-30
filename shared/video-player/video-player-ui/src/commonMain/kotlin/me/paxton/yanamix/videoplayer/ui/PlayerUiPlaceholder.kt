@@ -232,9 +232,12 @@ fun VideoPlayerUi(
                 is PlayerEvent.SurfaceChanged -> {
                     if (event.handle != null && !surfaceAutoplayStarted && player.state.value != PlayerState.Playing) {
                         surfaceAutoplayStarted = true
-                        when (val result = player.play()) {
-                            is PlayerResult.Success -> commandError = null
-                            is PlayerResult.Failure -> commandError = result.error
+                        // 异步派发 play()，避免在 events.collect 内同步重入持 commandMutex 的命令与事件流形成死锁环路。
+                        launch {
+                            when (val result = player.play()) {
+                                is PlayerResult.Success -> commandError = null
+                                is PlayerResult.Failure -> commandError = result.error
+                            }
                         }
                     }
                 }

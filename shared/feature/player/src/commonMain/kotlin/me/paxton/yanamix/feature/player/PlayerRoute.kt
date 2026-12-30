@@ -33,7 +33,11 @@ import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -66,7 +70,10 @@ import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot
+import me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshotSupport
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.isSessionScoped
 import me.paxton.yanamix.videoplayer.ui.PlayerDanmakuIconState
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
@@ -126,7 +133,7 @@ fun PlayerRoute(
     // whole player produced a visible flash).
     var media by remember { mutableStateOf<PlayerMedia?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
-    var eventBridge by remember { mutableStateOf<PlayerPlaybackEventBridge?>(null) }
+    var eventBridgeQueue by remember { mutableStateOf<PlayerPlaybackEventQueue?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     // 播放器实例创建的代际：仅当 player == null（如原生初始化失败）且用户点击重试时自增，
     // 以便重新执行 playerFactory.createPlayer()；已有播放器实例时的重试只自增 retryGeneration，
@@ -158,7 +165,7 @@ fun PlayerRoute(
     // 导航之间不会被打断（判定与会话作废都在同一组合线程里原子发生）。
     fun tryAutoPlayNext(bridge: PlayerPlaybackEventBridge) {
         // 会话还是当前：本集 bridge 若已被换集替换/关闭，本次完成属旧会话，放弃。
-        if (eventBridge !== bridge) return
+        if (eventBridgeQueue?.bridge !== bridge) return
         // 换集窗口（旧集已停、新集未就绪）内不再续播。
         if (switching) return
         // 页面正在退出：不再起一次导航。
@@ -257,82 +264,55 @@ fun PlayerRoute(
             player = activePlayer
             try {
                 activePlayer.events.collect { event ->
+                    val queue = eventBridgeQueue
+                    val bridge = queue?.bridge
                     // 播放中途后端上报的错误经会话代际门控与事件自身 sessionEpoch 校验后归入 route 级 error 状态，
                     // 使 PlayerPageBody 统一呈现锁态感知的「重试 / 退出播放」恢复边界；旧会话缓冲中迟到的
                     // ErrorOccurred / StateChanged 直接按事件会话身份丢弃，既不污染新界面也不误伤新会话资格。
                     if (event is PlayerEvent.ErrorOccurred) {
-                        if (!errorGuard.shouldAcceptPlaybackError(eventBridge, event.sessionEpoch)) {
+                        if (!errorGuard.shouldAcceptPlaybackError(bridge, event.sessionEpoch)) {
                             return@collect
                         }
                         switching = false
                         error = event.error.displayMessage()
+                        if (bridge != null) {
+                            autoNextController.invalidateActiveSession(bridge)
+                        }
                     }
-                    val bridge = eventBridge ?: return@collect
+                    if (queue == null || bridge == null) return@collect
+                    // 来源在事件入队时确定：捕获本次事件的会话/源归属，供队列派发前与异步回执返回时复核。
                     val eventOwnership = errorGuard.captureEventOwnership(
                         bridgeIdentity = bridge,
                         eventSessionEpoch = event.sessionEpoch,
                         isSessionScoped = event.isSessionScoped,
                         currentBackendSessionEpoch = activePlayer.currentSessionEpoch,
                     ) ?: return@collect
-                    // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。放在 onEvent 之前
-                    // 与终止态判定同一处理步，使「本会话已播」这一事实不被本事件可能挂起的网络上报推迟。
+                    // 非挂起入队到本会话专属有序队列：同时隔离换集前旧会话的迟到事件，并合并高频 PositionChanged，
+                    // 避免慢 Emby HTTP 上报阻塞事件采集循环或旧会话事件污染新会话。
+                    if (!queue.enqueue(event, eventOwnership)) return@collect
+                    // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。同步执行于
+                    // 采集步内，使「本会话已播」这一事实不被本事件可能挂起的网络上报推迟。
                     if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
                         autoNextController.markPlaying(bridge)
                     }
-                    // 会话终态事件（stop/error/release）一到即作废本会话的自动续播资格，且必须在 await 上报之前：
+                    // 会话终态事件（stop/error/release）一到即作废本会话的自动续播资格，且必须在网络上报之前：
                     // 这样即便随后有一个**迟到**的 PlaybackCompleted（其上报入口会因 terminalReported 已置位而
                     // 直接返回 no-op Success），也因会话已作废而不放行——stop/error 后的迟到完成不得重启续播。
-                    // 放在 onEvent 之前使作废与「停/错」在同一处理步内原子发生，不被本事件可能挂起的网络上报推迟。
                     // 自然播完的 Completed **不**作废：那正是要放行的一种终态。
-                    //
-                    // **按「已激活」作废**（invalidateActiveSession）：换集 `stop()` 的 Stopped 若因 prepare 命中
-                    // 缓存而被采集器归属到刚建立、尚未收到自身 Playing 的**新** bridge，不得把新会话一并作废——
-                    // 否则一次快速 prepare 就会让新集无法自动续播。已激活会话收到自身终态则如实作废。
                     if (event.endsAutoNextEligibility()) {
                         autoNextController.invalidateActiveSession(bridge)
                     }
-                    val outcome = bridge.onEventWithOutcome(event)
-                    // 挂起返回后再次核对本次事件的会话来源与换源归属（覆盖成功认领、失败写入与续播作废）：
-                    // 同集换源复用同一 bridge，若在途期间已受控切换至新源（含过渡后端双 null），旧源回执不得再控制新源。
-                    if (!errorGuard.shouldAcceptBridgeResult(eventOwnership, activePlayer.currentSessionEpoch)) {
-                        return@collect
-                    }
-                    when (val result = outcome.result) {
-                        // 上报成功后，仅当本事件是「自然播完」且本次确实执行了完成上报（非 terminalReported no-op）
-                        // 时才考虑自动续播：先走完上报（成功）才允许导航；失败走下方原错误通道，不假成功、不导航。
-                        is DomainResult.Success -> if (event is PlayerEvent.PlaybackCompleted && outcome.completionReported) {
-                            tryAutoPlayNext(bridge)
-                        }
-                        is DomainResult.Failure -> {
-                            error = result.error.message
-                            // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
-                            // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
-                            // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
-                            if (event is PlayerEvent.PlaybackCompleted) {
-                                autoNextController.invalidateSession(bridge)
-                            }
-                        }
-                    }
                 }
             } finally {
-                withContext(NonCancellable) {
-                    val closingBridge = eventBridge
-                    eventBridge = null
-                    errorGuard.invalidateMediaSession(activePlayer.currentSessionEpoch)
-                    if (closingBridge != null) {
-                        closeBridgeSafely(closingBridge, appLogger)
-                    }
-                    when (val releaseResult = activePlayer.release()) {
-                        is PlayerResult.Failure -> appLogger?.log(
-                            LogLevel.Warning,
-                            PlayerRouteLogTag,
-                            "播放器实例释放失败: ${releaseResult.error.message}",
-                        )
-                        is PlayerResult.Success -> Unit
-                    }
-                    // 会话关闭与 release 都已执行：诊断场景的宿主据此关闭应用。
-                    diagnosticScenario?.playerReleased()
-                }
+                val closingQueue = eventBridgeQueue
+                eventBridgeQueue = null
+                errorGuard.invalidateMediaSession(activePlayer.currentSessionEpoch)
+                cleanupPlayerRouteOnExit(
+                    activePlayer = activePlayer,
+                    closingQueue = closingQueue,
+                    appLogger = appLogger,
+                    diagnosticScenario = diagnosticScenario,
+                )
             }
         }
     }
@@ -383,10 +363,16 @@ fun PlayerRoute(
             }
             // Closing the bridge reports the outgoing episode's stop and clears the active session, so the
             // upcoming prepare() starts a fresh session without double-reporting.
-            val previousBridge = eventBridge
-            eventBridge = null
-            if (previousBridge != null) {
-                closeBridgeSafely(previousBridge, appLogger)
+            val previousQueue = eventBridgeQueue
+            eventBridgeQueue = null
+            val outgoingSnapshot = (activePlayer as? PlayerSessionSnapshotSupport)?.currentSessionSnapshot()
+            if (previousQueue != null) {
+                closeQueueSafely(
+                    queue = previousQueue,
+                    sessionSnapshot = outgoingSnapshot,
+                    appLogger = appLogger,
+                    logPrefix = "切换剧集时旧播放会话关闭",
+                )
             }
             if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
             try {
@@ -407,6 +393,8 @@ fun PlayerRoute(
                         // new episode when the collector resets per-episode state on StateChanged→Loading (which
                         // load() emits). The bridge is set first too, so load's start events report to the new
                         // session.
+                        val snapshotSupport = activePlayer as? PlayerSessionSnapshotSupport
+                        val preLoadSessionEpoch = snapshotSupport?.currentSessionSnapshot()?.sessionEpoch
                         val newBridge = PlayerPlaybackEventBridge(
                             playbackUseCase = playbackUseCase,
                             session = pb.session,
@@ -414,9 +402,60 @@ fun PlayerRoute(
                             trackSelectionRepository = trackSelectionRepository,
                             initialPosition = pb.resumePosition?.position ?: kotlin.time.Duration.ZERO,
                         )
-                        eventBridge = newBridge
+                        val newQueue = PlayerPlaybackEventQueue(
+                            bridge = newBridge,
+                            scope = routeScope,
+                            awaitingSessionStart = isSwitch,
+                            supersededSessionEpoch = preLoadSessionEpoch,
+                            shouldDispatchEvent = { _, ownership ->
+                                ownership == null || errorGuard.shouldAcceptBridgeResult(
+                                    ownership = ownership,
+                                    currentBackendSessionEpoch = activePlayer.currentSessionEpoch,
+                                )
+                            },
+                            onEventOutcome = { bridge, event, outcome, ownership ->
+                                // 回执返回后再次核对事件入队时捕获的会话/源归属：同集换源复用同一 bridge，
+                                // 旧源已排队或在途的回执不得再触发续播、覆盖错误或作废新源资格。
+                                if (
+                                    ownership != null &&
+                                    !errorGuard.shouldAcceptBridgeResult(
+                                        ownership = ownership,
+                                        currentBackendSessionEpoch = activePlayer.currentSessionEpoch,
+                                    )
+                                ) {
+                                    return@PlayerPlaybackEventQueue
+                                }
+                                when (val eventResult = outcome.result) {
+                                    // 上报成功后，仅当本事件是「自然播完」且本次确实执行了完成上报（非 terminalReported no-op）
+                                    // 时才考虑自动续播：先走完上报（成功）才允许导航；失败走下方原错误通道，不假成功、不导航。
+                                    is DomainResult.Success -> if (
+                                        event is PlayerEvent.PlaybackCompleted && outcome.completionReported
+                                    ) {
+                                        tryAutoPlayNext(bridge)
+                                    }
+                                    is DomainResult.Failure -> {
+                                        if (eventBridgeQueue?.bridge === bridge) {
+                                            error = eventResult.error.message
+                                        }
+                                        // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
+                                        // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
+                                        // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
+                                        if (event is PlayerEvent.PlaybackCompleted) {
+                                            autoNextController.invalidateSession(bridge)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                        eventBridgeQueue = newQueue
                         media = pb.media
-                        if (!errorGuard.markSessionLoading(sessionEpoch, newBridge)) return@withPageScope
+                        if (!errorGuard.markSessionLoading(sessionEpoch, newBridge)) {
+                            if (eventBridgeQueue === newQueue) {
+                                eventBridgeQueue = null
+                                closeQueueSafely(newQueue, sessionSnapshot = null, appLogger = appLogger)
+                            }
+                            return@withPageScope
+                        }
                         // 建立本场会话的自动续播资格：身份＝本集 bridge，ref＝本集，next＝本集同剧下一集（无则
                         // null）。load 失败会在下方 invalidate，使该代际不被放行。
                         autoNextController.beginSession(
@@ -435,6 +474,12 @@ fun PlayerRoute(
                         if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
                         when (loadResult) {
                             is PlayerResult.Success -> {
+                                // 使用实际后端快照的 epoch 绑定队列（区分于事件上可能未打标的双 null 兼容）。
+                                if (eventBridgeQueue === newQueue) {
+                                    snapshotSupport?.currentSessionSnapshot()?.sessionEpoch?.let { loadedEpoch ->
+                                        newQueue.bindSessionEpoch(loadedEpoch)
+                                    }
+                                }
                                 errorGuard.markSessionActive(
                                     epoch = sessionEpoch,
                                     identity = newBridge,
@@ -442,9 +487,9 @@ fun PlayerRoute(
                                 )
                             }
                             is PlayerResult.Failure -> {
-                                if (eventBridge === newBridge) {
-                                    eventBridge = null
-                                    closeBridgeSafely(newBridge, appLogger)
+                                if (eventBridgeQueue === newQueue) {
+                                    eventBridgeQueue = null
+                                    closeQueueSafely(newQueue, sessionSnapshot = null, appLogger = appLogger)
                                 }
                                 errorGuard.markSessionFailed(sessionEpoch)
                                 error = loadResult.error.displayMessage()
@@ -473,11 +518,11 @@ fun PlayerRoute(
                     "播放会话准备或加载失败: ${throwable.message ?: throwable::class.simpleName}",
                     cause = throwable,
                 )
-                val failedBridge = eventBridge
-                if (failedBridge != null) {
-                    eventBridge = null
-                    closeBridgeSafely(failedBridge, appLogger)
-                    autoNextController.invalidateSession(failedBridge)
+                val failedQueue = eventBridgeQueue
+                if (failedQueue != null) {
+                    eventBridgeQueue = null
+                    closeQueueSafely(failedQueue, sessionSnapshot = null, appLogger = appLogger)
+                    autoNextController.invalidateSession(failedQueue.bridge)
                 }
                 errorGuard.markSessionFailed(sessionEpoch)
                 switching = false
@@ -527,10 +572,13 @@ fun PlayerRoute(
         val activePlayer = player ?: return PlayerResult.Failure(
             PlayerError.InvalidState("Cannot select a source before player is ready."),
         )
-        val activeBridge = eventBridge ?: return PlayerResult.Failure(
+        val activeQueue = eventBridgeQueue ?: return PlayerResult.Failure(
             PlayerError.InvalidState("Cannot select a source before media is loaded."),
         )
+        val activeBridge = activeQueue.bridge
+        val snapshotSupport = activePlayer as? PlayerSessionSnapshotSupport
         val beforeBackendEpoch = activePlayer.currentSessionEpoch
+        val beforeSnapshotEpoch = snapshotSupport?.currentSessionSnapshot()?.sessionEpoch
         val switchToken = errorGuard.beginSourceSwitch(activeBridge)
             ?: return PlayerResult.Failure(
                 PlayerError.InvalidState("Cannot select a source while session is not active."),
@@ -543,9 +591,12 @@ fun PlayerRoute(
         } catch (throwable: Throwable) {
             currentCoroutineContext().ensureActive()
             val afterBackendEpoch = activePlayer.currentSessionEpoch
+            val afterSnapshotEpoch = snapshotSupport?.currentSessionSnapshot()?.sessionEpoch
             val enteredReload = didSourceSwitchEnterReload(
                 beforeBackendEpoch = beforeBackendEpoch,
                 afterBackendEpoch = afterBackendEpoch,
+                beforeSnapshotEpoch = beforeSnapshotEpoch,
+                afterSnapshotEpoch = afterSnapshotEpoch,
                 playerState = activePlayer.state.value,
             )
             if (enteredReload) {
@@ -562,15 +613,21 @@ fun PlayerRoute(
             )
         }
         val afterBackendEpoch = activePlayer.currentSessionEpoch
+        val afterSnapshotEpoch = snapshotSupport?.currentSessionSnapshot()?.sessionEpoch
         return when (result) {
             is PlayerResult.Success -> {
-                errorGuard.completeSourceSwitch(switchToken, afterBackendEpoch)
+                val completed = errorGuard.completeSourceSwitch(switchToken, afterBackendEpoch)
+                if (completed && eventBridgeQueue === activeQueue) {
+                    afterSnapshotEpoch?.let { activeQueue.bindSessionEpoch(it) }
+                }
                 result
             }
             is PlayerResult.Failure -> {
                 val enteredReload = didSourceSwitchEnterReload(
                     beforeBackendEpoch = beforeBackendEpoch,
                     afterBackendEpoch = afterBackendEpoch,
+                    beforeSnapshotEpoch = beforeSnapshotEpoch,
+                    afterSnapshotEpoch = afterSnapshotEpoch,
                     playerState = activePlayer.state.value,
                 )
                 if (enteredReload) {
@@ -604,7 +661,7 @@ fun PlayerRoute(
             onSettingsWriteFailure = onDanmakuSettingsWriteFailure,
             shouldAcceptEvent = { event ->
                 errorGuard.shouldAcceptSessionEvent(
-                    bridgeIdentity = eventBridge,
+                    bridgeIdentity = eventBridgeQueue?.bridge,
                     eventSessionEpoch = event.sessionEpoch,
                     isSessionScoped = event.isSessionScoped,
                     currentBackendSessionEpoch = player?.currentSessionEpoch,
@@ -729,13 +786,11 @@ fun PlayerRoute(
                         onVideoEnhancementModeChanged = { mode ->
                             playerEngineSettingsRepository?.let { repository ->
                                 routeScope.launch {
-                                    try {
-                                        val current = repository.getSettings()
-                                        repository.setSettings(current.copy(videoEnhancementMode = mode))
-                                        logVideoEnhancementChange(appLogger, mode)
-                                    } catch (error: Throwable) {
-                                        logVideoEnhancementChange(appLogger, mode, error)
-                                    }
+                                    updateVideoEnhancementMode(
+                                        repository = repository,
+                                        mode = mode,
+                                        appLogger = appLogger,
+                                    )
                                 }
                             }
                         },
@@ -895,16 +950,18 @@ private fun Throwable.playbackSessionErrorMessage(): String =
         english = "Failed to load playback session",
     )
 
-private suspend fun closeBridgeSafely(
-    bridge: PlayerPlaybackEventBridge,
+private suspend fun closeQueueSafely(
+    queue: PlayerPlaybackEventQueue,
+    sessionSnapshot: PlayerSessionSnapshot?,
     appLogger: AppLogger?,
+    logPrefix: String = "播放器会话关闭",
 ) {
     try {
-        when (val closeResult = bridge.close()) {
+        when (val closeResult = queue.close(sessionSnapshot = sessionSnapshot)) {
             is DomainResult.Failure -> appLogger?.log(
                 LogLevel.Warning,
                 PlayerRouteLogTag,
-                "播放器会话关闭失败: ${closeResult.error.message}",
+                "${logPrefix}失败: ${closeResult.error.message}",
             )
             is DomainResult.Success -> Unit
         }
@@ -915,9 +972,25 @@ private suspend fun closeBridgeSafely(
         appLogger?.log(
             LogLevel.Warning,
             PlayerRouteLogTag,
-            "播放器会话关闭异常: ${throwable.message ?: throwable::class.simpleName}",
+            "${logPrefix}异常: ${throwable.message ?: throwable::class.simpleName}",
             cause = throwable,
         )
+    }
+}
+
+internal suspend fun updateVideoEnhancementMode(
+    repository: PlayerEngineSettingsRepository,
+    mode: VideoEnhancementMode,
+    appLogger: AppLogger?,
+) {
+    try {
+        val current = repository.getSettings()
+        repository.setSettings(current.copy(videoEnhancementMode = mode))
+        logVideoEnhancementChange(appLogger, mode)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        logVideoEnhancementChange(appLogger, mode, error)
     }
 }
 
@@ -934,6 +1007,84 @@ internal suspend fun pausePlayerForExit(
             "播放器退出暂停失败: ${result.error.message}",
         )
     }
+}
+
+/**
+ * 播放页退出收尾：
+ * 1. 先非阻塞调用 `closingQueue?.cancelPending()`，确保在途慢网络上报不阻塞原生释放；
+ * 2. 仅在 `NonCancellable` 中执行本地原生 `activePlayer.release()` 并捕获直接抛出的异常，
+ *    避免原生释放抛错跳过后续本地收尾与诊断通知；
+ * 3. 在独立可取消协程（绝不包进 `NonCancellable`）中执行 `closingQueue.close(sessionSnapshot)`，
+ *    保证远端 HTTP 上报仍可取消，同时在退出取消外层 `LaunchedEffect` 时仍能完成旧会话收尾；
+ * 4. 无论 `release()` 返回失败还是直接抛错，均保证执行 `diagnosticScenario?.playerReleased()`。
+ *
+ * 返回后台可取消的关闭 `Job`（若有 `closingQueue`），供测试可控取消与等待。
+ */
+internal suspend fun cleanupPlayerRouteOnExit(
+    activePlayer: MediaPlayer,
+    closingQueue: PlayerPlaybackEventQueue?,
+    appLogger: AppLogger?,
+    diagnosticScenario: PlayerDiagnosticScenario?,
+): Job? {
+    // 1. 非阻塞取消在途上报，并读取释前会话快照作为兜底。
+    closingQueue?.cancelPending()
+    var outgoingSnapshot = (activePlayer as? PlayerSessionSnapshotSupport)?.currentSessionSnapshot()
+
+    // 2. 仅本地原生释放置于 NonCancellable；直接抛错时记录日志而不中断后续收尾。
+    withContext(NonCancellable) {
+        try {
+            when (val releaseResult = activePlayer.release()) {
+                is PlayerResult.Failure -> appLogger?.log(
+                    LogLevel.Warning,
+                    PlayerRouteLogTag,
+                    "播放器实例释放失败: ${releaseResult.error.message}",
+                )
+                is PlayerResult.Success -> Unit
+            }
+            (activePlayer as? PlayerSessionSnapshotSupport)?.currentSessionSnapshot()?.let { refreshed ->
+                outgoingSnapshot = refreshed
+            }
+        } catch (error: Throwable) {
+            appLogger?.log(
+                LogLevel.Warning,
+                PlayerRouteLogTag,
+                "播放器实例释放异常: ${error.message ?: error::class.simpleName}",
+            )
+        }
+    }
+
+    // 3. 在可取消的独立协程中执行 closingQueue.close()：绝不把可能含远端 HTTP 的关闭放进 NonCancellable。
+    val closeJob = if (closingQueue != null) {
+        val closeScope = CoroutineScope(SupervisorJob() + currentCoroutineContext().minusKey(Job))
+        closeScope.launch {
+            try {
+                when (val closeResult = closingQueue.close(sessionSnapshot = outgoingSnapshot)) {
+                    is DomainResult.Failure -> appLogger?.log(
+                        LogLevel.Warning,
+                        PlayerRouteLogTag,
+                        "播放器会话关闭失败: ${closeResult.error.message}",
+                    )
+                    is DomainResult.Success -> Unit
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                appLogger?.log(
+                    LogLevel.Warning,
+                    PlayerRouteLogTag,
+                    "播放器会话关闭异常: ${error.message ?: error::class.simpleName}",
+                )
+            } finally {
+                closeScope.cancel()
+            }
+        }
+    } else {
+        null
+    }
+
+    // 4. 本地收尾（含 release 与关闭任务已派发）必须执行，即使 release 抛错或外层协程已取消。
+    diagnosticScenario?.playerReleased()
+    return closeJob
 }
 
 internal fun resolvePlayerDanmakuIconState(
@@ -969,9 +1120,12 @@ private fun PlayerEvent.endsAutoNextEligibility(): Boolean = when (this) {
 private fun didSourceSwitchEnterReload(
     beforeBackendEpoch: Long?,
     afterBackendEpoch: Long?,
+    beforeSnapshotEpoch: Long?,
+    afterSnapshotEpoch: Long?,
     playerState: PlayerState,
 ): Boolean = playerState == PlayerState.Error ||
-    (afterBackendEpoch != null && afterBackendEpoch != beforeBackendEpoch)
+    (afterBackendEpoch != null && afterBackendEpoch != beforeBackendEpoch) ||
+    (beforeSnapshotEpoch != null && afterSnapshotEpoch != null && afterSnapshotEpoch != beforeSnapshotEpoch)
 
 private const val PlayerRouteLogTag = "PlayerRoute"
 

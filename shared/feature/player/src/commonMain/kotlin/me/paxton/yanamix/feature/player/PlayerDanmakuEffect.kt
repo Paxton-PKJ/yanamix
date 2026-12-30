@@ -8,7 +8,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
@@ -20,7 +23,10 @@ import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
+import me.paxton.yanamix.data.danmaku.redactDanmakuEpisodeIdForLog
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -28,6 +34,7 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withNewTrace
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
@@ -68,15 +75,58 @@ internal fun rememberPlayerDanmakuController(
     // 诊断场景对照：仅本次 Host 不画描边（strokeWidth=0），不写用户配置。普通播放为 false。
     diagnosticStrokeOff: Boolean = false,
     onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
+    onSettingsReadFailure: ((String, Throwable) -> Unit)? = null,
     shouldAcceptEvent: (PlayerEvent) -> Boolean = { it.matchesSessionEpoch(player.currentSessionEpoch) },
 ): PlayerDanmakuController {
-    val config by remember(settingsRepository) { settingsRepository.observeConfig() }.collectAsState(initial = DanmakuConfig())
-    // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
-    val fonts by remember(settingsRepository) { settingsRepository.observeFonts() }.collectAsState(initial = emptyList())
-    // 屏蔽词列表：在渲染层以谓词形式即时过滤（不重拉网络、不重排轨道），D5 设置页与 D6 overlay 面板共享同一持久化源。
-    val blocklist by remember(settingsRepository) { settingsRepository.observeBlocklist() }.collectAsState(initial = emptyList())
-
     val panelState = remember { DanmakuPanelState() }
+    val latestWriteFailure by rememberUpdatedState(onSettingsWriteFailure)
+    val latestReadFailure by rememberUpdatedState(onSettingsReadFailure)
+    val reportWriteFailure: (String, Throwable) -> Unit = remember(logger) {
+        { operation, error -> reportDanmakuSettingsWriteFailure(logger, latestWriteFailure, operation, error) }
+    }
+    val reportReadFailure: (String, Throwable) -> Unit = remember(logger) {
+        { operation, error -> reportDanmakuSettingsReadFailure(logger, latestReadFailure, operation, error) }
+    }
+    val settingsLoadErrorText = localizedAppText(
+        simplifiedChinese = "弹幕设置读取失败，当前仅显示默认占位，原始配置未改动",
+        english = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
+    )
+    val latestSettingsLoadErrorText by rememberUpdatedState(settingsLoadErrorText)
+    val reloadGeneration = panelState.settingsReloadGeneration
+
+    // 观察流遇解码/存储失败时保留占位展示并按源记录失败，绝不把占位写回；
+    // Flow.catch 仅忽略与下游收集协程同源的取消，上游在当前 Job 仍活跃时主动抛出的 CancellationException
+    // 须在记录失败前显式重抛；各源仅在自身收到健康值时清除对应错误，避免其他健康流掩盖仍在失败的源。
+    val config by remember(settingsRepository, reloadGeneration) {
+        settingsRepository.observeConfig()
+            .onEach { panelState.clearSettingsLoadFailure(DanmakuSettingsSource.Config) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                panelState.recordSettingsLoadFailure(DanmakuSettingsSource.Config, latestSettingsLoadErrorText)
+                reportReadFailure("读取弹幕配置", error)
+            }
+    }.collectAsState(initial = DanmakuConfig())
+    // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
+    val fonts by remember(settingsRepository, reloadGeneration) {
+        settingsRepository.observeFonts()
+            .onEach { panelState.clearSettingsLoadFailure(DanmakuSettingsSource.Fonts) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                panelState.recordSettingsLoadFailure(DanmakuSettingsSource.Fonts, latestSettingsLoadErrorText)
+                reportReadFailure("读取弹幕字体列表", error)
+            }
+    }.collectAsState(initial = emptyList())
+    // 屏蔽词列表：在渲染层以谓词形式即时过滤（不重拉网络、不重排轨道），D5 设置页与 D6 overlay 面板共享同一持久化源。
+    val blocklist by remember(settingsRepository, reloadGeneration) {
+        settingsRepository.observeBlocklist()
+            .onEach { panelState.clearSettingsLoadFailure(DanmakuSettingsSource.Blocklist) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                panelState.recordSettingsLoadFailure(DanmakuSettingsSource.Blocklist, latestSettingsLoadErrorText)
+                reportReadFailure("读取弹幕屏蔽词", error)
+            }
+    }.collectAsState(initial = emptyList())
+
     panelState.updateConfig(config)
 
     val danmakuState = rememberDanmakuHostState(if (diagnosticStrokeOff) config.copy(strokeWidth = 0f) else config)
@@ -92,10 +142,6 @@ internal fun rememberPlayerDanmakuController(
     val playerPageScope = rememberCoroutineScope()
     val coroutineScope = remember(playerPageScope) {
         CoroutineScope(playerPageScope.coroutineContext + pageScopeContextElement(PlayerPageScope))
-    }
-    val latestWriteFailure by rememberUpdatedState(onSettingsWriteFailure)
-    val reportWriteFailure: (String, Throwable) -> Unit = remember(logger) {
-        { operation, error -> reportDanmakuSettingsWriteFailure(logger, latestWriteFailure, operation, error) }
     }
 
     // 弹幕装载归属协调器：把自动匹配 / 手动绑定 / 重新匹配 / 手动选集统一成单一「当前有效请求」，用媒体身份
@@ -204,22 +250,27 @@ internal fun rememberPlayerDanmakuController(
                 )
                 // 包一层 trace：使用例层的「手动搜索弹幕」日志、各源的 HTTP 请求子节点与下面的 UI 层
                 // 失败日志聚成一个操作节点（此前 UI 侧失败只更新面板状态、完全不记日志）。
-                withNewTrace {
-                    when (val result = danmakuUseCase.search(query)) {
-                        is DomainResult.Success -> {
-                            // search 已返回按源分组的 DanmakuSourceSearchResult（ADR-0032），直接填充面板。
-                            panelState.manualSearchSuccess(result.value)
-                        }
-                        is DomainResult.Failure -> {
-                            panelState.manualSearchFailure(result.error.message)
-                            logger?.log(
-                                LogLevel.Warning,
-                                TAG,
-                                "手动搜索弹幕失败: keyword='$keyword', ${result.error.message}",
-                                context = danmakuUiLogContext(),
-                            )
+                try {
+                    withNewTrace {
+                        when (val result = danmakuUseCase.search(query)) {
+                            is DomainResult.Success -> {
+                                // search 已返回按源分组的 DanmakuSourceSearchResult（ADR-0032），直接填充面板。
+                                panelState.manualSearchSuccess(result.value)
+                            }
+                            is DomainResult.Failure -> {
+                                panelState.manualSearchFailure(presentManualSearchFailure(result.error))
+                                logger?.log(
+                                    LogLevel.Warning,
+                                    TAG,
+                                    "手动搜索弹幕失败: keyword='$keyword', ${result.error.message}",
+                                    context = danmakuUiLogContext(),
+                                )
+                            }
                         }
                     }
+                } catch (cancellation: CancellationException) {
+                    panelState.cancelManualSearch()
+                    throw cancellation
                 }
             }
         }
@@ -250,7 +301,7 @@ internal fun rememberPlayerDanmakuController(
                                     logger?.log(
                                         LogLevel.Warning,
                                         TAG,
-                                        "弹幕数量拉取失败: providerId=${match.providerId}, episodeId=${match.episodeId}, ${result.error.message}",
+                                        "弹幕数量拉取失败: providerId=${match.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(match.episodeId)}, ${result.error.message}",
                                         context = danmakuUiLogContext(),
                                     )
                                 }
@@ -400,3 +451,48 @@ internal suspend fun collectPlayerDanmakuEvents(
 }
 
 internal fun danmakuUiLogContext(): LogContext = LogContext(domain = LogDomain.Danmaku)
+
+/**
+ * 将手动搜索的 [DomainError] 映射为安全本地化的用户可见文案，不透传原始异常/地址文本，
+ * 且按类型区分设置读取失败（[DomainError.StorageFailure]）与网络/响应/外部失败。
+ */
+internal fun presentManualSearchFailure(error: DomainError): String = when (error) {
+    is DomainError.StorageFailure -> localizedAppText(
+        simplifiedChinese = "弹幕源设置读取失败，原始配置未改动，请检查或修复弹幕设置后重试",
+        english = "Failed to read danmaku source settings. Stored data was not modified; check danmaku settings and retry.",
+    )
+    is DomainError.NetworkFailure -> localizedAppText(
+        simplifiedChinese = "网络异常，弹幕搜索失败，请稍后重试",
+        english = "Network error while searching danmaku. Please try again.",
+    )
+    is DomainError.ResponseFailure -> {
+        val status = error.statusCode
+        if (status != null) {
+            localizedAppText(
+                simplifiedChinese = "弹幕源响应异常（HTTP $status），请稍后重试",
+                english = "Danmaku source returned an error (HTTP $status). Please try again.",
+            )
+        } else {
+            localizedAppText(
+                simplifiedChinese = "弹幕源响应异常，请稍后重试",
+                english = "Danmaku source returned an invalid response. Please try again.",
+            )
+        }
+    }
+    is DomainError.Unauthorized, is DomainError.PermissionDenied -> localizedAppText(
+        simplifiedChinese = "弹幕源鉴权失败，请检查弹幕源凭据",
+        english = "Danmaku source authorization failed. Check your source credentials.",
+    )
+    is DomainError.NotFound -> localizedAppText(
+        simplifiedChinese = "未找到可用的弹幕源",
+        english = "No matching danmaku source was found.",
+    )
+    is DomainError.Unsupported, is DomainError.Validation -> localizedAppText(
+        simplifiedChinese = "当前弹幕搜索请求不受支持",
+        english = "This danmaku search request is not supported.",
+    )
+    is DomainError.ExternalFailure, is PlaybackError -> localizedAppText(
+        simplifiedChinese = "弹幕搜索失败，请检查弹幕源配置或稍后重试",
+        english = "Danmaku search failed. Check your danmaku sources or try again later.",
+    )
+}

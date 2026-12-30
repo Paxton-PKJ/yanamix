@@ -2,13 +2,19 @@ package me.paxton.yanamix.feature.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
@@ -205,6 +211,32 @@ class PlayerPlaybackEventBridgeTest {
     }
 
     @Test
+    fun closePersistsFinalPositionWhenPlaybackWasObserved() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val bridge = bridge(useCase, initialPosition = 5.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Success<Unit>>(bridge.close(finalPosition = 95.seconds, playbackStarted = true))
+
+        assertEquals(listOf(5.seconds), useCase.startedPositions)
+        assertEquals(listOf(95.seconds), useCase.stoppedPositions)
+        assertEquals(0, useCase.closedSessions.size)
+    }
+
+    @Test
+    fun closeFailureRollsBackTerminalReportedSoRetryDoesNotReturnFalseSuccess() = runTest {
+        val useCase = RecordingPlaybackUseCase(
+            stopResult = DomainResult.Failure(me.paxton.yanamix.domain.error.PlaybackError.NetworkFailure("offline")),
+        )
+        val bridge = bridge(useCase, initialPosition = 5.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Failure>(bridge.close(finalPosition = 95.seconds, playbackStarted = true))
+        assertIs<DomainResult.Failure>(bridge.close(finalPosition = 95.seconds, playbackStarted = true))
+        assertEquals(listOf(95.seconds, 95.seconds), useCase.stoppedPositions)
+    }
+
+    @Test
     fun userTrackChangeWithMappedTracksWritesSelection() = runTest {
         val useCase = RecordingPlaybackUseCase()
         val trackRepo = RecordingTrackSelectionRepository()
@@ -263,6 +295,37 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(0, useCase.completedPositions.size)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun onEventWithOutcomeRollsBackTerminalReportedOnCancellationAndMarksDuplicateNoOp() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val useCase = RecordingPlaybackUseCase(completedGate = gate)
+        val bridge = bridge(useCase, initialPosition = 20.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+
+        val cancelledJob = launch {
+            bridge.onEventWithOutcome(PlayerEvent.PlaybackCompleted())
+        }
+        advanceUntilIdle()
+        assertEquals(listOf(20.seconds), useCase.completedPositions)
+        cancelledJob.cancel()
+        advanceUntilIdle()
+
+        // 取消回滚 terminalReported 后，再次调用仍应执行真实上报且返回 completionReported == true。
+        gate.complete(Unit)
+        val reported = bridge.onEventWithOutcome(PlayerEvent.PlaybackCompleted())
+        assertIs<DomainResult.Success<Unit>>(reported.result)
+        assertTrue(reported.completionReported)
+        assertEquals(2, useCase.completedPositions.size)
+
+        // 已完成后的重复 PlaybackCompleted 走 no-op，completionReported 必须为 false。
+        val duplicate = bridge.onEventWithOutcome(PlayerEvent.PlaybackCompleted())
+        assertIs<DomainResult.Success<Unit>>(duplicate.result)
+        assertFalse(duplicate.completionReported)
+        assertEquals(2, useCase.completedPositions.size)
+    }
+
     private fun fakeMedia(): PlayerMedia = PlayerMedia(
         id = "media-1",
         title = "Movie",
@@ -289,6 +352,7 @@ class PlayerPlaybackEventBridgeTest {
     private class RecordingPlaybackUseCase(
         private val startResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val stopResult: DomainResult<Unit> = DomainResult.Success(Unit),
+        private val completedGate: CompletableDeferred<Unit>? = null,
     ) : PlaybackUseCase {
         val startedPositions = mutableListOf<Duration>()
         val progressPositions = mutableListOf<Duration>()
@@ -321,6 +385,7 @@ class PlayerPlaybackEventBridgeTest {
 
         override suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
             completedPositions += position
+            completedGate?.await()
             return DomainResult.Success(Unit)
         }
 
