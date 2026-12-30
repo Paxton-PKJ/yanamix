@@ -1,5 +1,10 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.videoplayer.api.PlayerAudioCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerAudioCodec
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
@@ -19,18 +24,45 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
 import me.paxton.yanamix.videoplayer.api.PlayerVideoCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerVideoDecoder
 
-private val androidMediampCapabilityCache = AndroidMediampCapabilityCache(::probeAndroidMediampDecoders)
+internal val androidMediampCapabilityCache = AndroidMediampCapabilityCache(::probeAndroidMediampDecoders)
 
 /** MediaMP 0.5.1 ExoPlayer / Media3 1.9.0; independent of the Windows mpv runtime. */
 internal fun androidMediampCapabilities(): PlayerCapabilities = androidMediampCapabilityCache.capabilities
+
+internal suspend fun resolveAndroidMediampCapabilities(): PlayerCapabilities =
+    androidMediampCapabilityCache.resolveCapabilities()
 
 /**
  * Codec availability is process/device scoped, rather than media or output-route scoped. Enumerate
  * once, on first use, so repeated factory/profile reads do not repeatedly query the platform.
  * Query failures propagate; an unavailable codec service must not masquerade as an empty profile.
  */
-internal class AndroidMediampCapabilityCache(decoders: () -> List<AndroidMediampDecoder>) {
-    val capabilities: PlayerCapabilities by lazy { createAndroidMediampCapabilities(decoders()) }
+internal class AndroidMediampCapabilityCache(
+    private val ioDispatcher: CoroutineDispatcher,
+    private val decoders: () -> List<AndroidMediampDecoder>,
+) {
+    constructor(decoders: () -> List<AndroidMediampDecoder>) : this(Dispatchers.IO, decoders)
+
+    @Volatile
+    private var cached: PlayerCapabilities? = null
+    private val mutex = Mutex()
+    private val syncLock = Any()
+
+    val capabilities: PlayerCapabilities
+        get() = cached ?: synchronized(syncLock) {
+            cached ?: createAndroidMediampCapabilities(decoders()).also { cached = it }
+        }
+
+    suspend fun resolveCapabilities(): PlayerCapabilities {
+        cached?.let { return it }
+        return mutex.withLock {
+            cached ?: withContext(ioDispatcher) {
+                synchronized(syncLock) {
+                    cached ?: createAndroidMediampCapabilities(decoders()).also { cached = it }
+                }
+            }
+        }
+    }
 }
 
 /** Plain values keep capability negotiation testable on a host JVM without executing Android APIs. */

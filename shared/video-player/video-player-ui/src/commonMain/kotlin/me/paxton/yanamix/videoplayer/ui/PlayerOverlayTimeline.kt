@@ -109,7 +109,7 @@ internal fun TimelineControlForTest(
     dragFraction: Float? = null,
 ) {
     TimelineControl(
-        position = position,
+        positionProvider = { position },
         cachedRanges = cachedRanges,
         onSeek = {},
         contentColor = contentColor,
@@ -119,7 +119,7 @@ internal fun TimelineControlForTest(
 
 @Composable
 internal fun TimelineControl(
-    position: PlayerPosition,
+    positionProvider: () -> PlayerPosition,
     cachedRanges: List<CachedRange>?,
     onSeek: (Duration) -> Unit,
     contentColor: Color,
@@ -129,116 +129,120 @@ internal fun TimelineControl(
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     showSeekPreviewThumbnails: Boolean = false,
 ) {
-    val duration = position.duration
-    val positionMillis = position.position.inWholeMilliseconds
-    val durationMillis = duration?.inWholeMilliseconds ?: 0L
+    PlayerPositionReadScope(positionProvider) { position ->
+        val duration = position.duration
+        val positionMillis = position.position.inWholeMilliseconds
+        val durationMillis = duration?.inWholeMilliseconds ?: 0L
 
-    // 已缓存区间归一化为 [0,1] 比例。数据来自后端上报的 PlayerBufferingState.cachedRanges
-    // （BufferingChanged 事件），不是 PlayerPosition——位置事件不携带缓存信息。
-    // 后端未上报（本地文件 / 该端无此指标）即不画，不臆造空列表——「没有缓存」与「不知道有没有
-    // 缓存」是两回事（与缓冲速度同一「能力缺席即隐藏」口径）。
-    val cachedFractions = cachedRanges
-        ?.takeIf { durationMillis > 0 }
-        ?.mapNotNull { range ->
-            val start = range.start.inWholeMilliseconds.coerceIn(0L, durationMillis)
-            val end = range.end.inWholeMilliseconds.coerceIn(0L, durationMillis)
-            if (end > start) {
-                (start.toFloat() / durationMillis)..(end.toFloat() / durationMillis)
-            } else {
-                null
-            }
+        // 已缓存区间归一化为 [0,1] 比例。数据来自后端上报的 PlayerBufferingState.cachedRanges
+        // （BufferingChanged 事件），不是 PlayerPosition——位置事件不携带缓存信息。
+        // 后端未上报（本地文件 / 该端无此指标）即不画，不臆造空列表——「没有缓存」与「不知道有没有
+        // 缓存」是两回事（与缓冲速度同一「能力缺席即隐藏」口径）。
+        val cachedFractions = remember(cachedRanges, durationMillis) {
+            cachedRanges
+                ?.takeIf { durationMillis > 0 }
+                ?.mapNotNull { range ->
+                    val start = range.start.inWholeMilliseconds.coerceIn(0L, durationMillis)
+                    val end = range.end.inWholeMilliseconds.coerceIn(0L, durationMillis)
+                    if (end > start) {
+                        (start.toFloat() / durationMillis)..(end.toFloat() / durationMillis)
+                    } else {
+                        null
+                    }
+                }
         }
 
-    // SliderState 的 valueRange 是构造期固定的，时长确定后需重建一次；用 key 让它随时长变化重建。
-    val sliderState = remember(durationMillis) {
-        SliderState(value = positionMillis.toFloat(), valueRange = 0f..durationMillis.coerceAtLeast(1L).toFloat())
-    }
-    // 拖拽期间进来的位置事件不得把滑块拉回（拖动手感），松手后恢复跟随。
-    // 直接赋值而非在 LaunchedEffect 里赋值：LaunchedEffect 的 body 在 composition 之后才执行，
-    // 会让 thumb 比同一帧算出的分界慢一帧——表现为竖线先动、间隙隔一帧才跟上。
-    if (!sliderState.isDragging && sliderState.value != positionMillis.toFloat()) {
-        sliderState.value = positionMillis.toFloat()
-    }
-    // 松手即发一次绝对精确 seek（mpv 会取消在途 seek 并跳到该点）。
-    sliderState.onValueChangeFinished = { onSeek(sliderState.value.toLong().milliseconds) }
+        // SliderState 的 valueRange 是构造期固定的，时长确定后需重建一次；用 key 让它随时长变化重建。
+        val sliderState = remember(durationMillis) {
+            SliderState(value = positionMillis.toFloat(), valueRange = 0f..durationMillis.coerceAtLeast(1L).toFloat())
+        }
+        // 拖拽期间进来的位置事件不得把滑块拉回（拖动手感），松手后恢复跟随。
+        // 直接赋值而非在 LaunchedEffect 里赋值：LaunchedEffect 的 body 在 composition 之后才执行，
+        // 会让 thumb 比同一帧算出的分界慢一帧——表现为竖线先动、间隙隔一帧才跟上。
+        if (!sliderState.isDragging && sliderState.value != positionMillis.toFloat()) {
+            sliderState.value = positionMillis.toFloat()
+        }
+        // 松手即发一次绝对精确 seek（mpv 会取消在途 seek 并跳到该点）。
+        sliderState.onValueChangeFinished = { onSeek(sliderState.value.toLong().milliseconds) }
 
-    // 已播放 / 未播放的分界。**必须与 thumb 取自同一个源**（sliderState.coercedValueAsFraction），
-    // 否则两者相差一帧：竖线先动、间隙随后跟上。拖动期间该值即手指位置，因此拖动会实时遮盖
-    // 缓存段；非拖动期间它等于上面刚同步进去的播放位置。
-    val boundaryFraction = overrideBoundaryFraction ?: sliderState.coercedValueAsFraction
+        // 已播放 / 未播放的分界。**必须与 thumb 取自同一个源**（sliderState.coercedValueAsFraction），
+        // 否则两者相差一帧：竖线先动、间隙随后跟上。拖动期间该值即手指位置，因此拖动会实时遮盖
+        // 缓存段；非拖动期间它等于上面刚同步进去的播放位置。
+        val boundaryFraction = overrideBoundaryFraction ?: sliderState.coercedValueAsFraction
 
-    // —— 悬停预览状态 ——
-    // hoverFraction 非 null 即「指针正悬停在进度条上」。仅指针环境有意义：触摸端没有悬停态
-    // （按下即拖动），下面的 onPointerEvent 也只在指针环境挂载。
-    var hoverFraction by remember { mutableStateOf<Float?>(null) }
-    var trackWidthPx by remember { mutableStateOf(0f) }
-    val inputProfile = LocalInputProfile.current
-    val hoverEnabled = inputProfile == InputProfile.Pointer && durationMillis > 0
-    // 时间提示立即跟随，不做任何 debounce：它只是一次纯计算，没有 IO。
-    val hoverPosition = hoverFraction
-        ?.takeIf { durationMillis > 0 }
-        ?.let { fraction -> (durationMillis * fraction.toDouble()).toLong().milliseconds }
+        // —— 悬停预览状态 ——
+        // hoverFraction 非 null 即「指针正悬停在进度条上」。仅指针环境有意义：触摸端没有悬停态
+        // （按下即拖动），下面的 onPointerEvent 也只在指针环境挂载。
+        var hoverFraction by remember { mutableStateOf<Float?>(null) }
+        var trackWidthPx by remember { mutableStateOf(0f) }
+        val inputProfile = LocalInputProfile.current
+        val hoverEnabled = inputProfile == InputProfile.Pointer && durationMillis > 0
+        // 时间提示立即跟随，不做任何 debounce：它只是一次纯计算，没有 IO。
+        val hoverPosition = hoverFraction
+            ?.takeIf { durationMillis > 0 }
+            ?.let { fraction -> (durationMillis * fraction.toDouble()).toLong().milliseconds }
 
-    Column {
-        Box {
-            Slider(
-                state = sliderState,
-                enabled = durationMillis > 0,
-                modifier = Modifier
-                    .onSizeChanged { trackWidthPx = it.width.toFloat() }
-                    .then(
-                        if (hoverEnabled) {
-                            Modifier.timelineHoverTracking(
-                                thumbWidthPx = with(LocalDensity.current) { TimelineThumbWidth.toPx() },
-                                trackWidthPx = { trackWidthPx },
-                                onHoverFractionChange = { hoverFraction = it },
-                            )
-                        } else {
-                            Modifier
-                        },
-                    ),
-                // thumb 交给 track 插槽内的 Canvas 一起画，这里给一个空 thumb。
-                //
-                // 为什么不能用 M3 的默认 thumb：它是 Slider 布局的一个子组件，落位经整数像素取整——
-                // 实测其重心恒为 299.5 / 300.5 / 301.5，delta 只会是 0 或 1。25 分钟的片长配约 1500px
-                // 宽的进度条时，播放 1 秒 thumb 才移动约 1px，取整后就是「每秒跳一格」；而同一时刻自绘
-                // 轨道的抗锯齿已在做亚像素过渡（同样条件下 +200ms 就有 36 个像素在变）。
-                // 把 thumb 画进 Canvas 后，它与轨道共用一套浮点坐标，亚像素精度一致。
-                //
-                // 仍保留 Slider 的 thumb 插槽（给一个不可见的占位）：thumb 的尺寸参与 Slider 的布局与
-                // 手势命中区域计算，直接传空会让可拖动区域塌陷。
-                thumb = { Spacer(Modifier.size(TimelineThumbWidth, TimelineThumbHeight)) },
-                track = {
-                    TimelineTrack(
-                        boundaryFraction = boundaryFraction,
-                        cachedFractions = cachedFractions,
+        Column {
+            Box {
+                Slider(
+                    state = sliderState,
+                    enabled = durationMillis > 0,
+                    modifier = Modifier
+                        .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                        .then(
+                            if (hoverEnabled) {
+                                Modifier.timelineHoverTracking(
+                                    thumbWidthPx = with(LocalDensity.current) { TimelineThumbWidth.toPx() },
+                                    trackWidthPx = { trackWidthPx },
+                                    onHoverFractionChange = { hoverFraction = it },
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    // thumb 交给 track 插槽内的 Canvas 一起画，这里给一个空 thumb。
+                    //
+                    // 为什么不能用 M3 的默认 thumb：它是 Slider 布局的一个子组件，落位经整数像素取整——
+                    // 实测其重心恒为 299.5 / 300.5 / 301.5，delta 只会是 0 或 1。25 分钟的片长配约 1500px
+                    // 宽的进度条时，播放 1 秒 thumb 才移动约 1px，取整后就是「每秒跳一格」；而同一时刻自绘
+                    // 轨道的抗锯齿已在做亚像素过渡（同样条件下 +200ms 就有 36 个像素在变）。
+                    // 把 thumb 画进 Canvas 后，它与轨道共用一套浮点坐标，亚像素精度一致。
+                    //
+                    // 仍保留 Slider 的 thumb 插槽（给一个不可见的占位）：thumb 的尺寸参与 Slider 的布局与
+                    // 手势命中区域计算，直接传空会让可拖动区域塌陷。
+                    thumb = { Spacer(Modifier.size(TimelineThumbWidth, TimelineThumbHeight)) },
+                    track = {
+                        TimelineTrack(
+                            boundaryFraction = boundaryFraction,
+                            cachedFractions = cachedFractions,
+                        )
+                    },
+                )
+                if (hoverPosition != null) {
+                    SeekPreviewHoverCard(
+                        position = hoverPosition,
+                        hoverFraction = hoverFraction ?: 0f,
+                        trackWidthPx = trackWidthPx,
+                        seekPreviewImageUrl = seekPreviewImageUrl.takeIf { showSeekPreviewThumbnails },
                     )
-                },
-            )
-            if (hoverPosition != null) {
-                SeekPreviewHoverCard(
-                    position = hoverPosition,
-                    hoverFraction = hoverFraction ?: 0f,
-                    trackWidthPx = trackWidthPx,
-                    seekPreviewImageUrl = seekPreviewImageUrl.takeIf { showSeekPreviewThumbnails },
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = position.position.formatClock(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor,
+                )
+                Text(
+                    text = duration?.formatClock() ?: "--:--",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor,
                 )
             }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = position.position.formatClock(),
-                style = MaterialTheme.typography.bodySmall,
-                color = contentColor,
-            )
-            Text(
-                text = duration?.formatClock() ?: "--:--",
-                style = MaterialTheme.typography.bodySmall,
-                color = contentColor,
-            )
         }
     }
 }

@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,27 +17,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
-import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
-import me.paxton.yanamix.domain.aggregation.PartitionStatus
+import me.paxton.yanamix.data.retry.AggregatePartitionCoordinator
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
-import me.paxton.yanamix.domain.aggregation.preserveItemsFrom
-import me.paxton.yanamix.domain.aggregation.replacePartitionKeepingItems
 import me.paxton.yanamix.domain.error.DomainError
-import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
-import me.paxton.yanamix.domain.media.MediaImage
-import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.ui.strings.Res
@@ -56,20 +46,20 @@ import me.paxton.yanamix.ui.strings.aggregate_search_partition_empty
 import me.paxton.yanamix.ui.strings.common_retry
 import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.FallbackNotice
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
+import me.paxton.yanamix.ui.foundation.component.ServerPartitionSection
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
-import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
+import me.paxton.yanamix.ui.foundation.media.imageUrl
+import me.paxton.yanamix.ui.foundation.media.images
+import me.paxton.yanamix.ui.foundation.media.open
+import me.paxton.yanamix.ui.foundation.media.stableKey
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.data.retry.PartitionRetryTracker
-import me.paxton.yanamix.data.retry.retryContentLoad
-import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 /**
  * 聚合搜索页 Route（ADR-0042 §4）：聚合模式开启时替代单服务器 [SearchRoute]，同一关键词向各「参与聚合」
@@ -117,13 +107,11 @@ class AggregateSearchStateHolder(
     private val _state = MutableStateFlow<AggregateSearchUiState>(AggregateSearchUiState.Idle())
     val state: StateFlow<AggregateSearchUiState> = _state.asStateFlow()
 
-    private var loadJob: Job? = null
-    private var loadGeneration = 0L
-    private val partitionRetries = PartitionRetryTracker<String>()
+    private val coordinator = AggregatePartitionCoordinator<SearchResult, String>(scope)
 
     fun updateQuery(query: String) {
         val current = _state.value
-        if (query != current.query) invalidateActiveRequests()
+        if (query != current.query) coordinator.invalidateActiveRequests()
         _state.value = if (query.isBlank()) {
             AggregateSearchUiState.Idle(query = query, options = current.options)
         } else {
@@ -178,36 +166,23 @@ class AggregateSearchStateHolder(
 
     fun retryPartition(server: ServerProfile) {
         val current = _state.value as? AggregateSearchUiState.Content ?: return
-        val generation = loadGeneration
-        val key = server.id.value
-        val retryToken = partitionRetries.begin(key)
-        replacePartitionIfCurrent(
-            generation = generation,
-            query = current.query,
-            options = current.options,
-            partition = current.partitions.firstOrNull { it.server.id == server.id }
-                ?.copy(status = PartitionStatus.Loading)
-                ?: return,
-        )
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            val result = retryContentLoad(
-                initialFailureCount = 0,
-                isRetryableFailure = { it.hasRetryableContentFailure() },
-            ) {
+        coordinator.retryPartition(
+            server = server,
+            key = server.id.value,
+            isCurrent = { _state.value.query == current.query && _state.value.options == current.options },
+            currentPartitions = { (_state.value as? AggregateSearchUiState.Content)?.partitions },
+            onSnapshot = { snapshot, _ ->
+                _state.value = snapshot.toContentState(current.query, current.options)
+            },
+            fetchPartition = {
                 aggregateContentUseCase.searchPartition(
                     server = server,
                     keyword = current.query,
                     mediaTypes = current.options.mediaTypes,
                     includePeople = current.options.includeActors,
                 )
-            }
-            if (partitionRetries.isCurrent(key, retryToken)) {
-                replacePartitionIfCurrent(generation, current.query, current.options, result)
-            }
-            partitionRetries.finish(key, retryToken)
-        }
-        partitionRetries.attach(key, job)
-        job.start()
+            },
+        )
     }
 
     private fun startLoad(
@@ -215,102 +190,37 @@ class AggregateSearchStateHolder(
         options: SearchOptions,
         preserveContent: AggregateSearchUiState.Content? = null,
     ) {
-        val generation = invalidateActiveRequests()
         if (preserveContent == null) {
             _state.value = AggregateSearchUiState.Loading(query = query, options = options)
         }
-        loadJob = scope.launch {
-            aggregateContentUseCase.search(
-                keyword = query,
-                mediaTypes = options.mediaTypes,
-                includePeople = options.includeActors,
-            ).collect { result ->
-                if (!isCurrentRequest(generation, query, options)) return@collect
-                when (result) {
-                    is DomainResult.Failure -> {
-                        _state.value = preserveContent?.copy(isRefreshing = false)
-                            ?: AggregateSearchUiState.Error(query, options, result.error.message)
-                    }
-                    is DomainResult.Success -> when (val update = result.value) {
-                        is ServerPartitionUpdate.Initialized -> {
-                            val snapshot = if (preserveContent == null) {
-                                update.value
-                            } else {
-                                update.value.preserveItemsFrom(preserveContent.partitions)
-                            }
-                            _state.value = snapshot.toContentState(query, options)
-                        }
-                        is ServerPartitionUpdate.Updated -> handlePartitionUpdate(
-                            generation = generation,
-                            query = query,
-                            options = options,
-                            partition = update.partition,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun handlePartitionUpdate(
-        generation: Long,
-        query: String,
-        options: SearchOptions,
-        partition: ServerPartition<SearchResult>,
-    ) {
-        if (partition.hasRetryableContentFailure()) {
-            replacePartitionIfCurrent(generation, query, options, partition.copy(status = PartitionStatus.Loading))
-            launchAutomaticPartitionRetry(generation, query, options, partition.server)
-        } else {
-            replacePartitionIfCurrent(generation, query, options, partition)
-        }
-    }
-
-    private fun launchAutomaticPartitionRetry(
-        generation: Long,
-        query: String,
-        options: SearchOptions,
-        server: ServerProfile,
-    ) {
-        val key = server.id.value
-        val retryToken = partitionRetries.begin(key)
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            val result = retryContentLoad(
-                initialFailureCount = 1,
-                isRetryableFailure = { it.hasRetryableContentFailure() },
-            ) {
-                aggregateContentUseCase.searchPartition(server, query, options.mediaTypes, options.includeActors)
-            }
-            if (partitionRetries.isCurrent(key, retryToken)) {
-                replacePartitionIfCurrent(generation, query, options, result)
-            }
-            partitionRetries.finish(key, retryToken)
-        }
-        partitionRetries.attach(key, job)
-        job.start()
-    }
-
-    private fun replacePartitionIfCurrent(
-        generation: Long,
-        query: String,
-        options: SearchOptions,
-        partition: ServerPartition<SearchResult>,
-    ) {
-        if (!isCurrentRequest(generation, query, options)) return
-        val current = _state.value as? AggregateSearchUiState.Content ?: return
-        val snapshot = ServerPartitioned(current.partitions).replacePartitionKeepingItems(partition)
-        _state.value = snapshot.toContentState(query, options)
-    }
-
-    private fun isCurrentRequest(generation: Long, query: String, options: SearchOptions): Boolean =
-        generation == loadGeneration && _state.value.query == query && _state.value.options == options
-
-    private fun invalidateActiveRequests(): Long {
-        loadGeneration++
-        loadJob?.cancel()
-        loadJob = null
-        partitionRetries.cancelAll()
-        return loadGeneration
+        coordinator.observePartitionStream(
+            preservePartitions = preserveContent?.partitions,
+            isCurrent = { _state.value.query == query && _state.value.options == options },
+            retryKey = { it.id.value },
+            currentPartitions = { (_state.value as? AggregateSearchUiState.Content)?.partitions },
+            onSnapshot = { snapshot, _ ->
+                _state.value = snapshot.toContentState(query, options)
+            },
+            onFailure = { error ->
+                _state.value = preserveContent?.copy(isRefreshing = false)
+                    ?: AggregateSearchUiState.Error(query, options, error.message)
+            },
+            fetchPartition = { server ->
+                aggregateContentUseCase.searchPartition(
+                    server = server,
+                    keyword = query,
+                    mediaTypes = options.mediaTypes,
+                    includePeople = options.includeActors,
+                )
+            },
+            stream = {
+                aggregateContentUseCase.search(
+                    keyword = query,
+                    mediaTypes = options.mediaTypes,
+                    includePeople = options.includeActors,
+                )
+            },
+        )
     }
 
     private fun ServerPartitioned<SearchResult>.toContentState(
@@ -462,98 +372,18 @@ private fun AggregateSearchContent(
             item(key = "partition-${partition.server.id.value}") {
                 ServerPartitionSection(
                     partition = partition,
-                    searchStrings = searchStrings,
-                    strings = strings,
+                    retryContentDescription = strings.retry,
+                    emptyMessage = strings.partitionEmpty,
+                    degradedMessage = strings::partitionDegraded,
                     onRetry = { onPartitionRetry(partition.server) },
-                    onMediaClick = onMediaClick,
-                    onPersonClick = onPersonClick,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FallbackNotice(message: String) {
-    Text(
-        text = message,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacingL, vertical = spacingXS),
-    )
-}
-
-@Composable
-private fun ServerPartitionSection(
-    partition: ServerPartition<SearchResult>,
-    searchStrings: SearchStrings,
-    strings: AggregateSearchStrings,
-    onRetry: () -> Unit,
-    onMediaClick: (MediaRef) -> Unit,
-    onPersonClick: (PersonRef) -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(spacingS),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = spacingL),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start,
-        ) {
-            YanamixRefreshButton(
-                isRefreshing = partition.status == PartitionStatus.Loading,
-                onRefresh = onRetry,
-                contentDescription = strings.retry,
-            )
-            Text(
-                text = partition.server.name.ifBlank { partition.server.baseUrl },
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        when (val status = partition.status) {
-            is PartitionStatus.Degraded -> {
-                if (partition.items.isNotEmpty()) {
-                    SearchResultRail(partition.items, searchStrings, onMediaClick, onPersonClick)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacingL),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = strings.partitionDegraded(status.error),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
+                ) { items ->
+                    SearchResultRail(
+                        items = items,
+                        searchStrings = searchStrings,
+                        onMediaClick = onMediaClick,
+                        onPersonClick = onPersonClick,
                     )
                 }
-            }
-            PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
-                SearchResultRail(partition.items, searchStrings, onMediaClick, onPersonClick)
-            }
-            PartitionStatus.Success -> if (partition.items.isEmpty()) {
-                Text(
-                    text = strings.partitionEmpty,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = spacingL),
-                )
-            } else {
-                SearchResultRail(
-                    items = partition.items,
-                    searchStrings = searchStrings,
-                    onMediaClick = onMediaClick,
-                    onPersonClick = onPersonClick,
-                )
             }
         }
     }
@@ -610,56 +440,14 @@ private fun SearchResultRail(
             itemCount = items.size,
             visibleIndexes = loadState.visibleIndexes,
             attemptedIndexes = loadState.attemptedIndexes,
-            preloadImageUrl = { idx -> items[idx].primaryImageUrl() },
+            preloadImageUrl = { idx ->
+                val result = items[idx]
+                result.imageUrl(MediaImageKind.Primary) ?: result.images().firstOrNull()?.url
+            },
             onPreloadAttempted = loadState.markAttempted,
         )
     }
 }
-
-// region 展示辅助
-
-private fun SearchResult.stableKey(): String = when (this) {
-    is SearchResult.Media -> "media:${item.ref.serverId.value}:${item.ref.mediaId.value}"
-    is SearchResult.Person -> "person:${person.ref.serverId.value}:${person.ref.personId.value}:${person.name}"
-}
-
-private fun SearchResult.cardTitle(): String = when (this) {
-    is SearchResult.Media -> item.title
-    is SearchResult.Person -> person.name
-}
-
-private fun SearchResult.cardSubtitle(strings: SearchStrings): String = when (this) {
-    is SearchResult.Media -> {
-        val typeName = strings.mediaTypeLabel(item.type)
-        val yearLabel = item.searchYearRangeLabel(strings.ongoingPresent)
-        yearLabel?.let { "$typeName · $it" } ?: typeName
-    }
-    is SearchResult.Person -> strings.actorResult
-}
-
-private fun SearchResult.cardImages(): List<MediaImage> = when (this) {
-    is SearchResult.Media -> item.images
-    is SearchResult.Person -> person.images
-}
-
-private fun SearchResult.primaryImageUrl(): String? {
-    val images = cardImages()
-    return images.firstOrNull { it.kind == me.paxton.yanamix.domain.media.MediaImageKind.Primary }?.url
-        ?: images.firstOrNull()?.url
-}
-
-// 集数角标仅剧集 / 季（电影不需要集数），与单服务器收藏 / 搜索一致。
-private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
-    if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
-
-private fun SearchResult.open(onMediaClick: (MediaRef) -> Unit, onPersonClick: (PersonRef) -> Unit) {
-    when (this) {
-        is SearchResult.Media -> onMediaClick(item.ref)
-        is SearchResult.Person -> onPersonClick(person.ref)
-    }
-}
-
-// endregion
 
 // region 文案（Compose Multiplatform string resources）
 

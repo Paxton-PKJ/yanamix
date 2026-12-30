@@ -99,7 +99,9 @@ internal fun SourceMenu(
         overlayViewportSize = overlayViewportSize,
         onExpandedChange = onExpandedChange,
     ) { closeMenu ->
-        val displayNames = versionDisplayNames(sources, versionNameContext)
+        val displayNames = remember(sources, versionNameContext) {
+            versionDisplayNames(sources, versionNameContext)
+        }
         sources.forEach { source ->
             SourceMenuItem(
                 source = source,

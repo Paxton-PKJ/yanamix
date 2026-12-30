@@ -152,6 +152,13 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeries
+import me.paxton.yanamix.ui.foundation.media.imageUrl
+import me.paxton.yanamix.ui.foundation.media.images
+import me.paxton.yanamix.ui.foundation.media.open
+import me.paxton.yanamix.ui.foundation.media.stableKey
+import me.paxton.yanamix.ui.foundation.media.title
+import me.paxton.yanamix.ui.foundation.media.yearRangeLabel
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
@@ -1868,16 +1875,6 @@ private fun SearchResult.resultType(): SearchResultType = when (this) {
     is SearchResult.Person -> SearchResultType.Actor
 }
 
-private fun SearchResult.stableKey(): String = when (this) {
-    is SearchResult.Media -> "media:${item.ref.serverId.value}:${item.ref.mediaId.value}"
-    is SearchResult.Person -> "person:${person.ref.serverId.value}:${person.ref.personId.value}:${person.name}"
-}
-
-private fun SearchResult.title(): String = when (this) {
-    is SearchResult.Media -> item.title
-    is SearchResult.Person -> person.name
-}
-
 private fun SearchResult.subtitle(strings: SearchStrings): String = when (this) {
     is SearchResult.Media -> {
         val typeName = strings.mediaTypeLabel(item.type)
@@ -1887,24 +1884,8 @@ private fun SearchResult.subtitle(strings: SearchStrings): String = when (this) 
     is SearchResult.Person -> strings.actorResult
 }
 
-internal fun MediaItem.searchYearRangeLabel(ongoingPresent: String): String? {
-    val startYear = productionYear
-    val endYear = productionEndYear
-    return when {
-        startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-$ongoingPresent"
-        startYear != null -> startYear.toString()
-        endYear != null -> endYear.toString()
-        else -> null
-    }
-}
-
-private fun SearchResult.images(): List<MediaImage> = when (this) {
-    is SearchResult.Media -> item.images
-    is SearchResult.Person -> person.images
-}
-
-private fun SearchResult.imageUrl(kind: MediaImageKind): String? = images().firstOrNull { it.kind == kind }?.url
+internal fun MediaItem.searchYearRangeLabel(ongoingPresent: String): String? =
+    yearRangeLabel(ongoingPresent)
 
 // 海报角标：集数仅剧集（电影不传），评分有即显示。Person 无角标。
 @Composable
@@ -1914,16 +1895,6 @@ private fun BoxScope.posterBadges(result: SearchResult) {
         episodeCount = item.episodeCountIfSeries(),
         communityRating = item.communityRating,
     )
-}
-
-private fun MediaItem.episodeCountIfSeries(): Int? =
-    if (type == MediaType.Series) episodeCount else null
-
-private fun SearchResult.open(onMediaClick: (MediaRef) -> Unit, onPersonClick: (PersonRef) -> Unit) {
-    when (this) {
-        is SearchResult.Media -> onMediaClick(item.ref)
-        is SearchResult.Person -> onPersonClick(person.ref)
-    }
 }
 
 private fun SearchUiState.withQuery(query: String): SearchUiState = when (this) {
