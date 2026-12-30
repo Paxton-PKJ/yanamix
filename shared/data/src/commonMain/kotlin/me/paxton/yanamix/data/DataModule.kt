@@ -90,6 +90,7 @@ val dataRealServerModule get() = module {
         SettingsRepository(
             store = get<SettingsStore>(),
             scope = get<DataResources>().scope,
+            logger = getOrNull(),
         )
     } onClose { it?.close() }
     // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
@@ -180,7 +181,6 @@ val dataRealServerModule get() = module {
             invalidateServerCache = get<SqlCacheLifecycle>()::invalidateServer,
             invalidateInFlightCache = { serverId ->
                 get<CacheInFlightCoordinator>().invalidateServer(serverId.value)
-                get<CachingMediaRepository>().onSessionChanged(serverId)
             },
             // 经同步器丢弃：同一入口删除 SQL 行并清除内存阻塞集，避免删除后角标仍停在 Blocked（分支 2 第 4 项）。
             discardPendingOperations = { serverId ->

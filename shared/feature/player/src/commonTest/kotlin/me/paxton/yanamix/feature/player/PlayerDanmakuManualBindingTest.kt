@@ -104,4 +104,77 @@ class PlayerDanmakuManualBindingTest {
         assertEquals(listOf("m2"), host.loadedIds, "B 的结果照常提交")
         assertEquals("SrcManualB", panelState.currentSourceName, "B 的匹配信息照常提交")
     }
+
+    @Test
+    fun manualSelectWithCompatibleEpisodeId_redactsLogsWhilePreservingRealBindingAndFetchId() = runTest {
+        val secretHost = "private.danmaku.example"
+        val secretQuery = "token=bind-secret-42"
+        val compatibleEpisodeId = "https://$secretHost/api?$secretQuery|ep-42"
+        var shouldFail = false
+        val useCase = FakeDanmakuUseCase(
+            onManualFetch = { _, _ ->
+                if (shouldFail) {
+                    DomainResult.Failure(DomainError.ExternalFailure("Provider failed (IllegalStateException)"))
+                } else {
+                    DomainResult.Success(testOutcome("私有兼容源", "Anime", listOf("d1")))
+                }
+            },
+        )
+        val settings = TestDanmakuSettings()
+        val host = RecordingDanmakuLoadHost()
+        val panelState = DanmakuPanelState()
+        val entries = mutableListOf<me.paxton.yanamix.platform.api.logging.LogEntry>()
+        val sink = object : me.paxton.yanamix.platform.api.logging.LogSink {
+            override suspend fun append(entry: me.paxton.yanamix.platform.api.logging.LogEntry) {
+                synchronized(entries) { entries += entry }
+            }
+        }
+        val noopDelegate = object : me.paxton.yanamix.platform.api.logging.AppLogger {
+            override fun log(
+                level: me.paxton.yanamix.platform.api.logging.LogLevel,
+                tag: String,
+                message: String,
+                cause: Throwable?,
+                context: me.paxton.yanamix.platform.api.logging.LogContext?,
+            ) = Unit
+        }
+        val storageLogger = me.paxton.yanamix.platform.api.logging.StorageBackedLogger(noopDelegate, sink, this)
+        val loader = PlayerDanmakuLoader(this, useCase, settings, host, panelState, logger = storageLogger)
+
+        loader.manualSelect(
+            ManualSelectItem("dandanplay-compatible", compatibleEpisodeId, "Anime - Ep 1"),
+            testRef("srv", "media-1"),
+        )
+        advanceUntilIdle()
+
+        shouldFail = true
+        loader.manualSelect(
+            ManualSelectItem("dandanplay-compatible", compatibleEpisodeId, "Anime - Ep 1"),
+            testRef("srv", "media-1"),
+        )
+        advanceUntilIdle()
+        storageLogger.close()
+
+        assertEquals(
+            listOf("dandanplay-compatible" to compatibleEpisodeId, "dandanplay-compatible" to compatibleEpisodeId),
+            useCase.manualFetchIds,
+            "真实 fetch episodeId 不得改动",
+        )
+        assertEquals(
+            listOf(Triple("srv", "media-1", "dandanplay-compatible|$compatibleEpisodeId")),
+            settings.bindingWrites,
+            "真实绑定 ID 不得改动",
+        )
+        assertTrue(entries.isNotEmpty())
+        entries.forEach { entry ->
+            assertTrue(secretHost !in entry.message, "message 不得暴露兼容源地址: ${entry.message}")
+            assertTrue(secretQuery !in entry.message, "message 不得暴露查询参数: ${entry.message}")
+            val throwable = entry.throwableMessage.orEmpty()
+            assertTrue(secretHost !in throwable, "throwableMessage 不得暴露兼容源地址: $throwable")
+            assertTrue(secretQuery !in throwable, "throwableMessage 不得暴露查询参数: $throwable")
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            assertTrue(secretHost !in extrasText, "extras 不得暴露兼容源地址: $extrasText")
+            assertTrue(secretQuery !in extrasText, "extras 不得暴露查询参数: $extrasText")
+        }
+    }
 }

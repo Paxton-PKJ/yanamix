@@ -65,6 +65,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -492,7 +493,7 @@ private fun ServerListContent(
         ) {
             Icon(
                 imageVector = Icons.Filled.Add,
-                contentDescription = "添加服务器",
+                contentDescription = localizedAppText("添加服务器", "Add server"),
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
@@ -622,11 +623,11 @@ private fun ServerMenuButton(
     Box {
         YanamixIconButton(
             onClick = { expanded = true },
-            contentDescription = "服务器选项菜单",
+            contentDescription = localizedAppText("服务器选项菜单", "Server options menu"),
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
-                contentDescription = "服务器选项菜单",
+                contentDescription = null,
             )
         }
         YanamixDropdownMenu(

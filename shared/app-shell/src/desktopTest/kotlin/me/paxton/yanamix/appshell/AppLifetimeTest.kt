@@ -448,6 +448,7 @@ class AppLifetimeTest {
             val initialLibrary = initialHolders.libraryHolder!!
             val initialSearch = initialHolders.searchHolder.value!!
             val initialFavorites = initialHolders.favoritesHolder.value!!
+            waitUntil { libraryObserveCalls.get() >= 1 && suggestionCalls.get() >= 1 }
             waitForIdle()
             val librariesBeforeTabSwitch = libraryObserveCalls.get()
             val suggestionsBeforeTabSwitch = suggestionCalls.get()

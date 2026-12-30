@@ -5,10 +5,10 @@
 Accepted（用户 2026-08-26 在 ADR-0055 / ADR-0056 同轮之后追加批准；设计分歧点由用户选定「选项 1」）
 
 - 兑现 [ADR-0056](0056-media-detail-snapshot-cache.md)「已知未覆盖」第 1 项。
-- 沿用 [ADR-0045](0045-cache-identity-and-snapshot-semantics.md) 的 `CacheScope(serverId, userId)`；
+- 沿用 [ADR-0045](0045-cache-and-image-loading-identity-lifecycle.md) 的 `CacheScope(serverId, userId)`；
   与 [ADR-0056](0056-media-detail-snapshot-cache.md) 的表同类：**不参与** §3 的 reference-safe cleanup。
 - 沿用 [ADR-0051](0051-repository-storage-off-main-thread.md)：本表读写同在 `storageContext`。
-- **不改** [ADR-0041](0041-realtime-endpoints-and-cache-boundary.md) 对 `resolvePlayback` 的实时定位。
+- **不改** `resolvePlayback` 的实时定位，见本文第 8 节。原引文件 `0041-realtime-endpoints-and-cache-boundary.md` 在公开基线中不可得，同号刷新机制 ADR 不能代替原文。
 
 ## Context
 
