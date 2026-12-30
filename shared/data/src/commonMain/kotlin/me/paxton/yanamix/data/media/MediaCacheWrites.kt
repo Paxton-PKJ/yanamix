@@ -579,10 +579,10 @@ internal class MediaCacheWrites(
                 // UserData.IsFavorite 在稀疏 UserData 中仍显式返回；因此 Browse/Latest/WatchHistory
                 // 都是收藏值稠密来源，回源时应以本次服务器值替换，而不是保留 NULL。未带
                 // EnableUserData 的 6 个查询构造器均不产出 MediaItem，本判据不推广到那些路径。
-                val userStateFavorite = if (responseIsCurrent) {
+                val userStateFavorite = if (responseIsCurrent || existingUserState.is_favorite == null) {
                     if (item.isFavorite) 1L else 0L
                 } else {
-                    existingUserState?.is_favorite
+                    existingUserState.is_favorite
                 }
                 cache.cachedMediaItemContributionQueries.insertOrReplace(
                     server_id = scope.serverId.value,
@@ -786,10 +786,10 @@ internal class MediaCacheWrites(
                 } else {
                     existing?.last_played_epoch_ms
                 },
-                is_favorite = if (responseIsCurrent) {
+                is_favorite = if (responseIsCurrent || existing.is_favorite == null) {
                     if (input.isFavorite) 1L else 0L
                 } else {
-                    existing?.is_favorite
+                    existing.is_favorite
                 },
                 unplayed_item_count = if (input.replaceUnplayedItemCount) {
                     input.unplayedItemCount?.toLong()

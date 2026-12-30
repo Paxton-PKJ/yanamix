@@ -7886,6 +7886,171 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun olderListRefreshBackfillsNullFavoriteFromCompleteProgressWithoutRollingBackNewerProgress() = runTest {
+        val now = 200L
+        val ref = MediaRef(serverId, MediaId("media-backfill-list"))
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(mediaItem(ref.mediaId.value, "Backfill List").copy(isFavorite = true)),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+
+        val pending = fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = ref.mediaId,
+                position = 45.seconds,
+                duration = 120.seconds,
+            ),
+            lastPlayedEpochMs = 1_700_000_000_000L,
+        )
+        fixture.pendingOperationStore.markInFlight(pending.id)
+        assertTrue(
+            fixture.pendingOperationStore.completeProgress(
+                id = pending.id,
+                positionMs = 45_000L,
+                durationMs = 120_000L,
+                lastPlayedEpochMs = 1_700_000_000_000L,
+                responseReceivedAtEpochMs = 500L,
+            ),
+        )
+        assertNull(
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, listOf(ref.mediaId.value))
+                .executeAsOne()
+                .is_favorite,
+        )
+
+        // Older list refresh (now = 200L < 500L): must backfill null is_favorite without
+        // overwriting newer progress or rolling back cached_at_epoch_ms.
+        val refreshed = assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        val item = refreshed.single()
+        assertTrue(item.isFavorite)
+        val watched = assertNotNull(item.watchedState)
+        assertEquals(WatchStatus.InProgress, watched.status)
+        assertEquals(45_000L, watched.position?.position?.inWholeMilliseconds)
+        assertEquals(120_000L, watched.position?.duration?.inWholeMilliseconds)
+        assertEquals(1_700_000_000_000L, watched.lastPlayedDate?.toEpochMilliseconds())
+
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf(ref.mediaId.value))
+            .executeAsOne()
+        assertEquals(1L, stored.is_favorite)
+        assertEquals(500L, stored.cached_at_epoch_ms)
+        assertNull(stored.watched_status)
+        assertEquals(45_000L, stored.playback_position_ms)
+
+        // Cache-only read must succeed (not CacheRead.Corrupt).
+        val cached = assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(1, cached.size)
+        assertTrue(cached.single().isFavorite)
+        assertEquals(WatchStatus.InProgress, cached.single().watchedState?.status)
+    }
+
+    @Test
+    fun olderListRefreshDoesNotOverwriteNewerConfirmedFavoriteAndRespectsPendingFavoriteOverlay() = runTest {
+        val now = 200L
+        val ref = MediaRef(serverId, MediaId("media-preserve-fav"))
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(mediaItem(ref.mediaId.value, "Preserve Fav").copy(isFavorite = false)),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+
+        val favOp = fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+        fixture.pendingOperationStore.markInFlight(favOp.id)
+        assertTrue(fixture.pendingOperationStore.completeFavorite(favOp.id, favorite = true, responseReceivedAtEpochMs = 500L))
+
+        val refreshed = assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertTrue(refreshed.single().isFavorite, "older refresh must not roll back newer confirmed favorite")
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf(ref.mediaId.value))
+            .executeAsOne()
+        assertEquals(1L, stored.is_favorite)
+        assertEquals(500L, stored.cached_at_epoch_ms)
+
+        // Now test pending SetFavorite overlay when an older refresh backfills a null is_favorite.
+        val refPending = MediaRef(serverId, MediaId("media-backfill-pending-fav"))
+        datasource.browseItems = listOf(mediaItem(refPending.mediaId.value, "Pending Fav").copy(isFavorite = false))
+        val watchedOp = fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = refPending.mediaId.value,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Watched.name,
+            ),
+        )
+        fixture.pendingOperationStore.markInFlight(watchedOp.id)
+        assertTrue(fixture.pendingOperationStore.completeWatched(watchedOp.id, WatchStatus.Watched, responseReceivedAtEpochMs = 500L))
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = refPending.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+
+        val pendingRefreshed = assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertTrue(pendingRefreshed.single().isFavorite, "pending SetFavorite must still overlay backfilled is_favorite on read")
+        val storedPending = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf(refPending.mediaId.value))
+            .executeAsOne()
+        assertEquals(0L, storedPending.is_favorite)
+        assertEquals(500L, storedPending.cached_at_epoch_ms)
+    }
+
+    @Test
+    fun olderDetailRefreshBackfillsNullFavoriteFromCompleteWatchedWithoutRollingBackNewerConfirmation() = runTest {
+        val now = 200L
+        val ref = MediaRef(serverId, MediaId("series-1"))
+        val datasource = CountingMediaDatasource(
+            detailResult = fullDetail().copy(isFavorite = true, watchedState = null),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+
+        val watchedOp = fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = ref.mediaId.value,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Watched.name,
+            ),
+        )
+        fixture.pendingOperationStore.markInFlight(watchedOp.id)
+        assertTrue(fixture.pendingOperationStore.completeWatched(watchedOp.id, WatchStatus.Watched, responseReceivedAtEpochMs = 500L))
+        assertNull(
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, listOf(ref.mediaId.value))
+                .executeAsOne()
+                .is_favorite,
+        )
+
+        assertSuccess(fixture.repository.details(ref))
+
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf(ref.mediaId.value))
+            .executeAsOne()
+        assertEquals(1L, stored.is_favorite)
+        assertEquals(WatchStatus.Watched.name, stored.watched_status)
+        assertEquals(500L, stored.cached_at_epoch_ms)
+
+        val cachedDetail = assertSuccess(fixture.repository.cachedDetail(ref))
+        assertTrue(cachedDetail.isFavorite)
+        assertEquals(WatchStatus.Watched, cachedDetail.watchedState?.status)
+    }
+
+    @Test
     fun detailCacheMissIsAnExplicitNotFoundWithZeroNetwork() = runTest {
         // 没打开过的条目：本地确实没有。必须是显式 NotFound + 零网络，不得顺手回源
         // （回源是调用方自己 details() 的事，不需要第二条网络路径）。
