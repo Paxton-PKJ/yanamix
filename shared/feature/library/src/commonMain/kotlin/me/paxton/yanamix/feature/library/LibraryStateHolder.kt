@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.isSuperseded
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.CachePolicy
@@ -223,8 +224,13 @@ class LibraryStateHolder(
         when {
             result.failure == null && result.value != null -> {
                 // 归属解析后按可见性过滤，与 load 路径一致；成功才清脏。
-                val resolvedAttribution = measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
-                    resolveAttribution(result.value)
+                val resolvedAttribution = when (
+                    val attribution = measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
+                        resolveAttribution(result.value)
+                    }
+                ) {
+                    AttributionResolution.Superseded -> return
+                    is AttributionResolution.Resolved -> attribution.entries
                 }
                 // 期间被 forceRefresh/retry 接管：主加载会带回同样的服务器真值并自行提交，
                 // 本次不提交也不清脏——脏位由那条路径下次可见时再处理，不静默清脏（ADR-0041）。
@@ -556,8 +562,13 @@ class LibraryStateHolder(
         // 先本地归属缓存、未命中走祖先链兜底。剧集按 seriesId 解析；parentId 缺失/指向子文件夹的电影按自身 id 解析。
         // 平库条目（libraryId 已是已知顶层库）直接采信，不发请求。
         val resolvedAttribution = if (sections.isEmpty()) emptyMap() else {
-            measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
-                resolveAttribution(watchHistoryItems, resolvedKnownLibraryIds)
+            when (
+                val attribution = measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
+                    resolveAttribution(watchHistoryItems, resolvedKnownLibraryIds)
+                }
+            ) {
+                AttributionResolution.Superseded -> return
+                is AttributionResolution.Resolved -> attribution.entries
             }
         }
         // 归属解析含网络往返，是本次加载最后一个悬挂点：此后才写共享缓存并提交。
@@ -643,8 +654,13 @@ class LibraryStateHolder(
     ) {
         if (generation != loadGeneration) return
         resource.value?.let { value ->
-            val resolvedAttribution = measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
-                resolveAttribution(value)
+            val resolvedAttribution = when (
+                val attribution = measureDiagnosticSuspend(LibraryWorkloadPhases.Attribution) {
+                    resolveAttribution(value)
+                }
+            ) {
+                AttributionResolution.Superseded -> return
+                is AttributionResolution.Resolved -> attribution.entries
             }
             if (generation != loadGeneration || !currentCoroutineContext().isActive) return
             itemLibraryById.putAll(resolvedAttribution)
@@ -926,10 +942,15 @@ class LibraryStateHolder(
      * - 其他条目自身 libraryId 已在 [topLevelLibraryIds] 中者跳过（平库可信）；否则按自身 id 解析，键为自身 id。
      * 解析失败或无归属者不入表 -> 过滤时保留该条目（不误伤）。
      */
+    private sealed interface AttributionResolution {
+        data object Superseded : AttributionResolution
+        data class Resolved(val entries: Map<MediaId, LibraryId>) : AttributionResolution
+    }
+
     private suspend fun resolveAttribution(
         items: List<MediaItem>,
         topLevelLibraryIds: Set<LibraryId> = knownLibraryIds,
-    ): Map<MediaId, LibraryId> {
+    ): AttributionResolution {
         val idsToResolve = linkedSetOf<MediaId>()
         for (item in items) {
             val key = when (item.type) {
@@ -943,18 +964,23 @@ class LibraryStateHolder(
             if (itemLibraryById.containsKey(key)) continue
             idsToResolve += key
         }
-        if (idsToResolve.isEmpty()) return emptyMap()
+        if (idsToResolve.isEmpty()) return AttributionResolution.Resolved(emptyMap())
         val batchResult = when (val result = mediaRepo.resolveItemLibraryIds(serverId, idsToResolve)) {
             is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return emptyMap() // 解析失败不入表 -> 保留该条目
+            is DomainResult.Failure -> return if (result.error.isSuperseded) {
+                AttributionResolution.Superseded
+            } else {
+                AttributionResolution.Resolved(emptyMap()) // 解析失败不入表 -> 保留该条目
+            }
         }
         val resolved = mutableMapOf<MediaId, LibraryId>()
         for ((key, entry) in batchResult) {
-            if (entry is DomainResult.Success) {
-                entry.value?.let { resolved[key] = it }
+            when (entry) {
+                is DomainResult.Success -> entry.value?.let { resolved[key] = it }
+                is DomainResult.Failure -> if (entry.error.isSuperseded) return AttributionResolution.Superseded
             }
         }
-        return resolved
+        return AttributionResolution.Resolved(resolved)
     }
 
     /**

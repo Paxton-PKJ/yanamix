@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.isSuperseded
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -303,7 +304,10 @@ class SearchStateHolder(
             )
         ) {
             is DomainResult.Success -> {
-                val visibleResults = filterByVisibleCategories(result.value)
+                val visibleResults = when (val filtered = filterByVisibleCategories(result.value)) {
+                    VisibleFilterResult.Superseded -> return
+                    is VisibleFilterResult.Filtered -> filtered.items
+                }
                 _state.value = if (visibleResults.isEmpty()) {
                     SearchUiState.Empty(
                         query = query,
@@ -323,14 +327,18 @@ class SearchStateHolder(
                 }
             }
             // 失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），首次搜索 / retry 则进整页 Error。
-            is DomainResult.Failure -> _state.value = preserveOnError?.copy(isRefreshing = false)
-                ?: SearchUiState.Error(
-                    query = query,
-                    options = options,
-                    displayStyle = _state.value.displayStyle,
-                    suggestions = _state.value.suggestions,
-                    message = result.error.message,
-                )
+            // 会话失效（isSuperseded）直接放弃旧批次，不以旧错误覆盖当前会话状态。
+            is DomainResult.Failure -> {
+                if (result.error.isSuperseded) return
+                _state.value = preserveOnError?.copy(isRefreshing = false)
+                    ?: SearchUiState.Error(
+                        query = query,
+                        options = options,
+                        displayStyle = _state.value.displayStyle,
+                        suggestions = _state.value.suggestions,
+                        message = result.error.message,
+                    )
+            }
         }
     }
 
@@ -350,36 +358,52 @@ class SearchStateHolder(
      * - 仍无法解析归属者保留（不误伤）。
      * - 偏好读取失败、库列表失败、或无任何隐藏分类时，不做过滤。
      */
-    private suspend fun filterByVisibleCategories(results: List<SearchResult>): List<SearchResult> {
-        val hiddenContext = loadHiddenLibraryContext() ?: return results
-        if (hiddenContext.hiddenIds.isEmpty()) return results
+    private suspend fun filterByVisibleCategories(results: List<SearchResult>): VisibleFilterResult<SearchResult> {
+        val hiddenContext = when (val context = loadHiddenLibraryContext()) {
+            HiddenLibraryContextResolution.SkipFiltering -> return VisibleFilterResult.Filtered(results)
+            HiddenLibraryContextResolution.Superseded -> return VisibleFilterResult.Superseded
+            is HiddenLibraryContextResolution.Ready -> context
+        }
+        if (hiddenContext.hiddenIds.isEmpty()) return VisibleFilterResult.Filtered(results)
         val unresolvedIds = linkedSetOf<MediaId>()
         for (result in results) {
             val media = (result as? SearchResult.Media)?.item ?: continue
             unresolvedMediaId(media, hiddenContext.knownLibraryIds)?.let { unresolvedIds += it }
         }
-        val resolvedById = resolveBatchOrEmpty(unresolvedIds)
-        return results.filter { result ->
-            val media = (result as? SearchResult.Media)?.item ?: return@filter true
-            val resolved = resolvedTopLevelLibraryId(media, hiddenContext.knownLibraryIds, resolvedById)
-            resolved == null || resolved !in hiddenContext.hiddenIds
+        val resolvedById = when (val batch = resolveBatch(unresolvedIds)) {
+            BatchAttributionResolution.Superseded -> return VisibleFilterResult.Superseded
+            is BatchAttributionResolution.Resolved -> batch.entries
         }
+        return VisibleFilterResult.Filtered(
+            results.filter { result ->
+                val media = (result as? SearchResult.Media)?.item ?: return@filter true
+                val resolved = resolvedTopLevelLibraryId(media, hiddenContext.knownLibraryIds, resolvedById)
+                resolved == null || resolved !in hiddenContext.hiddenIds
+            },
+        )
     }
 
     private suspend fun loadSuggestions() {
         _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Loading)
         when (val result = mediaRepo.searchSuggestions(SearchSuggestionQuery(serverId))) {
             is DomainResult.Success -> {
-                val texts = filterSuggestionsByVisibleCategories(result.value)
+                val visibleSuggestions = when (val filtered = filterSuggestionsByVisibleCategories(result.value)) {
+                    VisibleFilterResult.Superseded -> return
+                    is VisibleFilterResult.Filtered -> filtered.items
+                }
+                val texts = visibleSuggestions
                     .map { it.text }
                     .distinct()
                 _state.value = _state.value.withSuggestions(
                     SearchSuggestionUiState.Content(texts),
                 )
             }
-            is DomainResult.Failure -> _state.value = _state.value.withSuggestions(
-                SearchSuggestionUiState.Error(result.error.message),
-            )
+            is DomainResult.Failure -> {
+                if (result.error.isSuperseded) return
+                _state.value = _state.value.withSuggestions(
+                    SearchSuggestionUiState.Error(result.error.message),
+                )
+            }
         }
     }
 
@@ -389,50 +413,92 @@ class SearchStateHolder(
      */
     private suspend fun filterSuggestionsByVisibleCategories(
         suggestions: List<SearchSuggestion>,
-    ): List<SearchSuggestion> {
-        val hiddenContext = loadHiddenLibraryContext() ?: return suggestions
-        if (hiddenContext.hiddenIds.isEmpty()) return suggestions
+    ): VisibleFilterResult<SearchSuggestion> {
+        val hiddenContext = when (val context = loadHiddenLibraryContext()) {
+            HiddenLibraryContextResolution.SkipFiltering -> return VisibleFilterResult.Filtered(suggestions)
+            HiddenLibraryContextResolution.Superseded -> return VisibleFilterResult.Superseded
+            is HiddenLibraryContextResolution.Ready -> context
+        }
+        if (hiddenContext.hiddenIds.isEmpty()) return VisibleFilterResult.Filtered(suggestions)
         val unresolvedIds = linkedSetOf<MediaId>()
         for (suggestion in suggestions) {
             unresolvedSuggestionMediaId(suggestion, hiddenContext.knownLibraryIds)?.let { unresolvedIds += it }
         }
-        val resolvedById = resolveBatchOrEmpty(unresolvedIds)
-        return suggestions.filter { suggestion ->
-            val resolved = resolvedSuggestionLibraryId(suggestion, hiddenContext.knownLibraryIds, resolvedById)
-            resolved == null || resolved !in hiddenContext.hiddenIds
+        val resolvedById = when (val batch = resolveBatch(unresolvedIds)) {
+            BatchAttributionResolution.Superseded -> return VisibleFilterResult.Superseded
+            is BatchAttributionResolution.Resolved -> batch.entries
         }
+        return VisibleFilterResult.Filtered(
+            suggestions.filter { suggestion ->
+                val resolved = resolvedSuggestionLibraryId(suggestion, hiddenContext.knownLibraryIds, resolvedById)
+                resolved == null || resolved !in hiddenContext.hiddenIds
+            },
+        )
     }
 
-    private data class HiddenLibraryContext(
-        val hiddenIds: Set<LibraryId>,
-        val knownLibraryIds: Set<LibraryId>,
-    )
+    private sealed interface HiddenLibraryContextResolution {
+        data object SkipFiltering : HiddenLibraryContextResolution
+        data object Superseded : HiddenLibraryContextResolution
+        data class Ready(
+            val hiddenIds: Set<LibraryId>,
+            val knownLibraryIds: Set<LibraryId>,
+        ) : HiddenLibraryContextResolution
+    }
 
-    private suspend fun loadHiddenLibraryContext(): HiddenLibraryContext? {
+    private sealed interface BatchAttributionResolution {
+        data object Superseded : BatchAttributionResolution
+        data class Resolved(val entries: Map<MediaId, DomainResult<LibraryId?>>) : BatchAttributionResolution
+    }
+
+    private sealed interface VisibleFilterResult<out T> {
+        data object Superseded : VisibleFilterResult<Nothing>
+        data class Filtered<T>(val items: List<T>) : VisibleFilterResult<T>
+    }
+
+    private suspend fun loadHiddenLibraryContext(): HiddenLibraryContextResolution {
         val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
             is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return null
+            is DomainResult.Failure -> return if (result.error.isSuperseded) {
+                HiddenLibraryContextResolution.Superseded
+            } else {
+                HiddenLibraryContextResolution.SkipFiltering
+            }
         }
         val libraries = when (val result = mediaRepo.libraries(LibraryQuery(serverId))) {
             is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return null
+            is DomainResult.Failure -> return if (result.error.isSuperseded) {
+                HiddenLibraryContextResolution.Superseded
+            } else {
+                HiddenLibraryContextResolution.SkipFiltering
+            }
         }
         val reconciled = preference.reconcile(libraries)
         val hiddenIds = reconciled.preference.entries
             .filterNot { it.visible }
             .mapTo(mutableSetOf()) { it.libraryId }
         val knownLibraryIds = libraries.mapTo(mutableSetOf()) { it.id }
-        return HiddenLibraryContext(hiddenIds = hiddenIds, knownLibraryIds = knownLibraryIds)
+        return HiddenLibraryContextResolution.Ready(
+            hiddenIds = hiddenIds,
+            knownLibraryIds = knownLibraryIds,
+        )
     }
 
-    private suspend fun resolveBatchOrEmpty(
+    private suspend fun resolveBatch(
         unresolvedIds: Set<MediaId>,
-    ): Map<MediaId, DomainResult<LibraryId?>> {
-        if (unresolvedIds.isEmpty()) return emptyMap()
-        return when (val batch = mediaRepo.resolveItemLibraryIds(serverId, unresolvedIds)) {
-            is DomainResult.Success -> batch.value
-            is DomainResult.Failure -> emptyMap()
+    ): BatchAttributionResolution {
+        if (unresolvedIds.isEmpty()) return BatchAttributionResolution.Resolved(emptyMap())
+        val batch = when (val result = mediaRepo.resolveItemLibraryIds(serverId, unresolvedIds)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return if (result.error.isSuperseded) {
+                BatchAttributionResolution.Superseded
+            } else {
+                BatchAttributionResolution.Resolved(emptyMap())
+            }
         }
+        if (batch.values.any { it is DomainResult.Failure && it.error.isSuperseded }) {
+            return BatchAttributionResolution.Superseded
+        }
+        return BatchAttributionResolution.Resolved(batch)
     }
 
     private fun unresolvedMediaId(

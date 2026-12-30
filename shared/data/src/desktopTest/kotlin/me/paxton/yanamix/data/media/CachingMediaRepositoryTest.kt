@@ -109,6 +109,7 @@ import me.paxton.yanamix.datasource.api.PlaybackProgressReport
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.isSuperseded
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -14202,6 +14203,7 @@ class CachingMediaRepositoryTest {
             failure.error,
             "superseded in-flight user-1 attribution must be rejected instead of returning Success to the new session",
         )
+        assertTrue(failure.error.isSuperseded, "superseded attribution failure must carry structured superseded flag")
         assertEquals(List(itemIds.size) { userId }, seenSessions)
         assertEquals(
             0L,
@@ -14264,6 +14266,7 @@ class CachingMediaRepositoryTest {
             failure.error,
             "superseded in-flight user-1 single attribution must be rejected instead of returning Success",
         )
+        assertTrue(failure.error.isSuperseded, "superseded single attribution failure must carry structured superseded flag")
         assertEquals(
             0L,
             fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
@@ -14309,6 +14312,7 @@ class CachingMediaRepositoryTest {
             failure.error,
             "superseded batch must still be rejected even when toCache is empty",
         )
+        assertTrue(failure.error.isSuperseded, "superseded null batch failure must carry structured superseded flag")
         assertTrue(writeLockRecords(logger).isEmpty(), "superseded null batch must not acquire cache write lock")
     }
 
@@ -14416,6 +14420,7 @@ class CachingMediaRepositoryTest {
             "Account A's suspended attribution must fail closed instead of returning a hidden-filtered Success partition",
         )
         assertIs<DomainError.ExternalFailure>(degraded.error)
+        assertTrue(degraded.error.isSuperseded)
         assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
 
         // Account B's subsequent favorites load resolves B's own visible library attribution.

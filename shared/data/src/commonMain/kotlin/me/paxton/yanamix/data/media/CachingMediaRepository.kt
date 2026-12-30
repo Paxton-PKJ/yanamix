@@ -804,7 +804,7 @@ class CachingMediaRepository internal constructor(
                     CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
                         DomainResult.Failure(
-                            DomainError.ExternalFailure("Detail result was superseded before cache commit."),
+                            DomainError.ExternalFailure("Detail result was superseded before cache commit.", superseded = true),
                         ),
                         cacheCommitted = false,
                     )
@@ -936,7 +936,7 @@ class CachingMediaRepository internal constructor(
                     CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
                         DomainResult.Failure(
-                            DomainError.ExternalFailure("Person detail result was superseded before cache commit."),
+                            DomainError.ExternalFailure("Person detail result was superseded before cache commit.", superseded = true),
                         ),
                         cacheCommitted = false,
                     )
@@ -1044,7 +1044,7 @@ class CachingMediaRepository internal constructor(
     }
 
     private fun supersededAttributionFailure(): DomainResult.Failure = DomainResult.Failure(
-        DomainError.ExternalFailure("Item library attribution result was superseded before commit."),
+        DomainError.ExternalFailure("Item library attribution result was superseded before commit.", superseded = true),
     )
 
     private suspend fun writeItemLibraryAttribution(
