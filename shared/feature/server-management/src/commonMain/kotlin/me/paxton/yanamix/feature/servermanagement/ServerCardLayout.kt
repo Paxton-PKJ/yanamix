@@ -165,7 +165,7 @@ internal fun ServerCardIdentity(
 }
 
 @Composable
-private fun ServerCardMetadataRow(
+internal fun ServerCardMetadataRow(
     server: ServerProfile,
     details: ServerCardDetails,
     blocked: Boolean,
@@ -221,6 +221,12 @@ private fun ServerCardMetadataRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (authLabel != null || showUsername) {
+                    Modifier.weight(0.6f, fill = false)
+                } else {
+                    Modifier
+                },
             )
         }
     }
@@ -350,7 +356,12 @@ internal fun ServerCollectionCountsRow(
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(3.dp))
-            Text(movieCount, style = MaterialTheme.typography.labelMedium)
+            Text(
+                text = movieCount,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Row(
             modifier = Modifier,
@@ -362,7 +373,12 @@ internal fun ServerCollectionCountsRow(
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(3.dp))
-            Text(seriesCount, style = MaterialTheme.typography.labelMedium)
+            Text(
+                text = seriesCount,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

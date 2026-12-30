@@ -1,12 +1,14 @@
 package me.paxton.yanamix.data.image
 
 import io.ktor.http.Url
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.server.ServerRecordDto
 import me.paxton.yanamix.data.server.ServerRecordStore
+import me.paxton.yanamix.data.server.serverSessionConsistencyGuardFor
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -44,50 +46,90 @@ class ServerTokenResolver internal constructor(
     private val cpuDispatcher: CoroutineDispatcher,
     private val ownershipPrefix: (String) -> String?,
 ) {
+    private data class IndexedServer(
+        val ownerPrefix: String,
+        val record: ServerRecordDto,
+    )
+
+    private data class IndexedSnapshot(
+        val raw: String,
+        val owners: List<IndexedServer>,
+    )
+
+    @Volatile
+    private var indexedSnapshot: IndexedSnapshot? = null
+
+    private val consistencyGuard = serverSessionConsistencyGuardFor(settingsStore)
+
     constructor(settingsStore: SettingsStore, tokenStore: TokenStore) : this(
         settingsStore, tokenStore, Dispatchers.Default, ::urlOwnershipPrefix,
     )
 
-    suspend fun resolveAll(): List<ServerImageAuth> {
-        val records = readRecords()
-        return records.mapNotNull { record ->
-            val userId = record.session?.userId?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-            val token = tokenStore.read(RealServerRepository.tokenKey(ServerId(record.id))) ?: return@mapNotNull null
-            ServerImageAuth(
-                serverId = ServerId(record.id),
-                userId = UserId(userId),
-                baseUrl = record.normalizedBaseUrl(),
-                token = token,
-                serverName = record.displayName(),
-            )
+    suspend fun resolveAll(): List<ServerImageAuth> = consistencyGuard.readConsistent {
+        while (true) {
+            val raw = settingsStore.readString(ServerRecordStore.serversKey) ?: return@readConsistent emptyList()
+            val records = withContext(cpuDispatcher) {
+                decodeRecords(raw)
+            }
+            val resolved = records.mapNotNull { record ->
+                if (consistencyGuard.isSessionUnconfirmed(record.id)) return@mapNotNull null
+                val userId = record.session?.userId?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val token = tokenStore.read(RealServerRepository.tokenKey(ServerId(record.id))) ?: return@mapNotNull null
+                ServerImageAuth(
+                    serverId = ServerId(record.id),
+                    userId = UserId(userId),
+                    baseUrl = record.normalizedBaseUrl(),
+                    token = token,
+                    serverName = record.displayName(),
+                )
+            }
+            if (settingsStore.readString(ServerRecordStore.serversKey) == raw) {
+                return@readConsistent resolved
+            }
         }
+        @Suppress("UNREACHABLE_CODE")
+        emptyList()
     }
 
-    suspend fun resolveRequest(url: String): ServerImageRequestResolution {
-        // Storage retains its caller context. JSON/URL work must also leave the UI when a store
-        // returns immediately (for example after an in-memory read); suspend alone does not do that.
-        val raw = settingsStore.readString(ServerRecordStore.serversKey)
-        val record = withContext(cpuDispatcher) {
-            selectOwner(url, decodeRecords(raw))
-        } ?: return ServerImageRequestResolution.Public
-        val serverId = ServerId(record.id)
-        val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
-        val token = tokenStore.read(RealServerRepository.tokenKey(serverId))
-        if (userId == null || token == null) {
-            return ServerImageRequestResolution.Unavailable(
-                serverId = serverId,
-                userId = userId,
+    suspend fun resolveRequest(url: String): ServerImageRequestResolution = consistencyGuard.readConsistent {
+        while (true) {
+            // Storage retains its caller context. JSON/URL work must also leave the UI when a store
+            // returns immediately (for example after an in-memory read); suspend alone does not do that.
+            val raw = settingsStore.readString(ServerRecordStore.serversKey)
+            val record = withContext(cpuDispatcher) {
+                selectOwner(url, raw)
+            } ?: return@readConsistent ServerImageRequestResolution.Public
+            val serverId = ServerId(record.id)
+            if (consistencyGuard.isSessionUnconfirmed(serverId)) {
+                return@readConsistent ServerImageRequestResolution.Unavailable(
+                    serverId = serverId,
+                    userId = null,
+                )
+            }
+            val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
+            val token = tokenStore.read(RealServerRepository.tokenKey(serverId))
+            // 若读取 token 期间服务器记录已变更（换号、登出或删除），重读以避免旧记录与新 token 错配。
+            if (settingsStore.readString(ServerRecordStore.serversKey) != raw) {
+                continue
+            }
+            if (userId == null || token == null) {
+                return@readConsistent ServerImageRequestResolution.Unavailable(
+                    serverId = serverId,
+                    userId = userId,
+                )
+            }
+            return@readConsistent ServerImageRequestResolution.Authenticated(
+                ServerImageAuth(
+                    serverId = serverId,
+                    userId = userId,
+                    baseUrl = record.normalizedBaseUrl(),
+                    token = token,
+                    serverName = record.displayName(),
+                ),
             )
         }
-        return ServerImageRequestResolution.Authenticated(
-            ServerImageAuth(
-                serverId = serverId,
-                userId = userId,
-                baseUrl = record.normalizedBaseUrl(),
-                token = token,
-                serverName = record.displayName(),
-            ),
-        )
+        @Suppress("UNREACHABLE_CODE")
+        ServerImageRequestResolution.Public
     }
 
     suspend fun tokenForUrl(url: String): String? =
@@ -99,22 +141,37 @@ class ServerTokenResolver internal constructor(
         ServerImageRequestResolution.Public -> null
     }
 
-    private suspend fun readRecords(): List<ServerRecordDto> = ServerRecordStore(settingsStore, cpuDispatcher).read()
-
     // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：仓储判为损坏的记录，这里同样解码失败而不交出 token。
     private fun decodeRecords(raw: String?): List<ServerRecordDto> = ServerRecordStore.decode(raw)
 
-    private fun selectOwner(url: String, records: List<ServerRecordDto>): ServerRecordDto? {
-        if (records.isEmpty()) return null
+    private fun resolveIndexedSnapshot(raw: String): IndexedSnapshot {
+        val cached = indexedSnapshot
+        if (cached != null && cached.raw == raw) {
+            return cached
+        }
+        val records = decodeRecords(raw)
+        val owners = records.mapNotNull { record ->
+            val owner = ownershipPrefix(record.normalizedBaseUrl()) ?: return@mapNotNull null
+            IndexedServer(ownerPrefix = owner, record = record)
+        }
+        return IndexedSnapshot(raw = raw, owners = owners).also {
+            indexedSnapshot = it
+        }
+    }
+
+    private fun selectOwner(url: String, raw: String?): ServerRecordDto? {
+        if (raw == null) return null
+        val snapshot = resolveIndexedSnapshot(raw)
+        if (snapshot.owners.isEmpty()) return null
         val candidate = ownershipPrefix(url) ?: return null
         var selected: ServerRecordDto? = null
         var longestPrefix = -1
-        for (record in records) {
-            val owner = ownershipPrefix(record.normalizedBaseUrl()) ?: continue
+        for (entry in snapshot.owners) {
+            val owner = entry.ownerPrefix
             if (owner.length > longestPrefix && (candidate == owner || candidate.startsWith("$owner/"))) {
                 // Compare normalized lengths, retain the first equal-length match, and return the
                 // original record: explicit default ports must neither win ties nor alter baseUrl.
-                selected = record
+                selected = entry.record
                 longestPrefix = owner.length
             }
         }
