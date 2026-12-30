@@ -8,6 +8,9 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.danmaku.DanmakuResolveOutcome
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_danmaku_loaded_notice
+import org.jetbrains.compose.resources.getString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -30,11 +33,9 @@ import kotlin.test.assertTrue
  * 目标）；**不**渲染 composition，也不直接证明 effect 接线与 remember 生命周期（见交付说明的静态接线证据）。
  */
 class PlayerDanmakuLoadIdentityTest {
-    private fun runTest(
-        testBody: suspend kotlinx.coroutines.test.TestScope.() -> Unit,
-    ) = kotlinx.coroutines.test.runTest {
-        warmPlayerDanmakuLoaderStrings()
-        testBody()
+    private suspend fun resolveNoticeFormatter(): (Int) -> String {
+        val template = getString(Res.string.player_danmaku_loaded_notice, DanmakuNoticeCountPlaceholder)
+        return { count -> formatDanmakuLoadedNotice(template, count) }
     }
 
     @Test
@@ -54,7 +55,16 @@ class PlayerDanmakuLoadIdentityTest {
         })
         val host = RecordingDanmakuLoadHost()
         val panelState = DanmakuPanelState()
-        val loader = PlayerDanmakuLoader(this, useCase, TestDanmakuSettings(), host, panelState, logger = null)
+        val formatLoadedNotice = resolveNoticeFormatter()
+        val loader = PlayerDanmakuLoader(
+            this,
+            useCase,
+            TestDanmakuSettings(),
+            host,
+            panelState,
+            logger = null,
+            formatLoadedNotice = formatLoadedNotice,
+        )
 
         loader.onMediaScopeChanged(testIdentity(testMedia("A", "ShowA"), testRef("srv", "A")), enabled = true)
         advanceUntilIdle()
@@ -84,7 +94,16 @@ class PlayerDanmakuLoadIdentityTest {
         })
         val host = RecordingDanmakuLoadHost()
         val panelState = DanmakuPanelState()
-        val loader = PlayerDanmakuLoader(this, useCase, TestDanmakuSettings(), host, panelState, logger = null)
+        val formatLoadedNotice = resolveNoticeFormatter()
+        val loader = PlayerDanmakuLoader(
+            this,
+            useCase,
+            TestDanmakuSettings(),
+            host,
+            panelState,
+            logger = null,
+            formatLoadedNotice = formatLoadedNotice,
+        )
 
         loader.onMediaScopeChanged(testIdentity(testMedia("A", "ShowA"), null), enabled = true)
         advanceUntilIdle()

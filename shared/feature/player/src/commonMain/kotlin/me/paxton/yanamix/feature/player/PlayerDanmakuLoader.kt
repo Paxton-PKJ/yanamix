@@ -15,9 +15,6 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_danmaku_loaded_notice
-import org.jetbrains.compose.resources.getString
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 // 日志 tag 沿用既有「播放器弹幕编排」类别名，不因装载逻辑搬到本文件而改变日志分类（用户可见）。
@@ -92,6 +89,7 @@ internal class PlayerDanmakuLoader(
     private val logger: AppLogger?,
     private val currentPlaybackPositionMs: () -> Long = { host.currentPositionMs },
     private val onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
+    private val formatLoadedNotice: (Int) -> String = { count -> count.toString() },
 ) {
     // 单调递增的请求令牌：每次 beginRequest 递增。装载结果提交前比对，过期即丢弃。
     private var requestToken = 0L
@@ -377,7 +375,7 @@ internal class PlayerDanmakuLoader(
      * [sourceName]/[animeTitle] 由各路径显式给出（自动/绑定用 outcome 的命中信息；手动选集用所选条目 title、
      * 源名回退 providerId），保持与拆分前一致的面板展示口径。
      */
-    private suspend fun commitOutcome(
+    private fun commitOutcome(
         token: Long,
         outcome: DanmakuResolveOutcome,
         sourceName: String?,
@@ -389,7 +387,7 @@ internal class PlayerDanmakuLoader(
         committedToken = token
         host.repopulate(outcome.danmaku, host.currentPositionMs, enterFromRightEdge = true)
         if (outcome.danmaku.isNotEmpty()) {
-            host.showNotice(danmakuLoadedNoticeText(outcome.danmaku.size))
+            host.showNotice(formatLoadedNotice(outcome.danmaku.size))
         }
         panelState.updateMatchInfo(sourceName, animeTitle, outcome.danmaku.size)
         // 记录「该身份已成功装载」：其后同类触发（关→开、无关配置变更后重进）保留数据、不重拉。
@@ -422,10 +420,8 @@ private fun suggestedSearchTitle(media: PlayerMedia): String? =
         ?: media.episodeContext?.current?.title
         ?: media.title
 
-/** 「已装载 N 条弹幕」提示横幅文案，从共享 Compose 资源读取。 */
-private suspend fun danmakuLoadedNoticeText(count: Int): String =
-    getString(Res.string.player_danmaku_loaded_notice, count)
+internal const val DanmakuNoticeCountPlaceholder = "__DANMAKU_COUNT__"
 
-internal suspend fun warmPlayerDanmakuLoaderStrings() {
-    getString(Res.string.player_danmaku_loaded_notice, 0)
-}
+/** 使用从 Compose 资源解析出的模板同步格式化「已装载 N 条弹幕」提示，避免在提交点挂起。 */
+internal fun formatDanmakuLoadedNotice(template: String, count: Int): String =
+    template.replace(DanmakuNoticeCountPlaceholder, count.toString())

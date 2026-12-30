@@ -29,10 +29,13 @@ import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_danmaku_loaded_notice
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import org.jetbrains.compose.resources.stringResource
 
 private const val TAG = "PlayerDanmakuEffect"
 
@@ -95,6 +98,14 @@ internal fun rememberPlayerDanmakuController(
     val reportWriteFailure: (String, Throwable) -> Unit = remember(logger) {
         { operation, error -> reportDanmakuSettingsWriteFailure(logger, latestWriteFailure, operation, error) }
     }
+    val loadedNoticeTemplate = stringResource(
+        Res.string.player_danmaku_loaded_notice,
+        DanmakuNoticeCountPlaceholder,
+    )
+    val latestLoadedNoticeTemplate by rememberUpdatedState(loadedNoticeTemplate)
+    val formatLoadedNotice: (Int) -> String = remember {
+        { count -> formatDanmakuLoadedNotice(latestLoadedNoticeTemplate, count) }
+    }
 
     // 弹幕装载归属协调器：把自动匹配 / 手动绑定 / 重新匹配 / 手动选集统一成单一「当前有效请求」，用媒体身份
     // + 请求令牌保证异步结果只归属其发起时的媒体与请求（见 [PlayerDanmakuLoader]）。身份 = media + mediaRef，
@@ -111,6 +122,7 @@ internal fun rememberPlayerDanmakuController(
             logger = logger,
             currentPlaybackPositionMs = { playbackClock.latestPositionMs },
             onSettingsWriteFailure = reportWriteFailure,
+            formatLoadedNotice = formatLoadedNotice,
         )
     }
     // 媒体身份进入/变化、或弹幕总开关 enabled 变化时触发装载。key 含 enabled：false→true 会为**当前媒体**
