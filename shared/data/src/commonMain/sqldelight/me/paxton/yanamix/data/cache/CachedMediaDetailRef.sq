@@ -1,0 +1,60 @@
+-- 媒体详情保护引用索引表：将 CachedMediaDetail JSON 中的受保护 media_id（Self / Series / Season / Episode）
+-- 持久化为关系行，避免列表写入与剧集摘要派生每次全量解码 CachedMediaDetail JSON 并在 GC 时逐条插入。
+CREATE TABLE CachedMediaDetailRef (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    detail_media_id TEXT NOT NULL,
+    ref_media_id TEXT NOT NULL,
+    ref_kind TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, detail_media_id, ref_media_id, ref_kind, payload_version)
+);
+
+CREATE INDEX CachedMediaDetailRef_scope_version_ref_idx
+ON CachedMediaDetailRef(server_id, user_id, payload_version, ref_media_id);
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedMediaDetailRef (
+    server_id, user_id, detail_media_id, ref_media_id, ref_kind, payload_version
+) VALUES (?, ?, ?, ?, ?, ?);
+
+deleteByDetail:
+DELETE FROM CachedMediaDetailRef
+WHERE server_id = ? AND user_id = ? AND detail_media_id = ?;
+
+deleteByServer:
+DELETE FROM CachedMediaDetailRef WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ?;
+
+deleteAll:
+DELETE FROM CachedMediaDetailRef;
+
+selectDistinctRefMediaIdsByScopeAndVersion:
+SELECT DISTINCT ref_media_id
+FROM CachedMediaDetailRef
+WHERE server_id = ? AND user_id = ? AND payload_version = ?;
+
+selectDetailMediaIdsByRef:
+SELECT DISTINCT detail_media_id
+FROM CachedMediaDetailRef
+WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_media_id = ? AND ref_kind = ?;
+
+selectUnindexedDetailsByScopeAndVersion:
+SELECT d.media_id, d.payload, d.payload_version
+FROM CachedMediaDetail AS d
+WHERE d.server_id = ? AND d.user_id = ? AND d.payload_version = ?
+  AND NOT EXISTS (
+      SELECT 1
+      FROM CachedMediaDetailRef AS r
+      WHERE r.server_id = d.server_id
+        AND r.user_id = d.user_id
+        AND r.detail_media_id = d.media_id
+        AND r.ref_media_id = d.media_id
+        AND r.ref_kind = 'Self'
+        AND r.payload_version = d.payload_version
+  );
+
+countAll:
+SELECT COUNT(*) FROM CachedMediaDetailRef;

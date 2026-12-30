@@ -67,10 +67,13 @@ class TracingMediaDatasourceContractTest {
     /** 记录型 fake：单条与批量 details 各自计数，批量方法必须被独立观察到。 */
     private class RecordingDelegate(
         val batchDetailsTraceIds: MutableList<String?> = mutableListOf(),
+        val playbackSeriesContextTraceIds: MutableList<String?> = mutableListOf(),
     ) : MediaDatasource {
         var batchDetailsCalls = 0
             private set
         var singleDetailsCalls = 0
+            private set
+        var playbackSeriesContextCalls = 0
             private set
         val batchDetails: MutableList<MediaDetail> = mutableListOf()
 
@@ -89,6 +92,15 @@ class TracingMediaDatasourceContractTest {
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             singleDetailsCalls++
             return DatasourceResult.Success(detail(ref.mediaId.value))
+        }
+
+        override suspend fun playbackSeriesContext(
+            session: DatasourceAuthSession,
+            seriesRef: MediaRef,
+        ): DatasourceResult<MediaDetail> {
+            playbackSeriesContextCalls++
+            playbackSeriesContextTraceIds += currentTraceId()
+            return DatasourceResult.Success(detail(seriesRef.mediaId.value))
         }
 
         override suspend fun details(session: DatasourceAuthSession, refs: List<MediaRef>): DatasourceResult<List<MediaDetail>> {
@@ -158,6 +170,22 @@ class TracingMediaDatasourceContractTest {
             assertNotNull(outer)
             assertEquals(1, delegate.batchDetailsTraceIds.size, "批量路径必须被观察到一次")
             assertEquals(outer, delegate.batchDetailsTraceIds.single(), "装饰器有则复用：批量 details 须沿用外层 traceId")
+        }
+    }
+
+    @Test
+    fun playbackSeriesContextForwardsToDelegateAndReusesCallerTraceId() = runTest {
+        val delegate = RecordingDelegate()
+        val seriesRef = MediaRef(ServerId("server-1"), me.paxton.yanamix.domain.id.MediaId("series-1"))
+
+        withNewTrace {
+            val outer = currentTraceId()
+            val result = TracingMediaDatasource(delegate).playbackSeriesContext(session(), seriesRef)
+            assertTrue(result is DatasourceResult.Success)
+            assertEquals(1, delegate.playbackSeriesContextCalls)
+            assertEquals(0, delegate.singleDetailsCalls)
+            assertNotNull(outer)
+            assertEquals(outer, delegate.playbackSeriesContextTraceIds.single())
         }
     }
 }

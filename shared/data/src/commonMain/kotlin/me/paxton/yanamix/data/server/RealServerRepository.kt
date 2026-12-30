@@ -418,7 +418,9 @@ class RealServerRepository(
                         })
                     } catch (error: Throwable) {
                         // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败（含存储层
-                        // 主动抛出 CancellationException）都必须先完成完整回滚，并在无法确认一致性时隔离该服务器会话。
+                        // 主动抛出 CancellationException）都必须先完成完整回滚，否则会留下“记录仍显示已登录
+                        // 但凭据已丢失”的半提交状态；若无法确认一致性则隔离该服务器会话。若主异常或回滚过程中
+                        // 出现 CancellationException，则在所有回滚步骤执行完毕后重抛取消，避免取消被伪装成存储失败。
                         val rollback = rollbackLogoutStorage(
                             storageTokenKey = storageTokenKey,
                             previousToken = currentToken,
@@ -676,17 +678,19 @@ class RealServerRepository(
             return storageFailure("Failed to read active Emby server before login.", error)
         }
 
-        // ── 最小不可取消区（与 #20 协同）──
+        // ── 最小不可取消区（同 deleteServer / logout）──
         // token、服务器记录与当前激活服务器构成同一份本地登录状态；写入期间不得因取消中断，
         // 失败时补偿回滚也必须在 NonCancellable 与 consistencyGuard.withMutation 中完成。
         // 若回滚自身失败导致无法确认记录与凭据一致，在释放读屏障前显式隔离该服务器会话。
+        // ensureActive() 交由 login() 在释放存储锁并执行完 onSessionUpdated 钩子后统一检查。
         return runNonCancellableLocalTransaction(ensureActiveAfter = false) {
             consistencyGuard.withMutation {
                 try {
                     tokenStore.write(storageTokenKey, token)
                 } catch (error: Throwable) {
-                    // TokenStore 契约不保证抛出存储异常或 CancellationException 前未落盘新凭据，
-                    // 因此首次 token 写入失败也必须先补偿恢复原凭据；若补偿失败则隔离该服务器会话。
+                    // TokenStore 契约不保证抛出存储异常或 CancellationException 前未落盘新凭据（例如底层先写入
+                    // 再在提交/返回阶段失败），因此首次 token 写入失败也必须先补偿恢复原凭据，避免旧服务器记录配到新凭据；
+                    // 若补偿失败则隔离该服务器会话。
                     val rollback = rollbackLoginStorage(
                         storageTokenKey = storageTokenKey,
                         previousToken = previousToken,
@@ -835,7 +839,7 @@ class RealServerRepository(
     }
 
     /**
-     * 汇总本地事务失败与补偿回滚结果（与 #20 协调）：
+     * 汇总本地事务失败与补偿回滚结果：
      * - 任何一步回滚都不会因存储层主动抛出 [CancellationException] 而提前中断；
      * - 若主写入或回滚期间出现 [CancellationException]，在所有回滚步骤完成后保留关联诊断异常并重抛取消；
      * - 否则返回包含完整回滚诊断的存储失败。
@@ -902,21 +906,6 @@ class RealServerRepository(
     }
 
     /**
-     * 在 [NonCancellable] 上下文中执行多步本地持久化提交或回滚，并在退出后按需调用
-     * [ensureActive] 向已被取消的调用方传播取消，避免半提交落盘或返回过期结果。
-     */
-    private suspend inline fun <T> runNonCancellableLocalTransaction(
-        ensureActiveAfter: Boolean = true,
-        crossinline block: suspend () -> T,
-    ): T {
-        val result = withContext(NonCancellable) { block() }
-        if (ensureActiveAfter) {
-            currentCoroutineContext().ensureActive()
-        }
-        return result
-    }
-
-    /**
      * 读取显式钉选顺序。key 不存在表示尚未迁移；空 JSON 列表表示用户明确清空，二者不可混淆。
      * 首次迁移只复刻旧版实际可见的“最多 6 台已登录服务器”：该 6 是旧产品行为的兼容范围，
      * 不是新版运行时上限。迁移后立即清理旧统计字段，后续登录／激活不再维护算法数据。
@@ -951,6 +940,21 @@ class RealServerRepository(
             sidebarPinnedServersKey,
             json.encodeToString(SidebarPinnedServersDto(serverIds)),
         )
+    }
+
+    /**
+     * 在 [NonCancellable] 上下文中执行多步本地持久化提交或回滚，并在退出后按需调用
+     * [ensureActive] 向已被取消的调用方传播取消，避免半提交落盘或返回过期结果。
+     */
+    private suspend inline fun <T> runNonCancellableLocalTransaction(
+        ensureActiveAfter: Boolean = true,
+        crossinline block: suspend () -> T,
+    ): T {
+        val result = withContext(NonCancellable) { block() }
+        if (ensureActiveAfter) {
+            currentCoroutineContext().ensureActive()
+        }
+        return result
     }
 
     // ADR-0068 §12 的 P4d 先例：取消不得伪装成用户可见的存储失败（由 mapStorageErrors 重抛）。

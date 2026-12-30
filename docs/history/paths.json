@@ -1,0 +1,2086 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "source_path": "docs/01-initial-project-structure.md",
+      "public_path": "docs/01-initial-project-structure.md",
+      "current_owners": [
+        "docs/architecture/modules.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0004-video-player-abstraction.md",
+      "public_path": "docs/adr/0004-video-player-abstraction.md",
+      "current_owners": [
+        "docs/architecture/modules.md",
+        "docs/architecture/playback.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0005-mediamp-as-default-backend.md",
+      "public_path": "docs/adr/0005-mediamp-as-default-backend.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0006-navigation-state.md",
+      "public_path": "docs/adr/0006-navigation-state.md",
+      "current_owners": [
+        "docs/architecture/navigation.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0007-feature-state-holder.md",
+      "public_path": "docs/adr/0007-feature-state-holder.md",
+      "current_owners": [
+        "docs/architecture/navigation.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0008-stage-4-di-composition-boundary.md",
+      "public_path": "docs/adr/0008-stage-4-di-composition-boundary.md",
+      "current_owners": [
+        "docs/architecture/modules.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0009-stage-4-emby-userdata-read-boundary.md",
+      "public_path": "docs/adr/0009-stage-4-emby-userdata-read-boundary.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0010-stage-4-server-auth-contract.md",
+      "public_path": "docs/adr/0010-stage-4-server-auth-contract.md",
+      "current_owners": [
+        "docs/architecture/server-authentication.md",
+        "docs/architecture/platform-capabilities.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0011-stage-4-platform-secure-storage-and-network-diagnostics.md",
+      "public_path": "docs/adr/0011-stage-4-platform-secure-storage-and-network-diagnostics.md",
+      "current_owners": [
+        "docs/architecture/platform-capabilities.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0012-stage-5-playback-reporting-and-player-media-contract.md",
+      "public_path": "docs/adr/0012-stage-5-playback-reporting-and-player-media-contract.md",
+      "current_owners": [
+        "docs/architecture/playback.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0013-stage-5-service-request-frequency-policy.md",
+      "public_path": "docs/adr/0013-stage-5-service-request-frequency-policy.md",
+      "current_owners": [
+        "docs/architecture/playback.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0014-mpv-as-default-backend.md",
+      "public_path": "docs/adr/0014-mpv-as-default-backend.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0015-stage-6-player-profile-and-device-profile-boundary.md",
+      "public_path": "docs/adr/0015-stage-6-player-profile-and-device-profile-boundary.md",
+      "current_owners": [
+        "docs/architecture/playback.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0016-stage-6-libmpv-spike-render-thread-license-gates.md",
+      "public_path": "docs/adr/0016-stage-6-libmpv-spike-render-thread-license-gates.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0017-stage-6-contract-modeling-after-windows-spike.md",
+      "public_path": "docs/adr/0017-stage-6-contract-modeling-after-windows-spike.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/platform-capabilities.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0018-stage-6-lgpl-native-artifacts-and-renderapi.md",
+      "public_path": "docs/adr/0018-stage-6-lgpl-native-artifacts-and-renderapi.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/platform-capabilities.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0019-stage-6-subtitle-track-title-metadata.md",
+      "public_path": "docs/adr/0019-stage-6-subtitle-track-title-metadata.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/common.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md",
+      "public_path": "docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md",
+      "current_owners": [
+        "docs/architecture/platform-capabilities.md",
+        "docs/architecture/navigation.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0021-stage-8-server-connection-lines.md",
+      "public_path": "docs/adr/0021-stage-8-server-connection-lines.md",
+      "current_owners": [
+        "docs/architecture/server-authentication.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0022-stage-8-landscape-back-out-of-sidebar.md",
+      "public_path": "docs/adr/0022-stage-8-landscape-back-out-of-sidebar.md",
+      "current_owners": [
+        "docs/architecture/navigation.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0023-stage-8-details-track-selection-and-layout.md",
+      "public_path": "docs/adr/0023-stage-8-details-track-selection-and-layout.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0024-stage-8-person-details-page.md",
+      "public_path": "docs/adr/0024-stage-8-person-details-page.md",
+      "current_owners": [
+        "docs/architecture/navigation.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0025-stage-8-library-browser.md",
+      "public_path": "docs/adr/0025-stage-8-library-browser.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/common.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0026-stage-6-mpv-stats-overlay.md",
+      "public_path": "docs/adr/0026-stage-6-mpv-stats-overlay.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/logging.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0026-stage-8-server-icon-management.md",
+      "public_path": "docs/adr/0026-stage-8-server-icon-management.md",
+      "current_owners": [
+        "docs/architecture/navigation.md",
+        "docs/development/ui/image-loading.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0027-stage-6-player-fullscreen.md",
+      "public_path": "docs/adr/0027-stage-6-player-fullscreen.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/dialogs.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0027-stage-8-library-watch-history-row.md",
+      "public_path": "docs/adr/0027-stage-8-library-watch-history-row.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0028-stage-6-track-selection-id-unification.md",
+      "public_path": "docs/adr/0028-stage-6-track-selection-id-unification.md",
+      "current_owners": [
+        "docs/architecture/playback.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0028-stage-8-search-results-experience.md",
+      "public_path": "docs/adr/0028-stage-8-search-results-experience.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/common.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0029-stage-6-player-episode-navigation.md",
+      "public_path": "docs/adr/0029-stage-6-player-episode-navigation.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0029-stage-8-library-media-subtitle-year-range.md",
+      "public_path": "docs/adr/0029-stage-8-library-media-subtitle-year-range.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0030-danmaku-license-boundary.md",
+      "public_path": "docs/adr/0030-danmaku-license-boundary.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0030-stage-8-image-loading-animation-strategy.md",
+      "public_path": "docs/adr/0030-stage-8-image-loading-animation-strategy.md",
+      "current_owners": [
+        "docs/development/ui/image-loading.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0031-danmaku-orchestration-and-dependency.md",
+      "public_path": "docs/adr/0031-danmaku-orchestration-and-dependency.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0031-stage-8-theme-system.md",
+      "public_path": "docs/adr/0031-stage-8-theme-system.md",
+      "current_owners": [
+        "docs/development/ui/theme.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0032-dandanplay-compatible-provider.md",
+      "public_path": "docs/adr/0032-dandanplay-compatible-provider.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0032-stage-8-per-tab-backstack-and-page-transitions.md",
+      "public_path": "docs/adr/0032-stage-8-per-tab-backstack-and-page-transitions.md",
+      "current_owners": [
+        "docs/architecture/navigation.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0033-danmaku-match-and-render-rework.md",
+      "public_path": "docs/adr/0033-danmaku-match-and-render-rework.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0033-stage-8-navigation3-adoption.md",
+      "public_path": "docs/adr/0033-stage-8-navigation3-adoption.md",
+      "current_owners": [
+        "docs/architecture/navigation.md",
+        "docs/development/ui/root-transition-theme.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0034-overlay-altsnap-passthrough-redirect.md",
+      "public_path": "docs/adr/0034-overlay-altsnap-passthrough-redirect.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/dialogs.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0034-stage-8-per-server-library-category-visibility.md",
+      "public_path": "docs/adr/0034-stage-8-per-server-library-category-visibility.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/drag-reorder.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0035-danmaku-font-switching-and-bold.md",
+      "public_path": "docs/adr/0035-danmaku-font-switching-and-bold.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0035-stage-8-library-category-apply-on-dismiss-and-continue-watching-filter.md",
+      "public_path": "docs/adr/0035-stage-8-library-category-apply-on-dismiss-and-continue-watching-filter.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/ui/image-loading.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0036-danmaku-blocklist-render-layer-filter.md",
+      "public_path": "docs/adr/0036-danmaku-blocklist-render-layer-filter.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0036-stage-8-recommendation-personalized-suggestions-endpoint.md",
+      "public_path": "docs/adr/0036-stage-8-recommendation-personalized-suggestions-endpoint.md",
+      "current_owners": [
+        "docs/development/ui/image-loading.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0037-mobile-player-touch-gestures.md",
+      "public_path": "docs/adr/0037-mobile-player-touch-gestures.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/architecture/platform-capabilities.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0037-stage-8-favorites-page.md",
+      "public_path": "docs/adr/0037-stage-8-favorites-page.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/architecture/navigation.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0038-player-interaction-and-overlay-options.md",
+      "public_path": "docs/adr/0038-player-interaction-and-overlay-options.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/architecture/playback.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0039-danmaku-settings-subpage.md",
+      "public_path": "docs/adr/0039-danmaku-settings-subpage.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0039-stage-8-details-meta-line-year-range.md",
+      "public_path": "docs/adr/0039-stage-8-details-meta-line-year-range.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0040-stage-8-media-card-episode-count-and-rating-badges.md",
+      "public_path": "docs/adr/0040-stage-8-media-card-episode-count-and-rating-badges.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0041-stage-8-data-change-refresh-trigger.md",
+      "public_path": "docs/adr/0041-stage-8-data-change-refresh-trigger.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0042-server-aggregation-mode.md",
+      "public_path": "docs/adr/0042-server-aggregation-mode.md",
+      "current_owners": [
+        "docs/development/data/progressive-aggregation.md",
+        "docs/development/data/cross-server-evaluation.md",
+        "docs/architecture/navigation.md",
+        "docs/development/ui/drag-reorder.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0043-manual-refresh-three-platform.md",
+      "public_path": "docs/adr/0043-manual-refresh-three-platform.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0044-sidebar-frequent-servers-quick-switch.md",
+      "public_path": "docs/adr/0044-sidebar-frequent-servers-quick-switch.md",
+      "current_owners": [
+        "docs/architecture/navigation.md",
+        "docs/development/ui/drag-reorder.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0045-cache-and-image-loading-identity-lifecycle.md",
+      "public_path": "docs/adr/0045-cache-and-image-loading-identity-lifecycle.md",
+      "current_owners": [
+        "docs/development/ui/image-loading.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0046-server-card-custom-tags.md",
+      "public_path": "docs/adr/0046-server-card-custom-tags.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/ui/drag-reorder.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0047-details-episode-card-favorite-watched-and-progress-overlay.md",
+      "public_path": "docs/adr/0047-details-episode-card-favorite-watched-and-progress-overlay.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0047-mediamp-0-3-0-state-v2-and-capability-widening.md",
+      "public_path": "docs/adr/0047-mediamp-0-3-0-state-v2-and-capability-widening.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0048-log-label-taxonomy.md",
+      "public_path": "docs/adr/0048-log-label-taxonomy.md",
+      "current_owners": [
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0048-player-cached-ranges-and-disk-cache.md",
+      "public_path": "docs/adr/0048-player-cached-ranges-and-disk-cache.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0049-log-viewer-detached-window-and-live-tail.md",
+      "public_path": "docs/adr/0049-log-viewer-detached-window-and-live-tail.md",
+      "current_owners": [
+        "docs/development/logging.md",
+        "docs/architecture/navigation.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0050-frosted-page-text-contrast-adaptation.md",
+      "public_path": "docs/adr/0050-frosted-page-text-contrast-adaptation.md",
+      "current_owners": [
+        "docs/development/ui/theme.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0051-repository-storage-off-main-thread.md",
+      "public_path": "docs/adr/0051-repository-storage-off-main-thread.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0052-watch-history-cache-and-watched-state-columns.md",
+      "public_path": "docs/adr/0052-watch-history-cache-and-watched-state-columns.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0053-details-page-cache-first-summary-and-favorite-column.md",
+      "public_path": "docs/adr/0053-details-page-cache-first-summary-and-favorite-column.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0054-favorites-cache-first-and-episode-attribution-columns.md",
+      "public_path": "docs/adr/0054-favorites-cache-first-and-episode-attribution-columns.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0055-cross-server-lookup-manual-trigger.md",
+      "public_path": "docs/adr/0055-cross-server-lookup-manual-trigger.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/cross-server-evaluation.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0056-media-detail-snapshot-cache.md",
+      "public_path": "docs/adr/0056-media-detail-snapshot-cache.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/data/local-membership.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0057-playback-tracks-intrinsic-cache.md",
+      "public_path": "docs/adr/0057-playback-tracks-intrinsic-cache.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/ui/image-loading.md",
+        "docs/architecture/playback.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0058-track-fields-owned-by-the-track-axis.md",
+      "public_path": "docs/adr/0058-track-fields-owned-by-the-track-axis.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0059-person-cache-first.md",
+      "public_path": "docs/adr/0059-person-cache-first.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0060-cache-inflight-session-identity.md",
+      "public_path": "docs/adr/0060-cache-inflight-session-identity.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0061-cache-media-aggregate-ownership.md",
+      "public_path": "docs/adr/0061-cache-media-aggregate-ownership.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/ui/image-loading.md",
+        "docs/architecture/playback.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0062-library-partial-refresh-failure-keeps-cached-content.md",
+      "public_path": "docs/adr/0062-library-partial-refresh-failure-keeps-cached-content.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0063-details-season-userdata-favorite-watched-and-unplayed-count.md",
+      "public_path": "docs/adr/0063-details-season-userdata-favorite-watched-and-unplayed-count.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0064-mpv-backend-log-source.md",
+      "public_path": "docs/adr/0064-mpv-backend-log-source.md",
+      "current_owners": [
+        "docs/development/logging.md",
+        "docs/architecture/modules.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0065-auth-blocked-inline-login-snackbar.md",
+      "public_path": "docs/history/legacy/adr/0065-auth-blocked-inline-login-snackbar.md",
+      "current_owners": [
+        "docs/architecture/server-authentication.md",
+        "docs/architecture/sync-center.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0065-user-state-single-local-authority.md",
+      "public_path": "docs/history/legacy/adr/0065-user-state-single-local-authority.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0066-reactive-read-boundary-and-resource-type.md",
+      "public_path": "docs/history/legacy/adr/0066-reactive-read-boundary-and-resource-type.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/progressive-aggregation.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0067-storage-foundation-persistent-migrations-gc-roots.md",
+      "public_path": "docs/history/legacy/adr/0067-storage-foundation-persistent-migrations-gc-roots.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0068-local-first-write-queue-and-overlay.md",
+      "public_path": "docs/history/legacy/adr/0068-local-first-write-queue-and-overlay.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/architecture/sync-center.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0069-list-membership-local-derivation.md",
+      "public_path": "docs/history/legacy/adr/0069-list-membership-local-derivation.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0070-transitional-cleanup-scope-and-exit-criteria.md",
+      "public_path": "docs/history/legacy/adr/0070-transitional-cleanup-scope-and-exit-criteria.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0071-application-log-persistence.md",
+      "public_path": "docs/history/legacy/adr/0071-application-log-persistence.md",
+      "current_owners": [
+        "docs/development/logging.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0072-sync-center-side-sheet.md",
+      "public_path": "docs/history/legacy/adr/0072-sync-center-side-sheet.md",
+      "current_owners": [
+        "docs/architecture/sync-center.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0073-desktop-sqlite-serialized-write-driver.md",
+      "public_path": "docs/history/legacy/adr/0073-desktop-sqlite-serialized-write-driver.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0074-desktop-cache-wal-anchor.md",
+      "public_path": "docs/history/legacy/adr/0074-desktop-cache-wal-anchor.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/adr/0075-cache-commit-timing-attribution.md",
+      "public_path": "docs/history/legacy/adr/0075-cache-commit-timing-attribution.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/architecture/01-navigation-map.md",
+      "public_path": "docs/architecture/01-navigation-map.md",
+      "current_owners": [
+        "docs/architecture/navigation.md"
+      ]
+    },
+    {
+      "source_path": "docs/architecture/02-emby-player-capabilities.md",
+      "public_path": "docs/architecture/02-emby-player-capabilities.md",
+      "current_owners": [
+        "docs/architecture/player-capabilities.md"
+      ]
+    },
+    {
+      "source_path": "docs/architecture/03-adaptive-ui.md",
+      "public_path": "docs/architecture/03-adaptive-ui.md",
+      "current_owners": [
+        "docs/architecture/adaptive-ui.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/aggregate-favorites-offline-local-first.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/anime4k-smoke-initialization-order.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/application-log-persistence.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/cache-commit-id-index.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/cache-commit-timing.md",
+      "public_path": "docs/history/legacy/fix-reports/cache-commit-timing.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/cache-refresh-trace-test-synchronization.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/danmaku-blocklist-overlay-panel-ui.md",
+      "public_path": "docs/fix-reports/danmaku-blocklist-overlay-panel-ui.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md",
+        "docs/development/ui/dialogs.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/danmaku-blocklist-overlay-panel.md",
+      "public_path": "docs/fix-reports/danmaku-blocklist-overlay-panel.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md",
+        "docs/development/ui/dialogs.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/danmaku-font-bold-immediate-effect.md",
+      "public_path": "docs/fix-reports/danmaku-font-bold-immediate-effect.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/danmaku-loaded-notice-banner.md",
+      "public_path": "docs/fix-reports/danmaku-loaded-notice-banner.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/danmaku-motion-clock-resync.md",
+      "public_path": "docs/fix-reports/danmaku-motion-clock-resync.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/danmaku-panel-ui-reset.md",
+      "public_path": "docs/fix-reports/danmaku-panel-ui-reset.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md",
+        "docs/development/ui/dialogs.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/danmaku-render-frame-pacing.md",
+      "public_path": "docs/fix-reports/danmaku-render-frame-pacing.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/danmaku-scale-with-window.md",
+      "public_path": "docs/fix-reports/danmaku-scale-with-window.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/desktop-overlay-step1-5-completion-repair.md",
+      "public_path": "docs/fix-reports/desktop-overlay-step1-5-completion-repair.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/desktop-sqlite-write-concurrency.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/details-primary-watched-flicker.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/details-primary-watched-target.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/emby-http-redirect-socket-timeout.md",
+      "public_path": "docs/fix-reports/emby-http-redirect-socket-timeout.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-branch-closeout.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-branch-final-handoff.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p1-user-state-authority.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p2a-reactive-list.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p2b-reactive-details.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p2c-reactive-single-server-holders.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p2d-reactive-aggregate-and-event-retirement.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/progressive-aggregation.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p3-storage-foundation.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p4a-pending-operation-queue.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p4a-verification-recheck.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p4b-error-classification.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p4c-overlay-sync.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p4d-watched.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/architecture/server-authentication.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p4e-playback-progress.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p4f-sync-failure-visibility.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/architecture/server-authentication.md",
+        "docs/architecture/sync-center.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5-gate-1.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/quality.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5-gate-2.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/quality.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5-gate-3.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/quality.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5-gate-4.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/quality.md",
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5-gate-5.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/data/local-membership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5a.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5b.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5c.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5d.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5e.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5f.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5g.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5h.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/quality.md",
+        "docs/development/logging.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5i.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5j.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5m.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5n.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5o.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p5p.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-data-layer-p7.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/local-first-stale-test-contracts.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/log-entry-sequence-key.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/log-grouping-background-scopes.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/manual-refresh-three-platform.md",
+      "public_path": "docs/fix-reports/manual-refresh-three-platform.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/overlay-altsnap-passthrough-redirect.md",
+      "public_path": "docs/fix-reports/overlay-altsnap-passthrough-redirect.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/overlay-logo-aspect-ratio.md",
+      "public_path": "docs/fix-reports/overlay-logo-aspect-ratio.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/overlay-resize-windows.md",
+      "public_path": "docs/fix-reports/overlay-resize-windows.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/p2-corrupt-reread-cause-classification.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/p2-isfavorite-absence-gate.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/p2-reactive-read-resubscription-loop.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/p2-symptom-attribution.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/player-keep-screen-awake.md",
+      "public_path": "docs/fix-reports/player-keep-screen-awake.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/player-temp-file-cache-limit.md",
+      "public_path": "docs/fix-reports/player-temp-file-cache-limit.md",
+      "current_owners": [
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/server-management-and-cross-server-episode-recommendation.md",
+      "public_path": "docs/fix-reports/server-management-and-cross-server-episode-recommendation.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/ui/layout-transition.md",
+        "docs/development/data/cross-server-evaluation.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/shared-scope-media-gc.md",
+      "public_path": "docs/history/legacy/fix-reports/shared-scope-media-gc.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-5-playback-report-frequency.md",
+      "public_path": "docs/fix-reports/stage-5-playback-report-frequency.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-desktop-run-player-event-exhaustive.md",
+      "public_path": "docs/fix-reports/stage-6-desktop-run-player-event-exhaustive.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-emby-playbackinfo-max-streaming-bitrate.md",
+      "public_path": "docs/fix-reports/stage-6-emby-playbackinfo-max-streaming-bitrate.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-fullscreen-enter-no-flash-no-white.md",
+      "public_path": "docs/fix-reports/stage-6-fullscreen-enter-no-flash-no-white.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-mobile-player-touch-gestures.md",
+      "public_path": "docs/fix-reports/stage-6-mobile-player-touch-gestures.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-mpv-stats-overlay.md",
+      "public_path": "docs/fix-reports/stage-6-mpv-stats-overlay.md",
+      "current_owners": [
+        "docs/development/logging.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-playback-report-idempotency.md",
+      "public_path": "docs/fix-reports/stage-6-playback-report-idempotency.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-player-interaction-and-overlay-options.md",
+      "public_path": "docs/fix-reports/stage-6-player-interaction-and-overlay-options.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-player-playback-speed-control.md",
+      "public_path": "docs/fix-reports/stage-6-player-playback-speed-control.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-track-language-default-selection.md",
+      "public_path": "docs/fix-reports/stage-6-track-language-default-selection.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-6-windows-wid-rebind-video-output.md",
+      "public_path": "docs/fix-reports/stage-6-windows-wid-rebind-video-output.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-aggregate-media-per-server-loading.md",
+      "public_path": "docs/fix-reports/stage-8-aggregate-media-per-server-loading.md",
+      "current_owners": [
+        "docs/development/data/progressive-aggregation.md",
+        "docs/development/data/cross-server-evaluation.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-aggregate-partition-leading-status.md",
+      "public_path": "docs/fix-reports/stage-8-aggregate-partition-leading-status.md",
+      "current_owners": [
+        "docs/development/data/progressive-aggregation.md",
+        "docs/development/data/cross-server-evaluation.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-android-system-back.md",
+      "public_path": "docs/fix-reports/stage-8-android-system-back.md",
+      "current_owners": [
+        "docs/architecture/navigation.md",
+        "docs/architecture/platform-capabilities.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-cache-inflight-session-identity.md",
+      "public_path": "docs/fix-reports/stage-8-cache-inflight-session-identity.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md",
+        "docs/development/ui/request-ownership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-cache-system-optimization.md",
+      "public_path": "docs/fix-reports/stage-8-cache-system-optimization.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/data/local-membership.md",
+        "docs/development/logging.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-cross-server-card-state-polish.md",
+      "public_path": "docs/fix-reports/stage-8-cross-server-card-state-polish.md",
+      "current_owners": [
+        "docs/development/data/progressive-aggregation.md",
+        "docs/development/data/cross-server-evaluation.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-cross-server-missing-card-state.md",
+      "public_path": "docs/fix-reports/stage-8-cross-server-missing-card-state.md",
+      "current_owners": [
+        "docs/development/data/progressive-aggregation.md",
+        "docs/development/data/cross-server-evaluation.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-cross-server-poster-cards.md",
+      "public_path": "docs/fix-reports/stage-8-cross-server-poster-cards.md",
+      "current_owners": [
+        "docs/development/data/progressive-aggregation.md",
+        "docs/development/data/cross-server-evaluation.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-desktop-embedded-titlebar.md",
+      "public_path": "docs/fix-reports/stage-8-desktop-embedded-titlebar.md",
+      "current_owners": [
+        "docs/architecture/platform-capabilities.md",
+        "docs/architecture/navigation.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-details-episode-preview-selection.md",
+      "public_path": "docs/fix-reports/stage-8-details-episode-preview-selection.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-details-four-experience-fixes.md",
+      "public_path": "docs/fix-reports/stage-8-details-four-experience-fixes.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-favorites-hidden-library-filter.md",
+      "public_path": "docs/fix-reports/stage-8-favorites-hidden-library-filter.md",
+      "current_owners": [
+        "docs/development/data/progressive-aggregation.md",
+        "docs/development/data/cross-server-evaluation.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-icon-management-duplicate-icon-key.md",
+      "public_path": "docs/fix-reports/stage-8-icon-management-duplicate-icon-key.md",
+      "current_owners": [
+        "docs/development/ui/stateful-icons.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-library-browser-cache-schema.md",
+      "public_path": "docs/fix-reports/stage-8-library-browser-cache-schema.md",
+      "current_owners": [
+        "docs/development/data/local-membership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-library-recommendation-hero-refactor.md",
+      "public_path": "docs/fix-reports/stage-8-library-recommendation-hero-refactor.md",
+      "current_owners": [
+        "docs/development/ui/image-loading.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-library-recommendation-page-restore.md",
+      "public_path": "docs/fix-reports/stage-8-library-recommendation-page-restore.md",
+      "current_owners": [
+        "docs/development/ui/image-loading.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-library-storage-concurrency-failure.md",
+      "public_path": "docs/fix-reports/stage-8-library-storage-concurrency-failure.md",
+      "current_owners": [
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-navigation-theme-transition-overlap.md",
+      "public_path": "docs/fix-reports/stage-8-navigation-theme-transition-overlap.md",
+      "current_owners": [
+        "docs/development/ui/theme.md",
+        "docs/development/ui/root-transition-theme.md",
+        "docs/development/ui/image-loading.md",
+        "docs/development/ui/appearance-selection.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-page-entry-loading-state-investigation.md",
+      "public_path": "docs/fix-reports/stage-8-page-entry-loading-state-investigation.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/data/local-membership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-page-transition-jank-ledger.md",
+      "public_path": "docs/fix-reports/stage-8-page-transition-jank-ledger.md",
+      "current_owners": [
+        "docs/development/ui/theme.md",
+        "docs/development/ui/root-transition-theme.md",
+        "docs/development/ui/image-loading.md",
+        "docs/development/ui/appearance-selection.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-player-inline-page-region.md",
+      "public_path": "docs/fix-reports/stage-8-player-inline-page-region.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-scene-backdrop-handoff.md",
+      "public_path": "docs/fix-reports/stage-8-scene-backdrop-handoff.md",
+      "current_owners": [
+        "docs/development/ui/theme.md",
+        "docs/development/ui/root-transition-theme.md",
+        "docs/development/ui/image-loading.md",
+        "docs/development/ui/appearance-selection.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-search-empty-suggestions.md",
+      "public_path": "docs/fix-reports/stage-8-search-empty-suggestions.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/common.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-search-filter-options.md",
+      "public_path": "docs/fix-reports/stage-8-search-filter-options.md",
+      "current_owners": [
+        "docs/development/data/request-cache-lifecycle.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-server-card-drag-auto-scroll.md",
+      "public_path": "docs/fix-reports/stage-8-server-card-drag-auto-scroll.md",
+      "current_owners": [
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md",
+        "docs/architecture/navigation.md",
+        "docs/architecture/adaptive-ui.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-server-card-drag-reorder-stability.md",
+      "public_path": "docs/fix-reports/stage-8-server-card-drag-reorder-stability.md",
+      "current_owners": [
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md",
+        "docs/architecture/navigation.md",
+        "docs/architecture/adaptive-ui.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-server-dialog-connection-lines.md",
+      "public_path": "docs/fix-reports/stage-8-server-dialog-connection-lines.md",
+      "current_owners": [
+        "docs/development/ui/dialogs.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-server-management-loading-and-title.md",
+      "public_path": "docs/fix-reports/stage-8-server-management-loading-and-title.md",
+      "current_owners": [
+        "docs/development/ui/common.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-sidebar-explicit-pins-and-ordering.md",
+      "public_path": "docs/fix-reports/stage-8-sidebar-explicit-pins-and-ordering.md",
+      "current_owners": [
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md",
+        "docs/architecture/navigation.md",
+        "docs/architecture/adaptive-ui.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-sidebar-sorting-interaction-repair.md",
+      "public_path": "docs/fix-reports/stage-8-sidebar-sorting-interaction-repair.md",
+      "current_owners": [
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md",
+        "docs/architecture/navigation.md",
+        "docs/architecture/adaptive-ui.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-stack-transition-theme-freeze.md",
+      "public_path": "docs/fix-reports/stage-8-stack-transition-theme-freeze.md",
+      "current_owners": [
+        "docs/development/ui/theme.md",
+        "docs/development/ui/root-transition-theme.md",
+        "docs/development/ui/image-loading.md",
+        "docs/development/ui/appearance-selection.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-transition-fillrate-investigation.md",
+      "public_path": "docs/fix-reports/stage-8-transition-fillrate-investigation.md",
+      "current_owners": [
+        "docs/development/ui/theme.md",
+        "docs/development/ui/root-transition-theme.md",
+        "docs/development/ui/image-loading.md",
+        "docs/development/ui/appearance-selection.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-transition-frame-work.md",
+      "public_path": "docs/fix-reports/stage-8-transition-frame-work.md",
+      "current_owners": [
+        "docs/development/ui/theme.md",
+        "docs/development/ui/root-transition-theme.md",
+        "docs/development/ui/image-loading.md",
+        "docs/development/ui/appearance-selection.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/fix-reports/stage-8-type-order-dialog-drag-reorder.md",
+      "public_path": "docs/fix-reports/stage-8-type-order-dialog-drag-reorder.md",
+      "current_owners": [
+        "docs/development/ui/drag-reorder.md",
+        "docs/development/ui/dialogs.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md",
+        "docs/architecture/navigation.md",
+        "docs/architecture/adaptive-ui.md"
+      ]
+    },
+    {
+      "source_path": "docs/initial-changes/2026-06-09-default-player-backend-mpv.md",
+      "public_path": "docs/initial-changes/2026-06-09-default-player-backend-mpv.md",
+      "current_owners": [
+        "docs/architecture/modules.md",
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/initial-changes/2026-06-29-danmaku-module-group.md",
+      "public_path": "docs/initial-changes/2026-06-29-danmaku-module-group.md",
+      "current_owners": [
+        "docs/architecture/modules.md",
+        "docs/architecture/danmaku.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/initial-changes/2026-06-30-danmaku-compatible-provider.md",
+      "public_path": "docs/initial-changes/2026-06-30-danmaku-compatible-provider.md",
+      "current_owners": [
+        "docs/architecture/modules.md",
+        "docs/architecture/danmaku.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/initial-changes/2026-07-21-video-player-backend-mediamp.md",
+      "public_path": "docs/initial-changes/2026-07-21-video-player-backend-mediamp.md",
+      "current_owners": [
+        "docs/architecture/modules.md",
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/adr-0001-overlay-popup-window-origin.md",
+      "public_path": "docs/mediamp-mpv/adr-0001-overlay-popup-window-origin.md",
+      "current_owners": [
+        "docs/development/ui/dialogs.md",
+        "docs/architecture/playback.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/adr-0002-compose-window-fullscreen-and-resize.md",
+      "public_path": "docs/mediamp-mpv/adr-0002-compose-window-fullscreen-and-resize.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/adr-0003-player-exit-and-details-refresh.md",
+      "public_path": "docs/mediamp-mpv/adr-0003-player-exit-and-details-refresh.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/ui/request-ownership.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/fix-report-fullscreen-window-and-resize.md",
+      "public_path": "docs/mediamp-mpv/fix-report-fullscreen-window-and-resize.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/fix-report-overlay-popup-and-speed-wheel.md",
+      "public_path": "docs/mediamp-mpv/fix-report-overlay-popup-and-speed-wheel.md",
+      "current_owners": [
+        "docs/development/ui/dialogs.md",
+        "docs/development/ui/common.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/fix-report-playback-state-and-buffering.md",
+      "public_path": "docs/mediamp-mpv/fix-report-playback-state-and-buffering.md",
+      "current_owners": [
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/fix-report-player-exit-and-details-refresh.md",
+      "public_path": "docs/mediamp-mpv/fix-report-player-exit-and-details-refresh.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/mediamp-integration.md",
+      "public_path": "docs/mediamp-mpv/mediamp-integration.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md",
+        "docs/architecture/player-backends.md"
+      ]
+    },
+    {
+      "source_path": "docs/mediamp-mpv/research-report-windows-codec-container-capability.md",
+      "public_path": "docs/mediamp-mpv/research-report-windows-codec-container-capability.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/protocols/01-emby.md",
+      "public_path": "docs/protocols/01-emby.md",
+      "current_owners": [
+        "docs/protocols/emby.md",
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/danmaku-engine-integration.md",
+      "public_path": "docs/research/danmaku-engine-integration.md",
+      "current_owners": [
+        "docs/architecture/danmaku.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/desktop-transparent-overlay-summary.md",
+      "public_path": "docs/research/desktop-transparent-overlay-summary.md",
+      "current_owners": [
+        "docs/architecture/platform-capabilities.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/desktop-transparent-overlay.md",
+      "public_path": "docs/research/desktop-transparent-overlay.md",
+      "current_owners": [
+        "docs/architecture/platform-capabilities.md",
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/image-loading-strategy-grilling.md",
+      "public_path": "docs/research/image-loading-strategy-grilling.md",
+      "current_owners": [
+        "docs/development/ui/image-loading.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/server-management-and-aggregate-media-ux.md",
+      "public_path": "docs/research/server-management-and-aggregate-media-ux.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/development/data/cross-server-evaluation.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/step1-execution-report.md",
+      "public_path": "docs/research/step1-execution-report.md",
+      "current_owners": [
+        "docs/architecture/platform-capabilities.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/step2-execution-report.md",
+      "public_path": "docs/research/step2-execution-report.md",
+      "current_owners": [
+        "docs/development/ui/common.md",
+        "docs/architecture/playback.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/step3-execution-report.md",
+      "public_path": "docs/research/step3-execution-report.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/platform-capabilities.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/research/step3-final-report.md",
+      "public_path": "docs/research/step3-final-report.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/platform-capabilities.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/spikes/memory-cache-pruning-and-seekable-ranges.md",
+      "public_path": "docs/spikes/memory-cache-pruning-and-seekable-ranges.md",
+      "current_owners": [
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/spikes/stage-6.1-libmpv-native-render-validation.md",
+      "public_path": "docs/spikes/stage-6.1-libmpv-native-render-validation.md",
+      "current_owners": [
+        "docs/architecture/playback.md",
+        "docs/architecture/platform-capabilities.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/superpowers/plans/2026-09-29-ct5b-temp-connection-contract.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/superpowers/plans/2026-09-30-ct5c-shared-scope-media-gc.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/superpowers/plans/2026-09-30-ct5d-windows-shared-gc-integration.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/data/local-membership.md"
+      ]
+    },
+    {
+      "source_path": "docs/superpowers/plans/2026-10-01-br3c-trace-test-handshake.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "docs/superpowers/plans/2026-10-01-br3d-anime4k-smoke-readiness.md",
+      "public_path": null,
+      "current_owners": [
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "AGENTS.md",
+      "public_path": "AGENTS.md",
+      "current_owners": [
+        "docs/development/agents.md",
+        "docs/development/build.md",
+        "docs/development/commits.md",
+        "docs/development/quality.md"
+      ]
+    },
+    {
+      "source_path": "CLAUDE.md",
+      "public_path": "CLAUDE.md",
+      "current_owners": []
+    },
+    {
+      "source_path": "README.md",
+      "public_path": "README.md",
+      "current_owners": []
+    },
+    {
+      "source_path": "CONTEXT.md",
+      "public_path": "CONTEXT.md",
+      "current_owners": []
+    },
+    {
+      "source_path": "PLAN.md",
+      "public_path": "PLAN.md",
+      "current_owners": [
+        "docs/architecture/playback.md"
+      ]
+    }
+  ]
+}
