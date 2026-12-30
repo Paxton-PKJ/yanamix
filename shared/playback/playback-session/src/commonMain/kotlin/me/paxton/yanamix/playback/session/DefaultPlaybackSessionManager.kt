@@ -5,10 +5,9 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
@@ -334,29 +333,21 @@ class DefaultPlaybackSessionManager(
             if (!awaitServerConfirmation) {
                 return DomainResult.Success(Unit)
             }
+            val confirmationJob = Job(currentCoroutineContext()[Job])
+            activeConfirmationJob = confirmationJob
             return try {
-                coroutineScope {
-                    val confirmationDeferred = async { stopSink.awaitConfirmation(receipt) }
-                    activeConfirmationJob = confirmationDeferred
-                    try {
-                        confirmationDeferred.await()
-                    } catch (cancellation: CancellationException) {
-                        // Distinguish outer coroutine cancellation (rethrow) from session
-                        // replacement/close cancelling only this confirmation wait.
-                        currentCoroutineContext().ensureActive()
-                        DomainResult.Failure(
-                            PlaybackError.MissingSession(
-                                "Playback session ${state.ref.id.value} was closed or replaced while awaiting stop confirmation.",
-                            ),
-                        )
-                    } finally {
-                        if (activeConfirmationJob === confirmationDeferred) {
-                            activeConfirmationJob = null
-                        }
-                    }
+                withContext(confirmationJob) {
+                    stopSink.awaitConfirmation(receipt)
                 }
             } catch (cancellation: CancellationException) {
-                throw cancellation
+                // Distinguish outer coroutine cancellation (rethrow) from session
+                // replacement/close cancelling only this confirmation wait.
+                currentCoroutineContext().ensureActive()
+                DomainResult.Failure(
+                    PlaybackError.MissingSession(
+                        "Playback session ${state.ref.id.value} was closed or replaced while awaiting stop confirmation.",
+                    ),
+                )
             } catch (error: Throwable) {
                 DomainResult.Failure(
                     PlaybackError.NetworkFailure(
@@ -364,6 +355,11 @@ class DefaultPlaybackSessionManager(
                         cause = error.message,
                     ),
                 )
+            } finally {
+                if (activeConfirmationJob === confirmationJob) {
+                    activeConfirmationJob = null
+                }
+                confirmationJob.cancel()
             }
         }
         val reporter = state.reporter ?: return reporterUnsupported()
