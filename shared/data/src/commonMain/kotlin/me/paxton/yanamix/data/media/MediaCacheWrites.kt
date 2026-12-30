@@ -470,6 +470,8 @@ internal class MediaCacheWrites(
         source: ItemCacheSource,
         responseReceivedAtEpochMs: Long = clock(),
         replaceSnapshot: Boolean = true,
+        retireAbsentContributions: Boolean = replaceSnapshot,
+        runScopeGc: Boolean = true,
         timing: CacheCommitTiming? = null,
     ) {
         val now = responseReceivedAtEpochMs
@@ -486,9 +488,11 @@ internal class MediaCacheWrites(
             // Local ownership is unbounded. Keep it out of SQL bind lists: SQLite has finite
             // host-parameter/statement limits. GC and version retirement query membership roots in SQL;
             // this set is only used by the existing in-memory snapshot-omission decisions.
-            // A delta is not a replacement snapshot. Retiring absent contributions here would erase
-            // untouched metadata after the first incremental batch (ADR-0069 §4.4).
-            val previousMediaIds = if (replaceSnapshot) cache.cachedMediaItemContributionQueries
+            // Incremental single-item writes (e.g. episode materialization) do not represent a complete
+            // set for cacheKey, so they leave retireAbsentContributions = false. Full membership sync
+            // fetches complete Favorites + Resume lists and retires absent membership contributions
+            // without writing CachedQueryResult or CacheMetadata rows.
+            val previousMediaIds = if (retireAbsentContributions) cache.cachedMediaItemContributionQueries
                 .selectMediaIdsBySource(scope.serverId.value, scope.userId.value, cacheKey)
                 .executeAsList() else emptyList()
             val mediaIds = items.map { it.ref.mediaId.value }
@@ -497,9 +501,9 @@ internal class MediaCacheWrites(
             }
             timing?.recordSize(LogContext.CACHE_TIMING_LOCALLY_OWNED_MEDIA_IDS_SIZE, locallyOwnedMediaIds.size)
             timing?.recordSize(LogContext.CACHE_TIMING_DETAIL_PROTECTED_MEDIA_IDS_SIZE, detailProtectedMediaIds.size)
-            // previous_media_ids 只在真做了快照查询时才有意义：非快照替换路径上它是 `emptyList()`
+            // previous_media_ids 只在真做了来源集合查询时才有意义：增量旁路上它是 `emptyList()`
             // 这个占位值而不是查询结果，写 0 会被读成「该来源本来就没有行」。
-            if (replaceSnapshot) {
+            if (retireAbsentContributions) {
                 timing?.recordSize(LogContext.CACHE_TIMING_PREVIOUS_MEDIA_IDS_SIZE, previousMediaIds.size)
             }
             timing?.recordSize(LogContext.CACHE_TIMING_RETIRED_MEDIA_IDS_SIZE, retiredMediaIds.size)
@@ -647,40 +651,62 @@ internal class MediaCacheWrites(
                         now,
                     )
                 }
-                cache.cachedQueryResultQueries.insertOrReplace(
-                    cache_key = cacheKey,
-                    media_id = item.ref.mediaId.value,
-                    server_id = scope.serverId.value,
-                    user_id = scope.userId.value,
-                    position = index.toLong(),
-                )
+                if (replaceSnapshot) {
+                    cache.cachedQueryResultQueries.insertOrReplace(
+                        cache_key = cacheKey,
+                        media_id = item.ref.mediaId.value,
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
+                        position = index.toLong(),
+                    )
+                }
             }
-            // 前缀阶段到此为止：其后是三个各自独立计时的直接子项。
+            // 前缀阶段到此为止：其后是各自独立计时的直接子项。
             timing?.close(CommitTimingPhase.BodyRows)
             timing.measureOrRun(CommitTimingPhase.BodyReproject) {
                 reprojectMediaRoots(scope, previousMediaIds + mediaIds, now)
             }
-            // A non-null (even empty) detail set selects media retirement with SQL-local protection.
-            timing.measureOrRun(CommitTimingPhase.BodyRetireVersions) {
-                retireOlderQueryVersions(scope, cacheKey, detailProtectedMediaIds)
+            if (replaceSnapshot) {
+                // A non-null (even empty) detail set selects media retirement with SQL-local protection.
+                timing.measureOrRun(CommitTimingPhase.BodyRetireVersions) {
+                    retireOlderQueryVersions(scope, cacheKey, detailProtectedMediaIds)
+                }
             }
-            timing.measureOrRun(CommitTimingPhase.GcScopeTotal) {
-                deleteUnreferencedMediaItemsAndImages(scope, detailProtectedMediaIds.toList(), timing)
+            if (runScopeGc) {
+                timing.measureOrRun(CommitTimingPhase.GcScopeTotal) {
+                    deleteUnreferencedMediaItemsAndImages(scope, detailProtectedMediaIds.toList(), timing)
+                }
+                // 这一条是事务体内那次全局 commits 清理；retireOlderQueryVersions 内部那条同名的
+                // 计入 body_retire_versions，不在这里重复计。
+                timing.measureOrRun(CommitTimingPhase.GcCommits) {
+                    cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
+                }
             }
-            // 这一条是事务体内那次全局 commits 清理；retireOlderQueryVersions 内部那条同名的
-            // 计入 body_retire_versions，不在这里重复计。
-            timing.measureOrRun(CommitTimingPhase.GcCommits) {
-                cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
+            if (replaceSnapshot) {
+                timing.measureOrRun(CommitTimingPhase.BodyMetadata) {
+                    cache.cacheMetadataQueries.upsert(
+                        cache_key = cacheKey,
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
+                        family_key = cacheFamilyKey(cacheKey),
+                        last_refresh_epoch_ms = now,
+                    )
+                }
             }
-            timing.measureOrRun(CommitTimingPhase.BodyMetadata) {
-                cache.cacheMetadataQueries.upsert(
-                    cache_key = cacheKey,
-                    server_id = scope.serverId.value,
-                    user_id = scope.userId.value,
-                    family_key = cacheFamilyKey(cacheKey),
-                    last_refresh_epoch_ms = now,
-                )
-            }
+        }
+    }
+
+    /** Caller owns the active transaction; runs shared-root scope GC and global commit cleanup. */
+    internal fun runScopeMediaGc(
+        scope: CacheScope,
+        timing: CacheCommitTiming? = null,
+    ) {
+        val detailProtectedMediaIds = detailProtectedMediaIds(scope)
+        timing.measureOrRun(CommitTimingPhase.GcScopeTotal) {
+            deleteUnreferencedMediaItemsAndImages(scope, detailProtectedMediaIds, timing)
+        }
+        timing.measureOrRun(CommitTimingPhase.GcCommits) {
+            cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
         }
     }
 

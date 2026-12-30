@@ -14037,6 +14037,145 @@ class CachingMediaRepositoryTest {
         assertEquals(false, cached.movies.single().isFavorite)
     }
 
+    @Test
+    fun synchronizeLibraryMembershipWritesNoQueryResultsAndReclaimsRetiredItems() = runTest {
+        val retiredItem = mediaItem("member-retire", "Retired Member").copy(images = listOf(MediaImage(url = "https://example.test/member-retire.jpg", kind = MediaImageKind.Primary)))
+        val keptItem = mediaItem("member-keep", "Kept Member").copy(images = listOf(MediaImage(url = "https://example.test/member-keep.jpg", kind = MediaImageKind.Primary)))
+        val membershipUserKey = "membership:${serverId.value}:${userId.value}:user"
+        val datasource = CountingMediaDatasource(
+            favoriteResults = listOf(SearchResult.Media(retiredItem), SearchResult.Media(keptItem)),
+            watchHistoryItems = emptyList(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$membershipUserKey'"),
+            "membership sync must not insert CachedQueryResult rows",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$membershipUserKey'"),
+            "membership sync must not insert CacheMetadata rows",
+        )
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = 'member-retire'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = 'member-retire' AND source_key = '$membershipUserKey'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = 'member-retire'"))
+        assertTrue(requireNotNull(fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = 'member-retire' AND source_key = '$membershipUserKey'")) > 0L)
+
+        // Remove member-retire from server Favorites and Watch History, then resync.
+        datasource.favoriteResults = listOf(SearchResult.Media(keptItem))
+        datasource.watchHistoryItems = emptyList()
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$membershipUserKey'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership WHERE media_id = 'member-retire'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = 'member-retire'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = 'member-retire'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = 'member-retire'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = 'member-retire'"))
+
+        // Kept member remains alive and readable.
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = 'member-keep'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership WHERE media_id = 'member-keep'"))
+    }
+
+    @Test
+    fun synchronizeLibraryMembershipRetiresStaleMembershipContributionWhenHeldByBrowseSnapshot() = runTest {
+        var now = 10_000L; val browseItem = mediaItem("shared-member", "Browse Title").copy(images = listOf(MediaImage(url = "https://example.test/shared-browse.jpg", kind = MediaImageKind.Primary)))
+        val membershipItem = browseItem.copy(title = "Membership Title", isFavorite = true, images = listOf(MediaImage(url = "https://example.test/shared-member.jpg", kind = MediaImageKind.Primary)))
+        val membershipUserKey = "membership:${serverId.value}:${userId.value}:user"
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(browseItem),
+            favoriteResults = listOf(SearchResult.Media(membershipItem)),
+            watchHistoryItems = emptyList(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        assertEquals(
+            "Membership Title",
+            fixture.driver.singleString("SELECT title FROM CachedMediaItem WHERE media_id = 'shared-member'"),
+        )
+
+        // Remove from Favorites on server; Browse snapshot still holds shared-member.
+        datasource.favoriteResults = emptyList(); now += 1_000L
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        assertEquals(
+            0L,
+            fixture.driver.singleLong(
+                "SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = 'shared-member' AND source_key = '$membershipUserKey'",
+            ),
+            "retired membership contribution must be deleted so it cannot participate in reprojectMediaRoots",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong(
+                "SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = 'shared-member' AND source_key = '$membershipUserKey'",
+            ),
+            "retired membership images must be deleted",
+        )
+        assertEquals(
+            "Browse Title",
+            fixture.driver.singleString("SELECT title FROM CachedMediaItem WHERE media_id = 'shared-member'"),
+            "reprojectMediaRoots must reproject from remaining Browse contribution",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT is_favorite FROM CachedMediaUserState WHERE media_id = 'shared-member'"),
+            "reconcileCommittedState must still clear committed favorite before replaceMembersAndWatermark",
+        )
+    }
+
+    @Test
+    fun materializeEpisodeSummaryWritesNoQueryResultsAndIsReclaimedWhenAllRootsAreCleared() = runTest {
+        val detail = fullDetail()
+        val episodeId = detail.episodes.first().id
+        val episodeRef = MediaRef(serverId, episodeId)
+        val detailEpisodesKey = "detail-episodes:${serverId.value}:${userId.value}:${detail.ref.mediaId.value}"
+        val scope = CacheScope(serverId, userId)
+        val datasource = CountingMediaDatasource(
+            detailResult = detail,
+            favoriteResults = emptyList(),
+            watchHistoryItems = emptyList(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.details(detail.ref))
+        assertSuccess(fixture.repository.setFavorite(episodeRef, favorite = true))
+
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$detailEpisodesKey'"),
+            "materializeEpisodeSummaryFromCachedSeries must not insert CachedQueryResult rows",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$detailEpisodesKey'"),
+            "materializeEpisodeSummaryFromCachedSeries must not insert CacheMetadata rows",
+        )
+        val summaryRead = fixture.cache.readMediaSummary(scope, episodeId)
+        assertIs<CacheRead.Hit<MediaItem>>(summaryRead)
+        assertEquals(episodeRef, summaryRead.value.ref)
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${episodeId.value}'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = '${episodeId.value}' AND source_key = '$detailEpisodesKey'"))
+
+        // Clear parent series detail, membership row, and pending operation, then run GC via membership sync.
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetail WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM CachedMediaLibraryMembership WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM PendingOperation WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${episodeId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = '${episodeId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = '${episodeId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE owner_id = '${episodeId.value}'"))
+    }
+
     /** 记录总线事件，用于验证后台刷新的回传（ADR-0041 Amendment / ADR-0052 Decision 5）。 */
     private class RecordingDataChangeBus(
         // 事件发出时的额外动作。取消时机 (c) 的用例用它取消调用方：`emit` 现在位于存储块内、

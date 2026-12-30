@@ -1,0 +1,17 @@
+-- 清理历史非快照写入残留的 CachedQueryResult 与 CacheMetadata 行（schema 11 → 12）。
+--
+-- 背景：synchronizeLibraryMembership（membership:<server>:<user>:user）与
+-- materializeEpisodeSummaryFromCachedSeries（detail-episodes:<server>:<user>:<seriesId>）
+-- 此前在 replaceSnapshot = false 路径下仍写入 CachedQueryResult 与 CacheMetadata，
+-- 而 SharedScopeMediaGc 将所有 CachedQueryResult 行视为存活 GC 根，导致已退出收藏/续播
+-- 清单或已脱离详情的条目永久钉死在 SQLite 缓存中。
+--
+-- 本迁移仅删除这两类非快照历史键，不动普通查询快照、membership:<server>:<user>（无 :user 后缀）、
+-- 成员表或待同步队列；后续常规 GC 即可回收不再被其他根引用的媒体行。
+DELETE FROM CachedQueryResult
+WHERE cache_key LIKE 'membership:%:user'
+   OR cache_key LIKE 'detail-episodes:%';
+
+DELETE FROM CacheMetadata
+WHERE cache_key LIKE 'membership:%:user'
+   OR cache_key LIKE 'detail-episodes:%';

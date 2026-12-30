@@ -107,8 +107,17 @@ internal class MediaCacheMembership(
                     writes.writeCachedDetailRows(snapshot.scope, prepared.detail.ref, prepared.detail,
                         prepared.payload, prepared.receivedAtEpochMs)
                 }
-                writes.writeCachedItems(snapshot.scope, userKey, hydrated.items, ItemCacheSource.Browse,
-                    lists.receivedAtEpochMs, replaceSnapshot = false, timing = timing)
+                writes.writeCachedItems(
+                    snapshot.scope,
+                    userKey,
+                    hydrated.items,
+                    ItemCacheSource.Browse,
+                    lists.receivedAtEpochMs,
+                    replaceSnapshot = false,
+                    retireAbsentContributions = true,
+                    runScopeGc = false,
+                    timing = timing,
+                )
                 // 对账必须先于成员替换：范围是「本次同步前的成员集」，含被本次清单移出的
                 // 条目（别的设备取消收藏/看完移出续播 ⇒ committed 清零，这是移除型变更唯一
                 // 的带回通道）。清单内条目的行刚以 receivedAt 写入，被 cached_at 守卫排除。
@@ -128,6 +137,8 @@ internal class MediaCacheMembership(
                     watermark = MediaSyncWatermark(lists.serverDate.toSyncWatermark()),
                     lastRefreshEpochMs = clock(),
                 )
+                // 成员替换完成后在同一事务内执行作用域 GC，使刚移出成员表且无其他根引用的条目立即可回收。
+                writes.runScopeMediaGc(snapshot.scope, timing)
             }
         }
         if (committed is DomainResult.Success) markMembershipProjectionInitialized(snapshot.scope, membershipGeneration)
