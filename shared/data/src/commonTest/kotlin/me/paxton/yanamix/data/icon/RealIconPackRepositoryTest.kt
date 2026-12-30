@@ -932,6 +932,180 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun concurrentBatchFailureRollbackDoesNotWipeInFlightBatchIcons() = runTest {
+        val thirdIconUrl = "https://cdn.example.test/third.png"
+        val fourthIconUrl = "https://cdn.example.test/fourth.png"
+        val firstBytes = byteArrayOf(1, 1, 1)
+        val thirdBytes = byteArrayOf(3, 3, 3)
+        val fourthBytes = byteArrayOf(4, 4, 4)
+
+        val allowBatchAFailure = CompletableDeferred<Unit>()
+        val releaseBatchBFourth = CompletableDeferred<Unit>()
+        val batchBFourthStarted = CompletableDeferred<Unit>()
+        val batchAFirstStaged = CompletableDeferred<Unit>()
+        val batchBThirdStaged = CompletableDeferred<Unit>()
+
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (val url = request.url.toString()) {
+                    rawPackUrl -> respond(
+                        content = packJson(
+                            "first" to firstIconUrl,
+                            "second" to secondIconUrl,
+                            "third" to thirdIconUrl,
+                            "fourth" to fourthIconUrl,
+                        ),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> respond(firstBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    secondIconUrl -> {
+                        allowBatchAFailure.await()
+                        respondError(HttpStatusCode.InternalServerError)
+                    }
+                    thirdIconUrl -> respond(thirdBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    fourthIconUrl -> {
+                        batchBFourthStarted.complete(Unit)
+                        releaseBatchBFourth.await()
+                        respond(fourthBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    }
+                    else -> error("unexpected request: $url")
+                }
+            },
+        )
+        try {
+            val fileSystem = MemoryFileSystem()
+            fileSystem.onWrite = { path ->
+                // Fresh pack: no icons committed yet; both batches stage into isolated per-batch directories.
+                if (fileSystem.readBytesSync(path).contentEquals(firstBytes)) {
+                    batchAFirstStaged.complete(Unit)
+                } else if (fileSystem.readBytesSync(path).contentEquals(thirdBytes)) {
+                    batchBThirdStaged.complete(Unit)
+                }
+            }
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            // Start two concurrent batches on a fresh pack (zero previously owned paths/generations).
+            val batchB = async { repository.cacheIcons(imported.id, listOf(thirdIconUrl, fourthIconUrl)) }
+            batchBThirdStaged.await()
+            batchBFourthStarted.await()
+
+            val batchA = async { repository.cacheIcons(imported.id, listOf(firstIconUrl, secondIconUrl)) }
+            batchAFirstStaged.await()
+
+            // Trigger Batch A failure and rollback while Batch B is still in-flight with thirdIconUrl already staged.
+            allowBatchAFailure.complete(Unit)
+            assertIs<DomainResult.Failure>(batchA.await())
+            assertTrue(fileSystem.recursiveDeletes.isEmpty())
+
+            // Now let Batch B complete and commit.
+            releaseBatchBFourth.complete(Unit)
+            val committed = assertSuccess<IconPack>(batchB.await())
+
+            val thirdPath = committed.icons.single { it.name == "third" }.localFilePath
+            val fourthPath = committed.icons.single { it.name == "fourth" }.localFilePath
+            assertTrue(thirdPath.isNotBlank())
+            assertTrue(fourthPath.isNotBlank())
+            assertContentEquals(thirdBytes, fileSystem.readBytes(FileRef(thirdPath)))
+            assertContentEquals(fourthBytes, fileSystem.readBytes(FileRef(fourthPath)))
+            assertEquals(setOf(thirdPath, fourthPath), fileSystem.filePaths())
+            assertTrue(fileSystem.recursiveDeletes.isEmpty())
+
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals("", persisted.icons.single { it.name == "first" }.localFilePath)
+            assertEquals("", persisted.icons.single { it.name == "second" }.localFilePath)
+            assertEquals(thirdPath, persisted.icons.single { it.name == "third" }.localFilePath)
+            assertEquals(fourthPath, persisted.icons.single { it.name == "fourth" }.localFilePath)
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun concurrentBatchCancellationRollbackDoesNotWipeCommittedOrOverlappingBatchIcons() = runTest {
+        val thirdIconUrl = "https://cdn.example.test/third.png"
+        val firstBytes = byteArrayOf(1, 2, 3)
+        val thirdBytes = byteArrayOf(7, 8, 9)
+
+        val secondStarted = CompletableDeferred<Unit>()
+        val batchAFirstStaged = CompletableDeferred<Unit>()
+
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (val url = request.url.toString()) {
+                    rawPackUrl -> respond(
+                        content = packJson(
+                            "first" to firstIconUrl,
+                            "second" to secondIconUrl,
+                            "third" to thirdIconUrl,
+                        ),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> respond(firstBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    secondIconUrl -> {
+                        secondStarted.complete(Unit)
+                        CompletableDeferred<Unit>().await()
+                        error("unreachable")
+                    }
+                    thirdIconUrl -> respond(thirdBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    else -> error("unexpected request: $url")
+                }
+            },
+        )
+        try {
+            val fileSystem = MemoryFileSystem()
+            fileSystem.onWrite = { path ->
+                if (fileSystem.readBytesSync(path).contentEquals(firstBytes)) {
+                    batchAFirstStaged.complete(Unit)
+                }
+            }
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            // Batch A starts on a fresh pack (zero previously owned paths) and stages firstIconUrl while suspending on secondIconUrl.
+            val batchA = async { repository.cacheIcons(imported.id, listOf(firstIconUrl, secondIconUrl)) }
+            batchAFirstStaged.await()
+            secondStarted.await()
+
+            // Batch B runs concurrently (including overlapping firstIconUrl plus thirdIconUrl) and commits completely.
+            val committed = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(firstIconUrl, thirdIconUrl)))
+            val firstPath = committed.icons.single { it.name == "first" }.localFilePath
+            val thirdPath = committed.icons.single { it.name == "third" }.localFilePath
+            assertTrue(firstPath.isNotBlank())
+            assertTrue(thirdPath.isNotBlank())
+
+            // Cancel Batch A and force its rollback after Batch B has already committed.
+            batchA.cancel(CancellationException("cancel-batch-a"))
+            assertFailsWith<CancellationException> { batchA.await() }
+
+            // Surviving Batch B's committed files (both overlapping firstIconUrl and thirdIconUrl) must remain intact.
+            assertTrue(fileSystem.recursiveDeletes.isEmpty())
+            assertEquals(setOf(firstPath, thirdPath), fileSystem.filePaths())
+            assertContentEquals(firstBytes, fileSystem.readBytes(FileRef(firstPath)))
+            assertContentEquals(thirdBytes, fileSystem.readBytes(FileRef(thirdPath)))
+
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(firstPath, persisted.icons.single { it.name == "first" }.localFilePath)
+            assertEquals("", persisted.icons.single { it.name == "second" }.localFilePath)
+            assertEquals(thirdPath, persisted.icons.single { it.name == "third" }.localFilePath)
+        } finally {
+            httpClient.close()
+        }
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
@@ -1094,6 +1268,8 @@ class RealIconPackRepositoryTest {
         }
 
         fun filePaths(): Set<String> = files.keys.toSet()
+
+        fun readBytesSync(path: String): ByteArray = files.getValue(normalizePath(path))
 
         private fun normalizePath(path: String): String {
             val segments = mutableListOf<String>()
