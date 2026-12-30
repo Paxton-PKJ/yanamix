@@ -9,7 +9,7 @@ import kotlin.time.TimeSource
 
 /**
  * Deterministic seek backfill benchmark on a 10,000-comment, 24-minute timeline seeking to 80%.
- * Compares unpruned (`maxCharAdvancePx = null`) vs pruned (`maxCharAdvancePx = 36f`) runs and
+ * Compares unpruned (`codePointAdvanceMeasurer = null`) vs content-calibrated pruned runs and
  * verifies visibility parity, >95% reduction in `widthMeasurer` calls, and bounded `baseWidthCache`.
  */
 class DanmakuSeekBackfillBenchmarkTest {
@@ -39,8 +39,8 @@ class DanmakuSeekBackfillBenchmarkTest {
 
     private fun syntheticMeasure(text: String): Float {
         var width = 0f
-        for (ch in text) {
-            width += if (ch.code > 127) 24f else 12f
+        forEachCodePoint(text) { cp ->
+            width += if (cp > 127) 24f else 12f
         }
         return width
     }
@@ -48,19 +48,29 @@ class DanmakuSeekBackfillBenchmarkTest {
     private data class RunResult(
         val elapsedUs: Long,
         val measureCalls: Int,
+        val calibrationCalls: Int,
         val cacheSize: Int,
         val visibleSnapshot: List<Triple<String, Int, Long>>,
     )
 
-    private fun runSeek(dataset: List<Danmaku>, seekPosMs: Long, maxCharAdvancePx: Float?): RunResult {
+    private fun runSeek(dataset: List<Danmaku>, seekPosMs: Long, enablePruning: Boolean): RunResult {
         var measureCalls = 0
+        var calibrationCalls = 0
+        val cpMeasurer: ((String) -> Float)? = if (enablePruning) {
+            { cp ->
+                calibrationCalls++
+                syntheticMeasure(cp)
+            }
+        } else {
+            null
+        }
         val state = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
             setWidthMeasurer(
+                codePointAdvanceMeasurer = cpMeasurer,
                 measurer = { text ->
                     measureCalls++
                     syntheticMeasure(text)
                 },
-                maxCharAdvancePx = maxCharAdvancePx,
             )
             setHostSize(1920f, 1080f, 1f)
             repopulate(dataset, 0L, enterFromRightEdge = true)
@@ -75,6 +85,7 @@ class DanmakuSeekBackfillBenchmarkTest {
         return RunResult(
             elapsedUs = elapsed.inWholeMicroseconds,
             measureCalls = measureCalls,
+            calibrationCalls = calibrationCalls,
             cacheSize = state.baseWidthCacheSize,
             visibleSnapshot = state.visibleDanmaku.map { Triple(it.danmaku.id, it.track, it.entryTimeMs) },
         )
@@ -86,14 +97,15 @@ class DanmakuSeekBackfillBenchmarkTest {
         val seekPosMs = (24L * 60L * 1000L * 80L) / 100L // 1,152,000 ms
 
         // Warm-up to reduce JIT noise in timing output
-        runSeek(dataset, seekPosMs, maxCharAdvancePx = null)
-        runSeek(dataset, seekPosMs, maxCharAdvancePx = 36f)
+        runSeek(dataset, seekPosMs, enablePruning = false)
+        runSeek(dataset, seekPosMs, enablePruning = true)
 
-        val unpruned = runSeek(dataset, seekPosMs, maxCharAdvancePx = null)
-        val pruned = runSeek(dataset, seekPosMs, maxCharAdvancePx = 36f)
+        val unpruned = runSeek(dataset, seekPosMs, enablePruning = false)
+        val pruned = runSeek(dataset, seekPosMs, enablePruning = true)
 
+        val totalPrunedCalls = pruned.measureCalls + pruned.calibrationCalls
         val reductionPct = if (unpruned.measureCalls > 0) {
-            (1.0 - pruned.measureCalls.toDouble() / unpruned.measureCalls.toDouble()) * 100.0
+            (1.0 - totalPrunedCalls.toDouble() / unpruned.measureCalls.toDouble()) * 100.0
         } else {
             0.0
         }
@@ -101,15 +113,15 @@ class DanmakuSeekBackfillBenchmarkTest {
         println(
             "BENCHMARK_POST_FIX: " +
                 "unpruned(elapsedUs=${unpruned.elapsedUs}, measureCalls=${unpruned.measureCalls}, cacheSize=${unpruned.cacheSize}, visible=${unpruned.visibleSnapshot.size}) " +
-                "pruned(elapsedUs=${pruned.elapsedUs}, measureCalls=${pruned.measureCalls}, cacheSize=${pruned.cacheSize}, visible=${pruned.visibleSnapshot.size}) " +
-                "measureReductionPct=$reductionPct",
+                "pruned(elapsedUs=${pruned.elapsedUs}, measureCalls=${pruned.measureCalls}, calibrationCalls=${pruned.calibrationCalls}, cacheSize=${pruned.cacheSize}, visible=${pruned.visibleSnapshot.size}) " +
+                "totalCallReductionPct=$reductionPct",
         )
 
         assertTrue(pruned.visibleSnapshot.isNotEmpty())
         assertEquals(unpruned.visibleSnapshot, pruned.visibleSnapshot, "Pruned seek must produce exact same visible danmaku")
         assertTrue(
             reductionPct > 95.0,
-            "Expected >95% reduction in widthMeasurer calls, got $reductionPct% (${pruned.measureCalls} vs ${unpruned.measureCalls})",
+            "Expected >95% reduction in total measurement calls, got $reductionPct% ($totalPrunedCalls vs ${unpruned.measureCalls})",
         )
         assertTrue(
             pruned.cacheSize <= pruned.visibleSnapshot.size,

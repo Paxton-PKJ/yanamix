@@ -48,14 +48,14 @@ class DanmakuSeekBackfillPruningTest {
         }
         val measurerImpl: (String) -> Float = { text ->
             var w = 0f
-            for (ch in text) w += if (ch.code > 127) 24f else 12f
+            forEachCodePoint(text) { cp -> w += if (cp > 127) 24f else 12f }
             w
         }
 
-        // Exact unpruned reference (maxCharAdvancePx = null)
+        // Exact unpruned reference (codePointAdvanceMeasurer = null)
         var unprunedMeasures = 0
         val unprunedState = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
-            setWidthMeasurer(measurer = { text -> unprunedMeasures++; measurerImpl(text) }, maxCharAdvancePx = null)
+            setWidthMeasurer(codePointAdvanceMeasurer = null) { text -> unprunedMeasures++; measurerImpl(text) }
             setHostSize(1920f, 1080f, 1f)
             repopulate(dataset, 0L, enterFromRightEdge = true)
             setPaused(false)
@@ -63,10 +63,13 @@ class DanmakuSeekBackfillPruningTest {
             at(seekPosMs)
         }
 
-        // Calibrated pruned state (maxCharAdvancePx = 36f = 24f * 1.5f)
+        // Content-calibrated pruned state (derives exact max code-point advance = 24f from dataset)
         val measuredTexts = mutableListOf<String>()
         val prunedState = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
-            setWidthMeasurer(measurer = { text -> measuredTexts.add(text); measurerImpl(text) }, maxCharAdvancePx = 36f)
+            setWidthMeasurer(codePointAdvanceMeasurer = measurerImpl) { text ->
+                measuredTexts.add(text)
+                measurerImpl(text)
+            }
             setHostSize(1920f, 1080f, 1f)
             repopulate(dataset, 0L, enterFromRightEdge = true)
             setPaused(false)
@@ -76,10 +79,9 @@ class DanmakuSeekBackfillPruningTest {
 
         // Exact visibility parity (IDs, tracks, entryTimes)
         assertEquals(unprunedState.snapshot(), prunedState.snapshot())
+        assertEquals(24f, prunedState.currentMaxCodePointAdvancePx)
 
         // Zero measurements for expired comments outside the upper-bound window.
-        // At 1920px / 240px·s⁻¹, baseTraverse = 8000ms; max text length is ~20 chars -> max extra = 20 * 36 / 240 * 1000 = 3000ms.
-        // So no historical comment earlier than seekPosMs - 12_000ms (plus 1s jitter = ~13s) should ever be measured.
         val playTimeByText = dataset.associate { it.text to it.playTimeMs }
         val outsideWindowMeasured = measuredTexts.filter { text ->
             val t = playTimeByText[text] ?: return@filter false
@@ -97,13 +99,13 @@ class DanmakuSeekBackfillPruningTest {
 
     @Test
     fun expiredCandidatesMeasuredDuringBackfill_doNotGrowBaseWidthCache() {
-        // Bound is 36px/char, actual width is 6px/char (narrow ASCII).
+        // Code point 'a' has single-codepoint advance 36f, but full string has negative kerning -> 6f per char.
         // For a 40-char comment:
-        // - Upper-bound width = 40 * 36 = 1440px -> upper-bound lifetime = (1920 + 1440) / 240 = 14s
+        // - Code-point upper bound = 40 * 36 = 1440px -> upper-bound lifetime = (1920 + 1440) / 240 = 14s
         // - Actual width = 40 * 6 = 240px -> actual lifetime = (1920 + 240) / 240 = 9s
         // At seekPos = 11_000ms, entry at ~0ms survives the upper bound (14s > 11s) so it IS measured,
         // but actual width shows it is already expired (9s < 11s) -> MUST NOT be inserted into baseWidthCache!
-        val expiredCandidateText = "i".repeat(40)
+        val expiredCandidateText = "a".repeat(40)
         val inFlightText = "in-flight-comment"
         val dataset = listOf(
             rolling("expired-candidate", 0L, expiredCandidateText),
@@ -113,8 +115,8 @@ class DanmakuSeekBackfillPruningTest {
         val measured = mutableListOf<String>()
         val state = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
             setWidthMeasurer(
+                codePointAdvanceMeasurer = { 36f },
                 measurer = { text -> measured.add(text); text.length * 6f },
-                maxCharAdvancePx = 36f,
             )
             setHostSize(1920f, 1080f, 1f)
             repopulate(dataset, 0L, enterFromRightEdge = true)
@@ -165,10 +167,9 @@ class DanmakuSeekBackfillPruningTest {
                 add(rolling("after-$i", 15_000L + i * 250L, "窄$i"))
             }
         }
-        val measurerImpl: (String) -> Float = { it.length * 24f }
+        val measurerImpl: (String) -> Float = { countCodePoints(it) * 24f }
         val seekPosMs = 35_000L
 
-        // Test with convertToSimplified = true, globalOffsetMs = 1_000L, speed = 1.0f, fontScale = 1.0f
         val config = DanmakuHostState(DanmakuMotionMode.BOTH).config.copy(
             convertToSimplified = true,
             globalOffsetMs = 1_000L,
@@ -176,7 +177,7 @@ class DanmakuSeekBackfillPruningTest {
 
         val unpruned = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
             updateConfig(config)
-            setWidthMeasurer(maxCharAdvancePx = null, measurer = measurerImpl)
+            setWidthMeasurer(codePointAdvanceMeasurer = null, measurer = measurerImpl)
             setHostSize(1920f, 1080f, 1f)
             repopulate(entries, 0L, enterFromRightEdge = true)
             setPaused(false)
@@ -188,8 +189,8 @@ class DanmakuSeekBackfillPruningTest {
         val pruned = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
             updateConfig(config)
             setWidthMeasurer(
+                codePointAdvanceMeasurer = measurerImpl,
                 measurer = { text -> measuredByPruned.add(text); measurerImpl(text) },
-                maxCharAdvancePx = 36f,
             )
             setHostSize(1920f, 1080f, 1f)
             repopulate(entries, 0L, enterFromRightEdge = true)
@@ -203,7 +204,6 @@ class DanmakuSeekBackfillPruningTest {
             pruned.visibleDanmaku.any { it.danmaku.id == "long-early" },
             "Long rolling comment early in the timeline must still be backfilled",
         )
-        // Expired narrow comments before and after must not have been measured.
         assertFalse(measuredByPruned.any { it.startsWith("短") }, "Expired narrow comments before long comment must be pruned")
         assertFalse(measuredByPruned.any { it.startsWith("窄") }, "Expired narrow comments after long comment must be pruned")
     }
@@ -216,11 +216,12 @@ class DanmakuSeekBackfillPruningTest {
             rolling("long-early", 10_000L, longText),
             rolling("mid-expired", 20_000L, "窄"),
         )
+        val measurerImpl: (String) -> Float = { countCodePoints(it) * 24f }
         val measured = mutableSetOf<String>()
         val state = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
             setWidthMeasurer(
-                measurer = { text -> measured.add(text); text.length * 24f },
-                maxCharAdvancePx = 36f,
+                codePointAdvanceMeasurer = measurerImpl,
+                measurer = { text -> measured.add(text); measurerImpl(text) },
             )
             repopulate(entries, 0L, enterFromRightEdge = true)
             seek(35_000L) // before setHostSize -> deferred backfill
@@ -239,24 +240,142 @@ class DanmakuSeekBackfillPruningTest {
     }
 
     @Test
-    fun selfCalibration_raisesBoundImmediatelyWhenRealMeasurementExceedsInitialBound() {
+    fun customWideGlyphsExceedingReferenceMultiplier_areNeverDroppedOnSeekBackfill_whileExpiredCommentsStayPruned() {
+        // Simulates a custom display font where standard reference glyphs ("W", "M", "国", "齉", "＠", "—")
+        // are all <= 24px (so a 6-glyph x 1.5 heuristic would estimate 36px/char), while:
+        // - Arabic ligature '﷽' (U+FDFD) is 240px wide (10x wider than '国')
+        // - Rare CJK Ext B '𰻞' (U+30EDE, surrogate pair) is 180px wide
+        // - Custom display symbol '★' is 200px wide
+        // - Emoji '😀' (U+1F600, surrogate pair) is 160px wide
+        val wideCjk = "\uD883\uDEDE" // 𰻞 (U+30EDE)
+        val emoji = "\uD83D\uDE00" // 😀 (U+1F600)
+        val customFontMeasurer: (String) -> Float = { text ->
+            var w = 0f
+            forEachCodePoint(text) { cp ->
+                w += when (cp) {
+                    0xFDFD -> 240f // ﷽
+                    0x30EDE -> 180f // 𰻞
+                    '★'.code -> 200f
+                    0x1F600 -> 160f // 😀
+                    else -> if (cp > 127) 24f else 12f
+                }
+            }
+            w
+        }
+
+        // 2,000 expired normal comments across 0..500s + wide-glyph comments that are STILL ON SCREEN at seekPos = 520_000ms.
+        // At 1920px / 240px/s, baseTraverse = 8,000ms.
+        // - 20x '﷽' = 4,800px -> extra 20,000ms -> total lifetime 28,000ms -> at t=496_000ms, still on screen at 520_000ms!
+        //   (A 36px/char heuristic would estimate 20*36 = 720px -> 3,000ms extra -> total 11,000ms -> FALSELY DROPPED!)
+        // - 20x '𰻞' = 3,600px -> extra 15,000ms -> total lifetime 23,000ms -> at t=501_000ms, still on screen at 520_000ms!
+        // - 20x '★' = 4,000px -> extra 16,667ms -> total lifetime 24,667ms -> at t=499_000ms, still on screen at 520_000ms!
+        // - 20x '😀' = 3,200px -> extra 13,333ms -> total lifetime 21,333ms -> at t=502_000ms, still on screen at 520_000ms!
+        val seekPosMs = 520_000L
+        val dataset = buildList {
+            for (i in 0 until 2_000) {
+                add(rolling("expired-$i", i * 250L, "普通弹幕$i"))
+            }
+            add(rolling("wide-arabic", 496_000L, "\uFDFD".repeat(20)))
+            add(rolling("wide-custom-star", 499_000L, "★".repeat(20)))
+            add(rolling("wide-cjk-extb", 501_000L, wideCjk.repeat(20)))
+            add(rolling("wide-emoji", 502_000L, emoji.repeat(20)))
+        }
+
+        var unprunedMeasures = 0
+        val unpruned = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
+            setWidthMeasurer(codePointAdvanceMeasurer = null) { text -> unprunedMeasures++; customFontMeasurer(text) }
+            setHostSize(1920f, 1080f, 1f)
+            repopulate(dataset, 0L, enterFromRightEdge = true)
+            setPaused(false)
+            seek(seekPosMs)
+            at(seekPosMs)
+        }
+
+        val prunedMeasured = mutableListOf<String>()
+        val pruned = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
+            setWidthMeasurer(codePointAdvanceMeasurer = customFontMeasurer) { text ->
+                prunedMeasured.add(text)
+                customFontMeasurer(text)
+            }
+            setHostSize(1920f, 1080f, 1f)
+            repopulate(dataset, 0L, enterFromRightEdge = true)
+            setPaused(false)
+            seek(seekPosMs)
+            at(seekPosMs)
+        }
+
+        // Exact visibility parity — NONE of the 4 wide-glyph comments may be dropped!
+        assertEquals(unpruned.snapshot(), pruned.snapshot())
+        val visibleIds = pruned.visibleDanmaku.map { it.danmaku.id }.toSet()
+        assertTrue("wide-arabic" in visibleIds, "Wide Arabic glyph comment must not be dropped")
+        assertTrue("wide-custom-star" in visibleIds, "Custom wide display glyph comment must not be dropped")
+        assertTrue("wide-cjk-extb" in visibleIds, "Wide CJK Ext B surrogate-pair comment must not be dropped")
+        assertTrue("wide-emoji" in visibleIds, "Wide emoji surrogate-pair comment must not be dropped")
+        assertEquals(240f, pruned.currentMaxCodePointAdvancePx)
+
+        // Two-level tightening: even though maxCodePointAdvancePx = 240f, expired narrow comments
+        // inside the lookback window are pruned by their exact per-entry code-point width sum without
+        // invoking widthMeasurer!
+        assertTrue(
+            prunedMeasured.size < unprunedMeasures / 20,
+            "Expected >95% pruning speedup even with 240px custom glyphs, got ${prunedMeasured.size} vs $unprunedMeasures",
+        )
+    }
+
+    @Test
+    fun convertToSimplified_calibratesUsingSimplifiedCodePoints_andNeverDropsWiderSimplifiedGlyph() {
+        // Traditional '國' -> Simplified '国'. Suppose in a custom font '國' is 20px while '国' is 160px.
+        // When convertToSimplified = true, calibration MUST measure '国' (160px), not '國' (20px)!
+        val fontMeasurer: (String) -> Float = { text ->
+            var w = 0f
+            forEachCodePoint(text) { cp ->
+                w += when (cp) {
+                    '国'.code -> 160f
+                    '國'.code -> 20f
+                    else -> 12f
+                }
+            }
+            w
+        }
+        // 20x '國' -> 20x '国' = 3,200px -> lifetime = (1920 + 3200) / 240 = 21.33s -> still on screen at 18s!
+        val dataset = listOf(
+            rolling("early-expired", 0L, "abc"),
+            rolling("trad-to-wide-simp", 1_000L, "國".repeat(20)),
+        )
+        val state = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
+            updateConfig(config.copy(convertToSimplified = true))
+            setWidthMeasurer(codePointAdvanceMeasurer = fontMeasurer, measurer = fontMeasurer)
+            setHostSize(1920f, 1080f, 1f)
+            repopulate(dataset, 0L, enterFromRightEdge = true)
+            setPaused(false)
+            seek(18_000L)
+            at(18_000L)
+        }
+
+        assertEquals(160f, state.currentMaxCodePointAdvancePx)
+        assertEquals(listOf("trad-to-wide-simp"), state.visibleDanmaku.map { it.danmaku.id })
+    }
+
+    @Test
+    fun selfCalibration_raisesBoundImmediatelyWhenRealMeasurementExceedsCodePointBound() {
+        // Expanding ligature simulation: single code points are 10px, but full string "WIDE" is 200px (50px/cp).
         val state = DanmakuHostState(DanmakuMotionMode.BOTH).apply {
             setWidthMeasurer(
-                measurer = { text -> if (text == "WIDE") 200f else text.length * 10f }, // WIDE = 50px/char > 20f
-                maxCharAdvancePx = 20f,
+                codePointAdvanceMeasurer = { 10f },
+                measurer = { text -> if (text == "WIDE") 200f else text.length * 10f },
             )
             setHostSize(1920f, 1080f, 1f)
         }
-        assertEquals(20f, state.currentMaxCharAdvancePx)
+        assertNull(state.currentMaxCodePointAdvancePx, "Calibration is lazy until backfill runs")
 
-        // Emitting "WIDE" triggers a real measurement of 200f / 4 = 50f > 20f -> raises bound immediately.
         state.repopulate(listOf(rolling("w", 0L, "WIDE")), 0L)
+        state.seek(500L) // Triggers lazy calibration (10f)
         state.setPaused(false)
-        state.at(1_000L)
-        assertEquals(50f, state.currentMaxCharAdvancePx, "Bound should self-calibrate up to observed per-char width")
+        state.at(1_000L) // Emitting "WIDE" measures 200f / 4 = 50f > 10f -> raises bound immediately
+        assertEquals(50f, state.currentMaxCodePointAdvancePx, "Bound should self-calibrate up to observed per-code-point width")
 
-        // Installing a new measurer without a bound resets maxCharAdvancePx to null (exact mode).
+        // Installing a new measurer without a codePointAdvanceMeasurer resets bound to null (exact mode).
         state.setWidthMeasurer { it.length * 10f }
-        assertNull(state.currentMaxCharAdvancePx)
+        assertNull(state.currentMaxCodePointAdvancePx)
     }
 }

@@ -183,10 +183,21 @@ class DanmakuHostState internal constructor(
     // 实测文本宽度（BASE_FONT_SIZE 下，不含 fontScale）。由 DanmakuHost 注入；按文本缓存。
     // 生命周期：字体/测量器变化与**新数据装载**[repopulate]时清空；seek（同一份数据换位置）不清。
     private var widthMeasurer: ((String) -> Float)? = null
-    // 当前测量器世代（字体/粗体/density）的单字符宽度上界（BASE_FONT_SIZE 口径，不含 fontScale）。
-    // 为 null 时关闭上界剪枝，回退到全量精确测量（兼容任意测试测量器）；非 null 时用于回补剪枝，
-    // 并在任意真实测量返回更高单字宽时即时自校准抬升。
-    private var maxCharAdvancePx: Float? = null
+    // 单码点宽度测量器（BASE_FONT_SIZE 口径，不含 fontScale）。由 DanmakuHost 按当前字体/粗体注入；
+    // 为 null 时关闭上界剪枝，回退到全量精确测量（兼容任意非可加的测试测量器）；非 null 时按
+    // timelineIndex.uniqueRollingCodePoints 的真实内容懒校准当前数据世代的单码点宽度上界。
+    private var codePointAdvanceMeasurer: ((String) -> Float)? = null
+    // 当前测量器世代（字体/粗体/density）的单码点实测宽度缓存：跨 seek 与同字体 repopulate 复用，
+    // 字体/粗体/测量器变更时清空。
+    private val codePointWidthCache = HashMap<Int, Float>()
+    // 基于当前数据世代真实滚动码点集合实测得到的单码点宽度上界（BASE_FONT_SIZE 口径，不含 fontScale）。
+    // 若任意整串实测返回更高单码点宽（如正字距/扩展连字），立即向上自校准。
+    private var calibratedMaxCodePointAdvancePx: Float? = null
+    private var calibratedDataGeneration: Int = -1
+    private var calibratedConvertToSimplified: Boolean = false
+    // 当前字体/测量器是否满足次可加性（width(text) <= sum(width(cp))）；若整串实测超过码点宽度和则置 false，
+    // 退回只使用全局单码点上界。
+    private var subAdditiveCodePointSum: Boolean = true
     private val baseWidthCache = HashMap<String, Float>()
     private var widthMeasurerOwner: Any? = null
     private var widthPreparationEpoch = 0L
@@ -195,7 +206,7 @@ class DanmakuHostState internal constructor(
     private var widthCandidateText = ""
 
     internal val baseWidthCacheSize: Int get() = baseWidthCache.size
-    internal val currentMaxCharAdvancePx: Float? get() = maxCharAdvancePx
+    internal val currentMaxCodePointAdvancePx: Float? get() = calibratedMaxCodePointAdvancePx
 
     /**
      * **数据世代**：只在 [repopulate]（[timelineIndex] 的构建点）递增，[seek] 不增。
@@ -397,14 +408,15 @@ class DanmakuHostState internal constructor(
         val fontScale = config.fontScale
         val fixedDwell = fixedDwellMs().toDouble()
         val baseTraverseMs = if (pxPerSec > 0f) hostWidth.toDouble() / pxPerSec.toDouble() * 1000.0 else Double.POSITIVE_INFINITY
+        val initialBound = ensureCodePointBoundCalibrated()
         var earliest = cursor
         for (i in cursor - 1 downTo 0) {
             val entryTimeMs = timelineIndex.effectiveEntryBaseMs[i] + offset
-            val bound = maxCharAdvancePx
+            val bound = calibratedMaxCodePointAdvancePx ?: initialBound
             if (bound != null && pxPerSec > 0f && pos - entryTimeMs >= fixedDwell) {
-                val msPerChar = (bound.toDouble() * fontScale.toDouble()) / pxPerSec.toDouble() * 1000.0
+                val msPerCodePoint = (bound.toDouble() * fontScale.toDouble()) / pxPerSec.toDouble() * 1000.0
                 val maxRollingEndMs = entryTimeMs.toDouble() + baseTraverseMs +
-                    timelineIndex.prefixMaxRollingLength[i].toDouble() * msPerChar
+                    timelineIndex.prefixMaxRollingCodePoints[i].toDouble() * msPerCodePoint
                 if (maxRollingEndMs < pos) {
                     break
                 }
@@ -420,8 +432,9 @@ class DanmakuHostState internal constructor(
 
     /**
      * **历史候选**（有效入场时刻早于当前位置）在当前位置是否仍在途——回补专用判据，与绘制/回收同源：
-     * - 滚动：`x + 实测宽 >= 0`（x = hostWidth − 已行进距离），当存在校准上界 [maxCharAdvancePx] 时先按
-     *   `x + textLength * maxCharAdvancePx * fontScale < 0` 剪枝，避免为必然离屏的历史条目展开文本/繁转简/测宽；
+     * - 滚动：`x + 实测宽 >= 0`（x = hostWidth − 已行进距离），当存在基于真实内容校准的单码点宽度上界时，
+     *   先按 `x + codePointCount * maxCodePointAdvance * fontScale < 0` O(1) 剪枝，若未剪掉且满足次可加性，
+     *   再按该条各码点实测宽度和做第二级剪枝，避免为必然离屏的历史条目调用完整文本测宽；
      *   通过上界但实测仍已离屏的候选不写入 [baseWidthCache]，避免缓存随过期历史膨胀。
      * - 固定：半开寿命区间 `[entry, entry+dwell)` 内（与 [isFixedDanmakuVisible]/[isFixedDanmakuExpired] 共用端点）。
      *
@@ -436,22 +449,39 @@ class DanmakuHostState internal constructor(
     ): Boolean = when (d.location) {
         DanmakuLocation.ROLLING -> {
             val x = hostWidth - rollingTravelPx(entryTimeMs, pos, pxPerSec)
-            // 左缘还没越过屏左缘（x >= 0）时必在屏内，无需测宽；越过了先用单字宽上界剪枝，再按真实宽度判尾部。
+            // 左缘还没越过屏左缘（x >= 0）时必在屏内，无需测宽；越过了先用内容校准上界剪枝，再按真实宽度判尾部。
             if (x >= 0f) {
                 true
             } else {
-                val bound = maxCharAdvancePx
-                if (bound != null) {
-                    val textLength = timelineIndex.rollingDisplayLengths[index]
-                    if (x + textLength * bound * config.fontScale < 0f) {
-                        return false
-                    }
+                val bound = calibratedMaxCodePointAdvancePx
+                if (bound != null && isRollingPrunedByBound(d, index, x, bound)) {
+                    return false
                 }
                 val measuredWidth = measureRollingForBackfill(d, x)
                 x + measuredWidth >= 0f
             }
         }
         DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> !isFixedDanmakuExpired(entryTimeMs, pos)
+    }
+
+    /**
+     * 两级严格上界剪枝：
+     * 1. O(1) 全局上界：`x + rollingCodePointCounts[index] * bound * fontScale < 0f`（不展开文本/不查表）；
+     * 2. 次可加逐码点求和上界：若个别超宽字形抬高了全局 `bound`，改用已缓存的逐码点实测宽之和做紧凑上界，
+     *    不触发额外 `widthMeasurer` 调用。
+     */
+    private fun isRollingPrunedByBound(d: Danmaku, index: Int, x: Float, bound: Float): Boolean {
+        val fontScale = config.fontScale
+        if (x + timelineIndex.rollingCodePointCounts[index] * bound * fontScale < 0f) {
+            return true
+        }
+        if (subAdditiveCodePointSum) {
+            val tightSum = sumCachedCodePointWidths(d.displayText(config.convertToSimplified))
+            if (tightSum != null && x + tightSum * fontScale < 0f) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -521,8 +551,12 @@ class DanmakuHostState internal constructor(
         this.config = config
         val fontChanged = old.fontId != config.fontId || old.bold != config.bold
         if (fontChanged) {
-            // 字形宽度随字体/粗体变化，旧 baseWidth 失效；trackHeight 取决于 fontScale（未变）→ 轨道数不变、不重排。
+            // 字形宽度随字体/粗体变化，旧 baseWidth 与单码点校准缓存均失效；trackHeight 取决于 fontScale（未变）→ 轨道数不变、不重排。
             baseWidthCache.clear()
+            codePointWidthCache.clear()
+            calibratedMaxCodePointAdvancePx = null
+            calibratedDataGeneration = -1
+            subAdditiveCodePointSum = true
         }
         // 类型开关变更：立即移除已被禁用类型的已显示弹幕（即时生效），幸存弹幕保持原轨道（不重排、不跳位）。
         val typeChanged = old.allowTop != config.allowTop ||
@@ -593,29 +627,33 @@ class DanmakuHostState internal constructor(
     }
 
     internal fun setWidthMeasurer(measurer: (String) -> Float) {
-        setWidthMeasurer(Any(), maxCharAdvancePx = null, measurer = measurer)
+        setWidthMeasurer(Any(), codePointAdvanceMeasurer = null, measurer = measurer)
     }
 
     internal fun setWidthMeasurer(
-        maxCharAdvancePx: Float?,
+        codePointAdvanceMeasurer: ((String) -> Float)?,
         measurer: (String) -> Float,
     ) {
-        setWidthMeasurer(Any(), maxCharAdvancePx = maxCharAdvancePx, measurer = measurer)
+        setWidthMeasurer(Any(), codePointAdvanceMeasurer = codePointAdvanceMeasurer, measurer = measurer)
     }
 
     internal fun setWidthMeasurer(owner: Any, measurer: (String) -> Float) {
-        setWidthMeasurer(owner, maxCharAdvancePx = null, measurer = measurer)
+        setWidthMeasurer(owner, codePointAdvanceMeasurer = null, measurer = measurer)
     }
 
     internal fun setWidthMeasurer(
         owner: Any,
-        maxCharAdvancePx: Float?,
+        codePointAdvanceMeasurer: ((String) -> Float)?,
         measurer: (String) -> Float,
     ) {
         widthPreparationEpoch++
         widthMeasurerOwner = owner
         widthMeasurer = measurer
-        this.maxCharAdvancePx = maxCharAdvancePx?.takeIf { it.isFinite() && it > 0f }
+        this.codePointAdvanceMeasurer = codePointAdvanceMeasurer
+        codePointWidthCache.clear()
+        calibratedMaxCodePointAdvancePx = null
+        calibratedDataGeneration = -1
+        subAdditiveCodePointSum = true
         // 新测量器口径（字体/粗体变更后重建闭包，或首次注入）与旧缓存不一致：清空强制按新口径重测。
         baseWidthCache.clear()
         // 清缓存后**立刻**用新口径重登记占用：滚动净空 blockingDuration = (measuredWidth + gap)/pxPerSec 取决于
@@ -760,12 +798,75 @@ class DanmakuHostState internal constructor(
         }
     }
 
+    /**
+     * 按当前装载的 [timelineIndex] 中全部滚动弹幕实际出现的 Unicode 码点懒校准单码点宽度上界。
+     * - 无 [codePointAdvanceMeasurer] 时返回 null（关闭上界剪枝，保证任意非可加测试测量器的精确性）；
+     * - 同一 `(dataGeneration, convertToSimplified)` 世代内只校准一次，且单码点实测宽度在当前字体世代内
+     *   经 [codePointWidthCache] 复用；
+     * - 若任意码点返回非有限或负宽度，放弃剪枝返回 null，绝不以不可靠上界误剪可见弹幕。
+     */
+    private fun ensureCodePointBoundCalibrated(): Float? {
+        val cpMeasurer = codePointAdvanceMeasurer ?: return null
+        val simplify = config.convertToSimplified
+        val existing = calibratedMaxCodePointAdvancePx
+        if (existing != null &&
+            calibratedDataGeneration == dataGeneration &&
+            calibratedConvertToSimplified == simplify
+        ) {
+            return existing
+        }
+        var maxAdvance = 0f
+        for (rawCp in timelineIndex.uniqueRollingCodePoints) {
+            val effectiveCp = if (simplify && rawCp <= 0xFFFF) {
+                val rawStr = rawCp.toChar().toString()
+                val converted = TraditionalToSimplified.convert(rawStr)
+                if (converted.isNotEmpty()) converted[0].code else rawCp
+            } else {
+                rawCp
+            }
+            val width = codePointWidthCache[effectiveCp] ?: run {
+                val measured = cpMeasurer(codePointToString(effectiveCp))
+                if (!measured.isFinite() || measured < 0f) {
+                    calibratedMaxCodePointAdvancePx = null
+                    calibratedDataGeneration = -1
+                    return null
+                }
+                codePointWidthCache[effectiveCp] = measured
+                measured
+            }
+            if (width > maxAdvance) {
+                maxAdvance = width
+            }
+        }
+        calibratedMaxCodePointAdvancePx = maxAdvance
+        calibratedDataGeneration = dataGeneration
+        calibratedConvertToSimplified = simplify
+        return maxAdvance
+    }
+
+    private fun sumCachedCodePointWidths(text: String): Float? {
+        var sum = 0f
+        forEachCodePoint(text) { cp ->
+            val w = codePointWidthCache[cp] ?: return null
+            sum += w
+        }
+        return sum
+    }
+
     private fun observeMeasuredWidth(text: String, width: Float) {
-        val currentBound = maxCharAdvancePx ?: return
+        val currentBound = calibratedMaxCodePointAdvancePx ?: return
         if (text.isEmpty() || !width.isFinite() || width <= 0f) return
-        val perChar = width / text.length
-        if (perChar > currentBound) {
-            maxCharAdvancePx = perChar
+        val cpCount = countCodePoints(text)
+        if (cpCount <= 0) return
+        val perCp = width / cpCount
+        if (perCp > currentBound) {
+            calibratedMaxCodePointAdvancePx = perCp
+        }
+        if (subAdditiveCodePointSum) {
+            val cachedSum = sumCachedCodePointWidths(text)
+            if (cachedSum != null && width > cachedSum + 1e-3f) {
+                subAdditiveCodePointSum = false
+            }
         }
     }
 
@@ -899,8 +1000,8 @@ class DanmakuHostState internal constructor(
                 0f
             }
             if (isPastEntry && d.location == DanmakuLocation.ROLLING && pastRollingX < 0f) {
-                val bound = maxCharAdvancePx
-                if (bound != null && pastRollingX + timelineIndex.rollingDisplayLengths[nextIndex] * bound * config.fontScale < 0f) {
+                val bound = ensureCodePointBoundCalibrated()
+                if (bound != null && isRollingPrunedByBound(d, nextIndex, pastRollingX, bound)) {
                     nextIndex++
                     continue
                 }

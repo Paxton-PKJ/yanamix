@@ -67,12 +67,13 @@ class DanmakuTimelineIndexTest {
         assertEquals(0, index.firstIndexAtOrAfter(Long.MIN_VALUE))
         assertEquals(0, index.firstIndexAtOrAfter(0L))
         assertEquals(DanmakuTimelineIndex.EMPTY.size, index.size)
-        assertEquals(0, index.rollingDisplayLengths.size)
-        assertEquals(0, index.prefixMaxRollingLength.size)
+        assertEquals(0, index.rollingCodePointCounts.size)
+        assertEquals(0, index.prefixMaxRollingCodePoints.size)
+        assertEquals(0, index.uniqueRollingCodePoints.size)
     }
 
     @Test
-    fun build_computesRollingDisplayLengthsAndPrefixMaxInSortedOrder() {
+    fun build_computesRollingCodePointCountsPrefixMaxAndUniqueCodePointsInSortedOrder() {
         val fixedLong = Danmaku(
             id = "fixed",
             providerId = "r7",
@@ -86,7 +87,7 @@ class DanmakuTimelineIndexTest {
             providerId = "r7",
             playTimeMs = 20L,
             color = 0xFFFFFF,
-            text = "abc",
+            text = "a😀c", // 3 code points, 4 UTF-16 chars
             location = DanmakuLocation.ROLLING,
         )
         val rollingRich = Danmaku(
@@ -107,7 +108,7 @@ class DanmakuTimelineIndexTest {
             providerId = "r7",
             playTimeMs = 40L,
             color = 0xFFFFFF,
-            text = "xy",
+            text = "\uD883\uDEDE!", // 𰻞 (U+30EDE) + '!' = 2 code points
             location = DanmakuLocation.ROLLING,
         )
 
@@ -116,7 +117,13 @@ class DanmakuTimelineIndexTest {
         ) { it.playTimeMs }
 
         assertEquals(listOf("fixed", "short", "rich", "after"), index.entries.map { it.id })
-        assertContentEquals(intArrayOf(0, 3, 11, 2), index.rollingDisplayLengths)
-        assertContentEquals(intArrayOf(0, 3, 11, 11), index.prefixMaxRollingLength)
+        assertContentEquals(intArrayOf(0, 3, 11, 2), index.rollingCodePointCounts)
+        assertContentEquals(intArrayOf(0, 3, 11, 11), index.prefixMaxRollingCodePoints)
+        val expectedUnique = setOf(
+            'a'.code, 0x1F600, 'c'.code,
+            'h'.code, 'e'.code, 'l'.code, 'o'.code, 'w'.code, 'r'.code, 'd'.code, '!'.code,
+            0x30EDE,
+        )
+        assertEquals(expectedUnique, index.uniqueRollingCodePoints.toSet())
     }
 }
