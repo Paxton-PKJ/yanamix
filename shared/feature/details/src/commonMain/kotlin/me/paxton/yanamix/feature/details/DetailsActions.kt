@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
@@ -130,7 +132,7 @@ internal fun ActionRow(
 }
 
 @Composable
-private fun LandscapeActionLayout(
+internal fun LandscapeActionLayout(
     playButton: @Composable () -> Unit,
     controls: @Composable (stacked: Boolean, includeSourceTags: Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -303,7 +305,7 @@ internal fun PlayButton(
     val shape = RoundedCornerShape(percent = 50)
     Box(
         modifier = modifier
-            .height(buttonMinHeight)
+            .heightIn(min = buttonMinHeight)
             .clip(shape)
             .background(MaterialTheme.colorScheme.primary)
             .alpha(if (button.enabled) 1f else 0.38f)
@@ -335,7 +337,7 @@ internal fun PlayButton(
             color = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
                 .widthIn(min = DetailsPlayButtonWidth)
-                .height(buttonMinHeight)
+                .heightIn(min = buttonMinHeight)
                 .clipToProgressSide(animatedFraction, filled = false),
         )
         PlayButtonLabel(
@@ -349,16 +351,25 @@ internal fun PlayButton(
 }
 
 /**
- * 按进度切分点裁切绘制：[filled]=true 只画进度填充侧（左），false 只画未填充侧（右）。
+ * 按进度切分点裁切绘制：[filled]=true 只画进度填充侧（LTR 为左，RTL 为右），false 只画未填充侧。
  * 两侧互补，合起来等于完整文案；[fraction] 为 0 或 1 时其中一侧被裁成零宽，
  * 渲染结果与单色实现一致，故不需要额外分支。
  */
 private fun Modifier.clipToProgressSide(fraction: Float, filled: Boolean) = drawWithContent {
     val split = size.width * fraction
-    if (filled) {
-        clipRect(right = split) { this@drawWithContent.drawContent() }
+    if (layoutDirection == LayoutDirection.Rtl) {
+        val rtlSplit = size.width - split
+        if (filled) {
+            clipRect(left = rtlSplit) { this@drawWithContent.drawContent() }
+        } else {
+            clipRect(right = rtlSplit) { this@drawWithContent.drawContent() }
+        }
     } else {
-        clipRect(left = split) { this@drawWithContent.drawContent() }
+        if (filled) {
+            clipRect(right = split) { this@drawWithContent.drawContent() }
+        } else {
+            clipRect(left = split) { this@drawWithContent.drawContent() }
+        }
     }
 }
 

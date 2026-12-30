@@ -67,9 +67,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
-private val SideNavigationExpandedWidth = 220.dp
-private val SideNavigationExpandedMaxWidth = 280.dp
-private val SideNavigationSortingEndContentWidth = 48.dp
+internal val SideNavigationExpandedWidth = 220.dp
+internal val SideNavigationExpandedMaxWidth = 280.dp
 private val SideNavigationCollapsedWidth = 80.dp
 private val SideNavigationItemHeight = 56.dp
 private val SideNavigationCollapsedItemHeight = 48.dp
@@ -102,18 +101,33 @@ private class SidebarContentNotchShape(private val overlap: Dp) : Shape {
         }
         val fullPath = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
         val notchPath = Path().apply {
-            addRoundRect(
-                RoundRect(
-                    left = size.width - overlapPx,
-                    top = 0f,
-                    right = size.width,
-                    bottom = size.height,
-                    topLeftCornerRadius = CornerRadius(overlapPx, overlapPx),
-                    topRightCornerRadius = CornerRadius.Zero,
-                    bottomRightCornerRadius = CornerRadius.Zero,
-                    bottomLeftCornerRadius = CornerRadius(overlapPx, overlapPx),
-                ),
-            )
+            if (layoutDirection == LayoutDirection.Rtl) {
+                addRoundRect(
+                    RoundRect(
+                        left = 0f,
+                        top = 0f,
+                        right = overlapPx,
+                        bottom = size.height,
+                        topLeftCornerRadius = CornerRadius.Zero,
+                        topRightCornerRadius = CornerRadius(overlapPx, overlapPx),
+                        bottomRightCornerRadius = CornerRadius(overlapPx, overlapPx),
+                        bottomLeftCornerRadius = CornerRadius.Zero,
+                    ),
+                )
+            } else {
+                addRoundRect(
+                    RoundRect(
+                        left = size.width - overlapPx,
+                        top = 0f,
+                        right = size.width,
+                        bottom = size.height,
+                        topLeftCornerRadius = CornerRadius(overlapPx, overlapPx),
+                        topRightCornerRadius = CornerRadius.Zero,
+                        bottomRightCornerRadius = CornerRadius.Zero,
+                        bottomLeftCornerRadius = CornerRadius(overlapPx, overlapPx),
+                    ),
+                )
+            }
         }
         val notchedPath = Path().apply { op(fullPath, notchPath, PathOperation.Difference) }
         return Outline.Generic(notchedPath)
@@ -133,6 +147,7 @@ internal fun SideNavigation(
     applyStatusBarPadding: Boolean = false,
     animateWidth: Boolean = false,
     contentOverlap: Dp = 0.dp,
+    maxExpandedWidth: Dp = SideNavigationExpandedMaxWidth,
     sidebarServers: List<YanamixNavigationServerItem> = emptyList(),
     sidebarServersLoading: Boolean = false,
     sidebarServersError: String? = null,
@@ -149,32 +164,31 @@ internal fun SideNavigation(
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val baseLabelStyle = LocalTextStyle.current
+    val effectiveMaxExpandedWidth = maxExpandedWidth.coerceAtLeast(SideNavigationExpandedWidth)
     val expandedWidth = remember(
         items,
         backLabel,
-        sidebarServers,
-        sidebarSorting,
         contentOverlap,
+        effectiveMaxExpandedWidth,
         density,
         baseLabelStyle,
     ) {
+        // 仅按固定导航项文案（返回/收起/导航入口）按需扩展宽度，避免任意长服务器名撑宽侧边栏吞掉内容区；
+        // 服务器长名称统一由单行省略号收尾。
         val labelTexts = buildList {
             if (backLabel != null) add(backLabel)
+            add("收起")
             items.forEach { add(it.label) }
-            sidebarServers.forEach { add(it.name) }
         }
         val maxLabelWidth = with(density) {
             labelTexts.maxOfOrNull { text ->
                 textMeasurer.measure(text = text, style = baseLabelStyle, maxLines = 1).size.width.toDp()
             } ?: 0.dp
         }
-        val iconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS - contentOverlap) / 2f
-        val labelStart = (iconCenter + SideNavigationIconBoxSize / 2f + spacingM).coerceAtMost(SideNavigationIconSlotSize)
         val trailingInset = maxOf(spacingS, contentOverlap)
-        val sortingReserve = if (sidebarSorting && sidebarServers.isNotEmpty()) SideNavigationSortingEndContentWidth else 0.dp
-        // 至少保留 220dp 基线；遇到较长非中文标签或排序态删除按钮时按需扩展至上限（280dp），超出上限则由省略号收尾。
-        val neededWidth = spacingS * 2 + labelStart + maxLabelWidth + trailingInset + sortingReserve
-        neededWidth.coerceIn(SideNavigationExpandedWidth, SideNavigationExpandedMaxWidth)
+        // 至少保留 220dp 简中基线；遇到较长导航文案时按需扩展至调用方允许上限（窄横屏下由壳层收紧），超出则省略号收尾。
+        val neededWidth = spacingS * 2 + SideNavigationIconSlotSize + maxLabelWidth + trailingInset
+        neededWidth.coerceIn(SideNavigationExpandedWidth, effectiveMaxExpandedWidth)
     }
     val targetWidth = if (expanded) expandedWidth else SideNavigationCollapsedWidth
     val transition = updateTransition(targetState = expanded, label = "sideNav")
@@ -455,7 +469,7 @@ internal fun SideNavigationActionSurface(
     // 图标位置固定在收起态可见区域中轴，展开收起过程不移动。
     // 页面面板从右侧遮挡 contentOverlap，收起态按钮宽度减去遮挡部分取中点。
     val iconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS - contentOverlap) / 2f
-    val labelStart = (iconCenter + SideNavigationIconBoxSize / 2f + spacingM).coerceAtMost(SideNavigationIconSlotSize)
+    val labelStart = SideNavigationIconSlotSize
     // 右侧预留须覆盖 contentOverlap，确保单行省略号在内容面板圆角切口左侧可见，不被遮挡。
     val trailingInset = maxOf(spacingS, contentOverlap)
     val labelWidth = (buttonWidth - labelStart - trailingInset - endContentWidth).coerceAtLeast(0.dp)

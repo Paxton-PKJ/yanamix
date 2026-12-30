@@ -5,10 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.unit.sp
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import org.jetbrains.compose.resources.Font
 import yanamix.shared.ui.foundation.generated.resources.Res
 import yanamix.shared.ui.foundation.generated.resources.misans_bold
@@ -122,48 +119,11 @@ private fun buildYanamixTypography(fontFamily: FontFamily): Typography = Typogra
 )
 
 /**
- * MiSans 字体未覆盖的语言代码（经 cmap 核查：Hangul 0/11,184、Arabic 0/256、Thai 1/128）。
- * 命中这些语言时回退到平台 [FontFamily.SansSerif]，避免缺字方块且不增加安装包体积；
- * 中文、日文、拉丁与西里尔等已覆盖脚本继续使用 MiSans。
- */
-private val MiSansUnsupportedLanguageCodes: Set<String> = setOf("ko", "ar", "th")
-
-internal fun shouldUseMiSansForLocale(
-    localeLanguage: String,
-    displayLanguage: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): Boolean {
-    val normalizedLocale = localeLanguage.lowercase().substringBefore('-').substringBefore('_')
-    val normalizedDisplay = displayLanguage.tag.lowercase().substringBefore('-')
-    return normalizedLocale !in MiSansUnsupportedLanguageCodes &&
-        normalizedDisplay !in MiSansUnsupportedLanguageCodes
-}
-
-internal fun resolveYanamixFontFamily(
-    miSansFontFamily: FontFamily,
-    localeLanguage: String,
-    displayLanguage: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): FontFamily = if (shouldUseMiSansForLocale(localeLanguage, displayLanguage)) {
-    miSansFontFamily
-} else {
-    FontFamily.SansSerif
-}
-
-/**
- * 应用 Typography（默认 MiSans，对韩文/阿拉伯文/泰文按语言环境回退至平台 [FontFamily.SansSerif]）。
- * 因 Compose Resources 的 [Font] 加载为 @Composable，故 Typography 在组合期构建，供 [YanamixTheme] 装配进 MaterialTheme。
+ * 应用 Typography（MiSans）。因 Compose Resources 的 [Font] 加载为 @Composable，
+ * 故 Typography 改由本 @Composable 在组合期构建，供 [YanamixTheme] 装配进 MaterialTheme。
  */
 @Composable
-fun rememberYanamixTypography(
-    localeLanguage: String = Locale.current.language,
-    displayLanguage: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): Typography {
-    val fontFamily = if (shouldUseMiSansForLocale(localeLanguage, displayLanguage)) {
-        rememberMiSansFontFamily()
-    } else {
-        FontFamily.SansSerif
-    }
-    return buildYanamixTypography(fontFamily)
-}
+fun rememberYanamixTypography(): Typography = buildYanamixTypography(rememberMiSansFontFamily())
 
 /**
  * 卡片主标题字重：海报格 / 继续观看卡 / 背景卡 / 横幅卡 / 列表行 / 库入口卡 / 详情页各卡片的

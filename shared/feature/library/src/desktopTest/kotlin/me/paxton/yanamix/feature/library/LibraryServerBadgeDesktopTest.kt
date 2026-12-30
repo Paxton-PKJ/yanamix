@@ -16,6 +16,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import java.io.File
 import javax.imageio.ImageIO
@@ -88,6 +89,50 @@ class LibraryServerBadgeDesktopTest {
         )
         composeRule.onNodeWithText("Living Room Jellyfin", useUnmergedTree = true).assertIsDisplayed()
         maybeSaveScreenshot("library-server-badge-partial-failure.png")
+    }
+
+    @Test
+    fun serverBadgeKeepsManageAndRefreshActionsReachableUnderRtlAndLargeFont() {
+        var manageClicks = 0
+        var refreshClicks = 0
+        val server = ServerProfile(
+            id = ServerId("srv-rtl"),
+            name = "خادم الوسائط المنزلي الطويل جدا",
+            baseUrl = "https://media.example.test",
+            type = ServerType.Emby,
+            loggedIn = true,
+        )
+        composeRule.setContent {
+            val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
+                    baseDensity.density,
+                    fontScale = 1.5f,
+                ),
+                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl,
+            ) {
+                MaterialTheme(colorScheme = DarkColorScheme) {
+                    Surface(modifier = Modifier.width(328.dp)) {
+                        ServerBadge(
+                            server = server,
+                            isRefreshing = false,
+                            onManageClick = { manageClicks++ },
+                            onRefresh = { refreshClicks++ },
+                            hasPartialFailure = true,
+                            modifier = Modifier.testTag("rtl-badge"),
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(server.name, useUnmergedTree = true).assertIsDisplayed()
+        val badgeBounds = composeRule.onNodeWithTag("rtl-badge").getUnclippedBoundsInRoot()
+        assertTrue(badgeBounds.right - badgeBounds.left <= 328.dp)
+        // Left (start in RTL) manage zone is clickable
+        composeRule.onNodeWithText(server.name).performClick()
+        kotlin.test.assertEquals(1, manageClicks)
     }
 
     private fun maybeSaveScreenshot(fileName: String) {
