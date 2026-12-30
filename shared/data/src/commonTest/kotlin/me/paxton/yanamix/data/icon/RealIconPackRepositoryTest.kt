@@ -1459,6 +1459,300 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun staleUpdateResponseAfterDeleteAndReimportDoesNotOverwriteNewPackOrDeleteItsCache() = runTest {
+        val manifestA = packJson("first" to firstIconUrl)
+        val manifestB = packJson("replacement" to replacementIconUrl)
+        val replacementBytes = byteArrayOf(7, 8, 9, 10)
+        var currentManifest = manifestA
+        var manifestRequestCount = 0
+        val staleManifestReached = CompletableDeferred<Unit>()
+        val releaseStaleManifest = CompletableDeferred<Unit>()
+        val fileSystem = MemoryFileSystem()
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        rawPackUrl -> {
+                            manifestRequestCount += 1
+                            if (manifestRequestCount == 2) {
+                                // Hold manifest A response for the in-flight update() request.
+                                val staleResponse = manifestA
+                                staleManifestReached.complete(Unit)
+                                releaseStaleManifest.await()
+                                respond(
+                                    content = staleResponse,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                            } else {
+                                respond(
+                                    content = currentManifest,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                            }
+                        }
+                        replacementIconUrl -> respond(
+                            content = replacementBytes,
+                            headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                        )
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+
+            // 1. Import manifest A, then start update() and suspend MockEngine while holding stale manifest A.
+            val initialPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val staleUpdateJob = async { repository.update(initialPack.id) }
+            staleManifestReached.await()
+
+            // 2. Delete the pack, re-import manifest B from the same source, and cache B's icon.
+            assertSuccess<Unit>(repository.delete(initialPack.id, clearServerIcons = false))
+            currentManifest = manifestB
+            val reimportedB = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            assertEquals(initialPack.id, reimportedB.id)
+            val cachedB = assertSuccess<IconPack>(repository.cacheIcons(reimportedB.id, listOf(replacementIconUrl)))
+            val cachedBPath = cachedB.icons.single().localFilePath
+            assertTrue(cachedBPath.isNotBlank())
+            val cachedBBytes = fileSystem.readBytes(FileRef(cachedBPath))
+            assertContentEquals(replacementBytes, cachedBBytes)
+            val deleteCountBeforeStaleRelease = fileSystem.recursiveDeletes.size
+
+            // 3. Release stale manifest A and verify B remains persisted with intact icon path and bytes.
+            releaseStaleManifest.complete(Unit)
+            val staleResult = assertIs<DomainResult.Failure>(staleUpdateJob.await())
+            assertIs<DomainError.Validation>(staleResult.error)
+
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(reimportedB.id, persisted.id)
+            assertEquals(listOf("replacement"), persisted.icons.map { it.name })
+            assertEquals(cachedBPath, persisted.icons.single().localFilePath)
+            assertTrue(
+                fileSystem.exists(FileRef(cachedBPath)),
+                "Expected stale update response not to delete re-imported pack B's cached icon",
+            )
+            assertContentEquals(cachedBBytes, fileSystem.readBytes(FileRef(cachedBPath)))
+            assertEquals(
+                deleteCountBeforeStaleRelease,
+                fileSystem.recursiveDeletes.size,
+                "Expected stale update response not to trigger any generation directory cleanup",
+            )
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun staleUpdateAllResponseSkipsReimportedPackWhileUpdatingOthersAndPreservingReorder() = runTest {
+        val packAManifestOld = packJson("first" to firstIconUrl)
+        val packAManifestNew = packJson("replacement" to replacementIconUrl)
+        val packBManifestOld = packJson("second" to secondIconUrl)
+        val packBManifestNew = packJson("third" to "https://cdn.example.test/third.png")
+        val replacementBytes = byteArrayOf(12, 34, 56, 78)
+        var currentPackAManifest = packAManifestOld
+        var currentPackBManifest = packBManifestOld
+        var packARequestCount = 0
+        val stalePackAManifestReached = CompletableDeferred<Unit>()
+        val releaseStalePackAManifest = CompletableDeferred<Unit>()
+        val fileSystem = MemoryFileSystem()
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        packAUrl -> {
+                            packARequestCount += 1
+                            if (packARequestCount == 2) {
+                                // Hold old manifest A response for the in-flight updateAll() request.
+                                val staleResponse = packAManifestOld
+                                stalePackAManifestReached.complete(Unit)
+                                releaseStalePackAManifest.await()
+                                respond(
+                                    content = staleResponse,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                            } else {
+                                respond(
+                                    content = currentPackAManifest,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                            }
+                        }
+                        packBUrl -> respond(
+                            content = currentPackBManifest,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        replacementIconUrl -> respond(
+                            content = replacementBytes,
+                            headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                        )
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+
+            // 1. Import pack A and pack B, then start updateAll() and suspend while holding stale manifest for pack A.
+            val packA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+            val packB = assertSuccess<IconPack>(repository.importOrUpdate(packBUrl))
+            val updateAllJob = async { repository.updateAll() }
+            stalePackAManifestReached.await()
+
+            // 2. Delete pack A, re-import manifest B for pack A and cache its icon; also update pack B's remote
+            //    manifest and concurrently reorder to [packB, packA].
+            assertSuccess<Unit>(repository.delete(packA.id, clearServerIcons = false))
+            currentPackAManifest = packAManifestNew
+            val reimportedA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+            assertEquals(packA.id, reimportedA.id)
+            val cachedA = assertSuccess<IconPack>(repository.cacheIcons(reimportedA.id, listOf(replacementIconUrl)))
+            val cachedAPath = cachedA.icons.single().localFilePath
+            assertTrue(cachedAPath.isNotBlank())
+            val cachedABytes = fileSystem.readBytes(FileRef(cachedAPath))
+            assertContentEquals(replacementBytes, cachedABytes)
+
+            currentPackBManifest = packBManifestNew
+            val reordered = assertSuccess<List<IconPack>>(repository.reorder(listOf(packB.id, packA.id)))
+            assertEquals(listOf(packB.id, packA.id), reordered.map { it.id })
+
+            // 3. Release stale pack A response in updateAll() and verify:
+            //    - pack A stays on manifest B with intact icon path & bytes
+            //    - pack B is updated to its new manifest
+            //    - concurrent reorder [packB, packA] is preserved
+            releaseStalePackAManifest.complete(Unit)
+            val updatedAll = assertSuccess<List<IconPack>>(updateAllJob.await())
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks())
+
+            assertEquals(listOf(packB.id, packA.id), updatedAll.map { it.id })
+            assertEquals(listOf(packB.id, packA.id), persisted.map { it.id })
+
+            val persistedPackB = persisted[0]
+            assertEquals(listOf("third"), persistedPackB.icons.map { it.name })
+
+            val persistedPackA = persisted[1]
+            assertEquals(listOf("replacement"), persistedPackA.icons.map { it.name })
+            assertEquals(cachedAPath, persistedPackA.icons.single().localFilePath)
+            assertTrue(
+                fileSystem.exists(FileRef(cachedAPath)),
+                "Expected stale updateAll response not to delete re-imported pack A's cached icon",
+            )
+            assertContentEquals(cachedABytes, fileSystem.readBytes(FileRef(cachedAPath)))
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun staleImportOrUpdateResponseAfterDeleteAndReimportDoesNotOverwriteNewPackOrDeleteItsCache() = runTest {
+        val manifestA = packJson("first" to firstIconUrl)
+        val manifestB = packJson("replacement" to replacementIconUrl)
+        val replacementBytes = byteArrayOf(21, 22, 23, 24)
+        var currentManifest = manifestA
+        var manifestRequestCount = 0
+        val staleManifestReached = CompletableDeferred<Unit>()
+        val releaseStaleManifest = CompletableDeferred<Unit>()
+        val fileSystem = MemoryFileSystem()
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        rawPackUrl -> {
+                            manifestRequestCount += 1
+                            if (manifestRequestCount == 2) {
+                                // Hold manifest A response for the in-flight importOrUpdate() on an existing pack.
+                                val staleResponse = manifestA
+                                staleManifestReached.complete(Unit)
+                                releaseStaleManifest.await()
+                                respond(
+                                    content = staleResponse,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                            } else {
+                                respond(
+                                    content = currentManifest,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                            }
+                        }
+                        replacementIconUrl -> respond(
+                            content = replacementBytes,
+                            headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                        )
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+
+            // 1. Import manifest A, then invoke importOrUpdate() on the existing pack and suspend on stale manifest A.
+            val initialPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val staleImportJob = async { repository.importOrUpdate(rawPackUrl) }
+            staleManifestReached.await()
+
+            // 2. Delete the pack, re-import manifest B from the same source, and cache B's icon.
+            assertSuccess<Unit>(repository.delete(initialPack.id, clearServerIcons = false))
+            currentManifest = manifestB
+            val reimportedB = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            assertEquals(initialPack.id, reimportedB.id)
+            val cachedB = assertSuccess<IconPack>(repository.cacheIcons(reimportedB.id, listOf(replacementIconUrl)))
+            val cachedBPath = cachedB.icons.single().localFilePath
+            assertTrue(cachedBPath.isNotBlank())
+            val cachedBBytes = fileSystem.readBytes(FileRef(cachedBPath))
+            assertContentEquals(replacementBytes, cachedBBytes)
+            val deleteCountBeforeStaleRelease = fileSystem.recursiveDeletes.size
+
+            // 3. Release stale manifest A and verify B remains persisted with intact icon path and bytes.
+            releaseStaleManifest.complete(Unit)
+            val staleResult = assertIs<DomainResult.Failure>(staleImportJob.await())
+            assertIs<DomainError.Validation>(staleResult.error)
+
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(reimportedB.id, persisted.id)
+            assertEquals(listOf("replacement"), persisted.icons.map { it.name })
+            assertEquals(cachedBPath, persisted.icons.single().localFilePath)
+            assertTrue(
+                fileSystem.exists(FileRef(cachedBPath)),
+                "Expected stale importOrUpdate response not to delete re-imported pack B's cached icon",
+            )
+            assertContentEquals(cachedBBytes, fileSystem.readBytes(FileRef(cachedBPath)))
+            assertEquals(
+                deleteCountBeforeStaleRelease,
+                fileSystem.recursiveDeletes.size,
+                "Expected stale importOrUpdate response not to trigger any generation directory cleanup",
+            )
+        } finally {
+            httpClient.close()
+        }
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
