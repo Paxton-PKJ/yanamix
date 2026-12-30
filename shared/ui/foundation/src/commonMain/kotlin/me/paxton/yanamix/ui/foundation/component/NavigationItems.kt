@@ -116,7 +116,7 @@ internal fun NavigationSingleLineText(
                 style = style,
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Clip,
+                overflow = TextOverflow.Ellipsis,
             )
         } else {
             Text(
@@ -124,7 +124,7 @@ internal fun NavigationSingleLineText(
                 color = color,
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Clip,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     } else {

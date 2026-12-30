@@ -107,9 +107,9 @@ internal fun ServerCardItem(
         // and ellipsized so long legal names/usernames cannot resize one card and break the grid.
         Modifier.fillMaxWidth().height(ServerGridCardHeight)
     } else {
-        // Background icons are 96dp and participate in Box measurement. Keep List cards at the
-        // same established height so switching to a 40dp leading icon cannot shrink and clip content.
-        Modifier.fillMaxWidth().height(ServerListCardHeight)
+        // Background icons are 96dp and participate in Box measurement. Keep List cards at least at the
+        // established 96dp height while allowing vertical expansion under large font scales.
+        Modifier.fillMaxWidth().heightIn(min = ServerListCardHeight)
     }
     YanamixCard(
         onClick = onClick,

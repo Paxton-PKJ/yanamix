@@ -67,6 +67,9 @@ ALLOWLISTED_FILES: dict[str, str] = {
     "shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerPageLockController.kt": (
         "Internal structured player lock controller logging"
     ),
+    "shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerPlaybackEventQueue.kt": (
+        "Internal player playback event queue failure diagnostic message"
+    ),
     "shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerRoute.kt": (
         "Internal structured player route logging"
     ),
@@ -75,6 +78,9 @@ ALLOWLISTED_FILES: dict[str, str] = {
     ),
     "shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerTrackSwitchLogging.kt": (
         "Internal structured track switch logging"
+    ),
+    "shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerCardDetailsCacheStoreImpl.kt": (
+        "Internal structured server card cache decode warning log"
     ),
     "shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/DanmakuSettingsStateHolder.kt": (
         "Internal structured danmaku settings state logging"

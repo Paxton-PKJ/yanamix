@@ -28,30 +28,32 @@ class SqlCacheLifecycle(
     internal var membershipGeneration: Any = Any()
         private set
 
-    private val invalidations = MutableStateFlow(Invalidations())
-
     /**
-     * ADR-0069 §4.7：成员投影已就绪的 scope 集合。
+     * 失效代际与成员投影就绪集合（ADR-0069 §4.7）合存在同一个 [MutableStateFlow] 内：
      *
-     * **刻意与 [invalidations] 分开，不并入 [ReadGeneration]。** 就绪是本地状态转换，不是缓存失效：
-     * 它不删除任何数据、不产生 `isClearing`、不使任何订阅进入暂停态。若并入读代际，
-     * `observeCachedResource` 外层的 `flatMapLatest` 会取消整个内层（含在飞的 refresh
-     * 协程），从而在每次就绪翻转时额外发一次网络请求——那与「就绪不应触发网络」直接矛盾。
-     *
-     * 单向新增（清除时按覆盖范围移除，见 [invalidate]），因此 StateFlow 合并连续 publish
-     * 是无害的：每条订阅只需看到自己那个 scope 的 `false -> true`，终值必然包含它。
+     * - [observeReadGeneration] 与 [observeMembershipReady] 各自经 `map + distinctUntilChanged`
+     *   投影独立字段，因此发布就绪**不会**触发 `observeReadGeneration` 重发（不打断 `flatMapLatest`
+     *   或在飞 refresh，严格维持 ADR-0069 §4.7 约束）。
+     * - [publishMembershipReady] 与 [invalidate] 经同一次 `lifecycleState.update` CAS 按同一作用域
+     *   [WriteEpoch] 原子协调：消除「先判 epoch、再无条件加入 ready」之间的 TOCTOU 窗口。
      */
-    private val membershipReadyScopes = MutableStateFlow<Set<CacheScope>>(emptySet())
+    private val lifecycleState = MutableStateFlow(LifecycleState())
 
     internal fun observeReadGeneration(scope: CacheScope): Flow<ReadGeneration> =
-        invalidations.map { it.forScope(scope) }.distinctUntilChanged()
+        lifecycleState.map { it.invalidations.forScope(scope) }.distinctUntilChanged()
 
     internal fun isCurrentReadGeneration(scope: CacheScope, generation: ReadGeneration): Boolean =
-        !generation.isClearing && invalidations.value.forScope(scope) == generation
+        !generation.isClearing && lifecycleState.value.invalidations.forScope(scope) == generation
+
+    internal fun currentWriteEpoch(scope: CacheScope): WriteEpoch =
+        WriteEpoch(lifecycleState.value.invalidations.forScope(scope))
+
+    internal fun isCurrentWriteEpoch(scope: CacheScope, epoch: WriteEpoch): Boolean =
+        !epoch.isClearing && lifecycleState.value.invalidations.forScope(scope) == epoch.generation
 
     /** ADR-0069 §4.7：该 scope 的成员投影是否已就绪，供已存活的列表订阅重选 SQL 上游。 */
     internal fun observeMembershipReady(scope: CacheScope): Flow<Boolean> =
-        membershipReadyScopes.map { scope in it }.distinctUntilChanged()
+        lifecycleState.map { scope in it.membershipReadyScopes }.distinctUntilChanged()
 
     /**
      * ADR-0069 §4.7：发布该 scope 的投影就绪。
@@ -61,8 +63,25 @@ class SqlCacheLifecycle(
      * `isMembershipProjectionInitialized` 仍读到旧备忘录 ⇒ 又选回 legacy 分支，
      * 而此后再没有第二个信号会到来 ⇒ 该订阅永久绑死 legacy。该顺序由测试锁死，不只靠本注释。
      */
-    internal fun publishMembershipReady(scope: CacheScope) {
-        membershipReadyScopes.update { it + scope }
+    internal fun publishMembershipReady(scope: CacheScope): Boolean =
+        publishMembershipReady(scope, currentWriteEpoch(scope))
+
+    /**
+     * 按写代际 [epoch] 原子发布 [scope] 的成员投影就绪位：仅当该作用域当前既未处于清除中、
+     * 且未经过新的覆盖清除时才加入集合，与 [invalidate] 在同一 [lifecycleState] CAS 上线性化。
+     */
+    internal fun publishMembershipReady(scope: CacheScope, epoch: WriteEpoch): Boolean {
+        var published = false
+        lifecycleState.update { state ->
+            if (!epoch.isClearing && state.invalidations.forScope(scope) == epoch.generation) {
+                published = true
+                state.copy(membershipReadyScopes = state.membershipReadyScopes + scope)
+            } else {
+                published = false
+                state
+            }
+        }
+        return published
     }
 
     internal data class ReadGeneration(
@@ -70,6 +89,17 @@ class SqlCacheLifecycle(
         val server: Any?,
         val user: Any?,
         val isClearing: Boolean,
+    )
+
+    internal data class WriteEpoch(
+        internal val generation: ReadGeneration,
+    ) {
+        val isClearing: Boolean get() = generation.isClearing
+    }
+
+    private data class LifecycleState(
+        val invalidations: Invalidations = Invalidations(),
+        val membershipReadyScopes: Set<CacheScope> = emptySet(),
     )
 
     private data class Invalidations(
@@ -106,7 +136,11 @@ class SqlCacheLifecycle(
         val clearing = Any()
         // Remember each target, not just the last event: StateFlow may conflate consecutive clears
         // of different scopes. Active tokens also keep overlapping clears paused until both finish.
-        invalidations.update { it.copy(active = it.active + (clearing to target)) }
+        lifecycleState.update { state ->
+            state.copy(
+                invalidations = state.invalidations.copy(active = state.invalidations.active + (clearing to target)),
+            )
+        }
         try {
             sqlCache.transaction {
                 when (target) {
@@ -122,9 +156,14 @@ class SqlCacheLifecycle(
             // 所以清除后该 scope 确实不再就绪——移除不是回退真相而是恢复真相。若不移除，会留下
             // 「信号说 ready、而 derivedLastLoadedAt 返回 null ⇒ 恒 CacheRead.Miss」的空列表冒充成功。
             // 只移除被本次 target 覆盖的 scope，其它已就绪 scope 不受影响。
-            membershipReadyScopes.update { ready -> ready.filterNot { target.covers(it) }.toSet() }
-            invalidations.update {
-                it.copy(active = it.active - clearing, completed = it.completed + (target to clearing))
+            lifecycleState.update { state ->
+                state.copy(
+                    invalidations = state.invalidations.copy(
+                        active = state.invalidations.active - clearing,
+                        completed = state.invalidations.completed + (target to clearing),
+                    ),
+                    membershipReadyScopes = state.membershipReadyScopes.filterNot { target.covers(it) }.toSet(),
+                )
             }
         }
     }
@@ -154,6 +193,7 @@ class SqlCacheLifecycle(
         // 详情快照（ADR-0056）。**必须在此清**：它不被任何查询快照引用，故不参与 ADR-0045 §3 的
         // reference-safe cleanup；漏掉这一行，退出服务器后 payload 里的观看进度 / 收藏态会留在磁盘上。
         sqlCache.cachedMediaDetailQueries.deleteByServer(serverId.value)
+        sqlCache.cachedMediaDetailRefQueries.deleteByServer(serverId.value)
         // 播放信息文件固有部分（ADR-0057）。同为「不被查询快照引用」的表，必须在此显式清。
         sqlCache.cachedPlaybackTracksQueries.deleteByServer(serverId.value)
         // 人物详情与人物列表快照（ADR-0059）。同类：人物列表的成员在 blob 里、不进
@@ -177,6 +217,7 @@ class SqlCacheLifecycle(
         sqlCache.cacheMetadataQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.itemLibraryAttributionQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedMediaDetailQueries.deleteByUser(serverId.value, userId.value)
+        sqlCache.cachedMediaDetailRefQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedPlaybackTracksQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedPersonDetailQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedPersonListQueries.deleteByUser(serverId.value, userId.value)
@@ -197,6 +238,7 @@ class SqlCacheLifecycle(
         sqlCache.itemLibraryAttributionQueries.deleteAll()
         // 详情快照（ADR-0056）。同 invalidateServer：不参与引用清理，必须在此显式清空。
         sqlCache.cachedMediaDetailQueries.deleteAll()
+        sqlCache.cachedMediaDetailRefQueries.deleteAll()
         sqlCache.cachedPlaybackTracksQueries.deleteAll()
         // 人物详情与人物列表快照（ADR-0059）。同上。
         sqlCache.cachedPersonDetailQueries.deleteAll()

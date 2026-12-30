@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -139,6 +140,12 @@ internal fun TrackSegmentedPicker(
     val defaultTrackLabel = appStringResource(Res.string.common_default, language = appDisplayLanguage)
     val offTrackLabel = appStringResource(Res.string.common_off, language = appDisplayLanguage)
 
+    val readySegmentCount = (if (sources.isNotEmpty() && selectedSource != null) 1 else 0) +
+        (if (audioOptions.isNotEmpty()) 1 else 0) +
+        (if (subtitleOptions.isNotEmpty()) 1 else 0)
+    // 竖屏或窄宽堆叠态多段平分时改为上下双行（上行字段名、下行选中值），避免每段 ~85dp 宽度把选中值挤掉。
+    val stackReadySegments = fillWidth && readySegmentCount > 1
+
     // Ready 相位的真实分段：仅保留有数据的段（版本需 sources 非空；音轨需有音轨；字幕需有字幕，无字幕时整段隐藏）。
     // 段 lambda 在 RowScope 上下文中执行，weight(1f) 在此处构建后传入段按钮（段按钮自身无 RowScope 接收者）。
     val readySegments: List<@Composable RowScope.() -> Unit> = buildList {
@@ -148,6 +155,7 @@ internal fun TrackSegmentedPicker(
                     label = versionLabel,
                     selectedLabel = selectedSource.versionTitle(versionDisplayNames),
                     appDisplayLanguage = appDisplayLanguage,
+                    stacked = stackReadySegments,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     // 缓存态只能看不能选（ADR-0057）：标签是真的，但一次选择会写 preferredSourceId
                     // 并影响真实播放，而缓存里的 source id 可能已经不在服务器上。
@@ -170,6 +178,7 @@ internal fun TrackSegmentedPicker(
                     selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label
                         ?: defaultTrackLabel,
                     appDisplayLanguage = appDisplayLanguage,
+                    stacked = stackReadySegments,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = selectionEnabled,
                 ) { onDismiss ->
@@ -189,6 +198,7 @@ internal fun TrackSegmentedPicker(
                     selectedLabel = subtitleOptions.firstOrNull { it.id == selectedSubtitleTrackId }?.label
                         ?: if (selectedSubtitleTrackId == null) offTrackLabel else defaultTrackLabel,
                     appDisplayLanguage = appDisplayLanguage,
+                    stacked = stackReadySegments,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = selectionEnabled,
                 ) { onDismiss ->
@@ -224,6 +234,7 @@ internal fun TrackSegmentedPicker(
                     label = label,
                     selectedLabel = unavailableLabel,
                     appDisplayLanguage = appDisplayLanguage,
+                    stacked = fillWidth,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = false,
                     loading = phase == CapsulePhase.Loading,
@@ -235,7 +246,7 @@ internal fun TrackSegmentedPicker(
     Row(
         modifier = modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-            .height(buttonMinHeight)
+            .heightIn(min = buttonMinHeight)
             .clip(RoundedCornerShape(percent = 50))
             // 主题色实心底：毛玻璃页上不可透明，否则与页底糊成一片。见 capsuleContainerColor。
             .background(capsuleContainerColor())
@@ -289,7 +300,8 @@ internal fun capsuleContainerColor(): Color = lerp(
 internal fun capsuleOutlineColor(): Color = MaterialTheme.colorScheme.outlineVariant
 
 /**
- * 胶囊中的单段按钮：显示「label：selectedLabel」，点击弹出 [dropdown] 内容。
+ * 胶囊中的单段按钮：横屏内联或单段时单行显示按语言格式化的「label + selectedLabel」，
+ * 竖屏多段平分（[stacked]=true）时改为上下双行以保证选中值在窄屏可读；点击弹出 [dropdown] 内容。
  * [modifier] 由调用方在 RowScope 中构建（fillWidth 时传 weight(1f) 均分宽度，否则按内容宽度）。
  */
 @Composable
@@ -297,17 +309,19 @@ private fun TrackSegmentButton(
     label: String,
     selectedLabel: String,
     appDisplayLanguage: AppDisplayLanguage,
+    stacked: Boolean = false,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     loading: Boolean = false,
     dropdown: @Composable (onDismiss: () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val horizontalPadding = if (stacked) spacingS else spacingM
     Box(
         modifier = modifier
-            .height(buttonMinHeight)
+            .heightIn(min = buttonMinHeight)
             .clickable(enabled = enabled) { expanded = true }
-            .padding(horizontal = spacingM),
+            .padding(horizontal = horizontalPadding, vertical = spacingXS),
         contentAlignment = Alignment.Center,
     ) {
         // Loading↔文字、以及文字内容变化都在段内 crossfade：spinner→文字不闪切，选中标签变化平滑淡换（问题①③）。
@@ -332,6 +346,23 @@ private fun TrackSegmentButton(
                     modifier = Modifier.width(18.dp).height(18.dp),
                     strokeWidth = 2.dp,
                 )
+            } else if (stacked) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = selectedLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             } else {
                 Text(
                     text = text,
@@ -350,6 +381,19 @@ private fun TrackSegmentButton(
             dropdown { expanded = false }
         }
     }
+}
+
+internal fun formatTrackSegmentLabel(
+    label: String,
+    selectedLabel: String,
+    appDisplayLanguage: AppDisplayLanguage,
+): String = when (appDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese,
+    AppDisplayLanguage.TraditionalChinese,
+    AppDisplayLanguage.Japanese,
+    -> "$label：$selectedLabel"
+
+    else -> "$label: $selectedLabel"
 }
 
 @Composable
