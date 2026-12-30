@@ -22,6 +22,7 @@ data class PlaybackSessionPrepareRequest(
     val playSessionId: String? = null,
     val mediaSourceId: String? = null,
     val resumePosition: PlaybackPosition? = null,
+    val serverDeletionEpoch: Long? = null,
     val validateBeforeInstall: (suspend () -> PlaybackError?)? = null,
 )
 

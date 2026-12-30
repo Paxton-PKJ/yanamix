@@ -22,6 +22,7 @@ import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.ownedChildScope
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.server.ServerRecordStore
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.WatchStateReport
@@ -165,6 +166,9 @@ class PendingOperationSynchronizer(
                 launch {
                     networkMonitor.state.collect { state -> if (state.isOnline) wakeups.send(Unit) }
                 }
+                launch {
+                    RealServerRepository.serverCleanupFinishedEvents.collect { wakeups.send(Unit) }
+                }
                 // Recover an already persisted queue as soon as the consumer starts.
                 wakeups.send(Unit)
                 for (ignored in wakeups) {
@@ -251,8 +255,10 @@ class PendingOperationSynchronizer(
         // P5p.5a（ADR-0068 v1.13）：每次排空前重置上一轮遗留的 InFlight 行。单消费者下
         // （只有本循环与 drainOnce 顺序调用），InFlight 行只可能是上一轮 commit 失败或进程
         // 中断留下的，重置为 Pending 后本次排空即重发；不为此加轮询或定时器。
+        if (!blockedServersRestored) {
+            restoreBlockedServers()
+        }
         store.recoverInFlight()
-        restoreBlockedServers()
         onBeforeDrain?.invoke()
         refreshBlockedServers()
         val networkState = networkMonitor.currentState
@@ -287,7 +293,7 @@ class PendingOperationSynchronizer(
             buckets.forEach { bucket ->
                 launch {
                     try {
-                        store.drainBucket(bucket.serverId, bucket.userId, bucket.entityId, ::process)
+                        store.drainBucketClaimed(bucket.serverId, bucket.userId, bucket.entityId, ::process)
                     } catch (e: PendingOperationCommitException) {
                         // P5p.5a（ADR-0068 v1.13）：单条操作落库失败——异常已中断该桶的循环
                         // （停桶，与 Retry 停桶同形态，不改 FIFO）；其它桶继续。行保持 InFlight，
@@ -299,14 +305,26 @@ class PendingOperationSynchronizer(
         }
     }
 
-    private suspend fun process(operation: PendingOperationRecord): PendingOperationDisposition {
+    private suspend fun process(
+        claimed: PendingOperationStore.ClaimedPendingOperation,
+    ): PendingOperationDisposition {
+        val operation = claimed.record
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
+        }
         val existingBlock = blockStateMutex.withLock {
+            if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+                return@withLock null
+            }
             if (!isScopeBlocked(operation.serverId, operation.userId)) return@withLock null
             persistBlock(
                 operation,
                 "Server authentication is blocked until its session is updated.",
                 operation.responseReceivedAtEpochMs,
             )
+        }
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
         }
         if (existingBlock != null) {
             logBlocked(operation, LogContext.PENDING_OPERATION_STATUS_BLOCKED, existingBlock.errorKind, existingBlock.errorDetail)
@@ -321,11 +339,26 @@ class PendingOperationSynchronizer(
             )
         }
 
+        val cleanupEpochBefore = RealServerRepository.serverCleanupActivityEpoch(operation.serverId)
+        if (RealServerRepository.isServerCleanupActive(operation.serverId)) {
+            return deferDuringActiveServerCleanup()
+        }
+
         // 先于读会话捕获代际：读会话期间发生的登录 / 删除服务器会推进代际，使下方缺会话 / 用户不符的判定
         // 失效为一次立即重读，而不是用过时的读取结果写入阻塞键。
         val sessionGeneration = sessionGenerations.value[operation.serverId] ?: 0L
         val session = readStoredSession(operation.serverId.toServerId(), settingsStore, tokenStore)
+        // 复核取行时的删除代际：若取行后到读会话前或读会话中发生了服务器删除（即使同 URL/同用户重建），
+        // 该内存操作已丧失发送资格，不得借用新凭据发出。
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
+        }
         if (session == null) {
+            if (RealServerRepository.isServerCleanupActive(operation.serverId) ||
+                RealServerRepository.serverCleanupActivityEpoch(operation.serverId) != cleanupEpochBefore
+            ) {
+                return deferDuringActiveServerCleanup()
+            }
             return block(
                 operation,
                 "No authenticated session is available for the queued operation.",
@@ -360,19 +393,28 @@ class PendingOperationSynchronizer(
         return withPageScope(LogEntry.PAGE_SCOPE_SYNC) {
             withNewTrace {
                 when (operation.kind) {
-                    PendingOperationKind.SetFavorite -> processFavorite(operation, session, sessionGeneration)
-                    PendingOperationKind.SetWatched -> processWatched(operation, session, sessionGeneration)
-                    PendingOperationKind.SetProgress -> processProgress(operation, session, sessionGeneration)
+                    PendingOperationKind.SetFavorite -> processFavorite(claimed, session, sessionGeneration)
+                    PendingOperationKind.SetWatched -> processWatched(claimed, session, sessionGeneration)
+                    PendingOperationKind.SetProgress -> processProgress(claimed, session, sessionGeneration)
                 }
             }
         }
     }
 
+    private fun deferDuringActiveServerCleanup(): PendingOperationDisposition =
+        PendingOperationDisposition.Retry(
+            nextAttemptAtEpochMs = clock(),
+            errorKind = "ServerCleanupInProgress",
+            errorDetail = "Server deletion cleanup is in progress; deferring drain without blocking.",
+            continueImmediately = false,
+        )
+
     private suspend fun processProgress(
-        operation: PendingOperationRecord,
+        claimed: PendingOperationStore.ClaimedPendingOperation,
         session: DatasourceAuthSession,
         sessionGeneration: Long,
     ): PendingOperationDisposition {
+        val operation = claimed.record
         val payload = try {
             decodePendingProgressPayload(operation.payload)
         } catch (error: SerializationException) {
@@ -407,6 +449,9 @@ class PendingOperationSynchronizer(
                 errorDetail = "SetProgress payload is missing lastPlayedEpochMs.",
                 responseReceivedAtEpochMs = clock(),
             )
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
+        }
         logRequestStarted(operation)
         val result = try {
             reporter.reportProgress(
@@ -436,12 +481,13 @@ class PendingOperationSynchronizer(
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
-                store.completeProgress(
+                store.completeProgressFenced(
                     id = operation.id,
                     positionMs = positionMs,
                     durationMs = payload.durationMs,
                     lastPlayedEpochMs = lastPlayedEpochMs,
                     responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    expectedWriteEpoch = claimed.writeEpoch,
                 )
                 PendingOperationDisposition.Completed
             }
@@ -482,10 +528,11 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun processFavorite(
-        operation: PendingOperationRecord,
+        claimed: PendingOperationStore.ClaimedPendingOperation,
         session: DatasourceAuthSession,
         sessionGeneration: Long,
     ): PendingOperationDisposition {
+        val operation = claimed.record
         val favorite = when (operation.payload) {
             "true" -> true
             "false" -> false
@@ -496,6 +543,9 @@ class PendingOperationSynchronizer(
                     responseReceivedAtEpochMs = clock(),
                 )
             }
+        }
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
         }
         logRequestStarted(operation)
         val result = try {
@@ -522,7 +572,12 @@ class PendingOperationSynchronizer(
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
-                store.completeFavorite(operation.id, favorite, responseReceivedAtEpochMs)
+                store.completeFavoriteFenced(
+                    id = operation.id,
+                    favorite = favorite,
+                    responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    expectedWriteEpoch = claimed.writeEpoch,
+                )
                 PendingOperationDisposition.Completed
             }
             is DatasourceResult.Failure -> {
@@ -564,10 +619,11 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun processWatched(
-        operation: PendingOperationRecord,
+        claimed: PendingOperationStore.ClaimedPendingOperation,
         session: DatasourceAuthSession,
         sessionGeneration: Long,
     ): PendingOperationDisposition {
+        val operation = claimed.record
         val status = when (operation.payload) {
             WatchStatus.Watched.name -> WatchStatus.Watched
             WatchStatus.Unwatched.name -> WatchStatus.Unwatched
@@ -585,6 +641,9 @@ class PendingOperationSynchronizer(
                 errorDetail = "Datasource does not support manual watched state writes.",
                 responseReceivedAtEpochMs = clock(),
             )
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
+        }
         logRequestStarted(operation)
         val result = try {
             reporter.reportWatchState(
@@ -610,7 +669,12 @@ class PendingOperationSynchronizer(
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
-                store.completeWatched(operation.id, status, responseReceivedAtEpochMs)
+                store.completeWatchedFenced(
+                    id = operation.id,
+                    status = status,
+                    responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    expectedWriteEpoch = claimed.writeEpoch,
+                )
                 PendingOperationDisposition.Completed
             }
             is DatasourceResult.Failure -> {
@@ -759,7 +823,7 @@ class PendingOperationSynchronizer(
             val currentByServer = remainingScopes.groupBy { it.serverId }.mapValues { (_, scopes) -> scopes.toSet() }
             _blockedServers.value = currentByServer.keys.filterTo(mutableSetOf()) { serverId ->
                 val scopes = currentByServer.getValue(serverId)
-                if (prePruneByServer[serverId] != snapshotByServer[serverId]) {
+                if (prePruneByServer[serverId] != snapshotByServer[serverId] || RealServerRepository.isServerCleanupActive(serverId)) {
                     serverId in _blockedServers.value
                 } else {
                     val sessionUser = sessionUsers[serverId]
@@ -991,9 +1055,78 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun restoreBlockedServers() {
-        // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存。
+        // Capture per-server session generation and store deletion epoch BEFORE reading persisted
+        // cleanup markers and server records so any concurrent login/delete/discard is detected.
+        val generationSnapshot = sessionGenerations.value
+        val deletionEpochSnapshot = store.deletionEpochsSnapshot()
+        val pendingCleanups = RealServerRepository.readPendingDeletedServerCleanupTokens(settingsStore)
+        val candidates = if (pendingCleanups.isEmpty()) {
+            emptyList()
+        } else {
+            val existingServerIds = ServerRecordStore(settingsStore).read().mapTo(mutableSetOf()) { it.id }
+            pendingCleanups.entries.mapNotNull { (serverId, cleanupToken) ->
+                if (serverId in existingServerIds) {
+                    null
+                } else {
+                    OrphanCleanupCandidate(
+                        serverId = serverId,
+                        cleanupToken = cleanupToken,
+                        expectedSessionGeneration = generationSnapshot[serverId] ?: 0L,
+                        expectedDeletionEpoch = deletionEpochSnapshot[serverId] ?: 0L,
+                    )
+                }
+            }
+        }
+        // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存，
+        // 并在实际删除点核对同一次清理的所有权与代际，避免误删重新登录后的新行或可回滚中间态。
         blockStateMutex.withLock {
             if (blockedServersRestored) return
+            var deferredActiveCleanup = false
+            if (candidates.isNotEmpty()) {
+                val eligible = mutableListOf<OrphanCleanupCandidate>()
+                candidates.forEach { candidate ->
+                    val currentGeneration = sessionGenerations.value[candidate.serverId] ?: 0L
+                    val currentDeletionEpoch = store.currentDeletionEpoch(candidate.serverId)
+                    if (currentGeneration != candidate.expectedSessionGeneration ||
+                        currentDeletionEpoch != candidate.expectedDeletionEpoch
+                    ) {
+                        return@forEach
+                    }
+                    if (RealServerRepository.isCleanupTokenActive(candidate.cleanupToken)) {
+                        deferredActiveCleanup = true
+                        return@forEach
+                    }
+                    eligible += candidate
+                }
+                if (eligible.isNotEmpty()) {
+                    val currentCleanups = RealServerRepository.readPendingDeletedServerCleanupTokens(settingsStore)
+                    val currentServerIds = ServerRecordStore(settingsStore).read().mapTo(mutableSetOf()) { it.id }
+                    val cleanedServerIds = mutableSetOf<String>()
+                    eligible.forEach { candidate ->
+                        if (RealServerRepository.isCleanupTokenActive(candidate.cleanupToken)) {
+                            deferredActiveCleanup = true
+                            return@forEach
+                        }
+                        if (currentCleanups[candidate.serverId] != candidate.cleanupToken ||
+                            candidate.serverId in currentServerIds
+                        ) {
+                            return@forEach
+                        }
+                        val deleted = store.deleteByServerIfEpochMatches(
+                            serverId = candidate.serverId,
+                            expectedDeletionEpoch = candidate.expectedDeletionEpoch,
+                        )
+                        if (deleted) {
+                            advanceSessionGeneration(candidate.serverId)
+                            cleanedServerIds += candidate.serverId
+                        }
+                    }
+                    if (cleanedServerIds.isNotEmpty()) {
+                        blockedScopes.update { scopes -> scopes.filterNot { it.serverId in cleanedServerIds }.toSet() }
+                        _blockedServers.update { it - cleanedServerIds }
+                    }
+                }
+            }
             val persisted = store.pendingOperations()
                 .asSequence()
                 .filter { it.lastErrorKind == blockedErrorKind }
@@ -1004,9 +1137,18 @@ class PendingOperationSynchronizer(
                 // 持久行不记录受阻时是否为当前登录用户，首次排空时再按实际会话收窄。
                 _blockedServers.update { it + persisted.map { scope -> scope.serverId } }
             }
-            blockedServersRestored = true
+            if (!deferredActiveCleanup) {
+                blockedServersRestored = true
+            }
         }
     }
+
+    private data class OrphanCleanupCandidate(
+        val serverId: String,
+        val cleanupToken: String,
+        val expectedSessionGeneration: Long,
+        val expectedDeletionEpoch: Long,
+    )
 
     private data class Bucket(
         val serverId: String,
