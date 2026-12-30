@@ -28,6 +28,7 @@ internal suspend fun readStoredSession(
     val consistencyGuard = serverSessionConsistencyGuardFor(settingsStore)
     return consistencyGuard.readConsistent {
         while (true) {
+            if (consistencyGuard.isSessionUnconfirmed(serverId)) return@readConsistent null
             // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：同一条记录在两处的解码结论必须一致。
             val rawBefore = settingsStore.readString(ServerRecordStore.serversKey) ?: return@readConsistent null
             val record = ServerRecordStore.decode(rawBefore).find { it.id == serverId.value } ?: return@readConsistent null

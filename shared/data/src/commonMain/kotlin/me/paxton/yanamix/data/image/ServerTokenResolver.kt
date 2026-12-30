@@ -72,6 +72,7 @@ class ServerTokenResolver internal constructor(
                 decodeRecords(raw)
             }
             val resolved = records.mapNotNull { record ->
+                if (consistencyGuard.isSessionUnconfirmed(record.id)) return@mapNotNull null
                 val userId = record.session?.userId?.takeIf(String::isNotBlank) ?: return@mapNotNull null
                 val token = tokenStore.read(RealServerRepository.tokenKey(ServerId(record.id))) ?: return@mapNotNull null
                 ServerImageAuth(
@@ -99,6 +100,12 @@ class ServerTokenResolver internal constructor(
                 selectOwner(url, raw)
             } ?: return@readConsistent ServerImageRequestResolution.Public
             val serverId = ServerId(record.id)
+            if (consistencyGuard.isSessionUnconfirmed(serverId)) {
+                return@readConsistent ServerImageRequestResolution.Unavailable(
+                    serverId = serverId,
+                    userId = null,
+                )
+            }
             val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
             val token = tokenStore.read(RealServerRepository.tokenKey(serverId))
             // 若读取 token 期间服务器记录已变更（换号、登出或删除），重读以避免旧记录与新 token 错配。

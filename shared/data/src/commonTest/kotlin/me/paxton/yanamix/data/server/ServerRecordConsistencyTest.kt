@@ -625,6 +625,453 @@ class ServerRecordConsistencyTest {
         }
     }
 
+    @Test
+    fun firstTokenWriteSideEffectBeforeErrorCompensatesAndQuarantinesIfRollbackFails() = runTest {
+        val settings = MemorySettingsStore()
+        var failFirstWriteAfterMutation = false
+        var failRollbackBeforeMutation = false
+        val backingTokens = object : TokenStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String): String? = values[key]
+            override suspend fun write(key: String, value: String?) {
+                if (failFirstWriteAfterMutation && value == "synthetic-token-b") {
+                    failFirstWriteAfterMutation = false
+                    values[key] = value
+                    throw IllegalStateException("simulated first token write failure after mutation")
+                }
+                if (failRollbackBeforeMutation && value == "synthetic-token-a") {
+                    failRollbackBeforeMutation = false
+                    throw IllegalStateException("simulated rollback failure before mutation")
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+        }
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens)
+        val datasource = object : FakeAuthDatasourceForRecords() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                val (uid, tok) = when (request.username) {
+                    "ua" -> "user-a" to "synthetic-token-a"
+                    "ub" -> "user-b" to "synthetic-token-b"
+                    "uc" -> "user-c" to "synthetic-token-c"
+                    else -> "user-other" to "synthetic-token-other"
+                }
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "synthetic-session-$uid",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(uid), "User $uid"),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = tok,
+                    ),
+                )
+            }
+        }
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val resolver = ServerTokenResolver(
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            ownershipPrefix = ::urlOwnershipPrefix,
+        )
+        try {
+            val loginA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ua", "pwa")),
+            ).value
+            val loginOther = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://two.test", "uother", "pwother")),
+            ).value
+            val server1 = loginA.server.id
+            val server2 = loginOther.server.id
+            val tokenKey1 = RealServerRepository.tokenKey(server1)
+
+            // Part 1: First write mutates backing store to B then throws, rollback succeeds -> restored to A.
+            failFirstWriteAfterMutation = true
+            val compensatedFailure = assertIs<DomainResult.Failure>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ub", "pwb")),
+            )
+            kotlin.test.assertTrue(
+                compensatedFailure.error.toString().contains("simulated first token write failure after mutation"),
+            )
+            assertEquals("synthetic-token-a", backingTokens.values[tokenKey1])
+            val restoredSession = kotlin.test.assertNotNull(readStoredSession(server1, settings, cachingTokens))
+            assertEquals("user-a", restoredSession.user.id.value)
+            assertEquals("synthetic-token-a", restoredSession.accessToken)
+
+            // Part 2: First write mutates backing store to B then throws, AND rollback fails BEFORE changing backing store.
+            failFirstWriteAfterMutation = true
+            failRollbackBeforeMutation = true
+            val unconfirmedFailure = assertIs<DomainResult.Failure>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ub", "pwb")),
+            )
+            val failureText = unconfirmedFailure.error.toString()
+            kotlin.test.assertTrue(failureText.contains("simulated first token write failure after mutation"))
+            kotlin.test.assertTrue(failureText.contains("token rollback failed"))
+            // Backing store still holds B (we must NOT mask it by restoring old cache).
+            assertEquals("synthetic-token-b", backingTokens.values[tokenKey1])
+
+            // Cold reads after failure must NEVER pair A with B.
+            cachingTokens.invalidate(tokenKey1)
+            kotlin.test.assertNull(readStoredSession(server1, settings, cachingTokens))
+            assertIs<ServerImageRequestResolution.Unavailable>(
+                resolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+            )
+            assertEquals(listOf(server2), resolver.resolveAll().map { it.serverId })
+            kotlin.test.assertNull(
+                assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                    repository.currentUser(server1),
+                ).value,
+            )
+
+            // Recreated repository, resolver, and fresh CachingTokenStore on the same SettingsStore must still quarantine server1.
+            me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens).use { freshTokens ->
+                val freshRepo = RealServerRepository(
+                    datasource = datasource,
+                    settingsStore = settings,
+                    tokenStore = freshTokens,
+                    invalidateServerCache = {},
+                    cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+                )
+                val freshResolver = ServerTokenResolver(
+                    settingsStore = settings,
+                    tokenStore = freshTokens,
+                    cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+                    ownershipPrefix = ::urlOwnershipPrefix,
+                )
+                kotlin.test.assertNull(readStoredSession(server1, settings, freshTokens))
+                assertIs<ServerImageRequestResolution.Unavailable>(
+                    freshResolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+                )
+                assertEquals(listOf(server2), freshResolver.resolveAll().map { it.serverId })
+                kotlin.test.assertNull(
+                    assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                        freshRepo.currentUser(server1),
+                    ).value,
+                )
+
+                // Server 2 remains unaffected.
+                val otherSession = kotlin.test.assertNotNull(readStoredSession(server2, settings, freshTokens))
+                assertEquals("user-other", otherSession.user.id.value)
+                assertEquals("synthetic-token-other", otherSession.accessToken)
+                val otherImage = assertIs<ServerImageRequestResolution.Authenticated>(
+                    freshResolver.resolveRequest("https://two.test/Items/1/Images/Primary"),
+                ).auth
+                assertEquals("synthetic-token-other", otherImage.token)
+
+                // Normal re-login recovers server1.
+                val loginC = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                    freshRepo.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "uc", "pwc")),
+                ).value
+                assertEquals("user-c", loginC.profile.id.value)
+                val recoveredSession = kotlin.test.assertNotNull(readStoredSession(server1, settings, freshTokens))
+                assertEquals("user-c", recoveredSession.user.id.value)
+                assertEquals("synthetic-token-c", recoveredSession.accessToken)
+                val recoveredImage = assertIs<ServerImageRequestResolution.Authenticated>(
+                    freshResolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+                ).auth
+                assertEquals("user-c", recoveredImage.userId.value)
+                assertEquals("synthetic-token-c", recoveredImage.token)
+                assertEquals(setOf(server1, server2), freshResolver.resolveAll().map { it.serverId }.toSet())
+            }
+        } finally {
+            cachingTokens.close()
+        }
+    }
+
+    @Test
+    fun firstTokenWriteSideEffectBeforeCancellationCompensatesPropagatesCancellationAndQuarantinesIfRollbackFails() = runTest {
+        val settings = MemorySettingsStore()
+        var cancelFirstWriteAfterMutation = false
+        var failRollbackBeforeMutation = false
+        val backingTokens = object : TokenStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String): String? = values[key]
+            override suspend fun write(key: String, value: String?) {
+                if (cancelFirstWriteAfterMutation && value == "synthetic-token-b") {
+                    cancelFirstWriteAfterMutation = false
+                    values[key] = value
+                    throw kotlinx.coroutines.CancellationException("simulated first token write cancel after mutation")
+                }
+                if (failRollbackBeforeMutation && value == "synthetic-token-a") {
+                    failRollbackBeforeMutation = false
+                    throw IllegalStateException("simulated rollback failure after cancel")
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+        }
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens)
+        val datasource = object : FakeAuthDatasourceForRecords() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                val (uid, tok) = when (request.username) {
+                    "ua" -> "user-a" to "synthetic-token-a"
+                    "ub" -> "user-b" to "synthetic-token-b"
+                    "uc" -> "user-c" to "synthetic-token-c"
+                    else -> "user-other" to "synthetic-token-other"
+                }
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "synthetic-session-$uid",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(uid), "User $uid"),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = tok,
+                    ),
+                )
+            }
+        }
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val resolver = ServerTokenResolver(
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            ownershipPrefix = ::urlOwnershipPrefix,
+        )
+        try {
+            val loginA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ua", "pwa")),
+            ).value
+            val loginOther = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://two.test", "uother", "pwother")),
+            ).value
+            val server1 = loginA.server.id
+            val server2 = loginOther.server.id
+            val tokenKey1 = RealServerRepository.tokenKey(server1)
+
+            // Part 1: First write mutates backing store to B then throws CancellationException, rollback succeeds.
+            cancelFirstWriteAfterMutation = true
+            val cancel1 = assertFailsWith<kotlinx.coroutines.CancellationException> {
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ub", "pwb"))
+            }
+            kotlin.test.assertTrue(
+                cancel1.message?.contains("simulated first token write cancel after mutation") == true ||
+                    cancel1.cause?.message?.contains("simulated first token write cancel after mutation") == true,
+            )
+            assertEquals("synthetic-token-a", backingTokens.values[tokenKey1])
+            val restoredSession = kotlin.test.assertNotNull(readStoredSession(server1, settings, cachingTokens))
+            assertEquals("user-a", restoredSession.user.id.value)
+            assertEquals("synthetic-token-a", restoredSession.accessToken)
+
+            // Part 2: First write mutates backing store to B then throws CancellationException, AND rollback fails.
+            cancelFirstWriteAfterMutation = true
+            failRollbackBeforeMutation = true
+            val cancel2 = assertFailsWith<kotlinx.coroutines.CancellationException> {
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ub", "pwb"))
+            }
+            val suppressed = cancel2.suppressedExceptions + (cancel2.cause?.suppressedExceptions ?: emptyList())
+            kotlin.test.assertTrue(
+                suppressed.any { it.message?.contains("simulated rollback failure after cancel") == true },
+                "Expected rollback diagnostic attached to propagated CancellationException",
+            )
+            assertEquals("synthetic-token-b", backingTokens.values[tokenKey1])
+
+            // Session must be explicitly unavailable across cold reads and recreated repo/resolver.
+            cachingTokens.invalidate(tokenKey1)
+            kotlin.test.assertNull(readStoredSession(server1, settings, cachingTokens))
+            assertIs<ServerImageRequestResolution.Unavailable>(
+                resolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+            )
+            assertEquals(listOf(server2), resolver.resolveAll().map { it.serverId })
+
+            // Normal re-login recovers server1.
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "uc", "pwc")),
+            )
+            val recovered = kotlin.test.assertNotNull(readStoredSession(server1, settings, cachingTokens))
+            assertEquals("user-c", recovered.user.id.value)
+            assertEquals("synthetic-token-c", recovered.accessToken)
+        } finally {
+            cachingTokens.close()
+        }
+    }
+
+    @Test
+    fun serversWriteFailureWithRollbackFailingBeforeRestoringTokenQuarantinesSessionAcrossWaitingColdAndRecreatedReaders() = runTest {
+        val publishPaused = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releasePublish = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var failNextServersWrite = false
+        val settings = object : SettingsStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun readString(key: String): String? = values[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == ServerRecordStore.serversKey && failNextServersWrite) {
+                    failNextServersWrite = false
+                    publishPaused.complete(Unit)
+                    releasePublish.await()
+                    throw IllegalStateException("simulated emby.servers write failure")
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        var failRollbackBeforeMutation = false
+        val backingTokens = object : TokenStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String): String? = values[key]
+            override suspend fun write(key: String, value: String?) {
+                if (failRollbackBeforeMutation && value == "synthetic-token-a") {
+                    failRollbackBeforeMutation = false
+                    // Rollback fails BEFORE modifying the backing store, leaving "synthetic-token-b" intact.
+                    throw IllegalStateException("simulated keyring rollback failure before mutation")
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+        }
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens)
+        val datasource = object : FakeAuthDatasourceForRecords() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                val (uid, tok) = when (request.username) {
+                    "ua" -> "user-a" to "synthetic-token-a"
+                    "ub" -> "user-b" to "synthetic-token-b"
+                    "uc" -> "user-c" to "synthetic-token-c"
+                    else -> "user-other" to "synthetic-token-other"
+                }
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "synthetic-session-$uid",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(uid), "User $uid"),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = tok,
+                    ),
+                )
+            }
+        }
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val resolver = ServerTokenResolver(
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            ownershipPrefix = ::urlOwnershipPrefix,
+        )
+        try {
+            val loginA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ua", "pwa")),
+            ).value
+            val loginOther = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://two.test", "uother", "pwother")),
+            ).value
+            val server1 = loginA.server.id
+            val server2 = loginOther.server.id
+            val tokenKey1 = RealServerRepository.tokenKey(server1)
+
+            // Login B writes synthetic-token-b, pauses at emby.servers write, then fails emby.servers AND fails token rollback before mutation.
+            failNextServersWrite = true
+            failRollbackBeforeMutation = true
+            val loginBDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ub", "pwb"))
+            }
+            publishPaused.await()
+
+            // Launch waiting readers while mutation is in progress.
+            val waitingStoredSession = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                readStoredSession(server1, settings, cachingTokens)
+            }
+            val waitingResolveRequest = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                resolver.resolveRequest("https://one.test/Items/1/Images/Primary")
+            }
+            val waitingResolveAll = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                resolver.resolveAll()
+            }
+            testScheduler.runCurrent()
+
+            releasePublish.complete(Unit)
+            val loginBFailure = assertIs<DomainResult.Failure>(loginBDeferred.await())
+            val failureText = loginBFailure.error.toString()
+            kotlin.test.assertTrue(failureText.contains("simulated emby.servers write failure"))
+            kotlin.test.assertTrue(failureText.contains("token rollback failed"))
+
+            // Backing store still holds B while emby.servers still holds A.
+            assertEquals("synthetic-token-b", backingTokens.values[tokenKey1])
+
+            // 1. Waiting readers must NEVER observe (user-a, synthetic-token-b).
+            kotlin.test.assertNull(waitingStoredSession.await())
+            assertIs<ServerImageRequestResolution.Unavailable>(waitingResolveRequest.await())
+            assertEquals(listOf(server2), waitingResolveAll.await().map { it.serverId })
+
+            // 2. Post-failure cold reads must NEVER observe (user-a, synthetic-token-b).
+            cachingTokens.invalidate(tokenKey1)
+            kotlin.test.assertNull(readStoredSession(server1, settings, cachingTokens))
+            assertIs<ServerImageRequestResolution.Unavailable>(
+                resolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+            )
+            assertEquals(listOf(server2), resolver.resolveAll().map { it.serverId })
+
+            // 3. Recreated repository, resolver, and fresh CachingTokenStore on the same SettingsStore must still quarantine server1.
+            me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens).use { freshTokens ->
+                val freshRepo = RealServerRepository(
+                    datasource = datasource,
+                    settingsStore = settings,
+                    tokenStore = freshTokens,
+                    invalidateServerCache = {},
+                    cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+                )
+                val freshResolver = ServerTokenResolver(
+                    settingsStore = settings,
+                    tokenStore = freshTokens,
+                    cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+                    ownershipPrefix = ::urlOwnershipPrefix,
+                )
+                kotlin.test.assertNull(readStoredSession(server1, settings, freshTokens))
+                assertIs<ServerImageRequestResolution.Unavailable>(
+                    freshResolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+                )
+                assertEquals(listOf(server2), freshResolver.resolveAll().map { it.serverId })
+                kotlin.test.assertNull(
+                    assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                        freshRepo.currentUser(server1),
+                    ).value,
+                )
+
+                // Server 2 remains unaffected.
+                val otherSession = kotlin.test.assertNotNull(readStoredSession(server2, settings, freshTokens))
+                assertEquals("user-other", otherSession.user.id.value)
+                assertEquals("synthetic-token-other", otherSession.accessToken)
+                val otherImage = assertIs<ServerImageRequestResolution.Authenticated>(
+                    freshResolver.resolveRequest("https://two.test/Items/1/Images/Primary"),
+                ).auth
+                assertEquals("synthetic-token-other", otherImage.token)
+
+                // 4. Normal re-login on server1 recovers it across all readers.
+                val loginC = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                    freshRepo.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "uc", "pwc")),
+                ).value
+                assertEquals("user-c", loginC.profile.id.value)
+                val recoveredSession = kotlin.test.assertNotNull(readStoredSession(server1, settings, freshTokens))
+                assertEquals("user-c", recoveredSession.user.id.value)
+                assertEquals("synthetic-token-c", recoveredSession.accessToken)
+                val recoveredImage = assertIs<ServerImageRequestResolution.Authenticated>(
+                    freshResolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+                ).auth
+                assertEquals("user-c", recoveredImage.userId.value)
+                assertEquals("synthetic-token-c", recoveredImage.token)
+                assertEquals(setOf(server1, server2), freshResolver.resolveAll().map { it.serverId }.toSet())
+            }
+        } finally {
+            cachingTokens.close()
+        }
+    }
+
     private fun assertPairedSyntheticSession(userId: String, token: String?) {
         val expectedToken = when (userId) {
             "user-a" -> "synthetic-token-a"

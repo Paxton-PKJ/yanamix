@@ -6,6 +6,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 /**
@@ -13,14 +14,24 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
  * (`tokenStore` + `emby.servers` writes and rollbacks) and concurrent session readers
  * ([me.paxton.yanamix.data.media.readStoredSession], [me.paxton.yanamix.data.image.ServerTokenResolver]).
  *
- * - **Steady-state reads are lock-free**: when no mutation is active, [readConsistent] only performs
- *   volatile reads (zero mutex acquisitions, zero allocations, zero extra cancellation checkpoints).
+ * - **Lock-free fast path after obtaining the guard**: once a caller holds the guard instance
+ *   (e.g. cached as a field on [RealServerRepository] / [me.paxton.yanamix.data.image.ServerTokenResolver]),
+ *   [readConsistent] and [isSessionUnconfirmed] perform only volatile reads when no mutation is active
+ *   (zero mutex acquisitions, zero allocations, zero extra cancellation checkpoints). Note that
+ *   top-level callers such as [me.paxton.yanamix.data.media.readStoredSession] still pay the
+ *   platform registry's `synchronized` weak-identity lookup in [serverSessionConsistencyGuardFor]
+ *   on each call.
  * - **No busy-waiting**: if a mutation is in progress (e.g. token B written, `emby.servers` not yet
  *   published or rolling back), readers suspend cleanly on [activeMutation] until the local commit
  *   or rollback completes.
  * - **No torn snapshots**: if a mutation starts or completes while a reader is mid-read, the epoch
  *   check detects it, awaits any active barrier, and retries so readers never pair record A with
  *   token B.
+ * - **Unconfirmed rollback quarantine**: if a multi-store rollback fails to confirm that
+ *   `emby.servers` and `tokenStore` are consistent for a server, [markSessionUnconfirmed] quarantines
+ *   that server before [withMutation] releases waiting readers. Affected readers treat the session
+ *   as explicitly unavailable until a subsequent clean login/logout/delete calls [markSessionConfirmed];
+ *   other servers remain unaffected.
  * - **Re-entrant & never held across network**: [withMutation] tracks [activeDepth] and only wraps
  *   local storage commits/rollbacks inside [RealServerRepository].
  */
@@ -33,6 +44,9 @@ internal class ServerSessionConsistencyGuard {
 
     @Volatile
     private var completedEpoch = 0L
+
+    @Volatile
+    private var unconfirmedServerIds: Set<String> = emptySet()
 
     suspend fun <T> withMutation(block: suspend () -> T): T {
         withContext(NonCancellable) {
@@ -61,6 +75,30 @@ internal class ServerSessionConsistencyGuard {
             }
         }
     }
+
+    suspend fun markSessionUnconfirmed(serverId: ServerId) {
+        withContext(NonCancellable) {
+            stateMutex.withLock {
+                unconfirmedServerIds = unconfirmedServerIds + serverId.value
+                completedEpoch += 1L
+            }
+        }
+    }
+
+    suspend fun markSessionConfirmed(serverId: ServerId) {
+        withContext(NonCancellable) {
+            stateMutex.withLock {
+                if (serverId.value in unconfirmedServerIds) {
+                    unconfirmedServerIds = unconfirmedServerIds - serverId.value
+                    completedEpoch += 1L
+                }
+            }
+        }
+    }
+
+    fun isSessionUnconfirmed(serverId: ServerId): Boolean = serverId.value in unconfirmedServerIds
+
+    fun isSessionUnconfirmed(serverId: String): Boolean = serverId in unconfirmedServerIds
 
     suspend inline fun <T> readConsistent(crossinline block: suspend () -> T): T {
         while (true) {
