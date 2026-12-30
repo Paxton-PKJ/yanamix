@@ -145,6 +145,100 @@ class RealDanmakuSettingsRepositoryTest {
         assertEquals(sources, reloaded)
     }
 
+    @Test
+    fun corruptConfig_getAndUpdateRecoverWithWarningLog() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("danmaku.config", "{corrupt")
+        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logs += level to cause
+            }
+        }
+        val repo = RealDanmakuSettingsRepository(settingsStore = store, logger = logger)
+
+        assertEquals(DanmakuConfig(), repo.getConfig())
+        assertEquals("{corrupt", store.readString("danmaku.config"))
+
+        val updated = repo.updateConfig { it.copy(opacity = 0.6f, bold = true) }
+        assertEquals(0.6f, updated.opacity)
+        assertEquals(true, updated.bold)
+        assertEquals(updated, repo.getConfig())
+        assertEquals(2, logs.size)
+        assertTrue(logs.all { (level, cause) -> level == LogLevel.Warning && cause is kotlinx.serialization.SerializationException })
+    }
+
+    @Test
+    fun corruptSources_updateRecoversFromBuiltinAndLogsWarning() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("danmaku.sources", "{corrupt")
+        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logs += level to cause
+            }
+        }
+        val repo = RealDanmakuSettingsRepository(settingsStore = store, logger = logger)
+        val custom = DanmakuSourceEntry(
+            providerId = "custom-1",
+            name = "自定义源",
+            enabled = true,
+            address = "https://custom.example",
+        )
+
+        val updated = repo.updateSources { it + custom }
+
+        assertEquals(listOf("dandanplay", "custom-1"), updated.map { it.providerId })
+        assertEquals(updated, repo.getSources())
+        assertEquals(1, logs.size)
+        assertEquals(LogLevel.Warning, logs.single().first)
+        assertTrue(logs.single().second is kotlinx.serialization.SerializationException)
+    }
+
+    @Test
+    fun corruptBlocklist_getAndUpdateRecoverWithWarningLog() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("danmaku.blocklist", "[invalid")
+        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logs += level to cause
+            }
+        }
+        val repo = RealDanmakuSettingsRepository(settingsStore = store, logger = logger)
+
+        assertTrue(repo.getBlocklist().isEmpty())
+        val entry = BlocklistEntry(pattern = "剧透", isRegex = false, enabled = true)
+        val updated = repo.updateBlocklist { it + entry }
+
+        assertEquals(listOf(entry), updated)
+        assertEquals(listOf(entry), repo.getBlocklist())
+        assertEquals(2, logs.size)
+        assertTrue(logs.all { (level, cause) -> level == LogLevel.Warning && cause is kotlinx.serialization.SerializationException })
+    }
+
+    @Test
+    fun corruptFonts_getAndUpdateRecoverWithWarningLog() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("danmaku.fonts", "not-json")
+        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logs += level to cause
+            }
+        }
+        val repo = RealDanmakuSettingsRepository(settingsStore = store, logger = logger)
+
+        assertTrue(repo.getFonts().isEmpty())
+        val font = DanmakuFontEntry(id = "f1", displayName = "思源黑体", fileName = "noto.ttf")
+        val updated = repo.updateFonts { it + font }
+
+        assertEquals(listOf(font), updated)
+        assertEquals(listOf(font), repo.getFonts())
+        assertEquals(2, logs.size)
+        assertTrue(logs.all { (level, cause) -> level == LogLevel.Warning && cause is kotlinx.serialization.SerializationException })
+    }
+
     private class MemorySettingsStore : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()

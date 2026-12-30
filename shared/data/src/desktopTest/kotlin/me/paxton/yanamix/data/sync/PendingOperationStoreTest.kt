@@ -143,9 +143,13 @@ class PendingOperationStoreTest {
     }
 
     @Test
-    fun allNullProgressPayloadIsRejectedByTheEffectiveProjection() = runTest {
+    fun allNullProgressPayloadFallsBackToConfirmedRowInEffectiveProjection() = runTest {
         val cache = YanamixCache(newDriver())
         val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", WatchStatus.InProgress.name,
+            10_000L, 60_000L, 1_700_000_000_000L, 0L, null, 50L,
+        )
         store.enqueue(
             input(
                 payload = Json.encodeToString(PendingProgressPayload(null, null, null)),
@@ -153,11 +157,36 @@ class PendingOperationStoreTest {
             ),
         )
 
-        assertFailsWith<IllegalArgumentException> {
-            cache.cachedMediaUserStateQueries
-                .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
-                .executeAsOne()
-        }
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(10_000L, effective.playback_position_ms)
+        assertEquals(60_000L, effective.playback_duration_ms)
+        assertEquals(1_700_000_000_000L, effective.last_played_epoch_ms)
+    }
+
+    @Test
+    fun malformedProgressPayloadFallsBackToConfirmedRowInEffectiveProjection() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", WatchStatus.InProgress.name,
+            15_000L, 90_000L, 1_700_000_000_500L, 1L, null, 50L,
+        )
+        store.enqueue(
+            input(
+                payload = "{not valid json",
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(15_000L, effective.playback_position_ms)
+        assertEquals(90_000L, effective.playback_duration_ms)
+        assertEquals(1_700_000_000_500L, effective.last_played_epoch_ms)
+        assertEquals(1L, effective.is_favorite)
     }
 
     @Test
