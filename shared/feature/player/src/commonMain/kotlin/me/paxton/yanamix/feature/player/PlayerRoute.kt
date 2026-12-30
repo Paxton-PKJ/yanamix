@@ -32,6 +32,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
@@ -63,6 +64,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.ui.PlayerDanmakuIconState
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockOverlay
@@ -532,13 +534,11 @@ fun PlayerRoute(
                         onVideoEnhancementModeChanged = { mode ->
                             playerEngineSettingsRepository?.let { repository ->
                                 routeScope.launch {
-                                    try {
-                                        val current = repository.getSettings()
-                                        repository.setSettings(current.copy(videoEnhancementMode = mode))
-                                        logVideoEnhancementChange(appLogger, mode)
-                                    } catch (error: Throwable) {
-                                        logVideoEnhancementChange(appLogger, mode, error)
-                                    }
+                                    updateVideoEnhancementMode(
+                                        repository = repository,
+                                        mode = mode,
+                                        appLogger = appLogger,
+                                    )
                                 }
                             }
                         },
@@ -685,6 +685,22 @@ internal fun playerExitActionText(): String = localizedAppText(
     simplifiedChinese = "退出播放",
     english = "Exit player",
 )
+
+internal suspend fun updateVideoEnhancementMode(
+    repository: PlayerEngineSettingsRepository,
+    mode: VideoEnhancementMode,
+    appLogger: AppLogger?,
+) {
+    try {
+        val current = repository.getSettings()
+        repository.setSettings(current.copy(videoEnhancementMode = mode))
+        logVideoEnhancementChange(appLogger, mode)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        logVideoEnhancementChange(appLogger, mode, error)
+    }
+}
 
 internal suspend fun pausePlayerForExit(
     player: MediaPlayer,

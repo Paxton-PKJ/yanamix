@@ -8,6 +8,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.platform.api.logging.LogContext
 
 /**
@@ -123,22 +124,16 @@ class CacheInFlightCoordinator internal constructor(
                 }
             }
         } finally {
-            // 参与计数必须归还，否则 identity 永不移除；取消路径上同样不可被打断。
+            // 参与计数归还与 states 登记移除在 registryMutex → state.mutex 一致锁序下原子协调，
+            // 避免解锁后再删时把已被新参与者复用的 state 移走；取消路径上同样不可被打断。
             withContext(NonCancellable) {
-                val maybeRemovable = state.mutex.withLock {
-                    state.participants -= 1
-                    state.participants == 0 && state.current == null
-                }
-                if (maybeRemovable) {
-                    registryMutex.withLock {
-                        if (states[identity] === state) {
-                            val stillRemovable = state.mutex.withLock {
-                                state.participants == 0 && state.current == null
-                            }
-                            if (stillRemovable) {
-                                states.remove(identity)
-                            }
-                        }
+                registryMutex.withLock {
+                    val removable = state.mutex.withLock {
+                        state.participants -= 1
+                        state.participants == 0 && state.current == null
+                    }
+                    if (removable && states[identity] === state) {
+                        states.remove(identity)
                     }
                 }
             }
@@ -191,11 +186,45 @@ class CacheInFlightCoordinator internal constructor(
 
 internal typealias CacheCommitIfCurrent = suspend (suspend () -> Boolean) -> Boolean
 
+internal class SessionCoordinationKey private constructor(
+    private val fingerprint: SessionFingerprint,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is SessionCoordinationKey && fingerprint == other.fingerprint
+
+    override fun hashCode(): Int = fingerprint.hashCode()
+
+    override fun toString(): String = "SessionCoordinationKey(redacted)"
+
+    companion object {
+        fun of(fingerprint: SessionFingerprint): SessionCoordinationKey =
+            SessionCoordinationKey(fingerprint)
+    }
+}
+
+internal class WriteEpochCoordinationKey private constructor(
+    private val epoch: SqlCacheLifecycle.WriteEpoch,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is WriteEpochCoordinationKey && epoch == other.epoch
+
+    override fun hashCode(): Int = epoch.hashCode()
+
+    override fun toString(): String = "WriteEpochCoordinationKey(redacted)"
+
+    companion object {
+        fun of(epoch: SqlCacheLifecycle.WriteEpoch): WriteEpochCoordinationKey =
+            WriteEpochCoordinationKey(epoch)
+    }
+}
+
 internal data class CacheIdentity(
     val serverId: String,
     val userId: String,
     val kind: String,
     val cacheKey: String,
+    val sessionScope: SessionCoordinationKey? = null,
+    val writeEpoch: WriteEpochCoordinationKey? = null,
 )
 
 internal fun CacheIdentity.stableLogId(): String =

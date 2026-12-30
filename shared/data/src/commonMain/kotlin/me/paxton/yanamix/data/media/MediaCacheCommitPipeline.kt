@@ -176,6 +176,7 @@ internal class MediaCacheCommitPipeline(
     private suspend fun commitRefresh(
         context: CacheRefreshContext,
         path: CommitWritePath,
+        canCommit: () -> Boolean = { true },
         write: suspend (CacheCommitTiming) -> Unit,
     ): Boolean {
         // CT.1b（ADR-0075）：c1/c2 只包住原函数体，**不改**它内部的任何异常处理与返回路径。
@@ -190,7 +191,7 @@ internal class MediaCacheCommitPipeline(
         // 且 `cacheWriteMutex` 已释放）才发出。发出放在 c2 观测**之后**，故它不进 `commit_ns` 的区间。
         val writeLock = WriteLockObservation()
         try {
-            val committed = commitRefreshBody(context, path, write, writeLock)
+            val committed = commitRefreshBody(context, path, canCommit, write, writeLock)
             bodyCompleted = true
             return committed
         } finally {
@@ -210,6 +211,7 @@ internal class MediaCacheCommitPipeline(
     private suspend fun commitRefreshBody(
         context: CacheRefreshContext,
         path: CommitWritePath,
+        canCommit: () -> Boolean,
         write: suspend (CacheCommitTiming) -> Unit,
         writeLock: WriteLockObservation,
     ): Boolean {
@@ -297,6 +299,9 @@ internal class MediaCacheCommitPipeline(
             context.commitIfCurrent {
                 // 回调开始即收口 coordinator_enter；拒绝路径不经过这里，由下面的收口补上。
                 timing.closeIfOpen(CommitTimingPhase.CoordinatorEnter)
+                if (!canCommit()) {
+                    return@commitIfCurrent false
+                }
                 val fingerprintMatches = timing.measure(CommitTimingPhase.SessionCheck) {
                     readSession(context.snapshot.scope.serverId)?.fingerprint() == context.snapshot.fingerprint
                 }
@@ -311,16 +316,18 @@ internal class MediaCacheCommitPipeline(
                     return@commitIfCurrent false
                 }
                 timing.open(CommitTimingPhase.BusinessLockWait)
-                var committedInLock = false
-                try {
+                val committedInLock = try {
                     // CT.4：与 CT.1 的 business_lock_wait 是**两次独立观测**——本记录的 wait_start 在进入
                     // 取锁动作之前，两者互不替代，也**不移动** CT.1 的任何计时起止。
                     val attempt = beginCacheWriteLockAttempt(CacheWriteLockOperation.CommitRefresh, path)
                     writeLock.attempt = attempt
-                    committedInLock = runObservedCacheWriteLock(attempt) {
+                    runObservedCacheWriteLock(attempt) {
                         // 进入 withLock 的 lambda 即已持有锁：Mutex.lock() 要么 tryLock 成功、
                         // 要么挂起等待，挂起中被取消时根本不会执行 lambda。
                         timing.close(CommitTimingPhase.BusinessLockWait)
+                        if (!canCommit()) {
+                            return@runObservedCacheWriteLock false
+                        }
                         // Authoritative re-check inside writeMutex: invalidation or session revocation
                         // may have occurred while waiting to acquire the write lock.
                         if (!sqlCacheLifecycle.isCurrentWriteEpoch(context.snapshot.scope, context.writeEpoch)) {
@@ -571,8 +578,9 @@ internal class MediaCacheCommitPipeline(
         context: CacheRefreshContext,
         path: CommitWritePath,
         value: T,
+        canCommit: () -> Boolean = { true },
         write: suspend (CacheCommitTiming) -> Unit,
-    ): DomainResult<T> = if (commitRefresh(context, path, write)) {
+    ): DomainResult<T> = if (commitRefresh(context, path, canCommit, write)) {
         DomainResult.Success(value)
     } else {
         DomainResult.Failure(

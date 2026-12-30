@@ -6,6 +6,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -485,5 +486,230 @@ class CacheInFlightCoordinatorTest {
             assertFalse(second.await(), "round $round: re-entered producer must not detach from invalidation")
             assertFalse(secondCommitted, "round $round: invalidated producer must not commit")
         }
+    }
+
+    @Test
+    fun exitingParticipantDoesNotRemoveReusedRegistrationWhenEntryContendsOnRegistryMutex() = runTest {
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator(events::add)
+        val keyK = CacheIdentity("server-k", "user", "browse", "membership:k")
+        val keyX = CacheIdentity("server-x", "user", "browse", "browse:x")
+
+        val aEntered = CompletableDeferred<Unit>()
+        val releaseA = CompletableDeferred<Unit>()
+        val dInCommit = CompletableDeferred<Unit>()
+        val releaseD = CompletableDeferred<Unit>()
+        val bEntered = CompletableDeferred<Unit>()
+        val releaseB = CompletableDeferred<Unit>()
+
+        val producers = mutableListOf<String>()
+        val commits = mutableListOf<String>()
+
+        // 1. A occupies K and suspends before produce returns; D on X suspends inside commitIfCurrent holding state_X.mutex.
+        val taskA = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyK, CacheRefreshIntent.ForceRefresh) { commitIfCurrent ->
+                producers += "A"
+                aEntered.complete(Unit)
+                releaseA.await()
+                commitIfCurrent {
+                    commits += "A"
+                    true
+                }
+                "A"
+            }
+        }
+        aEntered.await()
+
+        val taskD = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyX, CacheRefreshIntent.ForceRefresh) { commitIfCurrent ->
+                commitIfCurrent {
+                    dInCommit.complete(Unit)
+                    releaseD.await()
+                    true
+                }
+                "D"
+            }
+        }
+        dInCommit.await()
+
+        // 2. Hold registryMutex via invalidateServer("server-x") waiting on state_X.mutex; queue B on registryMutex.
+        val invX = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.invalidateServer("server-x")
+        }
+        val taskB = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyK, CacheRefreshIntent.ForceRefresh) { commitIfCurrent ->
+                producers += "B"
+                bEntered.complete(Unit)
+                releaseB.await()
+                commitIfCurrent {
+                    commits += "B"
+                    true
+                }
+                "B"
+            }
+        }
+        testScheduler.runCurrent()
+
+        // 3. Release A so A finishes produce and queues on registryMutex in finally BEHIND B, then release D.
+        releaseA.complete(Unit)
+        testScheduler.runCurrent()
+        releaseD.complete(Unit)
+        bEntered.await()
+        assertEquals("A", taskA.await())
+        assertEquals("D", taskD.await())
+        invX.await()
+        testScheduler.runCurrent()
+
+        // 4. While B is still suspended in produce, start C on the same key K.
+        val taskC = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyK, CacheRefreshIntent.ForceRefresh) { commitIfCurrent ->
+                producers += "C"
+                commitIfCurrent {
+                    commits += "C"
+                    true
+                }
+                "C"
+            }
+        }
+        testScheduler.runCurrent()
+
+        assertFalse(taskC.isCompleted, "C must join active producer B rather than starting a second producer")
+        assertEquals(listOf("A", "B"), producers, "B and C must not run as two concurrent producers")
+
+        releaseB.complete(Unit)
+        assertEquals("B", taskB.await())
+        assertEquals("B", taskC.await())
+        assertEquals(listOf("A", "B"), producers)
+        assertEquals(listOf("A", "B"), commits)
+
+        val kEvents = events.filter { it.identity == keyK }
+        val bGeneration = kEvents.last { it.coordination == "producer" }.generation
+        assertTrue(
+            kEvents.any { it.coordination == "joined" && it.generation == bGeneration },
+            "C must join B on B's generation: $kEvents",
+        )
+
+        // 5. Registration must be reclaimed once B and C exit (fresh call restarts at generation 1).
+        val eventsBeforeFresh = events.size
+        assertEquals(
+            "fresh",
+            coordinator.execute(keyK, CacheRefreshIntent.ForceRefresh) { "fresh" },
+        )
+        val freshEvent = events.drop(eventsBeforeFresh).single { it.identity == keyK }
+        assertEquals("producer", freshEvent.coordination)
+        assertEquals(1L, freshEvent.generation, "Reclaimed IdentityState must restart at generation 1")
+    }
+
+    @Test
+    fun exitingParticipantAndConcurrentRegistrationOnAnotherKeyNeverProduceDuplicateProducers() = runTest {
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator(events::add)
+        val keyK = CacheIdentity("server", "user", "browse", "membership:k")
+        val keyX = CacheIdentity("server", "user", "browse", "browse:x")
+
+        val aEntered = CompletableDeferred<Unit>()
+        val releaseA = CompletableDeferred<Unit>()
+        val dInCommit = CompletableDeferred<Unit>()
+        val releaseD = CompletableDeferred<Unit>()
+        val bEntered = CompletableDeferred<Unit>()
+        val releaseB = CompletableDeferred<Unit>()
+
+        val producers = mutableListOf<String>()
+        val commits = mutableListOf<String>()
+
+        // Exact 4-step ForceRefresh interleaving reported on PR #49:
+        // 1. A occupies K, suspended before produce returns; D on X holds state_X.mutex in commitIfCurrent.
+        val taskA = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyK, CacheRefreshIntent.ForceRefresh) { commitIfCurrent ->
+                producers += "A"
+                aEntered.complete(Unit)
+                releaseA.await()
+                commitIfCurrent {
+                    commits += "A"
+                    true
+                }
+                "A"
+            }
+        }
+        aEntered.await()
+
+        val taskD = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyX, CacheRefreshIntent.ForceRefresh) { commitIfCurrent ->
+                commitIfCurrent {
+                    dInCommit.complete(Unit)
+                    releaseD.await()
+                    true
+                }
+                "D"
+            }
+        }
+        dInCommit.await()
+
+        // 2. Start E on X and B on K (all ForceRefresh).
+        val taskE = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyX, CacheRefreshIntent.ForceRefresh) { "E" }
+        }
+        val taskB = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyK, CacheRefreshIntent.ForceRefresh) { commitIfCurrent ->
+                producers += "B"
+                bEntered.complete(Unit)
+                releaseB.await()
+                commitIfCurrent {
+                    commits += "B"
+                    true
+                }
+                "B"
+            }
+        }
+        testScheduler.runCurrent()
+
+        // 3. Release A, then release D so B enters produce and A exits completely.
+        releaseA.complete(Unit)
+        testScheduler.runCurrent()
+        releaseD.complete(Unit)
+        bEntered.await()
+        assertEquals("A", taskA.await())
+        assertEquals("D", taskD.await())
+        taskE.await()
+        testScheduler.runCurrent()
+
+        // 4. Keep B suspended and start C on the same key K; C must join B rather than running a second producer.
+        val taskC = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.execute(keyK, CacheRefreshIntent.ForceRefresh) { commitIfCurrent ->
+                producers += "C"
+                commitIfCurrent {
+                    commits += "C"
+                    true
+                }
+                "C"
+            }
+        }
+        testScheduler.runCurrent()
+
+        assertFalse(taskC.isCompleted, "C must join suspended producer B instead of running concurrently")
+        assertEquals(listOf("A", "B"), producers, "B and C must never both enter produce concurrently: $producers")
+
+        releaseB.complete(Unit)
+        assertEquals("B", taskB.await())
+        assertEquals("B", taskC.await())
+        assertEquals(listOf("A", "B"), producers)
+        assertEquals(listOf("A", "B"), commits)
+
+        val kEvents = events.filter { it.identity == keyK }
+        val bGeneration = kEvents.last { it.coordination == "producer" }.generation
+        assertTrue(
+            kEvents.any { it.coordination == "joined" && it.generation == bGeneration },
+            "C must join B on B's generation: $kEvents",
+        )
+
+        // 5. Registration must be reclaimed once all participants exit.
+        val eventsBeforeFresh = events.size
+        assertEquals(
+            "fresh",
+            coordinator.execute(keyK, CacheRefreshIntent.ForceRefresh) { "fresh" },
+        )
+        val freshEvent = events.drop(eventsBeforeFresh).single { it.identity == keyK }
+        assertEquals("producer", freshEvent.coordination)
+        assertEquals(1L, freshEvent.generation, "Reclaimed IdentityState must restart at generation 1")
     }
 }
