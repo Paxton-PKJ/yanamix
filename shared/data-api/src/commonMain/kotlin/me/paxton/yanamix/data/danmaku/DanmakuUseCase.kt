@@ -3,6 +3,7 @@ package me.paxton.yanamix.data.danmaku
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 
 interface DanmakuUseCase {
@@ -49,6 +50,7 @@ data class DanmakuSourceSearchResult(
     val sourceName: String,
     val matches: List<DanmakuMatch>,
     val error: String?,
+    val errorCode: DomainErrorCode? = null,
 )
 
 /**

@@ -18,6 +18,7 @@ import me.paxton.yanamix.data.sync.SyncQueueRow
 import me.paxton.yanamix.data.sync.SyncQueueSnapshot
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.MediaType
@@ -243,6 +244,39 @@ class SyncCenterStateHolderTest {
             holder.state.value,
             "动作不得本地改列表：列表（含行数与各行状态）只能由上游重发射改变",
         )
+    }
+
+    @Test
+    fun legacyOrUnknownNonBlankErrorKindMapsToUnknownWithoutDroppingFailureClassification() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val emissions = MutableSharedFlow<SyncQueueSnapshot>(replay = 1)
+        val actions = RecordingSyncQueueActions()
+        val holder = holder(queue = emissions, scope = scope, actions = actions)
+        scope.advanceUntilIdle()
+
+        val legacyRow = row(id = 10, state = PendingOperationState.Failed, lastErrorKind = "http_500")
+        val sensitiveUnknownRow = row(
+            id = 11,
+            state = PendingOperationState.Failed,
+            lastErrorKind = "LegacySyncTimeout?sig=synth-sig-123&path=/home/alice/sync.db",
+        )
+        val knownRow = row(id = 12, state = PendingOperationState.Failed, lastErrorKind = "StorageFailure")
+
+        emissions.emit(snapshot(rows = listOf(legacyRow, sensitiveUnknownRow, knownRow)))
+        scope.advanceUntilIdle()
+
+        // 原始诊断字符串保留在数据层 SyncQueueRow 边界，UI 投影仅携带类型化枚举。
+        assertEquals("http_500", legacyRow.lastErrorKind)
+        val rows = (holder.state.value as SyncCenterUiState.Content).groups.single().rows
+        assertEquals(SyncErrorKind.Unknown, rows[0].lastErrorKind)
+        assertEquals(SyncErrorKind.Unknown, rows[1].lastErrorKind)
+        assertEquals(SyncErrorKind.StorageFailure, rows[2].lastErrorKind)
+
+        holder.retry(10)
+        holder.discard(11)
+        scope.advanceUntilIdle()
+        assertEquals(listOf(10L), actions.retried)
+        assertEquals(listOf(11L), actions.discarded)
     }
 
     @Test
