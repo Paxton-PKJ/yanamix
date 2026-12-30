@@ -162,6 +162,7 @@ class SearchStateHolder(
     private var activeSearchJob: Job? = null
     private var activeFilterOptionsJob: Job? = null
     private var activeSearchRequestId: Long = 0L
+    private var activeFilterOptionsRequestId: Long = 0L
 
     init {
         scope.launch {
@@ -282,12 +283,32 @@ class SearchStateHolder(
         scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
     }
 
-    private fun cancelActiveSearch() {
+    private fun cancelActiveFilterOptions() {
+        activeFilterOptionsRequestId += 1L
+        activeFilterOptionsJob?.cancel()
+        activeFilterOptionsJob = null
+    }
+
+    private fun cancelActiveSearch(cancelFilterOptions: Boolean = true) {
         activeSearchRequestId += 1L
         activeSearchJob?.cancel()
         activeSearchJob = null
-        activeFilterOptionsJob?.cancel()
-        activeFilterOptionsJob = null
+        if (cancelFilterOptions) {
+            cancelActiveFilterOptions()
+        }
+    }
+
+    private fun launchFilterOptionsLoad(options: SearchOptions) {
+        cancelActiveFilterOptions()
+        val filterRequestId = activeFilterOptionsRequestId
+        activeFilterOptionsJob = scope.launch {
+            val filterOptionsState = loadFilterOptions(options)
+            if (activeFilterOptionsRequestId != filterRequestId) return@launch
+            val current = _state.value
+            if (current is SearchUiState.Content) {
+                _state.value = current.copy(filterOptions = filterOptionsState)
+            }
+        }
     }
 
     private fun startSearch(
@@ -295,7 +316,9 @@ class SearchStateHolder(
         options: SearchOptions,
         preserveOnError: SearchUiState.Content? = null,
     ) {
-        cancelActiveSearch()
+        // forceRefresh 保留正在加载的筛选选项任务，直到新结果就绪后再替换，
+        // 避免刷新失败恢复旧 Content 时筛选选项永久卡在 Loading。
+        cancelActiveSearch(cancelFilterOptions = preserveOnError == null)
         val requestId = activeSearchRequestId
         activeSearchJob = scope.launch {
             load(
@@ -344,6 +367,7 @@ class SearchStateHolder(
                 val visibleResults = filterByVisibleCategories(result.value)
                 if (activeSearchRequestId != requestId) return
                 if (visibleResults.isEmpty()) {
+                    cancelActiveFilterOptions()
                     _state.value = SearchUiState.Empty(
                         query = query,
                         options = options,
@@ -351,6 +375,7 @@ class SearchStateHolder(
                         suggestions = _state.value.suggestions,
                     )
                 } else {
+                    cancelActiveFilterOptions()
                     _state.value = SearchUiState.Content(
                         query = query,
                         options = options,
@@ -359,27 +384,26 @@ class SearchStateHolder(
                         displayStyle = _state.value.displayStyle,
                         suggestions = _state.value.suggestions,
                     )
-                    activeFilterOptionsJob = scope.launch {
-                        val filterOptionsState = loadFilterOptions(options)
-                        if (activeSearchRequestId != requestId) return@launch
-                        val current = _state.value
-                        if (current is SearchUiState.Content) {
-                            _state.value = current.copy(filterOptions = filterOptionsState)
-                        }
-                    }
+                    launchFilterOptionsLoad(options)
                 }
             }
             // 失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），首次搜索 / retry 则进整页 Error。
             is DomainResult.Failure -> {
                 if (activeSearchRequestId != requestId) return
-                _state.value = preserveOnError?.copy(isRefreshing = false)
-                    ?: SearchUiState.Error(
+                val current = _state.value
+                _state.value = when {
+                    preserveOnError != null && current is SearchUiState.Content ->
+                        current.copy(isRefreshing = false)
+                    preserveOnError != null ->
+                        preserveOnError.copy(isRefreshing = false)
+                    else -> SearchUiState.Error(
                         query = query,
                         options = options,
-                        displayStyle = _state.value.displayStyle,
-                        suggestions = _state.value.suggestions,
+                        displayStyle = current.displayStyle,
+                        suggestions = current.suggestions,
                         message = result.error.message,
                     )
+                }
             }
         }
     }

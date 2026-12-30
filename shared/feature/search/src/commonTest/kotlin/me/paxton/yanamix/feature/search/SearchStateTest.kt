@@ -537,6 +537,108 @@ class SearchStateTest {
     }
 
     @Test
+    fun forceRefreshFailureWhileFilterOptionsLoadingDoesNotLeaveRestoredContentStuckInLoading() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val initialFilterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        repo.filterOptionsProvider = { initialFilterGate.await() }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+
+        holder.updateQuery("Inception")
+        holder.search()
+        scope.advanceUntilIdle()
+
+        val initial = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(SearchFilterOptionsUiState.Loading, initial.filterOptions)
+
+        // Trigger forceRefresh while initial filter options are still loading, and fail the refresh search.
+        repo.failNext = true
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val restored = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(restored.isRefreshing)
+        assertEquals("Inception", restored.query)
+        assertEquals(listOf("Inception"), restored.rawResults.mapTitle())
+        assertEquals(SearchFilterOptionsUiState.Loading, restored.filterOptions)
+
+        // Completing the in-flight filter options must update the restored content instead of leaving it stuck in Loading.
+        initialFilterGate.complete(
+            DomainResult.Success(
+                SearchFilterOptions(
+                    genres = listOf("Sci-Fi"),
+                    years = listOf(2010),
+                ),
+            ),
+        )
+        scope.advanceUntilIdle()
+
+        val recovered = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(recovered.isRefreshing)
+        val filterOptions = assertIs<SearchFilterOptionsUiState.Content>(recovered.filterOptions)
+        assertEquals(listOf("Sci-Fi"), filterOptions.options.genres)
+        assertEquals(listOf(2010), filterOptions.options.years)
+    }
+
+    @Test
+    fun forceRefreshFailurePreservesFilterOptionsThatCompletedDuringInFlightRefresh() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val initialFilterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        repo.filterOptionsProvider = { initialFilterGate.await() }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+
+        holder.updateQuery("Inception")
+        holder.search()
+        scope.advanceUntilIdle()
+        assertEquals(SearchFilterOptionsUiState.Loading, assertIs<SearchUiState.Content>(holder.state.value).filterOptions)
+
+        val refreshSearchGate = CompletableDeferred<Unit>()
+        repo.gate = refreshSearchGate
+        repo.failNext = true
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val refreshing = assertIs<SearchUiState.Content>(holder.state.value)
+        assertTrue(refreshing.isRefreshing)
+        assertEquals(SearchFilterOptionsUiState.Loading, refreshing.filterOptions)
+
+        // Initial filter options resolve while forceRefresh search is still in flight.
+        initialFilterGate.complete(DomainResult.Success(SearchFilterOptions(genres = listOf("Thriller"))))
+        scope.advanceUntilIdle()
+
+        val refreshingWithFilters = assertIs<SearchUiState.Content>(holder.state.value)
+        assertTrue(refreshingWithFilters.isRefreshing)
+        assertEquals(
+            listOf("Thriller"),
+            assertIs<SearchFilterOptionsUiState.Content>(refreshingWithFilters.filterOptions).options.genres,
+        )
+
+        // Now forceRefresh search fails: restored Content must clear isRefreshing without reverting filterOptions to Loading.
+        refreshSearchGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val restored = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(restored.isRefreshing)
+        assertEquals(
+            listOf("Thriller"),
+            assertIs<SearchFilterOptionsUiState.Content>(restored.filterOptions).options.genres,
+        )
+    }
+
+    @Test
     fun virtualTimeSearchRendersResultsInSingleRoundTripWithoutWaitingForFilterOptions() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
