@@ -32,25 +32,41 @@ package me.paxton.yanamix.feature.player
  * **线程**：所有读写均在 `PlayerRoute` 的 Compose 组合单线程协程上下文中执行，无需额外锁。
  */
 internal class PlayerSessionErrorGuard {
+    data class BridgeEventOwnership(
+        val bridgeIdentity: Any,
+        val sessionEpoch: Long,
+        val sourceGeneration: Long,
+        val eventSessionEpoch: Long?,
+        val isSessionScoped: Boolean,
+    )
+
     private sealed interface SessionPhase {
         data object Idle : SessionPhase
         data class Preparing(val epoch: Long) : SessionPhase
-        data class Loading(val epoch: Long, val identity: Any) : SessionPhase
+        data class Loading(
+            val epoch: Long,
+            val identity: Any,
+            val sourceGeneration: Long,
+        ) : SessionPhase
         data class Active(
             val epoch: Long,
             val identity: Any,
             val backendSessionEpoch: Long?,
+            val sourceGeneration: Long,
         ) : SessionPhase
         data class SwitchingSource(
             val epoch: Long,
             val identity: Any,
             val previousBackendSessionEpoch: Long?,
+            val previousSourceGeneration: Long,
+            val pendingSourceGeneration: Long,
             val switchToken: Long,
         ) : SessionPhase
     }
 
     private var creationEpoch: Long = 0L
     private var sessionEpoch: Long = 0L
+    private var sourceGeneration: Long = 0L
     private var sourceSwitchToken: Long = 0L
     private var supersededBackendSessionEpoch: Long? = null
     private var phase: SessionPhase = SessionPhase.Idle
@@ -90,7 +106,12 @@ internal class PlayerSessionErrorGuard {
     /** `prepare()` 成功、准备调用 `load()` 时登记新会话身份，进入 [SessionPhase.Loading]。 */
     fun markSessionLoading(epoch: Long, identity: Any): Boolean {
         if (sessionEpoch != epoch) return false
-        phase = SessionPhase.Loading(epoch = epoch, identity = identity)
+        sourceGeneration += 1L
+        phase = SessionPhase.Loading(
+            epoch = epoch,
+            identity = identity,
+            sourceGeneration = sourceGeneration,
+        )
         return true
     }
 
@@ -109,6 +130,7 @@ internal class PlayerSessionErrorGuard {
             epoch = epoch,
             identity = identity,
             backendSessionEpoch = backendSessionEpoch,
+            sourceGeneration = current.sourceGeneration,
         )
         return true
     }
@@ -124,18 +146,22 @@ internal class PlayerSessionErrorGuard {
         val active = phase as? SessionPhase.Active ?: return null
         if (active.identity !== identity) return null
         sourceSwitchToken += 1L
+        sourceGeneration += 1L
         val token = sourceSwitchToken
         phase = SessionPhase.SwitchingSource(
             epoch = active.epoch,
             identity = active.identity,
             previousBackendSessionEpoch = active.backendSessionEpoch,
+            previousSourceGeneration = active.sourceGeneration,
+            pendingSourceGeneration = sourceGeneration,
             switchToken = token,
         )
         return token
     }
 
     /**
-     * 受控换源成功返回后，将活跃会话的底层身份由旧源显式交接为 [newBackendSessionEpoch]；
+     * 受控换源成功返回后，将活跃会话的底层身份由旧源显式交接为 [newBackendSessionEpoch]，并推进
+     * `sourceGeneration`（确保即使在过渡后端双 `null` 口径下，也能区分受控换源前后的在途上报回执）；
      * 若新旧代际不同，同步把旧源代际记入已作废上界，拒绝旧源迟到事件。
      */
     fun completeSourceSwitch(
@@ -152,12 +178,14 @@ internal class PlayerSessionErrorGuard {
             epoch = current.epoch,
             identity = current.identity,
             backendSessionEpoch = newBackendSessionEpoch,
+            sourceGeneration = current.pendingSourceGeneration,
         )
         return true
     }
 
     /**
-     * 受控换源在前置校验阶段失败（未触发后端重载，属动作级失败）或被取消时，恢复原源的 [SessionPhase.Active]。
+     * 受控换源在前置校验阶段失败（未触发后端重载，属动作级失败）或被取消时，恢复原源的 [SessionPhase.Active]
+     * 与原 `sourceGeneration`，保留原源在途回执与后续事件资格。
      */
     fun cancelSourceSwitch(switchToken: Long): Boolean {
         val current = phase as? SessionPhase.SwitchingSource ?: return false
@@ -166,6 +194,7 @@ internal class PlayerSessionErrorGuard {
             epoch = current.epoch,
             identity = current.identity,
             backendSessionEpoch = current.previousBackendSessionEpoch,
+            sourceGeneration = current.previousSourceGeneration,
         )
         return true
     }
@@ -241,9 +270,11 @@ internal class PlayerSessionErrorGuard {
                 if (!isSessionScoped) return true
                 val superseded = supersededBackendSessionEpoch
                 if (superseded != null) {
-                    eventSessionEpoch != null && eventSessionEpoch > superseded
+                    currentBackendSessionEpoch != null &&
+                        currentBackendSessionEpoch > superseded &&
+                        eventSessionEpoch == currentBackendSessionEpoch
                 } else {
-                    true
+                    eventSessionEpoch == currentBackendSessionEpoch
                 }
             }
             is SessionPhase.Active -> {
@@ -266,6 +297,129 @@ internal class PlayerSessionErrorGuard {
                         eventSessionEpoch == currentBackendSessionEpoch
                 } else {
                     eventSessionEpoch == null
+                }
+            }
+        }
+    }
+
+    /**
+     * 在事件入场校验通过时捕获本次事件的完整归属快照（`bridgeIdentity` + `sessionEpoch` + `sourceGeneration`
+     * + `eventSessionEpoch`），供 `bridge.onEvent(...)` 挂起返回后由 [shouldAcceptBridgeResult] 复核。
+     */
+    fun captureEventOwnership(
+        bridgeIdentity: Any?,
+        eventSessionEpoch: Long?,
+        isSessionScoped: Boolean = true,
+        currentBackendSessionEpoch: Long? = null,
+    ): BridgeEventOwnership? {
+        if (bridgeIdentity == null) return null
+        if (
+            !shouldAcceptSessionEvent(
+                bridgeIdentity = bridgeIdentity,
+                eventSessionEpoch = eventSessionEpoch,
+                isSessionScoped = isSessionScoped,
+                currentBackendSessionEpoch = currentBackendSessionEpoch,
+            )
+        ) {
+            return null
+        }
+        return when (val current = phase) {
+            SessionPhase.Idle, is SessionPhase.Preparing -> null
+            is SessionPhase.Loading -> BridgeEventOwnership(
+                bridgeIdentity = bridgeIdentity,
+                sessionEpoch = current.epoch,
+                sourceGeneration = current.sourceGeneration,
+                eventSessionEpoch = eventSessionEpoch,
+                isSessionScoped = isSessionScoped,
+            )
+            is SessionPhase.Active -> BridgeEventOwnership(
+                bridgeIdentity = bridgeIdentity,
+                sessionEpoch = current.epoch,
+                sourceGeneration = current.sourceGeneration,
+                eventSessionEpoch = eventSessionEpoch,
+                isSessionScoped = isSessionScoped,
+            )
+            is SessionPhase.SwitchingSource -> {
+                val previous = current.previousBackendSessionEpoch
+                val generation = if (previous != null && eventSessionEpoch == previous) {
+                    current.previousSourceGeneration
+                } else {
+                    current.pendingSourceGeneration
+                }
+                BridgeEventOwnership(
+                    bridgeIdentity = bridgeIdentity,
+                    sessionEpoch = current.epoch,
+                    sourceGeneration = generation,
+                    eventSessionEpoch = eventSessionEpoch,
+                    isSessionScoped = isSessionScoped,
+                )
+            }
+        }
+    }
+
+    /**
+     * 复核 `bridge.onEvent(...)` 挂起返回后的异步结果是否仍归属当前活跃会话与当前播放源：
+     * 同时核对 `bridgeIdentity`、`sessionEpoch`、`sourceGeneration` 与 `eventSessionEpoch`，
+     * 覆盖成功续播认领、失败写入与续播作废；在同集受控换源后（含双 `null` 过渡后端）拒绝旧源在途回执，
+     * 而在换源前置校验失败恢复原源后保留原源在途回执资格。
+     */
+    fun shouldAcceptBridgeResult(
+        ownership: BridgeEventOwnership,
+        currentBackendSessionEpoch: Long? = null,
+    ): Boolean = when (val current = phase) {
+        SessionPhase.Idle, is SessionPhase.Preparing -> false
+        is SessionPhase.Loading -> {
+            if (current.identity !== ownership.bridgeIdentity ||
+                current.epoch != ownership.sessionEpoch ||
+                current.sourceGeneration != ownership.sourceGeneration
+            ) {
+                false
+            } else if (!ownership.isSessionScoped) {
+                true
+            } else {
+                val superseded = supersededBackendSessionEpoch
+                if (superseded != null) {
+                    currentBackendSessionEpoch != null &&
+                        currentBackendSessionEpoch > superseded &&
+                        ownership.eventSessionEpoch == currentBackendSessionEpoch
+                } else {
+                    ownership.eventSessionEpoch == currentBackendSessionEpoch
+                }
+            }
+        }
+        is SessionPhase.Active -> {
+            if (current.identity !== ownership.bridgeIdentity ||
+                current.epoch != ownership.sessionEpoch ||
+                current.sourceGeneration != ownership.sourceGeneration
+            ) {
+                false
+            } else if (!ownership.isSessionScoped) {
+                true
+            } else {
+                val activeBackendEpoch = current.backendSessionEpoch
+                if (activeBackendEpoch != null) {
+                    ownership.eventSessionEpoch == activeBackendEpoch
+                } else {
+                    ownership.eventSessionEpoch == null
+                }
+            }
+        }
+        is SessionPhase.SwitchingSource -> {
+            if (current.identity !== ownership.bridgeIdentity ||
+                current.epoch != ownership.sessionEpoch ||
+                current.pendingSourceGeneration != ownership.sourceGeneration
+            ) {
+                false
+            } else if (!ownership.isSessionScoped) {
+                true
+            } else {
+                val previous = current.previousBackendSessionEpoch
+                if (previous != null) {
+                    currentBackendSessionEpoch != null &&
+                        currentBackendSessionEpoch > previous &&
+                        ownership.eventSessionEpoch == currentBackendSessionEpoch
+                } else {
+                    ownership.eventSessionEpoch == null
                 }
             }
         }

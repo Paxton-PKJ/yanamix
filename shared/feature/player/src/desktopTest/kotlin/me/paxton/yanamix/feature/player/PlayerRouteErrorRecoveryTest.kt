@@ -924,6 +924,323 @@ class PlayerRouteErrorRecoveryTest {
         }
     }
 
+    @Test
+    fun delayedOldSourceCompletionSuccessAfterSameEpisodeSourceSwitchDoesNotAutoNextOrAllowNoopAutoNext() =
+        runComposeUiTest {
+            val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+            val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+            val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+            // 1) A 触发自然完成，完成上报在途挂起。
+            val reportGate = CompletableDeferred<Unit>()
+            f.useCase.completedReportGate = reportGate
+            f.player.completePlayback()
+            waitUntil { f.useCase.completedReportSuspended }
+
+            // 2) 在途期间通过真实「版本」菜单同集换源到 B，等 epoch 推进、B 起播且未重走 prepare。
+            onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText("AltVersion").assertExists().performClick()
+            waitUntil { (f.player.currentSessionEpoch ?: 0L) > epochA && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            assertEquals(1, f.useCase.prepareCalls, "同集换源不得重新 prepare")
+            assertTrue(f.useCase.stoppedSessions.isEmpty(), "同集换源不得伪造 stop")
+
+            // 3) 放行旧源 A 的完成上报成功回执：不得触发自动续播跳到 ep2。
+            reportGate.complete(Unit)
+            waitUntil { !f.useCase.completedReportSuspended }
+            waitForIdle()
+            assertTrue(f.episodeSwitchTargets.isEmpty(), "旧源 A 的迟到完成成功回执不得控制新源 B 跳集")
+            assertEquals(ref("ep1"), f.currentRef)
+
+            // 4) B 后续即便触发完成，由于同一会话桥已进入终态上报，不得凭 no-op Success 放行续播。
+            f.player.completePlayback()
+            waitForIdle()
+            assertTrue(f.episodeSwitchTargets.isEmpty(), "不得凭 no-op Success 放行自动续播")
+            assertEquals(ref("ep1"), f.currentRef)
+        }
+
+    @Test
+    fun delayedOldSourceCompletionFailureAfterSameEpisodeSourceSwitchDoesNotPolluteNewSourceUi() =
+        runComposeUiTest {
+            val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+            val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+            val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+            // 1) A 触发自然完成，完成上报在途挂起且最终返回 Failure。
+            val reportGate = CompletableDeferred<Unit>()
+            f.useCase.completedReportGate = reportGate
+            f.useCase.failReportCompleted = true
+            f.player.completePlayback()
+            waitUntil { f.useCase.completedReportSuspended }
+
+            // 2) 通过真实「版本」菜单同集换源到 B。
+            onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText("AltVersion").assertExists().performClick()
+            waitUntil { (f.player.currentSessionEpoch ?: 0L) > epochA && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            assertEquals(1, f.useCase.prepareCalls)
+            assertTrue(f.useCase.stoppedSessions.isEmpty())
+
+            // 3) 放行旧源 A 的完成上报失败回执：不得在 B 页面弹出错误覆盖层，也不得触发跳集。
+            reportGate.complete(Unit)
+            waitUntil { !f.useCase.completedReportSuspended }
+            waitForIdle()
+            onNodeWithText("ep1 report failed").assertDoesNotExist()
+            onNodeWithText(retryLabel).assertDoesNotExist()
+            assertTrue(f.episodeSwitchTargets.isEmpty())
+            assertEquals(ref("ep1"), f.currentRef)
+        }
+
+    @Test
+    fun delayedOldSourceProgressFailureAfterSameEpisodeSourceSwitchDoesNotPolluteNewSourceAndNewSourceCompletes() =
+        runComposeUiTest {
+            val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+            val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+            val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+            // 1) 仅对 A 的 17s 进度挂起，并返回 Failure。
+            val progressGate = CompletableDeferred<Unit>()
+            f.useCase.progressReportGatePosition = 17.seconds
+            f.useCase.progressReportGate = progressGate
+            f.useCase.progressReportFailureMessage = "old source progress failed"
+            f.player.injectBufferedEvent(
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(17.seconds, 30.seconds),
+                    sessionEpoch = epochA,
+                ),
+            )
+            waitUntil { f.useCase.progressReportSuspended }
+
+            // 2) 通过真实「版本」菜单同集换源到 B，等 epoch 推进且 B 起播。
+            onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText("AltVersion").assertExists().performClick()
+            waitUntil { (f.player.currentSessionEpoch ?: 0L) > epochA && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            val epochB = checkNotNull(f.player.currentSessionEpoch)
+            assertEquals(1, f.useCase.prepareCalls)
+            assertTrue(f.useCase.stoppedSessions.isEmpty())
+
+            // 3) 放行旧源 A 的 17s 进度失败回执：不得污染 B 的 UI。
+            progressGate.complete(Unit)
+            waitUntil { !f.useCase.progressReportSuspended }
+            waitForIdle()
+            onNodeWithText("old source progress failed").assertDoesNotExist()
+            onNodeWithText(retryLabel).assertDoesNotExist()
+
+            // 4) B 的后续合法进度及自身自然完成仍完整有效并续播至 ep2。
+            f.player.injectBufferedEvent(
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(21.seconds, 30.seconds),
+                    sessionEpoch = epochB,
+                ),
+            )
+            waitUntil { f.useCase.progressReports.any { it.second == 21.seconds } }
+            f.player.completePlayback()
+            waitUntil { f.currentRef == ref("ep2") && f.useCase.prepareCalls == 2 }
+            waitForIdle()
+            assertEquals(listOf(ref("ep2")), f.episodeSwitchTargets)
+            assertEquals(listOf(PlaybackSessionId("session-ep1-1")), f.useCase.completedSessions.map { it.id })
+        }
+
+    @Test
+    fun futureEpochDuringLoadIsRejectedForProgressCompletionAndTracksWhileRealLoadStillSucceeds() =
+        runComposeUiTest {
+            val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+            // 切到 ep2 并在 load() 推进后端 epoch 前挂起。
+            val loadGate = CompletableDeferred<Unit>()
+            f.player.nextLoadGate = loadGate
+            f.currentRef = ref("ep2")
+            waitUntil { f.player.loadSuspended }
+            assertEquals(epochA, f.player.currentSessionEpoch, "前置：后端尚未推进 epoch")
+
+            val rogueEpoch = epochA + 10L
+            f.player.injectBufferedEvent(
+                PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing, sessionEpoch = rogueEpoch),
+            )
+            f.player.injectBufferedEvent(
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(27.seconds, 30.seconds),
+                    sessionEpoch = rogueEpoch,
+                ),
+            )
+            f.player.injectBufferedEvent(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = me.paxton.yanamix.videoplayer.api.SelectedTrackState(audioTrackId = "rogue-a"),
+                    origin = me.paxton.yanamix.videoplayer.api.TrackChangeOrigin.User,
+                    sessionEpoch = rogueEpoch,
+                ),
+            )
+            f.player.injectBufferedEvent(PlayerEvent.PlaybackCompleted(sessionEpoch = rogueEpoch))
+            waitForIdle()
+
+            assertTrue(
+                f.useCase.progressReports.none { it.second == 27.seconds },
+                "Loading 阶段与实际后端不匹配的未来 epoch 进度必须被拒绝，实际=${f.useCase.progressReports}",
+            )
+            assertTrue(f.useCase.completedSessions.isEmpty(), "Loading 阶段未来 epoch 的完成必须被拒绝")
+            assertTrue(f.episodeSwitchTargets.isEmpty(), "Loading 阶段未来 epoch 不得触发自动续播")
+            assertTrue(f.trackRepo.writes.isEmpty(), "Loading 阶段未来 epoch 的用户选轨不得持久化")
+
+            // 放行真实 load：ep2 自身正常推进 epoch 并起播。
+            loadGate.complete(Unit)
+            waitUntil { (f.player.currentSessionEpoch ?: 0L) > epochA && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            val epochEp2 = checkNotNull(f.player.currentSessionEpoch)
+            f.player.injectBufferedEvent(
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(11.seconds, 30.seconds),
+                    sessionEpoch = epochEp2,
+                ),
+            )
+            waitUntil { f.useCase.progressReports.any { it.second == 11.seconds } }
+        }
+
+    @Test
+    fun dualNullTransitionalBackendRejectsDelayedOldSourceProgressFailureAfterControlledSourceSwitch() =
+        runComposeUiTest {
+            val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+            val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+            val f = ErrorRecoveryFixture(
+                medias,
+                startRef = ref("ep1"),
+                locked = false,
+                exposeSessionEpoch = false,
+                reloadOnSelectSource = true,
+            )
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            assertEquals(null, f.player.currentSessionEpoch, "前置：双 null 过渡后端不透出 epoch")
+
+            // 1) 挂起旧源 A 的 17s 进度上报，返回 Failure。
+            val progressGate = CompletableDeferred<Unit>()
+            f.useCase.progressReportGatePosition = 17.seconds
+            f.useCase.progressReportGate = progressGate
+            f.useCase.progressReportFailureMessage = "dual-null old source failed"
+            f.player.injectBufferedEvent(
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(17.seconds, 30.seconds),
+                    sessionEpoch = null,
+                ),
+            )
+            waitUntil { f.useCase.progressReportSuspended }
+
+            // 2) 通过真实「版本」菜单同集换源到 B。
+            onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText("AltVersion").assertExists().performClick()
+            waitUntil { f.player.selectSourceSuccessCount == 1 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // 3) 放行旧源 A 的失败回执：即使在双 null 过渡后端下，也不得污染 B 的 UI。
+            progressGate.complete(Unit)
+            waitUntil { !f.useCase.progressReportSuspended }
+            waitForIdle()
+            onNodeWithText("dual-null old source failed").assertDoesNotExist()
+            onNodeWithText(retryLabel).assertDoesNotExist()
+
+            // 4) B 后续进度与自然完成照常生效。
+            f.player.injectBufferedEvent(
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(22.seconds, 30.seconds),
+                    sessionEpoch = null,
+                ),
+            )
+            waitUntil { f.useCase.progressReports.any { it.second == 22.seconds } }
+            f.player.completePlaybackAsUnwiredBackend()
+            waitUntil { f.currentRef == ref("ep2") && f.useCase.prepareCalls == 2 }
+            waitForIdle()
+            assertEquals(listOf(ref("ep2")), f.episodeSwitchTargets)
+        }
+
+    @Test
+    fun sourceSwitchPrecheckFailurePreservesOriginSourceInFlightCompletionQualification() = runComposeUiTest {
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+        val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+        // 1) A 发起完成上报并挂起。
+        val reportGate = CompletableDeferred<Unit>()
+        f.useCase.completedReportGate = reportGate
+        f.player.completePlayback()
+        waitUntil { f.useCase.completedReportSuspended }
+
+        // 2) 尝试换源但在前置校验阶段失败（未触发后端重载，epoch 保持 A）。
+        f.player.nextSelectSourcePrecheckFailure = PlayerError.InvalidState("precheck blocked")
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitForIdle()
+        assertEquals(epochA, f.player.currentSessionEpoch)
+        onNodeWithText("precheck blocked").assertExists()
+
+        // 3) 放行原源 A 的完成上报成功回执：前置校验失败保留原源资格，应正常续播至 ep2。
+        reportGate.complete(Unit)
+        waitUntil { f.currentRef == ref("ep2") && f.useCase.prepareCalls == 2 }
+        waitForIdle()
+        assertEquals(listOf(ref("ep2")), f.episodeSwitchTargets)
+    }
+
+    @Test
+    fun legitimateNewSourceEventsBeforeLoadReturnsAreAcceptedDuringLoading() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+        // 切到 ep2，并在 delegate.load() 已推进后端 epoch 至 B 后、load() 返回前挂起。
+        val postDelegateLoadGate = CompletableDeferred<Unit>()
+        f.player.nextPostDelegateLoadGate = postDelegateLoadGate
+        f.currentRef = ref("ep2")
+        waitUntil { f.player.postDelegateLoadSuspended }
+        val epochB = checkNotNull(f.player.currentSessionEpoch)
+        assertTrue(epochB > epochA, "前置：后端已推进到 ep2 的新 epoch，但 load() 尚未返回")
+
+        // 在 Loading 阶段（load() 返回前）注入合法新源 epochB 的 Playing、进度与首帧事件，均应被接受。
+        f.player.injectBufferedEvent(
+            PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing, sessionEpoch = epochB),
+        )
+        f.player.injectBufferedEvent(PlayerEvent.FirstFrameRendered(sessionEpoch = epochB))
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(14.seconds, 30.seconds),
+                sessionEpoch = epochB,
+            ),
+        )
+        waitUntil { f.useCase.progressReports.any { it.second == 14.seconds } }
+
+        postDelegateLoadGate.complete(Unit)
+        waitUntil { !f.player.postDelegateLoadSuspended }
+        waitForIdle()
+        assertEquals(PlayerState.Playing, f.player.state.value)
+    }
+
     // ---------------------------------------------------------------- Fixtures
 
     private fun episodeMediaWithTwoSources(id: String): PlayerMedia = episodeMedia(id).copy(
@@ -983,6 +1300,7 @@ class PlayerRouteErrorRecoveryTest {
     ) {
         val lockState = PlayerPageLockState().also { if (locked) it.lock() }
         val useCase = FakePlaybackUseCase(mediaByRef)
+        val trackRepo = RecordingTrackSelectionRepository()
         val factory = FalliblePlayerFactory(
             exposeSessionEpoch = exposeSessionEpoch,
             reloadOnSelectSource = reloadOnSelectSource,
@@ -1005,7 +1323,7 @@ class PlayerRouteErrorRecoveryTest {
                 resume = true,
                 playbackUseCase = useCase,
                 playerFactory = factory,
-                trackSelectionRepository = NoopTrackSelectionRepository,
+                trackSelectionRepository = trackRepo,
                 danmakuUseCase = danmakuUseCase,
                 danmakuSettingsRepository = danmakuSettingsRepository,
                 danmakuFontStore = NoopDanmakuFontStore,
@@ -1086,8 +1404,11 @@ class PlayerRouteErrorRecoveryTest {
 
         var bindCount = 0
         var unbindCount = 0
+        var selectSourceSuccessCount = 0
         var nextLoadGate: CompletableDeferred<Unit>? = null
         var loadSuspended = false
+        var nextPostDelegateLoadGate: CompletableDeferred<Unit>? = null
+        var postDelegateLoadSuspended = false
         var nextLoadException: Throwable? = null
         var nextStopException: Throwable? = null
 
@@ -1109,7 +1430,17 @@ class PlayerRouteErrorRecoveryTest {
                 }
             }
             loadedMedia = media
-            return delegate.load(media, startPosition)
+            val result = delegate.load(media, startPosition)
+            nextPostDelegateLoadGate?.let { gate ->
+                nextPostDelegateLoadGate = null
+                postDelegateLoadSuspended = true
+                try {
+                    gate.await()
+                } finally {
+                    postDelegateLoadSuspended = false
+                }
+            }
+            return result
         }
 
         override suspend fun selectSource(sourceId: String): PlayerResult<Unit> {
@@ -1132,7 +1463,13 @@ class PlayerRouteErrorRecoveryTest {
             }
             val result = delegate.load(media, startPosition = null)
             if (result is PlayerResult.Success) {
-                injectedEvents.tryEmit(PlayerEvent.SourceChanged(source.id))
+                selectSourceSuccessCount++
+                injectedEvents.tryEmit(
+                    PlayerEvent.SourceChanged(
+                        source.id,
+                        sessionEpoch = if (exposeSessionEpoch) delegate.currentSessionEpoch else null,
+                    ),
+                )
             }
             return result
         }
@@ -1210,6 +1547,10 @@ class PlayerRouteErrorRecoveryTest {
         var completedReportGate: CompletableDeferred<Unit>? = null
         var completedReportSuspended = false
         var failReportCompleted = false
+        var progressReportGatePosition: kotlin.time.Duration? = null
+        var progressReportGate: CompletableDeferred<Unit>? = null
+        var progressReportSuspended = false
+        var progressReportFailureMessage: String? = null
         val completedSessions = mutableListOf<PlaybackSessionRef>()
         val stoppedSessions = mutableListOf<PlaybackSessionRef>()
         val progressReports = mutableListOf<Pair<PlaybackSessionRef, kotlin.time.Duration>>()
@@ -1265,6 +1606,22 @@ class PlayerRouteErrorRecoveryTest {
             isPaused: Boolean,
         ): DomainResult<Unit> {
             progressReports += session to position
+            if (progressReportGatePosition == position) {
+                progressReportGate?.let { gate ->
+                    progressReportGate = null
+                    progressReportGatePosition = null
+                    progressReportSuspended = true
+                    try {
+                        gate.await()
+                    } finally {
+                        progressReportSuspended = false
+                    }
+                }
+                progressReportFailureMessage?.let { message ->
+                    progressReportFailureMessage = null
+                    return DomainResult.Failure(PlaybackError.ResolverFailure(message))
+                }
+            }
             return DomainResult.Success(Unit)
         }
 
@@ -1306,11 +1663,15 @@ class PlayerRouteErrorRecoveryTest {
         }
     }
 
-    private object NoopTrackSelectionRepository : TrackSelectionRepository {
+    private class RecordingTrackSelectionRepository : TrackSelectionRepository {
+        val writes = mutableListOf<Pair<MediaRef, UserTrackSelection>>()
+
         override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> = DomainResult.Success(null)
 
-        override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> =
-            DomainResult.Success(Unit)
+        override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
+            writes += ref to selection
+            return DomainResult.Success(Unit)
+        }
 
         override fun observe(ref: MediaRef): Flow<UserTrackSelection?> = flowOf(null)
     }

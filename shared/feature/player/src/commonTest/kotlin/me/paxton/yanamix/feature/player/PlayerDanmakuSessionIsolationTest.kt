@@ -201,4 +201,83 @@ class PlayerDanmakuSessionIsolationTest {
 
         collectorJob.cancel()
     }
+
+    @Test
+    fun futureEpochDuringLoadingDoesNotMutateDanmakuClockWhileLegitimateNewEpochBeforeLoadReturnWorks() = runTest {
+        val delegate = FakeMediaPlayer()
+        val injectedEvents = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 32)
+        val player = object : MediaPlayer by delegate {
+            override val events: Flow<PlayerEvent> = merge(delegate.events, injectedEvents)
+        }
+        val guard = PlayerSessionErrorGuard()
+        val bridgeA = Any()
+        val bridgeB = Any()
+        val hostState = DanmakuHostState()
+        val playbackClock = PlayerDanmakuPlaybackClock(hostState)
+        var loadingCallbacks = 0
+
+        var activeBridge: Any = bridgeA
+        val collectorJob = launch {
+            collectPlayerDanmakuEvents(
+                player = player,
+                playbackClock = playbackClock,
+                onPlaybackLoading = { loadingCallbacks++ },
+                shouldAcceptEvent = { event ->
+                    guard.shouldAcceptSessionEvent(
+                        bridgeIdentity = activeBridge,
+                        eventSessionEpoch = event.sessionEpoch,
+                        isSessionScoped = event.isSessionScoped,
+                        currentBackendSessionEpoch = player.currentSessionEpoch,
+                    )
+                },
+            )
+        }
+        advanceUntilIdle()
+
+        // 1) 激活会话 A
+        val mediaA = PlayerMedia(id = "A", title = "ShowA", duration = 30.seconds, sources = listOf(PlayerMediaSource("sA", "fake://A")))
+        val routeEpochA = guard.beginMediaSession()
+        guard.markSessionLoading(routeEpochA, bridgeA)
+        player.load(mediaA)
+        player.play()
+        val epochA = checkNotNull(player.currentSessionEpoch)
+        guard.markSessionActive(routeEpochA, bridgeA, backendSessionEpoch = epochA)
+        advanceUntilIdle()
+        val loadingCountAfterA = loadingCallbacks
+
+        // 2) 进入会话 B 的 Loading 阶段，后端尚未推进（currentSessionEpoch 仍为 epochA）
+        val routeEpochB = guard.beginMediaSession(supersededBackendSessionEpoch = epochA)
+        activeBridge = bridgeB
+        guard.markSessionLoading(routeEpochB, bridgeB)
+
+        val rogueEpoch = epochA + 10L
+        injectedEvents.tryEmit(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading, sessionEpoch = rogueEpoch))
+        injectedEvents.tryEmit(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing, sessionEpoch = rogueEpoch))
+        injectedEvents.tryEmit(PlayerEvent.FirstFrameRendered(sessionEpoch = rogueEpoch))
+        injectedEvents.tryEmit(PlayerEvent.SeekCompleted(PlayerPosition(27.seconds, 30.seconds), sessionEpoch = rogueEpoch))
+        injectedEvents.tryEmit(PlayerEvent.PositionChanged(PlayerPosition(28.seconds, 30.seconds), sessionEpoch = rogueEpoch))
+        advanceUntilIdle()
+
+        assertEquals(loadingCountAfterA, loadingCallbacks, "Loading 阶段错误来源的 Loading 不得触发弹幕重载")
+        assertTrue(playbackClock.latestPositionMs < 27_000L, "Loading 阶段错误来源的进度/跳转不得污染弹幕时钟")
+
+        // 3) 真实后端开始加载 B（推进 currentSessionEpoch 至 epochB），但尚未调用 markSessionActive（仍在 Loading 阶段）：
+        //    合法新源 epochB 发出的 Playing / FirstFrameRendered / PositionChanged 必须被接受。
+        val mediaB = PlayerMedia(id = "B", title = "ShowB", duration = 30.seconds, sources = listOf(PlayerMediaSource("sB", "fake://B")))
+        player.load(mediaB)
+        val epochB = checkNotNull(player.currentSessionEpoch)
+        assertTrue(epochB > epochA)
+        injectedEvents.tryEmit(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing, sessionEpoch = epochB))
+        injectedEvents.tryEmit(PlayerEvent.FirstFrameRendered(sessionEpoch = epochB))
+        injectedEvents.tryEmit(PlayerEvent.SeekCompleted(PlayerPosition(9.seconds, 30.seconds), sessionEpoch = epochB))
+        advanceUntilIdle()
+
+        assertEquals(9_000L, playbackClock.latestPositionMs, "Loading 阶段合法新源在 load 返回前发出的事件应正常生效")
+        assertEquals(9_000L, hostState.currentPositionMs)
+        hostState.tick(5_000_000_000L)
+        hostState.tick(5_100_000_000L)
+        assertEquals(9_100L, hostState.currentPositionMs)
+
+        collectorJob.cancel()
+    }
 }

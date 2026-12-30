@@ -266,17 +266,14 @@ fun PlayerRoute(
                         }
                         switching = false
                         error = event.error.displayMessage()
-                    } else if (
-                        !errorGuard.shouldAcceptSessionEvent(
-                            bridgeIdentity = eventBridge,
-                            eventSessionEpoch = event.sessionEpoch,
-                            isSessionScoped = event.isSessionScoped,
-                            currentBackendSessionEpoch = activePlayer.currentSessionEpoch,
-                        )
-                    ) {
-                        return@collect
                     }
                     val bridge = eventBridge ?: return@collect
+                    val eventOwnership = errorGuard.captureEventOwnership(
+                        bridgeIdentity = bridge,
+                        eventSessionEpoch = event.sessionEpoch,
+                        isSessionScoped = event.isSessionScoped,
+                        currentBackendSessionEpoch = activePlayer.currentSessionEpoch,
+                    ) ?: return@collect
                     // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。放在 onEvent 之前
                     // 与终止态判定同一处理步，使「本会话已播」这一事实不被本事件可能挂起的网络上报推迟。
                     if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
@@ -294,18 +291,20 @@ fun PlayerRoute(
                     if (event.endsAutoNextEligibility()) {
                         autoNextController.invalidateActiveSession(bridge)
                     }
-                    when (val result = bridge.onEvent(event)) {
-                        // 上报成功后，仅当本事件是「自然播完」（MediaMP MediaEnded → PlaybackCompleted）
+                    val outcome = bridge.onEventWithOutcome(event)
+                    // 挂起返回后再次核对本次事件的会话来源与换源归属（覆盖成功认领、失败写入与续播作废）：
+                    // 同集换源复用同一 bridge，若在途期间已受控切换至新源（含过渡后端双 null），旧源回执不得再控制新源。
+                    if (!errorGuard.shouldAcceptBridgeResult(eventOwnership, activePlayer.currentSessionEpoch)) {
+                        return@collect
+                    }
+                    when (val result = outcome.result) {
+                        // 上报成功后，仅当本事件是「自然播完」且本次确实执行了完成上报（非 terminalReported no-op）
                         // 时才考虑自动续播：先走完上报（成功）才允许导航；失败走下方原错误通道，不假成功、不导航。
-                        is DomainResult.Success -> if (event is PlayerEvent.PlaybackCompleted) {
+                        is DomainResult.Success -> if (event is PlayerEvent.PlaybackCompleted && outcome.completionReported) {
                             tryAutoPlayNext(bridge)
                         }
                         is DomainResult.Failure -> {
-                            // 仅当该 bridge 仍是当前会话时才写入 route error，避免旧会话挂起的网络上报失败在
-                            // 换集后覆盖新会话状态。
-                            if (errorGuard.shouldAcceptBridgeFailure(bridge)) {
-                                error = result.error.message
-                            }
+                            error = result.error.message
                             // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
                             // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
                             // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
