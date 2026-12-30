@@ -69,10 +69,17 @@ class SyncQueueObserver(
         val pendingCount = mapped.count { it.state == PendingOperationState.Pending }
         val inFlightCount = mapped.count { it.state == PendingOperationState.InFlight }
         val failedCount = mapped.count { it.state == PendingOperationState.Failed }
+        val unsettledRows = mapped.filter { it.state != PendingOperationState.Failed }
+        val activeBlockedServerIds = if (blockedServerIds.isEmpty()) {
+            emptySet()
+        } else {
+            val unsettledServerIds = unsettledRows.mapTo(mutableSetOf()) { it.serverId }
+            blockedServerIds.filterTo(mutableSetOf()) { it in unsettledServerIds }
+        }
         val attention = attentionOf(
-            blockedServerIds = blockedServerIds,
+            blockedServerIds = activeBlockedServerIds,
             isOnline = isOnline,
-            unsettledRows = mapped.filter { it.state != PendingOperationState.Failed },
+            unsettledRows = unsettledRows,
             failedCount = failedCount,
         )
         return SyncQueueSnapshot(
@@ -80,7 +87,7 @@ class SyncQueueObserver(
             pendingCount = pendingCount,
             inFlightCount = inFlightCount,
             failedCount = failedCount,
-            blockedServerIds = blockedServerIds,
+            blockedServerIds = activeBlockedServerIds,
             isOnline = isOnline,
             attention = attention.first,
             attentionCount = attention.second,

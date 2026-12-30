@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 
 interface DanmakuSettingsRepository {
+    /** 读取当前弹幕配置；缺少初始配置返回默认值，解码失败、存储失败与取消均显式传播且不写回。 */
     suspend fun getConfig(): DanmakuConfig
     suspend fun setConfig(config: DanmakuConfig)
     /** 在同一写入锁内读取最新值、变换并持久化；读取失败必须传播，不得用展示默认值覆盖原件。 */

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import kotlin.time.Duration
@@ -23,7 +24,7 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  * 布局结构：
  * ```
  * Box {
- *     videoSurface / PlayerSurfaceHost ← 注入的后端 surface 或平台原生目标
+ *     videoSurface                    ← 注入的后端 surface
  *     PlayerOverlayContent            ← 控件叠加在视频之上
  * }
  * ```
@@ -89,15 +90,16 @@ internal actual fun PlatformPlayerSurfaceContent(
         val (volumeFraction, onVolumeChange) = rememberSystemVolumeController()
 
         if (videoSurface != null) {
-            // MediaMP owns its PlayerView/SurfaceView. Mount it even before the first frame;
-            // creating the legacy host as well would bind a second output to the same player.
+            // MediaMP owns its PlayerView/SurfaceView. Mount it even before the first frame.
             videoSurface(player, Modifier.fillMaxSize())
         } else {
-            PlayerSurfaceHost(
-                player = player,
-                onError = onSurfaceError,
-                modifier = Modifier.fillMaxSize(),
-            )
+            LaunchedEffect(player) {
+                onSurfaceError(
+                    PlayerError.UnsupportedOperation(
+                        androidMissingVideoSurfaceErrorMessage(),
+                    ),
+                )
+            }
         }
 
         // Keep the video component mounted under the mask during initial load and episode changes.

@@ -369,4 +369,114 @@ class AppLifetimeTest {
         application.close()
         assertFalse(favorites.coroutineContext[Job]!!.isActive)
     }
+
+    @Test
+    fun sameServerSessionGenerationSwitchInvalidatesRootHoldersWithoutExtraFetchesOnSameAccountTabSwitch() = runDesktopComposeUiTest {
+        val application = createTestYanamixApplication()
+        val koin = application.koin
+        val serverId = ServerId("server-session-switch")
+        val profile = me.paxton.yanamix.domain.server.ServerProfile(
+            id = serverId,
+            name = "Home Emby",
+            baseUrl = "https://emby.example.com",
+            type = me.paxton.yanamix.domain.server.ServerType.Emby,
+            loggedIn = true,
+        )
+        val sessionGeneration = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val libraryObserveCalls = AtomicInteger(0)
+        val suggestionCalls = AtomicInteger(0)
+        val baseMediaRepo = koin.get<me.paxton.yanamix.domain.repository.MediaRepository>()
+        val wrappedMediaRepo = object : me.paxton.yanamix.domain.repository.MediaRepository by baseMediaRepo {
+            override fun observeSessionGeneration(serverId: ServerId) = sessionGeneration
+
+            override fun observeLibraries(query: me.paxton.yanamix.domain.media.LibraryQuery) =
+                baseMediaRepo.observeLibraries(query).also { libraryObserveCalls.incrementAndGet() }
+
+            override suspend fun searchSuggestions(query: me.paxton.yanamix.domain.media.SearchSuggestionQuery) =
+                baseMediaRepo.searchSuggestions(query).also { suggestionCalls.incrementAndGet() }
+        }
+        val appScope = CoroutineScope(SupervisorJob())
+        val activeTabIndex = mutableStateOf(0)
+        val serverCardDetailsCacheStore = me.paxton.yanamix.feature.servermanagement.ServerCardDetailsCacheStoreImpl(koin.get())
+        val snackbarManager = me.paxton.yanamix.ui.foundation.component.AppSnackbarManager()
+        val inMemoryDriver = app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver(
+            app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver.IN_MEMORY,
+        )
+        val cacheCleaner = me.paxton.yanamix.data.cache.CacheCleaner(
+            sqlCacheLifecycle = me.paxton.yanamix.data.cache.SqlCacheLifecycle(
+                me.paxton.yanamix.data.cache.YanamixCache(inMemoryDriver),
+            ),
+            sqlCacheSizeBytes = { 0L },
+            imageDiskCacheSizeBytes = { 0L },
+            playerDiskCacheSizeBytes = { 0L },
+            serverCardDetailsCacheSizeBytes = { 0L },
+            danmakuFontSizeBytes = { 0L },
+            iconPackSizeBytes = { 0L },
+            clearImageMemoryCache = {},
+            clearImageDiskCache = {},
+            clearFailedImageState = {},
+        )
+        val settingsWriteErrors = me.paxton.yanamix.feature.settings.SettingsWriteErrors(logger = koin.get()) {}
+        var capturedHolders: AppRootPageHolders? = null
+        try {
+            setContent {
+                // Reading activeTabIndex simulates switching tabs within the same account.
+                @Suppress("UNUSED_VARIABLE")
+                val tab = activeTabIndex.value
+                val holders = rememberAppRootPageHolders(
+                    appScope = appScope,
+                    reportScopeFailure = { _, failure -> throw failure },
+                    serverRepo = koin.get(),
+                    mediaRepo = wrappedMediaRepo,
+                    libraryCategoryPreferenceRepo = koin.get(),
+                    settingsStore = koin.get(),
+                    serverCardDetailsCacheStore = serverCardDetailsCacheStore,
+                    snackbarManager = snackbarManager,
+                    activeServer = profile,
+                    dataChangeBus = koin.get(),
+                    libraryWorkloadDiagnostics = null,
+                    aggregateContentUseCase = koin.get(),
+                    aggregationEnabled = false,
+                    settingsRepository = koin.get(),
+                    cacheCleaner = cacheCleaner,
+                    settingsWriteErrors = settingsWriteErrors,
+                )
+                SideEffect { capturedHolders = holders }
+            }
+            waitForIdle()
+            val initialHolders = capturedHolders!!
+            val initialLibrary = initialHolders.libraryHolder!!
+            val initialSearch = initialHolders.searchHolder.value!!
+            val initialFavorites = initialHolders.favoritesHolder.value!!
+            waitUntil { libraryObserveCalls.get() >= 1 && suggestionCalls.get() >= 1 }
+            waitForIdle()
+            val librariesBeforeTabSwitch = libraryObserveCalls.get()
+            val suggestionsBeforeTabSwitch = suggestionCalls.get()
+
+            // Same-account tab switches must reuse existing holders with zero extra fetches.
+            runOnUiThread { activeTabIndex.value = 1 }
+            waitForIdle()
+            runOnUiThread { activeTabIndex.value = 2 }
+            waitForIdle()
+            val afterTabHolders = capturedHolders!!
+            assertSame(initialLibrary, afterTabHolders.libraryHolder)
+            assertSame(initialSearch, afterTabHolders.searchHolder.value)
+            assertSame(initialFavorites, afterTabHolders.favoritesHolder.value)
+            assertEquals(librariesBeforeTabSwitch, libraryObserveCalls.get(), "Same-account tab switch must not re-fetch libraries")
+            assertEquals(suggestionsBeforeTabSwitch, suggestionCalls.get(), "Same-account tab switch must not re-fetch suggestions")
+
+            // Real same-server session switch invalidates loaded root holders even with no new user request.
+            sessionGeneration.value = 1L
+            waitUntil { capturedHolders?.libraryHolder !== initialLibrary }
+            waitForIdle()
+            val afterSwitchHolders = capturedHolders!!
+            assertNotSame(initialLibrary, afterSwitchHolders.libraryHolder)
+            assertNotSame(initialSearch, afterSwitchHolders.searchHolder.value)
+            assertNotSame(initialFavorites, afterSwitchHolders.favoritesHolder.value)
+        } finally {
+            appScope.coroutineContext[Job]!!.cancel()
+            runBlocking { appScope.coroutineContext[Job]!!.join() }
+            application.close()
+        }
+    }
 }

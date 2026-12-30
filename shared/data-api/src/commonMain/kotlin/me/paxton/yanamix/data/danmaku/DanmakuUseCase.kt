@@ -50,3 +50,19 @@ data class DanmakuSourceSearchResult(
     val matches: List<DanmakuMatch>,
     val error: String?,
 )
+
+/**
+ * 日志用弹幕 episodeId 脱敏：兼容源（`dandanplay-compatible`）的真实 ID 为 `address|realId`，
+ * 其中 `address` 可能包含自建服务器地址与查询参数；仅用于日志展示，不得用于修改真实请求或持久化绑定 ID。
+ */
+fun redactDanmakuEpisodeIdForLog(episodeId: String): String {
+    val sepIdx = episodeId.indexOf('|')
+    val candidate = if (sepIdx >= 0) {
+        val realId = episodeId.substring(sepIdx + 1)
+        if (realId.isBlank()) return "<redacted>"
+        "<redacted-source>|$realId"
+    } else {
+        episodeId
+    }
+    return if ("://" in candidate || "?" in candidate) "<redacted>" else candidate
+}

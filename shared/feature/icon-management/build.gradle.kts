@@ -18,6 +18,12 @@ kotlin {
             implementation(libs.reorderable)
         }
 
+        commonTest.dependencies {
+            implementation(projects.shared.dataTesting)
+            implementation(projects.shared.platform.api)
+            implementation(libs.kotlinx.coroutines.test)
+        }
+
         desktopTest.dependencies {
             implementation(compose.desktop.currentOs)
         }

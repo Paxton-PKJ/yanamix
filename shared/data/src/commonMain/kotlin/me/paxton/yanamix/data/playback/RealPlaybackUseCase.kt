@@ -218,7 +218,7 @@ class RealPlaybackUseCase(
         if (detail.type != MediaType.Episode) return null
         val seriesId = detail.seriesId ?: return null
         val seriesRef = MediaRef(ref.serverId, seriesId)
-        val seriesDetail = when (val result = datasource.details(session, seriesRef)) {
+        val seriesDetail = when (val result = datasource.playbackSeriesContext(session, seriesRef)) {
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> return null
         }

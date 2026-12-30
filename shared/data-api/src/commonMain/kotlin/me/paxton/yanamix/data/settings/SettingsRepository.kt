@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
@@ -21,6 +22,8 @@ import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 // 主题设置仓库（ADR-0031 v1.1 方案 A）：在 SettingsStore 之上维护 StateFlow 缓存供 UI/组合层订阅，
@@ -28,6 +31,7 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 class SettingsRepository(
     private val store: SettingsStore,
     scope: CoroutineScope,
+    private val logger: AppLogger? = null,
 ) {
     private val scope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
 
@@ -252,10 +256,30 @@ class SettingsRepository(
     private suspend fun readCrossServerRecommendationPreferences(): CrossServerRecommendationPreferences {
         val raw = store.readString(KeyCrossServerRecommendationPreferences)
             ?: return CrossServerRecommendationPreferences()
-        return json.decodeFromString(CrossServerRecommendationPreferencesDto.serializer(), raw).toDomain()
+        // 损坏或字段漂移的推荐偏好 JSON 不得中断启动阶段 loadFromStore()，否则后续 mediaImageQuality 等设置无法加载。
+        return try {
+            json.decodeFromString(CrossServerRecommendationPreferencesDto.serializer(), raw).toDomain()
+        } catch (error: SerializationException) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "跨服推荐偏好解码失败，回退默认配置",
+                cause = error,
+            )
+            CrossServerRecommendationPreferences()
+        } catch (error: IllegalArgumentException) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "跨服推荐偏好枚举值无效，回退默认配置",
+                cause = error,
+            )
+            CrossServerRecommendationPreferences()
+        }
     }
 
     companion object {
+        private const val TAG = "SettingsRepository"
         const val KeyThemeMode = "theme_mode"
         const val KeyDynamicColorEnabled = "dynamic_color_enabled"
         const val KeySelectedPalette = "selected_palette"

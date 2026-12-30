@@ -9,7 +9,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
@@ -83,9 +85,11 @@ class DandanplayCompatibleClientRegressionTest {
     @Test
     fun bangumiBusinessFailurePropagatesEvenAfterAnEarlierSuccessfulAnime() = runTest {
         val paths = mutableListOf<String>()
+        val testDispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
         val http = HttpClient(MockEngine) {
             install(ContentNegotiation) { json() }
             engine {
+                dispatcher = testDispatcher
                 addHandler { request ->
                     paths += request.url.encodedPath
                     val body = when (request.url.encodedPath) {
