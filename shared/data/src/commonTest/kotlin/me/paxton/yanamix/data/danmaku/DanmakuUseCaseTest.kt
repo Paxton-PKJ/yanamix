@@ -23,8 +23,10 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -323,6 +325,495 @@ class DanmakuUseCaseTest {
 
         // 早退分支也须带操作名，否则该失败在查看器里成为无标签素行、看不出属于哪次操作。
         assertEquals(listOf("加载弹幕"), recorder.operations())
+    }
+
+    @Test
+    fun resolve_corruptSources_returnsFailureWithoutBackfilling() = runTest {
+        val raw = """[{"providerId":"dandanplay-compatible","address":"https://private.example/secret"""
+        val writes = mutableListOf<Pair<String, String?>>()
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? = if (key == "danmaku.sources") raw else null
+            override suspend fun writeString(key: String, value: String?) { writes += key to value }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealDanmakuSettingsRepository(settingsStore = store)
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(FakeDanmakuProvider(id = "dandanplay")),
+            settingsRepository = repo,
+        )
+
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+
+        assertIs<DomainResult.Failure>(result)
+        assertTrue(writes.isEmpty(), "弹幕源解码失败时用例层不得触发默认源补写")
+    }
+
+    @Test
+    fun resolve_settingsCancellation_propagates() = runTest {
+        val cancellation = CancellationException("cancelled settings read")
+        val delegate = FakeDanmakuSettingsRepository()
+        val repo = object : DanmakuSettingsRepository by delegate {
+            override suspend fun getSources(): List<DanmakuSourceEntry> = throw cancellation
+        }
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(FakeDanmakuProvider(id = "dandanplay")),
+            settingsRepository = repo,
+        )
+
+        val thrown = assertFailsWith<CancellationException> {
+            useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        }
+        assertEquals("cancelled settings read", thrown.message)
+    }
+
+    @Test
+    fun resolve_providerDirectThrow_isIsolatedAndNotAttributedToSettingsRead() = runTest {
+        val secretUrl = "https://private.danmaku.example/search?token=secret-token-123"
+        val throwingProvider = object : me.paxton.yanamix.danmaku.api.DanmakuProvider {
+            override val id: String = "throwing"
+            override val capabilities = me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities()
+            override suspend fun search(
+                query: DanmakuSearchQuery,
+                address: String?,
+            ) = throw IllegalStateException("GET $secretUrl failed with raw body")
+
+            override suspend fun fetch(episodeId: String) = throw IllegalStateException("GET $secretUrl failed")
+        }
+        val goodProvider = FakeDanmakuProvider(id = "good")
+        goodProvider.givenSearchResults("Test Anime", listOf(strongMatch("ep-100", providerId = "good")))
+        goodProvider.givenFetchResults("ep-100", listOf(danmakuFixture(id = "g-1", providerId = "good")))
+
+        val recorder = RecordingLogger()
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(throwingProvider, goodProvider),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("throwing"), defaultSource("good")),
+            ),
+            logger = recorder,
+        )
+
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals("good", result.value.providerId)
+        assertTrue(recorder.messages().none { it.contains("读取弹幕设置失败") }, "provider 直接抛错不得归因于读取弹幕设置失败")
+        assertTrue(recorder.messages().none { it.contains(secretUrl) }, "provider 异常日志不得泄露地址或查询参数")
+    }
+
+    @Test
+    fun search_providerDirectThrow_isolatesSourceWithoutLeakingUrlOrSettingsAttribution() = runTest {
+        val secretUrl = "https://private.danmaku.example/search?token=secret-token-456"
+        val throwingProvider = object : me.paxton.yanamix.danmaku.api.DanmakuProvider {
+            override val id: String = "throwing"
+            override val capabilities = me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities()
+            override suspend fun search(
+                query: DanmakuSearchQuery,
+                address: String?,
+            ) = throw IllegalStateException("GET $secretUrl failed")
+
+            override suspend fun fetch(episodeId: String) = throw IllegalStateException("GET $secretUrl failed")
+        }
+        val goodProvider = FakeDanmakuProvider(id = "good")
+        goodProvider.givenSearchResults("Test", listOf(
+            DanmakuMatch(episodeId = "g-1", title = "G1", score = 0.9, providerId = "good")
+        ))
+
+        val recorder = RecordingLogger()
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(throwingProvider, goodProvider),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("throwing"), defaultSource("good")),
+            ),
+            logger = recorder,
+        )
+
+        val result = useCase.search(DanmakuSearchQuery(title = "Test"))
+
+        assertIs<DomainResult.Success<List<DanmakuSourceSearchResult>>>(result)
+        val goodResult = result.value.find { it.providerId == "good" }!!
+        assertEquals(1, goodResult.matches.size)
+        assertEquals(null, goodResult.error)
+        val badResult = result.value.find { it.providerId == "throwing" }!!
+        val badError = requireNotNull(badResult.error)
+        assertTrue(!badError.contains(secretUrl), "返回错误不得泄露地址或查询参数")
+        assertTrue(recorder.messages().none { it.contains("读取弹幕设置失败") })
+        assertTrue(recorder.messages().none { it.contains(secretUrl) })
+    }
+
+    @Test
+    fun resolve_allProvidersDirectThrow_returnsSanitizedFailureWithoutSettingsAttribution() = runTest {
+        val secretUrl = "https://private.danmaku.example/search?token=secret-all-fail"
+        val throwingProvider = object : me.paxton.yanamix.danmaku.api.DanmakuProvider {
+            override val id: String = "throwing"
+            override val capabilities = me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities()
+            override suspend fun search(query: DanmakuSearchQuery, address: String?) =
+                throw IllegalStateException("GET $secretUrl failed")
+            override suspend fun fetch(episodeId: String) =
+                throw IllegalStateException("GET $secretUrl failed")
+        }
+        val recorder = RecordingLogger()
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(throwingProvider),
+            settingsRepository = FakeDanmakuSettingsRepository(initialSources = listOf(defaultSource("throwing"))),
+            logger = recorder,
+        )
+
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+
+        assertIs<DomainResult.Failure>(result)
+        assertTrue(!result.error.message.contains(secretUrl))
+        assertTrue(recorder.messages().none { it.contains("读取弹幕设置失败") })
+        assertTrue(recorder.messages().none { it.contains(secretUrl) })
+    }
+
+    @Test
+    fun manualFetchAndCount_providerDirectThrow_returnsSanitizedFailureWithoutSettingsAttribution() = runTest {
+        val secretUrl = "https://private.danmaku.example/comment?token=secret-fetch"
+        val throwingProvider = object : me.paxton.yanamix.danmaku.api.DanmakuProvider {
+            override val id: String = "throwing"
+            override val capabilities = me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities()
+            override suspend fun search(query: DanmakuSearchQuery, address: String?) =
+                throw IllegalStateException("GET $secretUrl failed")
+            override suspend fun fetch(episodeId: String) =
+                throw IllegalStateException("GET $secretUrl raw=<secret-body>")
+        }
+        val recorder = RecordingLogger()
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(throwingProvider),
+            settingsRepository = FakeDanmakuSettingsRepository(initialSources = listOf(defaultSource("throwing"))),
+            logger = recorder,
+        )
+
+        val fetchResult = useCase.manualFetch(providerId = "throwing", episodeId = "ep-1")
+        val countResult = useCase.countDanmaku(providerId = "throwing", episodeId = "ep-1")
+
+        assertIs<DomainResult.Failure>(fetchResult)
+        assertIs<DomainResult.Failure>(countResult)
+        assertTrue(!fetchResult.error.message.contains(secretUrl))
+        assertTrue(!fetchResult.error.message.contains("secret-body"))
+        assertTrue(!countResult.error.message.contains(secretUrl))
+        assertTrue(recorder.messages().none { it.contains("读取弹幕设置失败") })
+        assertTrue(recorder.messages().none { it.contains(secretUrl) })
+    }
+
+    @Test
+    fun providerDirectCancellation_propagatesAcrossUseCaseMethods() = runTest {
+        val cancellingProvider = object : me.paxton.yanamix.danmaku.api.DanmakuProvider {
+            override val id: String = "cancelling"
+            override val capabilities = me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities()
+            override suspend fun search(query: DanmakuSearchQuery, address: String?) =
+                throw CancellationException("provider search cancelled")
+            override suspend fun fetch(episodeId: String) =
+                throw CancellationException("provider fetch cancelled")
+        }
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(cancellingProvider),
+            settingsRepository = FakeDanmakuSettingsRepository(initialSources = listOf(defaultSource("cancelling"))),
+        )
+
+        assertFailsWith<CancellationException> {
+            useCase.resolve(DanmakuSearchQuery(title = "Test", episode = 1))
+        }
+        assertFailsWith<CancellationException> {
+            useCase.search(DanmakuSearchQuery(title = "Test"))
+        }
+        assertFailsWith<CancellationException> {
+            useCase.manualFetch("cancelling", "ep-1")
+        }
+        assertFailsWith<CancellationException> {
+            useCase.countDanmaku("cancelling", "ep-1")
+        }
+    }
+
+    @Test
+    fun settingsReadFailure_isAttributedToSettingsReadAndSanitized() = runTest {
+        val secretDetail = "https://private.danmaku.example/store?token=raw-secret-payload"
+        val delegate = FakeDanmakuSettingsRepository(initialSources = listOf(defaultSource("dandanplay")))
+        val failingSourcesRepo = object : DanmakuSettingsRepository by delegate {
+            override suspend fun getSources(): List<DanmakuSourceEntry> =
+                throw IllegalStateException("corrupt store at $secretDetail")
+        }
+        val failingConfigRepo = object : DanmakuSettingsRepository by delegate {
+            override suspend fun getConfig() =
+                throw IllegalStateException("corrupt config at $secretDetail")
+        }
+        val provider = FakeDanmakuProvider(id = "dandanplay").apply {
+            givenFetchResults("ep-1", rollingDanmakuList(count = 2))
+        }
+
+        val sourcesLogger = RecordingLogger()
+        val sourcesResult = RealDanmakuUseCase(listOf(provider), failingSourcesRepo, sourcesLogger)
+            .resolve(DanmakuSearchQuery(title = "Test", episode = 1))
+        assertIs<DomainResult.Failure>(sourcesResult)
+        assertTrue(!sourcesResult.error.message.contains(secretDetail), "设置读取失败返回消息不得泄露原始异常内容")
+        assertTrue(sourcesLogger.messages().any { it.contains("读取弹幕设置失败") }, "设置读取失败应归因于读取弹幕设置失败")
+        assertTrue(sourcesLogger.messages().none { it.contains(secretDetail) }, "设置读取失败日志不得泄露原始异常内容")
+
+        val configLogger = RecordingLogger()
+        val configResult = RealDanmakuUseCase(listOf(provider), failingConfigRepo, configLogger)
+            .countDanmaku("dandanplay", "ep-1")
+        assertIs<DomainResult.Failure>(configResult)
+        assertTrue(!configResult.error.message.contains(secretDetail))
+        assertTrue(configLogger.messages().any { it.contains("读取弹幕设置失败") })
+        assertTrue(configLogger.messages().none { it.contains(secretDetail) })
+    }
+
+    @Test
+    fun compatibleEpisodeIdWithQueryParams_redactedAcrossStorageBackedLogsWithoutAlteringFetchId() = runTest {
+        val secretHost = "private.danmaku.example"
+        val secretQuery = "token=secret-query-99"
+        val compatibleAddress = "https://$secretHost/api/v2?$secretQuery"
+        val realEpisodeId = "$compatibleAddress|ep-9001"
+        val receivedFetchIds = mutableListOf<String>()
+        var failFetch = false
+        val provider = object : me.paxton.yanamix.danmaku.api.DanmakuProvider {
+            override val id: String = "dandanplay-compatible"
+            override val capabilities = me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities()
+            override suspend fun search(
+                query: DanmakuSearchQuery,
+                address: String?,
+            ): me.paxton.yanamix.danmaku.api.DanmakuProviderResult<List<DanmakuMatch>> =
+                me.paxton.yanamix.danmaku.api.DanmakuProviderResult.Success(
+                    listOf(
+                        DanmakuMatch(
+                            episodeId = realEpisodeId,
+                            title = "Test Anime - 第1集",
+                            score = 0.95,
+                            providerId = id,
+                            animeTitle = "Test Anime",
+                            episodeNumber = 1,
+                        ),
+                    ),
+                )
+
+            override suspend fun fetch(episodeId: String): me.paxton.yanamix.danmaku.api.DanmakuProviderResult<List<me.paxton.yanamix.danmaku.api.Danmaku>> {
+                receivedFetchIds += episodeId
+                return if (failFetch) {
+                    me.paxton.yanamix.danmaku.api.DanmakuProviderResult.Error(
+                        message = "HTTP 502",
+                        cause = IllegalStateException("GET $compatibleAddress/comment/ep-9001 failed"),
+                    )
+                } else {
+                    me.paxton.yanamix.danmaku.api.DanmakuProviderResult.Success(rollingDanmakuList(count = 2))
+                }
+            }
+        }
+        val entries = java.util.Collections.synchronizedList(mutableListOf<me.paxton.yanamix.platform.api.logging.LogEntry>())
+        val sink = object : me.paxton.yanamix.platform.api.logging.LogSink {
+            override suspend fun append(entry: me.paxton.yanamix.platform.api.logging.LogEntry) {
+                entries += entry
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val storageLogger = me.paxton.yanamix.platform.api.logging.StorageBackedLogger(noopDelegate, sink, this)
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(provider),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    DanmakuSourceEntry(
+                        providerId = "dandanplay-compatible",
+                        name = "私有兼容源",
+                        enabled = true,
+                        address = compatibleAddress,
+                    ),
+                ),
+            ),
+            logger = storageLogger,
+        )
+
+        val okManual = useCase.manualFetch("dandanplay-compatible", realEpisodeId)
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(okManual)
+        val okCount = useCase.countDanmaku("dandanplay-compatible", realEpisodeId)
+        assertIs<DomainResult.Success<Int>>(okCount)
+
+        failFetch = true
+        val failedResolve = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val failedManual = useCase.manualFetch("dandanplay-compatible", realEpisodeId)
+        val failedCount = useCase.countDanmaku("dandanplay-compatible", realEpisodeId)
+        assertIs<DomainResult.Failure>(failedResolve)
+        assertIs<DomainResult.Failure>(failedManual)
+        assertIs<DomainResult.Failure>(failedCount)
+        assertTrue("502" in failedManual.error.message, "应保留必要状态码信息")
+
+        storageLogger.close()
+
+        assertEquals(
+            List(5) { realEpisodeId },
+            receivedFetchIds,
+            "真实请求语义与 episodeId 不得被脱敏逻辑篡改",
+        )
+        assertTrue(entries.isNotEmpty())
+        entries.forEach { entry ->
+            assertTrue(secretHost !in entry.message, "message 不得暴露兼容源地址: ${entry.message}")
+            assertTrue(secretQuery !in entry.message, "message 不得暴露查询参数: ${entry.message}")
+            val throwable = entry.throwableMessage.orEmpty()
+            assertTrue(secretHost !in throwable, "throwableMessage 不得暴露兼容源地址: $throwable")
+            assertTrue(secretQuery !in throwable, "throwableMessage 不得暴露查询参数: $throwable")
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            assertTrue(secretHost !in extrasText, "extras 不得暴露兼容源地址: $extrasText")
+            assertTrue(secretQuery !in extrasText, "extras 不得暴露查询参数: $extrasText")
+        }
+    }
+
+    @Test
+    fun providerReturnedErrorMessageWithAddressSignatureAndRawBody_redactedAcrossAllUseCasePaths() = runTest {
+        val secretHost = "private.danmaku.example"
+        val secretQuery = "token=review_marker_33"
+        val secretSignature = "X-Signature=sig_secret_99"
+        val rawBody = """{"secretPayload":"raw-response-body-33"}"""
+        val compatibleAddress = "https://$secretHost/api/v2?$secretQuery"
+        val realEpisodeId = "$compatibleAddress|ep-9001"
+        val receivedFetchIds = mutableListOf<String>()
+        var searchMode = "http502"
+        var fetchMode = "http502"
+
+        val provider = object : me.paxton.yanamix.danmaku.api.DanmakuProvider {
+            override val id: String = "dandanplay-compatible"
+            override val capabilities = me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities()
+            override suspend fun search(
+                query: DanmakuSearchQuery,
+                address: String?,
+            ): me.paxton.yanamix.danmaku.api.DanmakuProviderResult<List<DanmakuMatch>> = when (searchMode) {
+                "http502" -> me.paxton.yanamix.danmaku.api.DanmakuProviderResult.Error(
+                    message = "HTTP 502 while fetching $compatibleAddress $secretSignature body=$rawBody",
+                    cause = IllegalStateException("GET $compatibleAddress/search/anime failed"),
+                )
+                "transport" -> me.paxton.yanamix.danmaku.api.DanmakuProviderResult.Error(
+                    message = "GET $compatibleAddress failed $secretSignature $rawBody",
+                    cause = IllegalStateException("GET $compatibleAddress failed"),
+                )
+                else -> me.paxton.yanamix.danmaku.api.DanmakuProviderResult.Success(
+                    listOf(
+                        DanmakuMatch(
+                            episodeId = realEpisodeId,
+                            title = "Test Anime - 第1集",
+                            score = 0.95,
+                            providerId = id,
+                            animeTitle = "Test Anime",
+                            episodeNumber = 1,
+                        ),
+                    ),
+                )
+            }
+
+            override suspend fun fetch(
+                episodeId: String,
+            ): me.paxton.yanamix.danmaku.api.DanmakuProviderResult<List<me.paxton.yanamix.danmaku.api.Danmaku>> {
+                receivedFetchIds += episodeId
+                return when (fetchMode) {
+                    "http502" -> me.paxton.yanamix.danmaku.api.DanmakuProviderResult.Error(
+                        message = "HTTP 502 while fetching $compatibleAddress $secretSignature body=$rawBody",
+                        cause = IllegalStateException("GET $compatibleAddress/comment/ep-9001 failed"),
+                    )
+                    else -> me.paxton.yanamix.danmaku.api.DanmakuProviderResult.Error(
+                        message = "GET $compatibleAddress/comment failed $secretSignature $rawBody",
+                        cause = IllegalStateException("GET $compatibleAddress/comment failed"),
+                    )
+                }
+            }
+        }
+
+        val entries = java.util.Collections.synchronizedList(mutableListOf<me.paxton.yanamix.platform.api.logging.LogEntry>())
+        val sink = object : me.paxton.yanamix.platform.api.logging.LogSink {
+            override suspend fun append(entry: me.paxton.yanamix.platform.api.logging.LogEntry) {
+                entries += entry
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val storageLogger = me.paxton.yanamix.platform.api.logging.StorageBackedLogger(noopDelegate, sink, this)
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(provider),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    DanmakuSourceEntry(
+                        providerId = "dandanplay-compatible",
+                        name = "私有兼容源",
+                        enabled = true,
+                        address = compatibleAddress,
+                    ),
+                ),
+            ),
+            logger = storageLogger,
+        )
+
+        // 1. search 返回 Error（含 HTTP 502 + 地址/签名/响应原文，结果经 active.error 进面板）
+        searchMode = "http502"
+        val searchHttpResult = useCase.search(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        assertIs<DomainResult.Success<List<DanmakuSourceSearchResult>>>(searchHttpResult)
+        val searchHttpError = requireNotNull(searchHttpResult.value.single().error)
+        assertTrue("502" in searchHttpError, "search 源级错误应保留 HTTP 状态码: $searchHttpError")
+
+        // 2. search 返回 Error（传输异常，无状态码）
+        searchMode = "transport"
+        val searchTransportResult = useCase.search(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        assertIs<DomainResult.Success<List<DanmakuSourceSearchResult>>>(searchTransportResult)
+        val searchTransportError = requireNotNull(searchTransportResult.value.single().error)
+        assertTrue("IllegalStateException" in searchTransportError, "search 传输错误应保留异常分类: $searchTransportError")
+
+        // 3. resolve 搜索阶段返回 Error
+        val resolveSearchFailed = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        assertIs<DomainResult.Failure>(resolveSearchFailed)
+
+        // 4. resolve 拉取阶段、manualFetch、countDanmaku 返回带地址/签名/响应原文的 HTTP 502 Error
+        searchMode = "ok"
+        fetchMode = "http502"
+        val resolveFetchFailed = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val failedManual = useCase.manualFetch("dandanplay-compatible", realEpisodeId)
+        val failedCount = useCase.countDanmaku("dandanplay-compatible", realEpisodeId)
+        assertIs<DomainResult.Failure>(resolveFetchFailed)
+        assertIs<DomainResult.Failure>(failedManual)
+        assertIs<DomainResult.Failure>(failedCount)
+        assertTrue("502" in resolveFetchFailed.error.message, "resolve 拉取失败应保留 HTTP 状态码: ${resolveFetchFailed.error.message}")
+        assertTrue("502" in failedManual.error.message, "manualFetch 应保留 HTTP 状态码: ${failedManual.error.message}")
+        assertTrue("502" in failedCount.error.message, "countDanmaku 应保留 HTTP 状态码: ${failedCount.error.message}")
+
+        // 5. manualFetch / countDanmaku 返回传输异常 Error
+        fetchMode = "transport"
+        val failedManualTransport = useCase.manualFetch("dandanplay-compatible", realEpisodeId)
+        assertIs<DomainResult.Failure>(failedManualTransport)
+        assertTrue(
+            "IllegalStateException" in failedManualTransport.error.message,
+            "manualFetch 传输失败应保留异常分类: ${failedManualTransport.error.message}",
+        )
+
+        storageLogger.close()
+
+        assertEquals(
+            List(4) { realEpisodeId },
+            receivedFetchIds,
+            "真实 fetch episodeId 不得被脱敏逻辑篡改",
+        )
+
+        val sensitiveMarkers = listOf(secretHost, secretQuery, "sig_secret_99", "raw-response-body-33")
+        val domainOutputs = listOf(
+            "search.http502" to searchHttpError,
+            "search.transport" to searchTransportError,
+            "resolve.search" to resolveSearchFailed.error.message,
+            "resolve.fetch" to resolveFetchFailed.error.message,
+            "manualFetch.http502" to failedManual.error.message,
+            "countDanmaku.http502" to failedCount.error.message,
+            "manualFetch.transport" to failedManualTransport.error.message,
+        )
+        for ((label, text) in domainOutputs) {
+            for (marker in sensitiveMarkers) {
+                assertTrue(marker !in text, "$label 返回错误不得泄露 $marker: $text")
+            }
+        }
+        assertTrue(entries.isNotEmpty())
+        entries.forEach { entry ->
+            val throwable = entry.throwableMessage.orEmpty()
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            for (marker in sensitiveMarkers) {
+                assertTrue(marker !in entry.message, "日志 message 不得泄露 $marker: ${entry.message}")
+                assertTrue(marker !in throwable, "日志 throwableMessage 不得泄露 $marker: $throwable")
+                assertTrue(marker !in extrasText, "日志 extras 不得泄露 $marker: $extrasText")
+            }
+        }
     }
 
     // ---- 并发 fan-out 与优先级取消回归测试 ----
@@ -647,7 +1138,12 @@ class DanmakuUseCaseTest {
         assertFalse(source2.wasCancelled, "source-1 直接抛异常不得取消兄弟源 source-2")
         assertTrue(source3.wasCancelled, "source-2 胜出后应取消更低优先级的 source-3")
         assertTrue(source3.fetchCalls.isEmpty())
-        assertTrue(recorder.causes().contains(boom), "直接抛出的异常应以 Warning 日志保留 cause，不得静默吞掉")
+        assertTrue(
+            recorder.messages().any { it.contains("source-1") && it.contains("IllegalStateException") },
+            "直接抛出的异常应以 Warning 日志保留脱敏异常类型，不得静默吞掉: ${recorder.messages()}",
+        )
+        assertTrue(recorder.messages().none { it.contains("source-1 crashed") }, "日志不得泄露原始异常 message")
+        assertTrue(recorder.causes().isEmpty(), "provider 异常日志不得携带原始 cause 以免泄露敏感信息")
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -725,7 +1221,7 @@ class DanmakuUseCaseTest {
 
         assertIs<DomainResult.Success<List<DanmakuSourceSearchResult>>>(result)
         assertEquals(listOf("source-1", "source-2", "source-3"), result.value.map { it.providerId })
-        assertEquals("source-1 crashed", result.value[0].error)
+        assertEquals("Provider failed (IllegalStateException)", result.value[0].error)
         assertTrue(result.value[0].matches.isEmpty())
         assertEquals(null, result.value[1].error)
         assertEquals(listOf("s2-1"), result.value[1].matches.map { it.episodeId })
@@ -734,7 +1230,12 @@ class DanmakuUseCaseTest {
         assertFalse(source2.wasCancelled, "source-1 抛异常不得取消兄弟源 source-2")
         assertFalse(source3.wasCancelled, "source-1 抛异常不得取消兄弟源 source-3")
         assertEquals(150L, elapsed)
-        assertTrue(recorder.causes().contains(boom))
+        assertTrue(
+            recorder.messages().any { it.contains("source-1") && it.contains("IllegalStateException") },
+            "直接抛出的异常应以 Warning 日志保留脱敏异常类型: ${recorder.messages()}",
+        )
+        assertTrue(recorder.messages().none { it.contains("source-1 crashed") }, "日志不得泄露原始异常 message")
+        assertTrue(recorder.causes().isEmpty(), "provider 异常日志不得携带原始 cause 以免泄露敏感信息")
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -824,7 +1325,7 @@ class DanmakuUseCaseTest {
     }
 
     private class RecordingLogger : AppLogger {
-        private val entries = mutableListOf<LogContext?>()
+        private val entries = mutableListOf<Pair<String, LogContext?>>()
         private val loggedCauses = mutableListOf<Throwable?>()
 
         override fun log(
@@ -834,12 +1335,14 @@ class DanmakuUseCaseTest {
             cause: Throwable?,
             context: LogContext?,
         ) {
-            entries += context
+            entries += ("$message | ${cause?.message.orEmpty()}" to context)
             loggedCauses += cause
         }
 
         /** 本次记录到的全部非空 operation，按记录顺序。 */
-        fun operations(): List<String> = entries.mapNotNull { it?.operation }
+        fun operations(): List<String> = entries.mapNotNull { it.second?.operation }
+
+        fun messages(): List<String> = entries.map { it.first }
 
         /** 本次记录到的全部非空 cause，按记录顺序。 */
         fun causes(): List<Throwable> = loggedCauses.filterNotNull()

@@ -583,7 +583,9 @@ private fun AppShell(
     val imageDiskCache = imageRuntime.diskCache
     // appImageRuntimeOrSplash registers this exact loader before composing any Coil consumer.
     val sqlCacheLifecycle = koinInject<SqlCacheLifecycle>()
-    val serverCardDetailsCacheStore = remember(settingsStore) { ServerCardDetailsCacheStoreImpl(settingsStore) }
+    val serverCardDetailsCacheStore = remember(settingsStore, appLogger) {
+        ServerCardDetailsCacheStoreImpl(settingsStore, logger = appLogger)
+    }
     val cacheCleaner = remember(
         sqlCacheLifecycle,
         imageDiskCache,

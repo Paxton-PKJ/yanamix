@@ -126,7 +126,7 @@ internal class DandanplayCompatibleProvider(
 
     override suspend fun fetch(episodeId: String): DanmakuProviderResult<List<Danmaku>> {
         val (address, realId) = decodeEpisodeId(episodeId)
-            ?: return DanmakuProviderResult.Error("无法解析 episodeId 溯源地址: $episodeId")
+            ?: return DanmakuProviderResult.Error("无法解析 episodeId 溯源地址")
         return when (val result = client.fetchComments(address, realId)) {
             is DanmakuProviderResult.Error -> result
             is DanmakuProviderResult.Success -> {
