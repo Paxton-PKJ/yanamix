@@ -941,12 +941,14 @@ class RealPlaybackUseCaseTest {
         playbackGate.complete(Unit)
         detailsGate.complete(Unit)
 
-        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(inFlight.await()).value
+        val failure = assertIs<DomainResult.Failure>(inFlight.await())
+        assertIs<PlaybackError.AuthenticationExpired>(
+            failure.error,
+            "Stale User A prepare must fail instead of installing a session after account switch",
+        )
 
         assertEquals(listOf(seriesRef to userA), seriesCache.readRequests, "Cache read must bind to originating User A")
         assertEquals(userA, datasource.detailsSessionsByRef[seriesRef]?.single()?.user?.id, "Series fetch must use originating User A session")
-        assertEquals("Series For User A", prepared.media.episodeContext?.seriesTitle)
-        assertEquals(false, prepared.media.episodeContext?.episodes?.get(0)?.watched, "Must not leak User B cached watched state")
         assertEquals(1, seriesCache.writeAttempts.size)
         assertEquals(0, seriesCache.committedWrites.size, "Write-back must be rejected after account switch")
         assertNull(seriesCache.storedEntry(seriesRef, userA), "User A must not be written after switching to User B")
@@ -1004,8 +1006,11 @@ class RealPlaybackUseCaseTest {
         writeStoredSession(settingsStore, tokenStore, sessionId = "session-b", userId = userB.value, token = "token-b")
         seriesGate.complete(Unit)
 
-        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(inFlight.await()).value
-        assertEquals("Series For User A", prepared.media.episodeContext?.seriesTitle)
+        val failure = assertIs<DomainResult.Failure>(inFlight.await())
+        assertIs<PlaybackError.AuthenticationExpired>(
+            failure.error,
+            "Stale User A prepare must fail when session changed during series fetch",
+        )
         assertEquals(1, seriesCache.writeAttempts.size)
         assertEquals(0, seriesCache.committedWrites.size, "Write-back must be rejected when session changed during series fetch")
         assertNull(seriesCache.storedEntry(seriesRef, userA))
@@ -1052,6 +1057,68 @@ class RealPlaybackUseCaseTest {
         assertEquals(1, seriesCache.writeAttempts.size)
         assertEquals(0, seriesCache.committedWrites.size, "Write-back must be rejected after in-flight cache clear")
         assertNull(seriesCache.storedEntry(seriesRef, userId))
+    }
+
+    @Test
+    fun sameAccountRapidEpisodeSwitchPreventsLatePrepareFromReplacingActiveSession() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep1Ref = MediaRef(serverId, MediaId("ep-1"))
+        val ep2Ref = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val seriesDetail = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1),
+                episodeSummary("ep-2", season = 1, number = 2),
+            ),
+        )
+        val ep1Gate = CompletableDeferred<Unit>()
+        val reporter = FakePlaybackReporter()
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep1Ref to MediaDetail(ref = ep1Ref, title = "Episode One", type = MediaType.Episode, seriesId = seriesId),
+                ep2Ref to MediaDetail(ref = ep2Ref, title = "Episode Two", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to seriesDetail,
+            ),
+            detailsGate = ep1Gate,
+            detailsGateRefs = setOf(ep1Ref),
+            reporter = reporter,
+        )
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore)
+        val useCase = RealPlaybackUseCase(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            systemLanguageProvider = TestSystemLanguageProvider("en"),
+            tokenStore = tokenStore,
+            resolver = DefaultPlaybackResolver(),
+            sessionManager = DefaultPlaybackSessionManager(),
+            playerFactory = PlaybackTestMediaPlayerFactory(),
+            trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
+        )
+
+        val staleEp1 = async { useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)) }
+        testScheduler.runCurrent()
+
+        val activeEp2 = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
+        ).value
+        assertIs<DomainResult.Success<Unit>>(useCase.reportStarted(activeEp2.session, 1.minutes))
+
+        ep1Gate.complete(Unit)
+        val staleFailure = assertIs<DomainResult.Failure>(staleEp1.await())
+        assertIs<PlaybackError.MissingSession>(staleFailure.error)
+
+        assertEquals(0, reporter.stops.size, "Late ep-1 prepare must not stop active ep-2 session")
+        assertIs<DomainResult.Success<Unit>>(
+            useCase.reportProgress(activeEp2.session, 2.minutes, PlaybackProgressReason.Checkpoint, isPaused = false),
+        )
+        assertEquals(listOf(ep2Ref.mediaId), reporter.progresses.map { it.mediaId })
+        assertIs<DomainResult.Success<Unit>>(useCase.reportCompleted(activeEp2.session, 10.minutes))
+        assertEquals(listOf(ep2Ref.mediaId), reporter.stops.map { it.mediaId })
     }
 
     @Test

@@ -3,6 +3,8 @@ package me.paxton.yanamix.data.playback
 import kotlin.time.Duration
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
@@ -61,8 +63,14 @@ class RealPlaybackUseCase(
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
     private val seriesDetailCache: PlaybackSeriesDetailCache? = null,
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
+    private val prepareSequenceMutex = Mutex()
+    private var latestPrepareSequence: Long = 0L
+    private val sessionInstallMutex = Mutex()
+
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
+        val sessionFingerprint = session.cacheFingerprint()
+        val prepareSequence = nextPrepareSequence()
         val seriesCacheGeneration = seriesDetailCache?.captureCacheGeneration(request.ref.serverId, session.user.id)
         val capabilities = playerFactory.resolveCapabilities()
         val playbackRequest = DatasourcePlaybackRequest(
@@ -121,17 +129,33 @@ class RealPlaybackUseCase(
                 logoUrl = detail?.logoUrl(),
                 episodeContext = episodeContext,
             )
-            val prepared = sessionManager.prepare(
-                PlaybackSessionPrepareRequest(
-                    ref = request.ref,
-                    userId = session.user.id,
-                    media = mediaWithMetadata,
-                    reporter = datasource.playbackReporter(session),
-                    playSessionId = playback.playSessionId,
-                    mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
-                    resumePosition = resumePosition,
+            val prepared = sessionInstallMutex.withLock {
+                if (readSession(request.ref.serverId)?.cacheFingerprint() != sessionFingerprint) {
+                    return@withLock DomainResult.Failure(
+                        PlaybackError.AuthenticationExpired(
+                            "Active Emby session changed before playback session installation for server: ${request.ref.serverId.value}",
+                        ),
+                    )
+                }
+                if (!isLatestPrepareSequence(prepareSequence)) {
+                    return@withLock DomainResult.Failure(
+                        PlaybackError.MissingSession(
+                            "Playback prepare request for ${request.ref.mediaId.value} was superseded by a newer request.",
+                        ),
+                    )
+                }
+                sessionManager.prepare(
+                    PlaybackSessionPrepareRequest(
+                        ref = request.ref,
+                        userId = session.user.id,
+                        media = mediaWithMetadata,
+                        reporter = datasource.playbackReporter(session),
+                        playSessionId = playback.playSessionId,
+                        mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
+                        resumePosition = resumePosition,
+                    )
                 )
-            )
+            }
             when (prepared) {
                 is DomainResult.Success -> DomainResult.Success(
                     PreparedPlayback(
@@ -338,6 +362,15 @@ class RealPlaybackUseCase(
 
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? =
         readStoredSession(serverId, settingsStore, tokenStore)
+
+    private suspend fun nextPrepareSequence(): Long = prepareSequenceMutex.withLock {
+        latestPrepareSequence += 1L
+        latestPrepareSequence
+    }
+
+    private suspend fun isLatestPrepareSequence(sequence: Long): Boolean = prepareSequenceMutex.withLock {
+        latestPrepareSequence == sequence
+    }
 
     private suspend fun readPlaybackPreference(): PlaybackPreference {
         val systemLanguage = systemLanguageProvider.currentLanguageTag()?.takeIf { it.isNotBlank() }

@@ -55,7 +55,7 @@ private data class CachedUserStateInput(
 )
 
 internal class MediaCacheWrites(
-    sqlCacheLifecycle: SqlCacheLifecycle,
+    private val sqlCacheLifecycle: SqlCacheLifecycle,
     private val sharedScopeMediaGc: SharedScopeMediaGc,
     private val clock: () -> Long,
     private val logger: AppLogger?,
@@ -101,10 +101,21 @@ internal class MediaCacheWrites(
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
                     }
-                    cache.transaction {
-                        writeCachedDetailRows(scope, ref, detail, payload, responseReceivedAtEpochMs)
+                    sqlCacheLifecycle.withWriteMutationLock {
+                        if (!canCommit()) {
+                            logger?.log(
+                                LogLevel.Warning,
+                                tag = cacheLogTag,
+                                message = "详情缓存写入被拒绝：缓存已在请求期间失效",
+                                context = LogContext(domain = LogDomain.Library, operation = cachedDetailOperation),
+                            )
+                            return@withWriteMutationLock CacheWriteOutcome.Rejected
+                        }
+                        cache.transaction {
+                            writeCachedDetailRows(scope, ref, detail, payload, responseReceivedAtEpochMs)
+                        }
+                        CacheWriteOutcome.Committed
                     }
-                    CacheWriteOutcome.Committed
                 }
             } finally {
                 commits.emitCacheWriteLockAttempt(writeLock)

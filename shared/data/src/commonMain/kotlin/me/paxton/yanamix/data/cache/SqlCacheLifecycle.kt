@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 
@@ -29,6 +31,8 @@ class SqlCacheLifecycle(
         private set
 
     private val invalidations = MutableStateFlow(Invalidations())
+    private val mutationMutex = Mutex()
+    internal var onBeforeWriterAcquireMutationLock: (suspend () -> Unit)? = null
 
     /**
      * ADR-0069 §4.7：成员投影已就绪的 scope 集合。
@@ -51,6 +55,11 @@ class SqlCacheLifecycle(
 
     internal fun isCurrentReadGeneration(scope: CacheScope, generation: ReadGeneration): Boolean =
         !generation.isClearing && invalidations.value.forScope(scope) == generation
+
+    internal suspend fun <T> withWriteMutationLock(block: () -> T): T {
+        onBeforeWriterAcquireMutationLock?.invoke()
+        return mutationMutex.withLock { block() }
+    }
 
     /** ADR-0069 §4.7：该 scope 的成员投影是否已就绪，供已存活的列表订阅重选 SQL 上游。 */
     internal fun observeMembershipReady(scope: CacheScope): Flow<Boolean> =
@@ -95,12 +104,18 @@ class SqlCacheLifecycle(
      * 私有的 [invalidate] 保持同步，且方法体内不得出现挂起点——它整段就是一次事务。
      */
     suspend fun invalidateServer(serverId: ServerId) =
-        withContext(storageContext) { invalidate(Target.Server(serverId)) }
+        withContext(storageContext) { invalidateWithLock(Target.Server(serverId)) }
 
     suspend fun invalidateUser(serverId: ServerId, userId: UserId) =
-        withContext(storageContext) { invalidate(Target.User(serverId, userId)) }
+        withContext(storageContext) { invalidateWithLock(Target.User(serverId, userId)) }
 
-    suspend fun clearAll() = withContext(storageContext) { invalidate(Target.All) }
+    suspend fun clearAll() = withContext(storageContext) { invalidateWithLock(Target.All) }
+
+    private suspend fun invalidateWithLock(target: Target) {
+        mutationMutex.withLock {
+            invalidate(target)
+        }
+    }
 
     private fun invalidate(target: Target) {
         // Fence both existing memos and loads concurrent with deletion. A failed transaction also
