@@ -62,7 +62,7 @@ class RealIconPackRepository(
         if (ownsHttpClient) httpClient.close()
     }
 
-    // 仅保护元数据短临界区（快照读取与合并提交），绝不跨网络下载持锁，避免滚动缓存阻塞重排与选图标。
+    // 保护元数据短临界区与已失去所有权的目录递归清理，绝不跨网络下载持锁，避免滚动缓存阻塞重排与选图标，同时防止删除/更新清理误删并发重建的新缓存。
     private val cacheMutationMutex = Mutex()
     private var nextBatchId: Long = 0L
 
@@ -78,25 +78,17 @@ class RealIconPackRepository(
             is DomainResult.Success -> fetched.value
             is DomainResult.Failure -> return fetched
         }
-        val committed = when (
-            val result = cacheMutationMutex.withLock {
-                withStorageErrorMapping {
-                    val current = readRecords()
-                    val existing = current.firstOrNull { it.sourceUrl == normalizedUrl }
-                    val next = buildPackRecord(normalizedUrl, remotePack, existing)
-                    val staleGenerations = unreferencedGenerationDirectories(existing, next)
-                    val updated = replaceRecordInList(current, next)
-                    writeRecords(updated)
-                    DomainResult.Success(next to staleGenerations)
-                }
+        return cacheMutationMutex.withLock {
+            withStorageErrorMapping {
+                val current = readRecords()
+                val existing = current.firstOrNull { it.sourceUrl == normalizedUrl }
+                val next = buildPackRecord(normalizedUrl, remotePack, existing)
+                val staleGenerations = unreferencedGenerationDirectories(existing, next)
+                val updated = replaceRecordInList(current, next)
+                writeRecords(updated)
+                deleteGenerationDirectoriesLocked(staleGenerations)
+                DomainResult.Success(next.toDomain())
             }
-        ) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return result
-        }
-        return when (val cleaned = deleteGenerationDirectories(committed.second)) {
-            is DomainResult.Failure -> cleaned
-            is DomainResult.Success -> DomainResult.Success(committed.first.toDomain())
         }
     }
 
@@ -120,28 +112,20 @@ class RealIconPackRepository(
             is DomainResult.Success -> fetched.value
             is DomainResult.Failure -> return fetched
         }
-        val committed = when (
-            val result = cacheMutationMutex.withLock {
-                withStorageErrorMapping {
-                    val current = readRecords()
-                    val existing = current.find { it.id == packId.value }
-                        ?: return@withStorageErrorMapping DomainResult.Failure(
-                            DomainError.NotFound(strings.notFound(packId.value)),
-                        )
-                    val next = buildPackRecord(existing.sourceUrl, remotePack, existing)
-                    val staleGenerations = unreferencedGenerationDirectories(existing, next)
-                    val updated = replaceRecordInList(current, next)
-                    writeRecords(updated)
-                    DomainResult.Success(next to staleGenerations)
-                }
+        return cacheMutationMutex.withLock {
+            withStorageErrorMapping {
+                val current = readRecords()
+                val existing = current.find { it.id == packId.value }
+                    ?: return@withStorageErrorMapping DomainResult.Failure(
+                        DomainError.NotFound(strings.notFound(packId.value)),
+                    )
+                val next = buildPackRecord(existing.sourceUrl, remotePack, existing)
+                val staleGenerations = unreferencedGenerationDirectories(existing, next)
+                val updated = replaceRecordInList(current, next)
+                writeRecords(updated)
+                deleteGenerationDirectoriesLocked(staleGenerations)
+                DomainResult.Success(next.toDomain())
             }
-        ) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return result
-        }
-        return when (val cleaned = deleteGenerationDirectories(committed.second)) {
-            is DomainResult.Failure -> cleaned
-            is DomainResult.Success -> DomainResult.Success(committed.first.toDomain())
         }
     }
 
@@ -160,28 +144,20 @@ class RealIconPackRepository(
                 is DomainResult.Failure -> return DomainResult.Failure(fetched.error)
             }
         }
-        val committed = when (
-            val result = cacheMutationMutex.withLock {
-                withStorageErrorMapping {
-                    val current = readRecords()
-                    val staleGenerations = linkedSetOf<String>()
-                    val next = current.map { record ->
-                        val remotePack = fetchedById[record.id] ?: return@map record
-                        val updated = buildPackRecord(record.sourceUrl, remotePack, record)
-                        staleGenerations += unreferencedGenerationDirectories(record, updated)
-                        updated
-                    }
-                    writeRecords(next)
-                    DomainResult.Success(next to staleGenerations.toSet())
+        return cacheMutationMutex.withLock {
+            withStorageErrorMapping {
+                val current = readRecords()
+                val staleGenerations = linkedSetOf<String>()
+                val next = current.map { record ->
+                    val remotePack = fetchedById[record.id] ?: return@map record
+                    val updated = buildPackRecord(record.sourceUrl, remotePack, record)
+                    staleGenerations += unreferencedGenerationDirectories(record, updated)
+                    updated
                 }
+                writeRecords(next)
+                deleteGenerationDirectoriesLocked(staleGenerations)
+                DomainResult.Success(next.map { it.toDomain() })
             }
-        ) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return result
-        }
-        return when (val cleaned = deleteGenerationDirectories(committed.second)) {
-            is DomainResult.Failure -> cleaned
-            is DomainResult.Success -> DomainResult.Success(committed.first.map { it.toDomain() })
         }
     }
 
@@ -216,47 +192,38 @@ class RealIconPackRepository(
         )
     }
 
-    override suspend fun delete(packId: IconPackId, clearServerIcons: Boolean): DomainResult<Unit> {
-        val packDirectory = when (
-            val removed = cacheMutationMutex.withLock {
-                withStorageErrorMapping {
-                    val strings = iconPackRepositoryStrings()
-                    val records = readRecords()
-                    val target = records.find { it.id == packId.value }
-                        ?: return@withStorageErrorMapping DomainResult.Success(null)
-                    val servers = when (val result = serverRepository.servers()) {
-                        is DomainResult.Success -> result.value
+    override suspend fun delete(packId: IconPackId, clearServerIcons: Boolean): DomainResult<Unit> =
+        cacheMutationMutex.withLock {
+            withStorageErrorMapping {
+                val strings = iconPackRepositoryStrings()
+                val records = readRecords()
+                val target = records.find { it.id == packId.value }
+                    ?: return@withStorageErrorMapping DomainResult.Success(Unit)
+                val servers = when (val result = serverRepository.servers()) {
+                    is DomainResult.Success -> result.value
+                    is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error)
+                }
+                val affected = servers.filter { it.customIcon?.packId == packId }
+                if (affected.isNotEmpty() && !clearServerIcons) {
+                    return@withStorageErrorMapping DomainResult.Failure(
+                        DomainError.Validation(strings.occupiedByServers(affected.size)),
+                    )
+                }
+                val packDirectory = packCacheDirectory(target.id)
+                affected.forEach { server ->
+                    when (val result = serverRepository.updateServerCustomIcon(server.id, null)) {
+                        is DomainResult.Success -> Unit
                         is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error)
                     }
-                    val affected = servers.filter { it.customIcon?.packId == packId }
-                    if (affected.isNotEmpty() && !clearServerIcons) {
-                        return@withStorageErrorMapping DomainResult.Failure(
-                            DomainError.Validation(strings.occupiedByServers(affected.size)),
-                        )
-                    }
-                    val directory = packCacheDirectory(target.id)
-                    affected.forEach { server ->
-                        when (val result = serverRepository.updateServerCustomIcon(server.id, null)) {
-                            is DomainResult.Success -> Unit
-                            is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error)
-                        }
-                    }
-                    writeRecords(records.filterNot { it.id == target.id })
-                    DomainResult.Success(directory)
                 }
+                writeRecords(records.filterNot { it.id == target.id })
+                fileSystem.deleteRecursively(
+                    directory = FileRef(packDirectory),
+                    allowedRoot = FileRef(iconPackCacheRoot()),
+                )
+                DomainResult.Success(Unit)
             }
-        ) {
-            is DomainResult.Success -> removed.value ?: return DomainResult.Success(Unit)
-            is DomainResult.Failure -> return removed
         }
-        return withStorageErrorMapping {
-            fileSystem.deleteRecursively(
-                directory = FileRef(packDirectory),
-                allowedRoot = FileRef(iconPackCacheRoot()),
-            )
-            DomainResult.Success(Unit)
-        }
-    }
 
     override suspend fun cacheIcons(packId: IconPackId, iconUrls: List<String>): DomainResult<IconPack> {
         val requested = iconUrls.distinct()
@@ -728,14 +695,13 @@ class RealIconPackRepository(
         return normalized.substringBeforeLast('/')
     }
 
-    private suspend fun deleteGenerationDirectories(directories: Set<String>): DomainResult<Unit> = withStorageErrorMapping {
+    private suspend fun deleteGenerationDirectoriesLocked(directories: Set<String>) {
         directories.forEach { directory ->
             fileSystem.deleteRecursively(
                 directory = FileRef(directory),
                 allowedRoot = FileRef(iconPackCacheRoot()),
             )
         }
-        DomainResult.Success(Unit)
     }
 
     private suspend fun <T> rollbackBatch(

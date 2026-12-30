@@ -1106,6 +1106,177 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun deleteCleanupRaceDoesNotDeleteConcurrentlyReimportedPackCache() = runTest {
+        val initialFirstBytes = byteArrayOf(1, 2, 3)
+        val reimportedFirstBytes = byteArrayOf(11, 22, 33)
+        val reimportedSecondBytes = byteArrayOf(44, 55, 66)
+        var currentFirstBytes = initialFirstBytes
+        val deleteEntered = CompletableDeferred<String>()
+        val allowDelete = CompletableDeferred<Unit>()
+        val fileSystem = MemoryFileSystem()
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        rawPackUrl -> respond(
+                            content = packJson("first" to firstIconUrl, "second" to secondIconUrl),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> respond(
+                            content = currentFirstBytes,
+                            headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                        )
+                        secondIconUrl -> respond(
+                            content = reimportedSecondBytes,
+                            headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                        )
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val initialPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val initialCached = assertSuccess<IconPack>(
+                repository.cacheIcons(initialPack.id, listOf(firstIconUrl)),
+            )
+            val oldPackDir = initialCached.icons
+                .single { it.name == "first" }
+                .localFilePath
+                .substringBeforeLast('/')
+                .substringBeforeLast('/')
+
+            // 1. Delete A and suspend right before actual recursive deletion of the old directory.
+            fileSystem.onBeforeDeleteRecursively = { target ->
+                if (target == oldPackDir && deleteEntered.complete(target)) {
+                    allowDelete.await()
+                }
+            }
+            val deleteJob = async { repository.delete(initialPack.id, clearServerIcons = false) }
+            assertEquals(oldPackDir, deleteEntered.await())
+
+            // 2. Concurrently re-import the same URL and cache icons, then resume the old cleanup.
+            // Do not assume whether the implementation serializes conflicting operations or isolates directories.
+            currentFirstBytes = reimportedFirstBytes
+            val reimportAndCacheJob = async {
+                val reimported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+                assertSuccess<IconPack>(
+                    repository.cacheIcons(reimported.id, listOf(firstIconUrl, secondIconUrl)),
+                )
+            }
+            runCurrent()
+            allowDelete.complete(Unit)
+
+            // 3. Wait for both operations to finish and verify the new pack metadata and cached files remain intact.
+            assertSuccess<Unit>(deleteJob.await())
+            val recached = reimportAndCacheJob.await()
+
+            val persistedPacks = assertSuccess<List<IconPack>>(repository.iconPacks())
+            assertEquals(1, persistedPacks.size)
+            val persisted = persistedPacks.single()
+            assertEquals(recached.id, persisted.id)
+
+            val firstPath = persisted.icons.single { it.name == "first" }.localFilePath
+            val secondPath = persisted.icons.single { it.name == "second" }.localFilePath
+            assertTrue(firstPath.isNotBlank())
+            assertTrue(secondPath.isNotBlank())
+            assertTrue(fileSystem.exists(FileRef(firstPath)), "Expected newly cached first icon to exist after old delete cleanup")
+            assertTrue(fileSystem.exists(FileRef(secondPath)), "Expected newly cached second icon to exist after old delete cleanup")
+            assertContentEquals(reimportedFirstBytes, fileSystem.readBytes(FileRef(firstPath)))
+            assertContentEquals(reimportedSecondBytes, fileSystem.readBytes(FileRef(secondPath)))
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun updateStaleGenerationCleanupRaceDoesNotDeleteConcurrentlyReadoptedGenerationCache() = runTest {
+        val initialFirstBytes = byteArrayOf(1, 2, 3)
+        val readoptedFirstBytes = byteArrayOf(7, 8, 9)
+        var currentPackJson = packJson("first" to firstIconUrl)
+        var currentFirstBytes = initialFirstBytes
+        val staleDeleteEntered = CompletableDeferred<String>()
+        val allowStaleDelete = CompletableDeferred<Unit>()
+        val fileSystem = MemoryFileSystem()
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        rawPackUrl -> respond(
+                            content = currentPackJson,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> respond(
+                            content = currentFirstBytes,
+                            headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                        )
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val initialPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val initialCached = assertSuccess<IconPack>(
+                repository.cacheIcons(initialPack.id, listOf(firstIconUrl)),
+            )
+            val gen1Dir = initialCached.icons.single().localFilePath.substringBeforeLast('/')
+
+            // 1. Update pack from Gen1 to Gen2 and suspend right before actual deletion of stale Gen1 directory.
+            currentPackJson = packJson("replacement" to replacementIconUrl)
+            fileSystem.onBeforeDeleteRecursively = { target ->
+                if (target == gen1Dir && staleDeleteEntered.complete(target)) {
+                    allowStaleDelete.await()
+                }
+            }
+            val updateToGen2Job = async { repository.update(initialPack.id) }
+            assertEquals(gen1Dir, staleDeleteEntered.await())
+
+            // 2. Concurrently revert/re-import back to Gen1 and cache its icon, then resume the stale Gen1 cleanup.
+            currentPackJson = packJson("first" to firstIconUrl)
+            currentFirstBytes = readoptedFirstBytes
+            val revertAndCacheJob = async {
+                val reverted = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+                assertSuccess<IconPack>(repository.cacheIcons(reverted.id, listOf(firstIconUrl)))
+            }
+            runCurrent()
+            allowStaleDelete.complete(Unit)
+
+            // 3. Wait for both operations to finish and verify the re-adopted Gen1 metadata and cached file remain intact.
+            assertSuccess<IconPack>(updateToGen2Job.await())
+            val recached = revertAndCacheJob.await()
+
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(recached.id, persisted.id)
+            assertEquals(listOf("first"), persisted.icons.map { it.name })
+            val firstPath = persisted.icons.single().localFilePath
+            assertTrue(firstPath.isNotBlank())
+            assertTrue(fileSystem.exists(FileRef(firstPath)), "Expected re-adopted generation icon to exist after stale cleanup")
+            assertContentEquals(readoptedFirstBytes, fileSystem.readBytes(FileRef(firstPath)))
+        } finally {
+            httpClient.close()
+        }
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
@@ -1222,6 +1393,7 @@ class RealIconPackRepositoryTest {
         private val createdDirectories = mutableSetOf<String>()
         val recursiveDeletes = mutableListOf<Pair<String, String>>()
         var onWrite: ((String) -> Unit)? = null
+        var onBeforeDeleteRecursively: (suspend (String) -> Unit)? = null
         override val directories: AppDirectories = AppDirectories(
             cache = FileRef("/cache"),
             database = FileRef("/database"),
@@ -1257,6 +1429,7 @@ class RealIconPackRepositoryTest {
             check(target != root && target.startsWith("$root/")) {
                 "Refusing to recursively delete $target outside $root"
             }
+            onBeforeDeleteRecursively?.invoke(target)
             recursiveDeletes += target to root
             files.keys.filter { it == target || it.startsWith("$target/") }.forEach(files::remove)
             createdDirectories.filter { it == target || it.startsWith("$target/") }
