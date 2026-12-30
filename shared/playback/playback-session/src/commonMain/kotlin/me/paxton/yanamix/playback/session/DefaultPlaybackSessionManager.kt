@@ -78,6 +78,7 @@ class DefaultPlaybackSessionManager(
                 playSessionId = request.playSessionId,
                 mediaSourceId = request.mediaSourceId,
                 resumePosition = request.resumePosition,
+                serverDeletionEpoch = request.serverDeletionEpoch,
                 lastKnownPosition = request.resumePosition?.position,
                 lastProgressReportedAt = null,
                 lastProgressReport = null,
@@ -155,6 +156,7 @@ class DefaultPlaybackSessionManager(
             isPaused = isPaused,
             playSessionId = state.playSessionId,
             mediaSourceId = state.mediaSourceId,
+            serverDeletionEpoch = state.serverDeletionEpoch,
         )
         val result = try {
             progressSink?.enqueue(report)?.let { domainResult ->
@@ -283,6 +285,7 @@ class DefaultPlaybackSessionManager(
             duration = state.media.duration,
             playSessionId = state.playSessionId,
             mediaSourceId = state.mediaSourceId,
+            serverDeletionEpoch = state.serverDeletionEpoch,
         )
         val onSuccess: () -> Unit = {
             if (removeWhenStopped) {
@@ -368,6 +371,7 @@ class DefaultPlaybackSessionManager(
         val playSessionId: String?,
         val mediaSourceId: String?,
         val resumePosition: PlaybackPosition?,
+        val serverDeletionEpoch: Long?,
         val lastKnownPosition: Duration?,
         val lastProgressReportedAt: Duration?,
         val lastProgressReport: PlaybackProgressReportState?,

@@ -28,21 +28,37 @@ private val pendingProgressJson = DataJson.strictQueuePayload
 suspend fun PendingOperationStore.enqueueProgress(
     report: PlaybackProgressReport,
     lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
-): PendingOperationRecord = enqueue(
-    PendingOperationInput(
-        serverId = report.serverId.value,
-        userId = report.userId.value,
-        entityId = report.mediaId.value,
-        kind = PendingOperationKind.SetProgress,
-        payload = pendingProgressJson.encodeToString(
-            PendingProgressPayload(
-                positionMs = report.position.inWholeMilliseconds,
-                durationMs = report.duration?.inWholeMilliseconds,
-                lastPlayedEpochMs = lastPlayedEpochMs,
-                isPaused = report.isPaused,
-                playSessionId = report.playSessionId,
-                mediaSourceId = report.mediaSourceId,
-            ),
+): PendingOperationRecord = enqueue(progressInput(report, lastPlayedEpochMs))
+
+suspend fun PendingOperationStore.enqueueProgressIfCurrent(
+    report: PlaybackProgressReport,
+    lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
+): PendingOperationRecord? {
+    val input = progressInput(report, lastPlayedEpochMs)
+    val expectedDeletionEpoch = report.serverDeletionEpoch
+    return if (expectedDeletionEpoch != null) {
+        enqueueIfCurrent(input, expectedDeletionEpoch = expectedDeletionEpoch)
+    } else {
+        enqueue(input)
+    }
+}
+
+private fun progressInput(
+    report: PlaybackProgressReport,
+    lastPlayedEpochMs: Long,
+): PendingOperationInput = PendingOperationInput(
+    serverId = report.serverId.value,
+    userId = report.userId.value,
+    entityId = report.mediaId.value,
+    kind = PendingOperationKind.SetProgress,
+    payload = pendingProgressJson.encodeToString(
+        PendingProgressPayload(
+            positionMs = report.position.inWholeMilliseconds,
+            durationMs = report.duration?.inWholeMilliseconds,
+            lastPlayedEpochMs = lastPlayedEpochMs,
+            isPaused = report.isPaused,
+            playSessionId = report.playSessionId,
+            mediaSourceId = report.mediaSourceId,
         ),
     ),
 )
@@ -50,22 +66,38 @@ suspend fun PendingOperationStore.enqueueProgress(
 suspend fun PendingOperationStore.enqueueStop(
     report: PlaybackStopReport,
     lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
-): PendingOperationRecord = enqueue(
-    PendingOperationInput(
-        serverId = report.serverId.value,
-        userId = report.userId.value,
-        entityId = report.mediaId.value,
-        kind = PendingOperationKind.SetProgress,
-        payload = pendingProgressJson.encodeToString(
-            PendingProgressPayload(
-                positionMs = report.position.inWholeMilliseconds,
-                durationMs = report.duration?.inWholeMilliseconds,
-                lastPlayedEpochMs = lastPlayedEpochMs,
-                isPaused = false,
-                playSessionId = report.playSessionId,
-                mediaSourceId = report.mediaSourceId,
-                isStop = true,
-            ),
+): PendingOperationRecord = enqueue(stopInput(report, lastPlayedEpochMs))
+
+suspend fun PendingOperationStore.enqueueStopIfCurrent(
+    report: PlaybackStopReport,
+    lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
+): PendingOperationRecord? {
+    val input = stopInput(report, lastPlayedEpochMs)
+    val expectedDeletionEpoch = report.serverDeletionEpoch
+    return if (expectedDeletionEpoch != null) {
+        enqueueIfCurrent(input, expectedDeletionEpoch = expectedDeletionEpoch)
+    } else {
+        enqueue(input)
+    }
+}
+
+private fun stopInput(
+    report: PlaybackStopReport,
+    lastPlayedEpochMs: Long,
+): PendingOperationInput = PendingOperationInput(
+    serverId = report.serverId.value,
+    userId = report.userId.value,
+    entityId = report.mediaId.value,
+    kind = PendingOperationKind.SetProgress,
+    payload = pendingProgressJson.encodeToString(
+        PendingProgressPayload(
+            positionMs = report.position.inWholeMilliseconds,
+            durationMs = report.duration?.inWholeMilliseconds,
+            lastPlayedEpochMs = lastPlayedEpochMs,
+            isPaused = false,
+            playSessionId = report.playSessionId,
+            mediaSourceId = report.mediaSourceId,
+            isStop = true,
         ),
     ),
 )

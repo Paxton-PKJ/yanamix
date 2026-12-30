@@ -9,6 +9,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
@@ -17,6 +19,7 @@ import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.decodePendingProgressPayload
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
@@ -70,6 +73,8 @@ class RealPlaybackUseCase(
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
     private val cache: YanamixCache? = null,
     private val storageContext: CoroutineContext = EmptyCoroutineContext,
+    private val sqlCacheLifecycle: SqlCacheLifecycle? = null,
+    private val pendingOperationStore: PendingOperationStore? = null,
     private val seriesDetailCache: PlaybackSeriesDetailCache? = null,
     private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
@@ -78,6 +83,7 @@ class RealPlaybackUseCase(
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> {
         val prepareSequence = nextPrepareSequence()
         return withStorageErrorMapping {
+            val serverDeletionEpoch = pendingOperationStore?.currentDeletionEpoch(request.ref.serverId.value)
             val authVersion = authSessionLifecycle.currentVersion(request.ref.serverId)
             val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
             if (!authSessionLifecycle.isCurrent(request.ref.serverId, authVersion)) {
@@ -157,6 +163,7 @@ class RealPlaybackUseCase(
                         playSessionId = playback.playSessionId,
                         mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
                         resumePosition = resumePosition,
+                        serverDeletionEpoch = serverDeletionEpoch,
                         validateBeforeInstall = {
                             validateSessionForInstall(request.ref, sessionFingerprint, authVersion, prepareSequence)
                         },
@@ -198,6 +205,7 @@ class RealPlaybackUseCase(
                 cacheKey = ref.mediaId.value,
             )
             playbackCacheCoordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { commitIfCurrent ->
+                val writeEpoch = sqlCacheLifecycle?.currentWriteEpoch(CacheScope(ref.serverId, session.user.id))
                 val capabilities = playerFactory.resolveCapabilities()
                 val playbackRequest = DatasourcePlaybackRequest(
                     ref = ref,
@@ -222,12 +230,25 @@ class RealPlaybackUseCase(
                     is DomainResult.Success -> {
                         if (playbackTracksCache != null) {
                             commitIfCurrent {
-                                val currentSession = readSession(ref.serverId)
-                                if (currentSession?.cacheFingerprint() != sessionFingerprint) {
-                                    false
+                                if (playbackTracksCache is PlaybackTracksCacheStore) {
+                                    playbackTracksCache.writeFenced(
+                                        ref = ref,
+                                        userId = session.user.id,
+                                        playback = playback,
+                                        media = result.value,
+                                        expectedWriteEpoch = writeEpoch,
+                                        validateSession = {
+                                            readSession(ref.serverId)?.cacheFingerprint() == sessionFingerprint
+                                        },
+                                    )
                                 } else {
-                                    playbackTracksCache.write(ref, session.user.id, playback, result.value)
-                                    true
+                                    val currentSession = readSession(ref.serverId)
+                                    if (currentSession?.cacheFingerprint() != sessionFingerprint) {
+                                        false
+                                    } else {
+                                        playbackTracksCache.write(ref, session.user.id, playback, result.value)
+                                        true
+                                    }
                                 }
                             }
                         }
