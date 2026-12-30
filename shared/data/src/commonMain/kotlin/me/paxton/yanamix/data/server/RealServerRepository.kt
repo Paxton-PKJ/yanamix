@@ -48,7 +48,9 @@ class RealServerRepository(
     private val invalidateInFlightCache: suspend (ServerId) -> Unit = {},
     private val discardPendingOperations: suspend (ServerId) -> Unit = {},
     private val cpuDispatcher: CoroutineDispatcher,
+    private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
+    private val onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
     // Keep the original function-last signature for positional and trailing-lambda callers.
     constructor(
@@ -67,7 +69,9 @@ class RealServerRepository(
         invalidateInFlightCache = invalidateInFlightCache,
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = Dispatchers.Default,
+        authSessionLifecycle = AuthSessionLifecycle(),
         onSessionUpdated = onSessionUpdated,
+        onSessionIdentityChanged = {},
     )
 
     private val recordStore = ServerRecordStore(settingsStore, cpuDispatcher)
@@ -183,6 +187,7 @@ class RealServerRepository(
             is DatasourceResult.Success -> {
                 val user = restored.value.user
                 var persisted = false
+                var sessionIdentityChanged = false
                 val result = sidebarStorageMutex.withLock {
                     val currentRecords = readRecords()
                     val currentRecord = currentRecords.find { it.id == serverId.value }
@@ -218,10 +223,15 @@ class RealServerRepository(
                             userName = user.displayName,
                         ),
                     )
+                    sessionIdentityChanged = currentSession.userId != user.id.value ||
+                        currentSession.sessionIdExcluding(token) != restored.value.sessionId
                     consistencyGuard.withMutation {
                         writeRecords(currentRecords.map { item ->
                             if (item.id == serverId.value) nextRecord else item
                         })
+                        if (nextRecord.session != currentSession) {
+                            authSessionLifecycle.advance(serverId)
+                        }
                     }
                     persisted = true
                     DomainResult.Success(
@@ -234,7 +244,10 @@ class RealServerRepository(
                     // 与「启动成员同步」，是恢复本地一致性的必要后续。区间内没有网络请求，也不含登录
                     // 流程；唯一可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句
                     // （PendingOperationStore.drainBucket 的锁段），故等待不是无限期的。
-                    runNonCancellableLocalTransaction { onSessionUpdated(serverId) }
+                    runNonCancellableLocalTransaction {
+                        if (sessionIdentityChanged) onSessionIdentityChanged(serverId)
+                        onSessionUpdated(serverId)
+                    }
                 }
                 result
             }
@@ -338,7 +351,10 @@ class RealServerRepository(
                 if (persisted is DomainResult.Success) {
                     // ── 最小不可取消区（同 currentUser）──：登录结果已持久化，钩子是恢复本地一致性的
                     // 必要后续；区间内没有网络请求、也没有整个登录流程。
-                    runNonCancellableLocalTransaction { onSessionUpdated(serverId) }
+                    runNonCancellableLocalTransaction {
+                        onSessionIdentityChanged(serverId)
+                        onSessionUpdated(serverId)
+                    }
                 } else {
                     currentCoroutineContext().ensureActive()
                 }
@@ -387,7 +403,8 @@ class RealServerRepository(
         // logout 保留磁盘缓存，但旧会话发起的在途请求不得在本地登录态清除后继续写入或广播。
         invalidateInFlightCache(serverId)
 
-        sidebarStorageMutex.withLock {
+        var clearedLocalSession = false
+        val logoutResult = sidebarStorageMutex.withLock {
             val currentRecords = readRecords()
             val currentRecord = currentRecords.find { it.id == serverId.value }
                 ?: return@withLock DomainResult.Success(Unit)
@@ -404,18 +421,21 @@ class RealServerRepository(
             }
             // ── 最小不可取消区（同 deleteServer）──
             // token 与服务器记录中的 session 共同表示同一份本地登录状态；清空 token 后若被取消，
-            // 必须让记录写回（或失败时的完整回滚）在 NonCancellable 中跑完，随后再向调用方传播取消。
-            runNonCancellableLocalTransaction {
+            // 必须让记录写回（或失败时的完整回滚）在 NonCancellable 中跑完，随后再在锁外完成
+            // 会话失效通知并向调用方传播取消。
+            runNonCancellableLocalTransaction(ensureActiveAfter = false) {
                 consistencyGuard.withMutation {
                     var tokenWriteAttempted = false
                     var recordsWriteAttempted = false
                     try {
                         tokenWriteAttempted = true
                         tokenStore.write(storageTokenKey, null)
+                        authSessionLifecycle.advance(serverId)
                         recordsWriteAttempted = true
                         writeRecords(currentRecords.map { item ->
                             if (item.id == serverId.value) currentRecord.copy(session = null) else item
                         })
+                        authSessionLifecycle.advance(serverId)
                     } catch (error: Throwable) {
                         // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败（含存储层
                         // 主动抛出 CancellationException）都必须先完成完整回滚，否则会留下“记录仍显示已登录
@@ -438,10 +458,17 @@ class RealServerRepository(
                         )
                     }
                     consistencyGuard.markSessionConfirmed(serverId)
+                    clearedLocalSession = session != null || currentToken != null
                     DomainResult.Success(Unit)
                 }
             }
         }
+        if (clearedLocalSession) {
+            runNonCancellableLocalTransaction { onSessionIdentityChanged(serverId) }
+        } else {
+            currentCoroutineContext().ensureActive()
+        }
+        logoutResult
     }
 
     override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
@@ -449,6 +476,7 @@ class RealServerRepository(
         // 不会丢失持久数据；反过来若延后，旧请求可能在 SQL 清空之后把已删除服务器的数据写回来。
         invalidateInFlightCache(serverId)
         var remoteLogoutSession: DatasourceAuthSession? = null
+        var deletedLocalServer = false
         val localResult = sidebarStorageMutex.withLock {
             val initialRecords = readRecords()
             if (initialRecords.none { it.id == serverId.value }) {
@@ -478,7 +506,7 @@ class RealServerRepository(
             // records → token）若被打断，都会留下半套本地状态——最典型的是「服务器还在，它的待同步
             // 意图却没了」，或「记录还在、token 已清」。区间内没有网络请求，也不含登录流程；唯一
             // 可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句，故等待不是无限期的。
-            runNonCancellableLocalTransaction {
+            runNonCancellableLocalTransaction(ensureActiveAfter = false) {
                 // Cache invalidation precedes account-storage mutation: if it fails, the server, token,
                 // active selection, and sidebar pins remain untouched. Losing cache before a later storage
                 // rollback is safe because cache data is disposable and can be fetched again.
@@ -505,8 +533,10 @@ class RealServerRepository(
                         writeSidebarPinnedIds(remainingPinnedIds)
                         recordsWriteAttempted = true
                         writeRecords(remaining)
+                        authSessionLifecycle.advance(serverId)
                         tokenWriteAttempted = true
                         tokenStore.write(storageTokenKey, null)
+                        authSessionLifecycle.advance(serverId)
                         consistencyGuard.markSessionConfirmed(serverId)
                         null
                     } catch (error: Throwable) {
@@ -539,8 +569,14 @@ class RealServerRepository(
                 } else {
                     null
                 }
+                deletedLocalServer = true
                 DomainResult.Success(Unit)
             }
+        }
+        if (deletedLocalServer) {
+            runNonCancellableLocalTransaction { onSessionIdentityChanged(serverId) }
+        } else {
+            currentCoroutineContext().ensureActive()
         }
         if (localResult is DomainResult.Failure) return@withStorageErrorMapping localResult
 
@@ -687,6 +723,7 @@ class RealServerRepository(
             consistencyGuard.withMutation {
                 try {
                     tokenStore.write(storageTokenKey, token)
+                    authSessionLifecycle.advance(serverId)
                 } catch (error: Throwable) {
                     // TokenStore 契约不保证抛出存储异常或 CancellationException 前未落盘新凭据（例如底层先写入
                     // 再在提交/返回阶段失败），因此首次 token 写入失败也必须先补偿恢复原凭据，避免旧服务器记录配到新凭据；
@@ -711,6 +748,7 @@ class RealServerRepository(
 
                 try {
                     writeRecords(previousRecords.filterNot { it.id == record.id } + record)
+                    authSessionLifecycle.advance(serverId)
                 } catch (error: Throwable) {
                     val rollback = rollbackLoginStorage(
                         storageTokenKey = storageTokenKey,

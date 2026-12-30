@@ -3,12 +3,19 @@ package me.paxton.yanamix.data.playback
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
@@ -37,6 +44,7 @@ import me.paxton.yanamix.datasource.api.DatasourceSurfaceHost
 import me.paxton.yanamix.datasource.api.DatasourceVideoDecoder
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaId
@@ -59,6 +67,8 @@ import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
 import me.paxton.yanamix.playback.testing.FakePlaybackReporter
@@ -71,6 +81,7 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RealPlaybackUseCaseTest {
     private val serverId = ServerId("server-1")
     private val mediaRef = MediaRef(serverId, MediaId("media-1"))
@@ -690,11 +701,749 @@ class RealPlaybackUseCaseTest {
         assertIs<PlaybackError.ResponseFailure>(failure.error)
     }
 
-    private fun episodeSummary(id: String, season: Int, number: Int): EpisodeSummary = EpisodeSummary(
+    @Test
+    fun prepareRunsPlaybackAndDetailsConcurrently() = runTest {
+        val playbackGate = CompletableDeferred<Unit>()
+        val detailsGate = CompletableDeferred<Unit>()
+        val datasource = FakePlaybackDatasource(
+            playbackGate = playbackGate,
+            detailsGate = detailsGate,
+        )
+        val useCase = useCase(datasource)
+
+        val preparedDeferred = async { useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false)) }
+        testScheduler.runCurrent()
+
+        assertEquals(1, datasource.playbackCalls, "playback should be in flight")
+        assertEquals(1, datasource.detailsCalls, "details should start concurrently without waiting for playback")
+        assertTrue(!preparedDeferred.isCompleted)
+
+        detailsGate.complete(Unit)
+        playbackGate.complete(Unit)
+        assertIs<DomainResult.Success<PreparedPlayback>>(preparedDeferred.await())
+    }
+
+    @Test
+    fun prepareWarmCacheEpisodeCompletesInOneSimulatedRoundTrip() = runTest {
+        val rttMs = 50L
+        val seriesId = MediaId("series-1")
+        val episodeRef = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val episodes = listOf(
+            episodeSummary("ep-1", season = 1, number = 1),
+            episodeSummary("ep-2", season = 1, number = 2),
+            episodeSummary("ep-3", season = 1, number = 3),
+        )
+        val seriesDetail = MediaDetail(ref = seriesRef, title = "Series", type = MediaType.Series, episodes = episodes)
+        val datasource = FakePlaybackDatasource(
+            playback = datasourcePlaybackFixture(
+                mediaId = episodeRef.mediaId,
+                sources = listOf(directPlaybackSourceFixture(id = "source-1", uri = "https://media.example.invalid/ep-2.mp4")),
+                duration = 10.minutes,
+            ),
+            detailsByRef = mapOf(
+                episodeRef to MediaDetail(ref = episodeRef, title = "Episode Two", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to seriesDetail,
+            ),
+            playbackDelayMs = rttMs,
+            detailsDelayByRefMs = mapOf(
+                episodeRef to rttMs,
+                // EmbyDetailsResource loads a Series in 2 sequential RTTs (3 HTTP calls).
+                seriesRef to rttMs * 2,
+            ),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache(
+            initialEntries = mapOf((seriesRef to UserId("user-1")) to CachedSeriesEntry(seriesDetail, cachedAtMs = 0L)),
+        )
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = seriesCache,
+        )
+
+        val startTime = testScheduler.currentTime
+        val result = useCase.prepare(PlaybackPrepareRequest(episodeRef, resume = false))
+        val elapsedMs = testScheduler.currentTime - startTime
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(result).value
+        assertEquals(rttMs, elapsedMs, "Warm-cache episode prepare must complete in 1 simulated RTT ($rttMs ms)")
+        assertEquals(1, datasource.playbackCalls)
+        assertEquals(listOf(episodeRef), datasource.detailsRefs, "Warm cache must not fetch parent series over network")
+        assertEquals(listOf(seriesRef to UserId("user-1")), seriesCache.readRequests)
+        assertEquals(0, seriesCache.writeAttempts.size)
+        assertEquals(3, prepared.media.episodeContext?.episodes?.size)
+        assertEquals(1, prepared.media.episodeContext?.currentIndex)
+    }
+
+    @Test
+    fun prepareColdCacheEpisodePopulatesCacheThenSubsequentSwitchCompletesInOneRoundTrip() = runTest {
+        val rttMs = 50L
+        val seriesId = MediaId("series-1")
+        val ep1Ref = MediaRef(serverId, MediaId("ep-1"))
+        val ep2Ref = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val episodes = listOf(
+            episodeSummary("ep-1", season = 1, number = 1),
+            episodeSummary("ep-2", season = 1, number = 2),
+        )
+        val seriesDetail = MediaDetail(ref = seriesRef, title = "Series", type = MediaType.Series, episodes = episodes)
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep1Ref to MediaDetail(ref = ep1Ref, title = "Episode One", type = MediaType.Episode, seriesId = seriesId),
+                ep2Ref to MediaDetail(ref = ep2Ref, title = "Episode Two", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to seriesDetail,
+            ),
+            playbackDelayMs = rttMs,
+            detailsDelayByRefMs = mapOf(
+                ep1Ref to rttMs,
+                ep2Ref to rttMs,
+                seriesRef to rttMs * 2,
+            ),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache()
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = seriesCache,
+        )
+
+        val coldStart = testScheduler.currentTime
+        val first = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)),
+        ).value
+        val coldElapsedMs = testScheduler.currentTime - coldStart
+
+        assertEquals(rttMs * 3, coldElapsedMs, "Cold-cache episode prepare should take 3 RTTs (1 parallel + 2 series)")
+        assertEquals(0, first.media.episodeContext?.currentIndex)
+        assertEquals(1, seriesCache.committedWrites.size)
+        assertEquals(listOf(ep1Ref, seriesRef), datasource.detailsRefs)
+
+        val warmStart = testScheduler.currentTime
+        val second = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
+        ).value
+        val warmElapsedMs = testScheduler.currentTime - warmStart
+
+        assertEquals(rttMs, warmElapsedMs, "Subsequent episode switch in same series should hit cache and take 1 RTT")
+        assertEquals(1, second.media.episodeContext?.currentIndex)
+        assertEquals(1, seriesCache.committedWrites.size, "Warm switch must reuse CachedMediaDetail")
+        assertEquals(listOf(ep1Ref, seriesRef, ep2Ref), datasource.detailsRefs)
+    }
+
+    @Test
+    fun prepareForMovieCompletesInOneSimulatedRoundTrip() = runTest {
+        val rttMs = 50L
+        val datasource = FakePlaybackDatasource(
+            detail = MediaDetail(ref = mediaRef, title = "Movie", type = MediaType.Movie),
+            playbackDelayMs = rttMs,
+            detailsDelayByRefMs = mapOf(mediaRef to rttMs),
+        )
+        val useCase = useCase(datasource)
+
+        val startTime = testScheduler.currentTime
+        val result = useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false))
+        val elapsedMs = testScheduler.currentTime - startTime
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(result).value
+        assertEquals(rttMs, elapsedMs, "Movie prepare must complete in 1 simulated RTT ($rttMs ms)")
+        assertNull(prepared.media.episodeContext)
+        assertEquals("Movie", prepared.media.title)
+    }
+
+    @Test
+    fun prepareStaleCachedSeriesMissingCurrentEpisodeFallsBackToDatasourceAndRefreshesCache() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep3Ref = MediaRef(serverId, MediaId("ep-3"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val staleSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1),
+                episodeSummary("ep-2", season = 1, number = 2),
+            ),
+        )
+        val freshSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1),
+                episodeSummary("ep-2", season = 1, number = 2),
+                episodeSummary("ep-3", season = 1, number = 3),
+            ),
+        )
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep3Ref to MediaDetail(ref = ep3Ref, title = "Episode Three", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to freshSeries,
+            ),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache(
+            initialEntries = mapOf((seriesRef to UserId("user-1")) to CachedSeriesEntry(staleSeries, cachedAtMs = 0L)),
+        )
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = seriesCache,
+        )
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(ep3Ref, resume = false)),
+        ).value
+
+        assertEquals(1, seriesCache.readRequests.size)
+        assertEquals(listOf(ep3Ref, seriesRef), datasource.detailsRefs)
+        assertEquals(1, seriesCache.committedWrites.size)
+        assertEquals(3, prepared.media.episodeContext?.episodes?.size)
+        assertEquals(2, prepared.media.episodeContext?.currentIndex)
+        assertEquals("ep-2", prepared.media.episodeContext?.previous?.id)
+    }
+
+    @Test
+    fun prepareExpiredCachedSeriesFetchesFreshSeriesAndRefreshesCache() = runTest {
+        val ttlMs = 12 * 60 * 60 * 1000L
+        var nowMs = 1_000L
+        val seriesId = MediaId("series-1")
+        val ep2Ref = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val staleSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1),
+                episodeSummary("ep-2", season = 1, number = 2),
+            ),
+        )
+        val freshSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1),
+                episodeSummary("ep-2", season = 1, number = 2),
+                episodeSummary("ep-3", season = 1, number = 3),
+            ),
+        )
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep2Ref to MediaDetail(ref = ep2Ref, title = "Episode Two", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to freshSeries,
+            ),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache(
+            initialEntries = mapOf((seriesRef to UserId("user-1")) to CachedSeriesEntry(staleSeries, cachedAtMs = nowMs)),
+            clock = { nowMs },
+            maxAgeMs = ttlMs,
+        )
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = seriesCache,
+        )
+
+        // Advance past the cache TTL so the cached episode list is stale even though ep-2 is present.
+        nowMs += ttlMs
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
+        ).value
+
+        assertEquals(listOf(ep2Ref, seriesRef), datasource.detailsRefs)
+        assertEquals(3, prepared.media.episodeContext?.episodes?.size)
+        assertEquals("ep-3", prepared.media.episodeContext?.next?.id)
+        assertEquals(1, seriesCache.committedWrites.size)
+    }
+
+    @Test
+    fun prepareStaleCachedEpisodeWatchedStateFetchesFreshSeries() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep1Id = MediaId("ep-1")
+        val ep2Id = MediaId("ep-2")
+        val ep2Ref = MediaRef(serverId, ep2Id)
+        val seriesRef = MediaRef(serverId, seriesId)
+        val userId = UserId("user-1")
+        val cachedEp2State = WatchedState(serverId, userId, ep2Id, WatchStatus.Unwatched)
+        val freshEp2State = WatchedState(
+            serverId = serverId,
+            userId = userId,
+            mediaId = ep2Id,
+            status = WatchStatus.InProgress,
+            position = PlaybackPosition(position = 5.minutes, duration = 10.minutes),
+        )
+        val staleSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1, watchedState = WatchedState(serverId, userId, ep1Id, WatchStatus.Unwatched)),
+                episodeSummary("ep-2", season = 1, number = 2, watchedState = cachedEp2State),
+            ),
+        )
+        val freshSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1, watchedState = WatchedState(serverId, userId, ep1Id, WatchStatus.Watched)),
+                episodeSummary("ep-2", season = 1, number = 2, watchedState = freshEp2State),
+            ),
+        )
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep2Ref to MediaDetail(
+                    ref = ep2Ref,
+                    title = "Episode Two",
+                    type = MediaType.Episode,
+                    seriesId = seriesId,
+                    watchedState = freshEp2State,
+                ),
+                seriesRef to freshSeries,
+            ),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache(
+            initialEntries = mapOf((seriesRef to userId) to CachedSeriesEntry(staleSeries, cachedAtMs = 0L)),
+        )
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = seriesCache,
+        )
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = true)),
+        ).value
+
+        assertEquals(listOf(ep2Ref, seriesRef), datasource.detailsRefs)
+        assertEquals(1, seriesCache.committedWrites.size)
+        val context = prepared.media.episodeContext
+        assertEquals(true, context?.episodes?.get(0)?.watched, "Fresh sibling watched state must replace stale cache")
+        assertEquals(0.5f, context?.episodes?.get(1)?.progress)
+    }
+
+    @Test
+    fun prepareCacheMissWithoutSeriesCacheFallsBackToDatasourceDetails() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep2Ref = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val seriesDetail = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1),
+                episodeSummary("ep-2", season = 1, number = 2),
+            ),
+        )
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep2Ref to MediaDetail(ref = ep2Ref, title = "Episode Two", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to seriesDetail,
+            ),
+        )
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = null,
+        )
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
+        ).value
+
+        assertEquals(listOf(ep2Ref, seriesRef), datasource.detailsRefs)
+        assertEquals(1, prepared.media.episodeContext?.currentIndex)
+    }
+
+    @Test
+    fun accountSwitchDuringInFlightPrepareDoesNotMixCachedOrWrittenSeriesAcrossAccounts() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep2Ref = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val userA = UserId("user-a")
+        val userB = UserId("user-b")
+        val userASeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series For User A",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1),
+                episodeSummary("ep-2", season = 1, number = 2),
+            ),
+        )
+        val userBSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series For User B",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1, watchedState = WatchedState(serverId, userB, MediaId("ep-1"), WatchStatus.Watched)),
+                episodeSummary("ep-2", season = 1, number = 2),
+            ),
+        )
+        val playbackGate = CompletableDeferred<Unit>()
+        val detailsGate = CompletableDeferred<Unit>()
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore, sessionId = "session-a", userId = userA.value, token = "token-a")
+
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep2Ref to MediaDetail(ref = ep2Ref, title = "Episode Two", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to userASeries,
+            ),
+            playbackGate = playbackGate,
+            detailsGate = detailsGate,
+            detailsGateRefs = setOf(ep2Ref),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache(
+            initialEntries = mapOf((seriesRef to userB) to CachedSeriesEntry(userBSeries, cachedAtMs = 0L)),
+            activeSessionCheck = { session ->
+                me.paxton.yanamix.data.media.readStoredSession(serverId, settingsStore, tokenStore)?.let { current ->
+                    current.sessionId == session.sessionId &&
+                        current.user.id == session.user.id &&
+                        current.accessToken == session.accessToken
+                } ?: false
+            },
+        )
+        val useCase = useCase(
+            datasource = datasource,
+            writeSession = false,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            seriesDetailCache = seriesCache,
+        )
+
+        val inFlight = async { useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)) }
+        testScheduler.runCurrent()
+
+        // Switch the active account to User B while User A's playback + episode detail are in flight.
+        writeStoredSession(settingsStore, tokenStore, sessionId = "session-b", userId = userB.value, token = "token-b")
+        playbackGate.complete(Unit)
+        detailsGate.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(inFlight.await())
+        assertIs<PlaybackError.AuthenticationExpired>(
+            failure.error,
+            "Stale User A prepare must fail instead of installing a session after account switch",
+        )
+
+        assertEquals(listOf(seriesRef to userA), seriesCache.readRequests, "Cache read must bind to originating User A")
+        assertEquals(userA, datasource.detailsSessionsByRef[seriesRef]?.single()?.user?.id, "Series fetch must use originating User A session")
+        assertEquals(1, seriesCache.writeAttempts.size)
+        assertEquals(0, seriesCache.committedWrites.size, "Write-back must be rejected after account switch")
+        assertNull(seriesCache.storedEntry(seriesRef, userA), "User A must not be written after switching to User B")
+        assertEquals(userBSeries, seriesCache.storedEntry(seriesRef, userB)?.detail, "User B cache must remain untouched")
+    }
+
+    @Test
+    fun accountSwitchDuringInFlightSeriesFetchRejectsCacheWriteBack() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep1Ref = MediaRef(serverId, MediaId("ep-1"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val userA = UserId("user-a")
+        val userB = UserId("user-b")
+        val userASeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series For User A",
+            type = MediaType.Series,
+            episodes = listOf(episodeSummary("ep-1", season = 1, number = 1)),
+        )
+        val seriesGate = CompletableDeferred<Unit>()
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore, sessionId = "session-a", userId = userA.value, token = "token-a")
+
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep1Ref to MediaDetail(ref = ep1Ref, title = "Episode One", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to userASeries,
+            ),
+            detailsGate = seriesGate,
+            detailsGateRefs = setOf(seriesRef),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache(
+            activeSessionCheck = { session ->
+                me.paxton.yanamix.data.media.readStoredSession(serverId, settingsStore, tokenStore)?.let { current ->
+                    current.sessionId == session.sessionId &&
+                        current.user.id == session.user.id &&
+                        current.accessToken == session.accessToken
+                } ?: false
+            },
+        )
+        val useCase = useCase(
+            datasource = datasource,
+            writeSession = false,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            seriesDetailCache = seriesCache,
+        )
+
+        val inFlight = async { useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)) }
+        testScheduler.runCurrent()
+
+        // Confirm series fetch is in flight for User A, then switch account to User B before it resolves.
+        assertEquals(listOf(ep1Ref, seriesRef), datasource.detailsRefs)
+        writeStoredSession(settingsStore, tokenStore, sessionId = "session-b", userId = userB.value, token = "token-b")
+        seriesGate.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(inFlight.await())
+        assertIs<PlaybackError.AuthenticationExpired>(
+            failure.error,
+            "Stale User A prepare must fail when session changed during series fetch",
+        )
+        assertEquals(1, seriesCache.writeAttempts.size)
+        assertEquals(0, seriesCache.committedWrites.size, "Write-back must be rejected when session changed during series fetch")
+        assertNull(seriesCache.storedEntry(seriesRef, userA))
+        assertNull(seriesCache.storedEntry(seriesRef, userB))
+    }
+
+    @Test
+    fun cacheClearDuringInFlightSeriesFetchRejectsStaleWriteBack() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep1Ref = MediaRef(serverId, MediaId("ep-1"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val userId = UserId("user-1")
+        val preClearSeries = MediaDetail(
+            ref = seriesRef,
+            title = "Series Pre-Clear",
+            type = MediaType.Series,
+            episodes = listOf(episodeSummary("ep-1", season = 1, number = 1)),
+        )
+        val seriesGate = CompletableDeferred<Unit>()
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep1Ref to MediaDetail(ref = ep1Ref, title = "Episode One", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to preClearSeries,
+            ),
+            detailsGate = seriesGate,
+            detailsGateRefs = setOf(seriesRef),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache()
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = seriesCache,
+        )
+
+        val inFlight = async { useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)) }
+        testScheduler.runCurrent()
+
+        // Clear cache while series fetch is in flight for the same user.
+        assertEquals(listOf(ep1Ref, seriesRef), datasource.detailsRefs)
+        seriesCache.invalidate()
+        seriesGate.complete(Unit)
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(inFlight.await()).value
+        assertEquals("Series Pre-Clear", prepared.media.episodeContext?.seriesTitle)
+        assertEquals(1, seriesCache.writeAttempts.size)
+        assertEquals(0, seriesCache.committedWrites.size, "Write-back must be rejected after in-flight cache clear")
+        assertNull(seriesCache.storedEntry(seriesRef, userId))
+    }
+
+    @Test
+    fun sameAccountRapidEpisodeSwitchPreventsLatePrepareFromReplacingActiveSession() = runTest {
+        val seriesId = MediaId("series-1")
+        val ep1Ref = MediaRef(serverId, MediaId("ep-1"))
+        val ep2Ref = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val seriesDetail = MediaDetail(
+            ref = seriesRef,
+            title = "Series",
+            type = MediaType.Series,
+            episodes = listOf(
+                episodeSummary("ep-1", season = 1, number = 1),
+                episodeSummary("ep-2", season = 1, number = 2),
+            ),
+        )
+        val ep1Gate = CompletableDeferred<Unit>()
+        val reporter = FakePlaybackReporter()
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                ep1Ref to MediaDetail(ref = ep1Ref, title = "Episode One", type = MediaType.Episode, seriesId = seriesId),
+                ep2Ref to MediaDetail(ref = ep2Ref, title = "Episode Two", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to seriesDetail,
+            ),
+            detailsGate = ep1Gate,
+            detailsGateRefs = setOf(ep1Ref),
+            reporter = reporter,
+        )
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore)
+        val useCase = RealPlaybackUseCase(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            systemLanguageProvider = TestSystemLanguageProvider("en"),
+            tokenStore = tokenStore,
+            resolver = DefaultPlaybackResolver(),
+            sessionManager = DefaultPlaybackSessionManager(),
+            playerFactory = PlaybackTestMediaPlayerFactory(),
+            trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
+        )
+
+        val staleEp1 = async { useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)) }
+        testScheduler.runCurrent()
+
+        val activeEp2 = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
+        ).value
+        assertIs<DomainResult.Success<Unit>>(useCase.reportStarted(activeEp2.session, 1.minutes))
+
+        ep1Gate.complete(Unit)
+        val staleFailure = assertIs<DomainResult.Failure>(staleEp1.await())
+        assertIs<PlaybackError.MissingSession>(staleFailure.error)
+
+        assertEquals(0, reporter.stops.size, "Late ep-1 prepare must not stop active ep-2 session")
+        assertIs<DomainResult.Success<Unit>>(
+            useCase.reportProgress(activeEp2.session, 2.minutes, PlaybackProgressReason.Checkpoint, isPaused = false),
+        )
+        assertEquals(listOf(ep2Ref.mediaId), reporter.progresses.map { it.mediaId })
+        assertIs<DomainResult.Success<Unit>>(useCase.reportCompleted(activeEp2.session, 10.minutes))
+        assertEquals(listOf(ep2Ref.mediaId), reporter.stops.map { it.mediaId })
+    }
+
+    @Test
+    fun playbackFailureReturnsImmediatelyAndCancelsInFlightDetails() = runTest {
+        val neverCompletingDetailsGate = CompletableDeferred<Unit>()
+        var detailsCancelled = false
+        val datasource = FakePlaybackDatasource(
+            playbackResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("offline", cause = "network down")),
+            detailsGate = neverCompletingDetailsGate,
+            onDetailsCancelled = { detailsCancelled = true },
+        )
+        val useCase = useCase(datasource)
+
+        val result = useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<PlaybackError.NetworkFailure>(failure.error)
+        assertTrue(detailsCancelled, "In-flight details call must be cancelled when playback fails")
+    }
+
+    @Test
+    fun resolverFailureReturnsImmediatelyAndCancelsInFlightDetails() = runTest {
+        val neverCompletingDetailsGate = CompletableDeferred<Unit>()
+        var detailsCancelled = false
+        val datasource = FakePlaybackDatasource(
+            playback = datasourcePlaybackFixture(sources = emptyList()),
+            detailsGate = neverCompletingDetailsGate,
+            onDetailsCancelled = { detailsCancelled = true },
+        )
+        val useCase = useCase(datasource)
+
+        val result = useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<PlaybackError.ResolverFailure>(failure.error)
+        assertTrue(detailsCancelled, "In-flight details call must be cancelled when resolver fails")
+    }
+
+    @Test
+    fun trackSelectionFailureReturnsResolverErrorAndCancelsInFlightDetails() = runTest {
+        val neverCompletingDetailsGate = CompletableDeferred<Unit>()
+        var detailsCancelled = false
+        val datasource = FakePlaybackDatasource(
+            detailsGate = neverCompletingDetailsGate,
+            onDetailsCancelled = { detailsCancelled = true },
+        )
+        val failingTrackSelections = object : TrackSelectionRepository {
+            override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> =
+                DomainResult.Failure(DomainError.StorageFailure("disk read failed"))
+            override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> =
+                DomainResult.Success(Unit)
+            override fun observe(ref: MediaRef): Flow<UserTrackSelection?> = flowOf(null)
+        }
+        val useCase = useCase(
+            datasource = datasource,
+            trackSelectionRepository = failingTrackSelections,
+        )
+
+        val result = useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<PlaybackError.ResolverFailure>(failure.error)
+        assertTrue(detailsCancelled, "In-flight details call must be cancelled when track selection read fails")
+    }
+
+    @Test
+    fun detailsFailureAbortsOnlyWhenResumeIsTrue() = runTest {
+        val failingDetailsDatasource = FakePlaybackDatasource(
+            detailsResultsByRef = mapOf(
+                mediaRef to DatasourceResult.Failure(DatasourceError.NetworkFailure("detail failed")),
+            ),
+        )
+        val useCase = useCase(failingDetailsDatasource)
+
+        val resumeResult = useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true))
+        val failure = assertIs<DomainResult.Failure>(resumeResult)
+        assertIs<PlaybackError.NetworkFailure>(failure.error)
+
+        val freshResult = useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false))
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(freshResult).value
+        assertNull(prepared.media.title)
+        assertNull(prepared.media.episodeContext)
+        assertNull(prepared.resumePosition)
+    }
+
+    @Test
+    fun seriesFetchFailureDegradesEpisodeContextToNull() = runTest {
+        val seriesId = MediaId("series-1")
+        val episodeRef = MediaRef(serverId, MediaId("ep-1"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val datasource = FakePlaybackDatasource(
+            detailsByRef = mapOf(
+                episodeRef to MediaDetail(ref = episodeRef, title = "Episode One", type = MediaType.Episode, seriesId = seriesId),
+            ),
+            detailsResultsByRef = mapOf(
+                seriesRef to DatasourceResult.Failure(DatasourceError.NetworkFailure("series offline")),
+            ),
+        )
+        val seriesCache = FakePlaybackSeriesDetailCache()
+        val useCase = useCase(
+            datasource = datasource,
+            seriesDetailCache = seriesCache,
+        )
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(episodeRef, resume = false)),
+        ).value
+
+        assertEquals("Episode One", prepared.media.title)
+        assertNull(prepared.media.episodeContext)
+        assertEquals(0, seriesCache.writeAttempts.size)
+    }
+
+    @Test
+    fun cancellingInFlightPrepareCancelsBothPlaybackAndDetailsAndRethrowsCancellation() = runTest {
+        val playbackGate = CompletableDeferred<Unit>()
+        val detailsGate = CompletableDeferred<Unit>()
+        var playbackCancelled = false
+        var detailsCancelled = false
+        val datasource = FakePlaybackDatasource(
+            playbackGate = playbackGate,
+            detailsGate = detailsGate,
+            onPlaybackCancelled = { playbackCancelled = true },
+            onDetailsCancelled = { detailsCancelled = true },
+        )
+        val useCase = useCase(datasource)
+
+        val job = async { useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false)) }
+        testScheduler.runCurrent()
+
+        assertEquals(1, datasource.playbackCalls)
+        assertEquals(1, datasource.detailsCalls)
+
+        job.cancel()
+        assertFailsWith<CancellationException> { job.await() }
+        assertTrue(playbackCancelled, "In-flight playback call must be cancelled when prepare is cancelled")
+        assertTrue(detailsCancelled, "In-flight details call must be cancelled when prepare is cancelled")
+    }
+
+    private fun episodeSummary(
+        id: String,
+        season: Int,
+        number: Int,
+        watchedState: WatchedState? = null,
+    ): EpisodeSummary = EpisodeSummary(
         id = MediaId(id),
         title = "Episode $number",
         seasonNumber = season,
         episodeNumber = number,
+        watchedState = watchedState,
     )
 
     private suspend fun useCase(
@@ -705,9 +1454,11 @@ class RealPlaybackUseCaseTest {
         settings: Map<String, String> = emptyMap(),
         settingsStore: MemorySettingsStore = MemorySettingsStore(),
         tokenStore: MemoryTokenStore = MemoryTokenStore(),
+        trackSelectionRepository: TrackSelectionRepository = RealTrackSelectionRepository(settingsStore),
         playbackTracksCache: PlaybackTracksCache? = null,
         playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
         cache: YanamixCache? = null,
+        seriesDetailCache: PlaybackSeriesDetailCache? = null,
     ): RealPlaybackUseCase {
         if (writeSession) writeStoredSession(settingsStore, tokenStore)
         settings.forEach { (key, value) -> settingsStore.writeString(key, value) }
@@ -721,10 +1472,11 @@ class RealPlaybackUseCaseTest {
                 sessionIdFactory = { me.paxton.yanamix.domain.id.PlaybackSessionId("session-1") },
             ),
             playerFactory = playerFactory,
-            trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
+            trackSelectionRepository = trackSelectionRepository,
             playbackTracksCache = playbackTracksCache,
             playbackCacheCoordinator = playbackCacheCoordinator,
             cache = cache,
+            seriesDetailCache = seriesDetailCache,
         )
     }
 
@@ -759,14 +1511,23 @@ class RealPlaybackUseCaseTest {
         private val playbackResult: DatasourceResult<DatasourcePlayback> = DatasourceResult.Success(playback),
         private val detail: MediaDetail = MediaDetail(ref = mediaRef, title = "Movie", type = MediaType.Movie),
         private val detailsByRef: Map<MediaRef, MediaDetail> = emptyMap(),
+        private val detailsResultsByRef: Map<MediaRef, DatasourceResult<MediaDetail>> = emptyMap(),
         private val playbackSeriesContextByRef: Map<MediaRef, MediaDetail> = emptyMap(),
         private val reporter: DatasourcePlaybackReporter? = FakePlaybackReporter(),
         private val playbackGate: CompletableDeferred<Unit>? = null,
+        private val detailsGate: CompletableDeferred<Unit>? = null,
+        private val detailsGateRefs: Set<MediaRef>? = null,
+        private val playbackDelayMs: Long = 0L,
+        private val detailsDelayByRefMs: Map<MediaRef, Long> = emptyMap(),
+        private val onPlaybackCancelled: (() -> Unit)? = null,
+        private val onDetailsCancelled: (() -> Unit)? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
         var playbackCalls = 0
         var detailsCalls = 0
+        val detailsRefs = mutableListOf<MediaRef>()
+        val detailsSessionsByRef = mutableMapOf<MediaRef, MutableList<DatasourceAuthSession>>()
         var playbackSeriesContextCalls = 0
         val playbackSessions = mutableListOf<DatasourceAuthSession>()
         val playbackRequests = mutableListOf<DatasourcePlaybackRequest>()
@@ -787,7 +1548,18 @@ class RealPlaybackUseCaseTest {
         override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             detailsCalls += 1
-            return DatasourceResult.Success(detailsByRef[ref] ?: detail)
+            detailsRefs += ref
+            detailsSessionsByRef.getOrPut(ref) { mutableListOf() }.add(session)
+            try {
+                detailsDelayByRefMs[ref]?.takeIf { it > 0L }?.let { delay(it) }
+                if (detailsGateRefs == null || ref in detailsGateRefs) {
+                    detailsGate?.await()
+                }
+            } catch (cancelled: CancellationException) {
+                onDetailsCancelled?.invoke()
+                throw cancelled
+            }
+            return detailsResultsByRef[ref] ?: DatasourceResult.Success(detailsByRef[ref] ?: detail)
         }
         override suspend fun playbackSeriesContext(
             session: DatasourceAuthSession,
@@ -811,12 +1583,68 @@ class RealPlaybackUseCaseTest {
             playbackSessions += session
             playbackRequests += request
             playbackTraceIds += currentTraceId()
-            playbackGate?.await()
+            try {
+                if (playbackDelayMs > 0L) delay(playbackDelayMs)
+                playbackGate?.await()
+            } catch (cancelled: CancellationException) {
+                onPlaybackCancelled?.invoke()
+                throw cancelled
+            }
             return playbackResult
         }
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = reporter
 
         private fun <T> unsupported(): DatasourceResult<T> = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
+    }
+
+    private data class CachedSeriesEntry(
+        val detail: MediaDetail,
+        val cachedAtMs: Long,
+    )
+
+    private class FakePlaybackSeriesDetailCache(
+        initialEntries: Map<Pair<MediaRef, UserId>, CachedSeriesEntry> = emptyMap(),
+        private val clock: () -> Long = { 0L },
+        private val maxAgeMs: Long = 12 * 60 * 60 * 1000L,
+        private val activeSessionCheck: suspend (DatasourceAuthSession) -> Boolean = { true },
+    ) : PlaybackSeriesDetailCache {
+        private val entries = initialEntries.toMutableMap()
+        private var generation: Long = 0L
+        val readRequests = mutableListOf<Pair<MediaRef, UserId>>()
+        val writeAttempts = mutableListOf<Pair<MediaRef, UserId>>()
+        val committedWrites = mutableListOf<Pair<MediaRef, UserId>>()
+
+        fun storedEntry(seriesRef: MediaRef, userId: UserId): CachedSeriesEntry? = entries[seriesRef to userId]
+
+        fun invalidate() {
+            entries.clear()
+            generation += 1L
+        }
+
+        override fun captureCacheGeneration(serverId: ServerId, userId: UserId): Any = generation
+
+        override suspend fun readFresh(seriesRef: MediaRef, userId: UserId): MediaDetail? {
+            readRequests += seriesRef to userId
+            val entry = entries[seriesRef to userId] ?: return null
+            if (maxAgeMs == 0L || (clock() - entry.cachedAtMs) >= maxAgeMs) return null
+            return entry.detail
+        }
+
+        override suspend fun writeFullSeriesDetailIfSessionMatches(
+            session: DatasourceAuthSession,
+            seriesRef: MediaRef,
+            fullDetail: MediaDetail,
+            expectedGeneration: Any?,
+            canCommit: () -> Boolean,
+        ): Boolean {
+            writeAttempts += seriesRef to session.user.id
+            if (!activeSessionCheck(session)) return false
+            if (expectedGeneration != null && expectedGeneration != generation) return false
+            if (!canCommit()) return false
+            entries[seriesRef to session.user.id] = CachedSeriesEntry(fullDetail, clock())
+            committedWrites += seriesRef to session.user.id
+            return true
+        }
     }
 
     private class MemoryTokenStore : TokenStore {

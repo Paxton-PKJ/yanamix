@@ -21,12 +21,12 @@ internal class MediaCacheCommitPipeline(
     private val inFlightCoordinator: CacheInFlightCoordinator,
     private val monotonicClock: () -> Long,
     private val logger: AppLogger?,
+    // A YanamixCache instance owns one SqlDriver. Different cache identities may fetch in parallel,
+    // but SQLite/JDBC rejects overlapping transactions on that shared driver. Sharing the same mutex
+    // with SqlCacheLifecycle invalidations serializes cache writes and clears without nested locks.
+    private val cacheWriteMutex: Mutex = Mutex(),
     private val readSession: suspend (ServerId) -> DatasourceAuthSession?,
 ) {
-    // A YanamixCache instance owns one SqlDriver. Different cache identities may fetch in parallel,
-    // but SQLite/JDBC rejects overlapping transactions on that shared driver. This mutex protects
-    // only cache writes; datasource/network work remains concurrent.
-    private val cacheWriteMutex = Mutex()
     /**
      * [cacheWriteMutex] 的观测标识（CT.4，ADR-0075）：**每个仓储实例各有一个**，使不同实例的记录
      * 不会被误并成同一把锁。取值与业务无关，不标识请求、操作或用户，也不参与任何业务判断。
@@ -574,7 +574,8 @@ internal class MediaCacheCommitPipeline(
     } else {
         DomainResult.Failure(
             DomainError.ExternalFailure(
-                "Cache refresh result was superseded before commit.",
+                message = "Cache refresh result was superseded before commit.",
+                superseded = true,
             ),
         )
     }
