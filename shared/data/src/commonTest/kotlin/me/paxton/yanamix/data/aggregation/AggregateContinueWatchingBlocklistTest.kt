@@ -775,6 +775,151 @@ class AggregateContinueWatchingBlocklistTest {
         }
     }
 
+    @Test
+    fun aggregateFilteringUsesSingleBatchAttributionCallPerServerAndFailsClosed() = runTest {
+        val libVisible = LibraryId("lib-visible")
+        val libHidden = LibraryId("lib-hidden")
+        val subFolder = LibraryId("subfolder-1")
+        val items = listOf(
+            MediaItem(MediaRef(serverId, MediaId("m-direct")), "Direct", MediaType.Movie, libraryId = libVisible),
+            MediaItem(MediaRef(serverId, MediaId("m-sub-vis")), "Sub Vis", MediaType.Movie, libraryId = subFolder),
+            MediaItem(MediaRef(serverId, MediaId("m-sub-hid")), "Sub Hid", MediaType.Movie, libraryId = subFolder),
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("ep-vis-1")),
+                title = "Ep Vis 1",
+                type = MediaType.Episode,
+                libraryId = libVisible,
+                seriesRef = MediaRef(serverId, MediaId("series-vis")),
+            ),
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("ep-vis-2")),
+                title = "Ep Vis 2",
+                type = MediaType.Episode,
+                libraryId = subFolder,
+                seriesRef = MediaRef(serverId, MediaId("series-vis")),
+            ),
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("ep-hid")),
+                title = "Ep Hid",
+                type = MediaType.Episode,
+                libraryId = libVisible,
+                seriesRef = MediaRef(serverId, MediaId("series-hid")),
+            ),
+            MediaItem(MediaRef(serverId, MediaId("m-null")), "Null", MediaType.Movie, libraryId = null),
+        )
+        val pref = LibraryCategoryPreference(
+            entries = listOf(
+                LibraryCategoryVisibility(libVisible, visible = true),
+                LibraryCategoryVisibility(libHidden, visible = false),
+            ),
+        )
+
+        val repo = BatchAggregateMediaRepo(
+            libraries = listOf(
+                LibrarySummary(libVisible, serverId, "Visible", setOf(MediaType.Movie, MediaType.Series)),
+                LibrarySummary(libHidden, serverId, "Hidden", setOf(MediaType.Movie, MediaType.Series)),
+            ),
+            watchHistory = items,
+            attribution = mapOf(
+                MediaId("m-sub-vis") to DomainResult.Success(libVisible),
+                MediaId("m-sub-hid") to DomainResult.Success(libHidden),
+                MediaId("series-vis") to DomainResult.Success(libVisible),
+                MediaId("series-hid") to DomainResult.Success(libHidden),
+                MediaId("m-null") to DomainResult.Success(null),
+            ),
+        )
+        val useCase = RealAggregateContentUseCase(
+            mediaRepository = repo,
+            serverRepository = FakeServerRepo(listOf(server)),
+            categoryPreferenceRepo = FakePrefRepo(pref),
+        )
+        val partition = useCase.continueWatchingPartition(server, CachePolicy.Default)
+        assertEquals(
+            listOf("m-direct", "m-sub-vis", "ep-vis-1", "ep-vis-2", "m-null"),
+            partition.items.map { it.ref.mediaId.value },
+        )
+        assertEquals(0, repo.singleResolveCalls, "Aggregation must not call sequential resolveItemLibraryId")
+        assertEquals(
+            listOf(setOf(MediaId("m-sub-vis"), MediaId("m-sub-hid"), MediaId("series-vis"), MediaId("series-hid"), MediaId("m-null"))),
+            repo.batchResolveCalls,
+        )
+
+        // Outer failure must fail-closed.
+        val outerFailRepo = BatchAggregateMediaRepo(
+            libraries = listOf(
+                LibrarySummary(libVisible, serverId, "Visible", setOf(MediaType.Movie, MediaType.Series)),
+                LibrarySummary(libHidden, serverId, "Hidden", setOf(MediaType.Movie, MediaType.Series)),
+            ),
+            watchHistory = items,
+            outerFailure = DomainError.StorageFailure("batch storage failed"),
+        )
+        val outerUseCase = RealAggregateContentUseCase(
+            mediaRepository = outerFailRepo,
+            serverRepository = FakeServerRepo(listOf(server)),
+            categoryPreferenceRepo = FakePrefRepo(pref),
+        )
+        val outerPartition = outerUseCase.continueWatchingPartition(server, CachePolicy.Default)
+        val degraded = assertIs<me.paxton.yanamix.domain.aggregation.PartitionStatus.Degraded>(outerPartition.status)
+        assertEquals("batch storage failed", degraded.error.message)
+        assertEquals(emptyList(), outerPartition.items)
+        assertEquals(0, outerFailRepo.singleResolveCalls)
+        assertEquals(1, outerFailRepo.batchResolveCalls.size)
+    }
+
+    private class BatchAggregateMediaRepo(
+        private val libraries: List<LibrarySummary>,
+        private val watchHistory: List<MediaItem>,
+        private val attribution: Map<MediaId, DomainResult<LibraryId?>> = emptyMap(),
+        private val outerFailure: DomainError? = null,
+    ) : MediaRepository {
+        var singleResolveCalls = 0
+        val batchResolveCalls = mutableListOf<Set<MediaId>>()
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+            DomainResult.Success(libraries)
+
+        override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> = flow {
+            emit(
+                Resource(
+                    value = watchHistory,
+                    origin = Resource.Origin.Cache,
+                    lastLoadedAt = null,
+                    isRevalidating = false,
+                    lastFailure = null,
+                ),
+            )
+        }
+
+        override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) =
+            DomainResult.Success(emptyList<me.paxton.yanamix.domain.media.Genre>())
+
+        override suspend fun search(query: me.paxton.yanamix.domain.media.SearchQuery) =
+            DomainResult.Success(emptyList<MediaItem>())
+
+        override suspend fun details(ref: MediaRef) =
+            DomainResult.Failure(DomainError.NotFound("not used"))
+
+        override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef) =
+            DomainResult.Failure(DomainError.NotFound("not used"))
+
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean) =
+            DomainResult.Success(Unit)
+
+        override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> {
+            singleResolveCalls++
+            return attribution[ref.mediaId] ?: DomainResult.Success(null)
+        }
+
+        override suspend fun resolveItemLibraryIds(
+            serverId: ServerId,
+            itemIds: Set<MediaId>,
+        ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+            batchResolveCalls += itemIds.toSet()
+            outerFailure?.let { return DomainResult.Failure(it) }
+            return DomainResult.Success(itemIds.associateWith { attribution[it] ?: DomainResult.Success(null) })
+        }
+    }
+
     private class FakeServerRepo(
         private val servers: List<ServerProfile>,
     ) : ServerRepository {

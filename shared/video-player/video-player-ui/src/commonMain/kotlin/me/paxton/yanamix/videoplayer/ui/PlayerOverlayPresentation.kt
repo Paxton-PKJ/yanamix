@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -309,6 +310,11 @@ internal fun playerOverlayStrings(): PlayerOverlayStrings {
         seasonFallback = { number -> "$seasonFallbackPrefix$number$seasonFallbackSuffix" },
     )
 }
+
+internal fun androidMissingVideoSurfaceErrorMessage(): String = currentLocalizedAppText(
+    simplifiedChinese = "Android MediaMP 视频输出需要注入 videoSurface。",
+    english = "Android MediaMP video output requires an injected videoSurface.",
+)
 
 internal fun Duration.formatClock(): String {
     val totalSeconds = inWholeSeconds

@@ -10,6 +10,7 @@ import me.paxton.yanamix.danmaku.ui.DanmakuHostState
 import me.paxton.yanamix.data.danmaku.DanmakuResolveOutcome
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
+import me.paxton.yanamix.data.danmaku.redactDanmakuEpisodeIdForLog
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -236,7 +237,7 @@ internal class PlayerDanmakuLoader(
                             outcome = outcome,
                             sourceName = outcome.sourceName ?: item.providerId,
                             animeTitle = item.title,
-                            logMessage = "手动选集弹幕已加载并绑定: providerId=${item.providerId}, episodeId=${item.episodeId}",
+                            logMessage = "手动选集弹幕已加载并绑定: providerId=${item.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(item.episodeId)}",
                         )
                         panelState.manualFetchSuccess()
                         panelState.resetManualSearch()
@@ -247,7 +248,7 @@ internal class PlayerDanmakuLoader(
                         logger?.log(
                             LogLevel.Warning,
                             TAG,
-                            "手动选集弹幕加载失败: providerId=${item.providerId}, episodeId=${item.episodeId}, ${fetchResult.error.message}",
+                            "手动选集弹幕加载失败: providerId=${item.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(item.episodeId)}, ${fetchResult.error.message}",
                             context = danmakuUiLogContext(),
                         )
                     }

@@ -254,7 +254,11 @@ private fun OperationCard(
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = if (expanded) "收起" else "展开",
+                        contentDescription = if (expanded) {
+                            localizedAppText("收起", "Collapse")
+                        } else {
+                            localizedAppText("展开", "Expand")
+                        },
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -430,7 +434,11 @@ private fun RequestGroupCard(
             ) {
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = if (expanded) {
+                        localizedAppText("收起", "Collapse")
+                    } else {
+                        localizedAppText("展开", "Expand")
+                    },
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )

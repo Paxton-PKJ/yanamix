@@ -22,11 +22,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -35,6 +37,7 @@ import java.awt.image.BufferedImage
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
 import org.junit.Rule
 import org.junit.Test
 
@@ -229,6 +232,10 @@ class YanamixSideSheetDesktopTest {
         // 反方向前提：Drawer 未展开时没有它的遮罩节点。
         composeRule.onNodeWithContentDescription(PortraitScrimDescription).assertDoesNotExist()
 
+        composeRule.onAllNodesWithContentDescription(
+            OpenNavigationDescription,
+            useUnmergedTree = true,
+        ).assertCountEquals(1)
         composeRule.onNodeWithContentDescription(OpenNavigationDescription).performClick()
         composeRule.mainClock.advanceTimeBy(SettleMs)
         composeRule.waitForIdle()
@@ -361,9 +368,11 @@ class YanamixSideSheetDesktopTest {
         const val OverlayTag = "side-sheet-probe-overlay"
         const val FrostedUrl = "https://example.invalid/backdrop.jpg"
 
-        /** 导航壳内部既有的无障碍文案（foundation 自身的字面量，非本单新增）。 */
-        const val PortraitScrimDescription = "关闭导航"
-        const val OpenNavigationDescription = "打开导航"
+        /** 导航壳内部既有的无障碍文案（foundation 自身的本地化文案）。 */
+        val PortraitScrimDescription: String
+            get() = currentLocalizedAppText("关闭导航", "Close navigation")
+        val OpenNavigationDescription: String
+            get() = currentLocalizedAppText("打开导航", "Open navigation")
 
         /** 800×600 宿主下的相对采样点：面板在左缘 360dp（=0.45 宽）内。 */
         const val UnderPanelLeftX = 0.125f // 100dp：内容红段 + 面板

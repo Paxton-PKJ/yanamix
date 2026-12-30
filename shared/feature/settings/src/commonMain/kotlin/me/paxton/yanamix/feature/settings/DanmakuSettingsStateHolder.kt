@@ -24,6 +24,7 @@ import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 /**
@@ -117,38 +118,53 @@ class DanmakuSettingsStateHolder(
     }
 
     init {
-        launchWrite("读取弹幕设置") {
-            try {
-                val sources = danmakuSettingsRepository.getSources()
-                val blocklist = danmakuSettingsRepository.getBlocklist()
-                val fonts = danmakuSettingsRepository.getFonts()
-                val config = danmakuSettingsRepository.getConfig()
-                val dandanplayAppId = tokenStore.read(DANDANPLAY_TOKEN_KEY_APP_ID) ?: ""
-                val dandanplayAppSecret = tokenStore.read(DANDANPLAY_TOKEN_KEY_APP_SECRET) ?: ""
-                val occurrences = mutableMapOf<DanmakuSourceEntry, Int>()
-                val loadedRows = sources.map { entry ->
-                    val key = entry.copy(enabled = true)
-                    val occurrence = occurrences[key] ?: 0
-                    occurrences[key] = occurrence + 1
-                    val target = SourceTarget(entry, occurrence)
-                    sourceTargets += target
-                    SourceRow(target, entry)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            currentCoroutineContext().ensureActive()
+            operations.withLock {
+                try {
+                    val sources = danmakuSettingsRepository.getSources()
+                    val blocklist = danmakuSettingsRepository.getBlocklist()
+                    val fonts = danmakuSettingsRepository.getFonts()
+                    val config = danmakuSettingsRepository.getConfig()
+                    val dandanplayAppId = tokenStore.read(DANDANPLAY_TOKEN_KEY_APP_ID) ?: ""
+                    val dandanplayAppSecret = tokenStore.read(DANDANPLAY_TOKEN_KEY_APP_SECRET) ?: ""
+                    val occurrences = mutableMapOf<DanmakuSourceEntry, Int>()
+                    val loadedRows = sources.map { entry ->
+                        val key = entry.copy(enabled = true)
+                        val occurrence = occurrences[key] ?: 0
+                        occurrences[key] = occurrence + 1
+                        val target = SourceTarget(entry, occurrence)
+                        sourceTargets += target
+                        SourceRow(target, entry)
+                    }
+                    sourceRows = initialSourceEdits.fold(loadedRows) { rows, transform -> transform(rows) }
+                    val loaded = _state.value.copy(
+                        enabled = config.enabled,
+                        sources = sourceRows.map { it.entry },
+                        blocklist = blocklist,
+                        fonts = fonts,
+                        fontId = config.fontId,
+                        loadError = null,
+                        dandanplayAppId = dandanplayAppId,
+                        dandanplayAppSecret = dandanplayAppSecret,
+                    )
+                    _state.value = initialEdits.fold(loaded) { state, transform -> transform(state) }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    // 读取失败时保留占位展示并显式提示，绝不把占位状态写回持久化存储，也不标为设置写入失败。
+                    _state.value = _state.value.copy(
+                        loadError = currentLocalizedAppText(
+                            simplifiedChinese = "弹幕设置读取失败，当前仅显示默认占位，原始配置未改动",
+                            english = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
+                        ),
+                    )
+                    writeErrors.reportRead("DanmakuSettingsStateHolder", "读取弹幕设置", error)
+                } finally {
+                    initialized = true
+                    initialEdits.clear()
+                    initialSourceEdits.clear()
                 }
-                sourceRows = initialSourceEdits.fold(loadedRows) { rows, transform -> transform(rows) }
-                val loaded = _state.value.copy(
-                    enabled = config.enabled,
-                    sources = sourceRows.map { it.entry },
-                    blocklist = blocklist,
-                    fonts = fonts,
-                    fontId = config.fontId,
-                    dandanplayAppId = dandanplayAppId,
-                    dandanplayAppSecret = dandanplayAppSecret,
-                )
-                _state.value = initialEdits.fold(loaded) { state, transform -> transform(state) }
-            } finally {
-                initialized = true
-                initialEdits.clear()
-                initialSourceEdits.clear()
             }
         }
     }

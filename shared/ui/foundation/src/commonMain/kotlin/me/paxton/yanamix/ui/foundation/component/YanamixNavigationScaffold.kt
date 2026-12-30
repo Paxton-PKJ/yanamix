@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.Image
 import kotlin.math.roundToInt
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
 import me.paxton.yanamix.ui.foundation.theme.FrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
@@ -464,6 +465,7 @@ fun YanamixNavigationScaffold(
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                val closeNavigationDescription = localizedAppText("关闭导航", "Close navigation")
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -476,7 +478,7 @@ fun YanamixNavigationScaffold(
                             }
                         }
                         .semantics {
-                            contentDescription = "关闭导航"
+                            contentDescription = closeNavigationDescription
                         },
                 )
             }
@@ -575,97 +577,108 @@ fun YanamixNavigationScaffold(
             contentColor = scaffoldContentColor,
             snackbarHost = snackbarHost,
         ) { innerPadding ->
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                if (showNavigation) {
-                    // 横屏侧边栏只承载导航入口与侧边栏自身的展开/收起控件，不放入页面返回按钮
-                    // （见 ADR-0022）：故横屏分支不向 SideNavigation 传 backLabel/onBack，
-                    // 返回入口改由下方内容区左上角浮层提供。
-                    SideNavigation(
-                        items = items,
-                        expanded = sideNavigationExpanded,
-                        backLabel = null,
-                        onBack = null,
-                        onExpandedChange = {
-                            exitSidebarSorting()
-                            sideNavigationExpanded = it
-                            onSideNavigationExpandedPreferenceChange(it)
-                        },
-                        onItemSelected = { id ->
-                            exitSidebarSorting()
-                            onItemSelected(id)
-                        },
-                        sidebarServers = displayedSidebarServers,
-                        sidebarServersLoading = sidebarServersLoading,
-                        sidebarServersError = sidebarServersError,
-                        sidebarSorting = sidebarSorting,
-                        onSidebarServersRetry = {
-                            exitSidebarSorting()
-                            onSidebarServersRetry()
-                        },
-                        onSidebarServerSelected = { id ->
-                            exitSidebarSorting()
-                            onSidebarServerSelected(id)
-                        },
-                        onBackgroundTap = { latestExitSidebarSorting.value() },
-                        onSidebarServerRemoved = onSidebarServerRemoved,
-                        onSidebarServerMoved = ::moveSidebarServer,
-                        onSidebarServerMoveCommitted = ::submitDisplayedSidebarOrder,
-                        onSidebarDragStarted = ::startSidebarDrag,
-                        onSidebarDragCancelled = ::cancelSidebarDrag,
-                        onSidebarDragStopped = ::stopSidebarDrag,
-                        animateWidth = true,
-                        contentOverlap = NavigationContentCornerRadius,
-                    )
-                }
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
+                // 横屏窗口下按总宽 35% 收紧侧边栏最大展开宽度，并钳制在 220dp..280dp 区间内
+                // （当总宽 35% 小于 220dp 时，如 600dp 下为 210dp，优先保留 220dp 简中基线下限），
+                // 避免窄横屏下扩展到 280dp 吞掉主内容区空间。
+                val sideNavMaxExpandedWidth = (maxWidth * 0.35f)
+                    .coerceIn(SideNavigationExpandedWidth, SideNavigationExpandedMaxWidth)
+                Row(
+                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    // 页面面板左上 / 左下角为圆角，并向左偏移 overlap 伸入侧边栏，
-                    // 圆角缺口处露出底下的侧边栏色，形成页面圆角嵌入侧边栏的边界效果。
-                    // 全屏只改几何取值，不切换 Scaffold/Row/Surface/content 调用结构；播放器因此保持同一
-                    // composition identity。隐藏导航时 overlap/top inset 必须归零，让内容拿到完整客户区。
-                    val overlap = if (showNavigation) NavigationContentCornerRadius else 0.dp
-                    // 横屏返回入口已下沉到各 NavDisplay 条目内部（PageBackAction），随页面一起横向滑动
-                    // （见 ADR-0022 修订注记）。壳层内容区只下发基础 contentTopInset（桌面=标题栏高度，
-                    // 避开 ADR-0020 标题拖拽带）；返回浮层与其顶部避让由页面内 PageBackAction 自行叠加。
-                    val contentTop = if (showNavigation) contentTopInset else 0.dp
-                    Surface(
+                    if (showNavigation) {
+                        // 横屏侧边栏只承载导航入口与侧边栏自身的展开/收起控件，不放入页面返回按钮
+                        // （见 ADR-0022）：故横屏分支不向 SideNavigation 传 backLabel/onBack，
+                        // 返回入口改由下方内容区左上角浮层提供。
+                        SideNavigation(
+                            items = items,
+                            expanded = sideNavigationExpanded,
+                            backLabel = null,
+                            onBack = null,
+                            onExpandedChange = {
+                                exitSidebarSorting()
+                                sideNavigationExpanded = it
+                                onSideNavigationExpandedPreferenceChange(it)
+                            },
+                            onItemSelected = { id ->
+                                exitSidebarSorting()
+                                onItemSelected(id)
+                            },
+                            sidebarServers = displayedSidebarServers,
+                            sidebarServersLoading = sidebarServersLoading,
+                            sidebarServersError = sidebarServersError,
+                            sidebarSorting = sidebarSorting,
+                            onSidebarServersRetry = {
+                                exitSidebarSorting()
+                                onSidebarServersRetry()
+                            },
+                            onSidebarServerSelected = { id ->
+                                exitSidebarSorting()
+                                onSidebarServerSelected(id)
+                            },
+                            onBackgroundTap = { latestExitSidebarSorting.value() },
+                            onSidebarServerRemoved = onSidebarServerRemoved,
+                            onSidebarServerMoved = ::moveSidebarServer,
+                            onSidebarServerMoveCommitted = ::submitDisplayedSidebarOrder,
+                            onSidebarDragStarted = ::startSidebarDrag,
+                            onSidebarDragCancelled = ::cancelSidebarDrag,
+                            onSidebarDragStopped = ::stopSidebarDrag,
+                            animateWidth = true,
+                            contentOverlap = NavigationContentCornerRadius,
+                            maxExpandedWidth = sideNavMaxExpandedWidth,
+                        )
+                    }
+                    BoxWithConstraints(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            // 面板需向左伸入侧边栏 overlap（露出左侧圆角缺口），同时右边界精确贴到
-                            // 内容区右边框。requiredWidth + offset 不可靠：requiredWidth 把超出父约束的
-                            // 子项居中放置，再叠加 offset 会让右边界短 overlap/2。改用确定性 layout：
-                            // 以 (maxWidth + overlap) 测量，强制放在 x = -overlap，右边界正好落在 maxWidth。
-                            .layout { measurable, constraints ->
-                                val overlapPx = overlap.roundToPx()
-                                val fullWidth = constraints.maxWidth + overlapPx
-                                val placeable = measurable.measure(
-                                    constraints.copy(minWidth = fullWidth, maxWidth = fullWidth),
-                                )
-                                layout(constraints.maxWidth, placeable.height) {
-                                    placeable.place(-overlapPx, 0)
-                                }
-                            }
-                            .then(exitSortingOnUnconsumedTapModifier),
-                        shape = RoundedCornerShape(topStart = overlap, bottomStart = overlap),
-                        // 毛玻璃模式：内容面板底色即内容区遮罩（background @ frostedContentScrimAlpha 半透明），
-                        // 透出 app-shell 铺在全窗口的模糊背景形成较通透的主内容毛玻璃；非毛玻璃模式为不透明
-                        // background 纯色底。此遮罩只铺在内容面板（含圆角切口精确贴合），不再覆盖侧边栏区域——
-                        // 侧边栏遮罩由 SideNavigation 单独承担，消除原「整窗内容遮罩 + 侧边栏遮罩」双重叠加。
-                        //
-                        // 底色改走绘制期（见 frostedContentPanelBackground）后必须画在 Surface **内部**：
-                        // Surface 的 `.clip(shape)` 只作用于其内容，画在外层 modifier 上会漏出方角、盖掉侧边栏圆角切口。
-                        color = Color.Transparent,
-                        contentColor = scaffoldContentColor,
+                            .weight(1f)
+                            .fillMaxHeight(),
                     ) {
-                        Box(modifier = Modifier.fillMaxSize().then(frostedContentPanelBackground)) {
-                            content(PaddingValues(start = overlap, top = contentTop))
+                        // 页面面板左上 / 左下角为圆角，并向左偏移 overlap 伸入侧边栏，
+                        // 圆角缺口处露出底下的侧边栏色，形成页面圆角嵌入侧边栏的边界效果。
+                        // 全屏只改几何取值，不切换 Scaffold/Row/Surface/content 调用结构；播放器因此保持同一
+                        // composition identity。隐藏导航时 overlap/top inset 必须归零，让内容拿到完整客户区。
+                        val overlap = if (showNavigation) NavigationContentCornerRadius else 0.dp
+                        // 横屏返回入口已下沉到各 NavDisplay 条目内部（PageBackAction），随页面一起横向滑动
+                        // （见 ADR-0022 修订注记）。壳层内容区只下发基础 contentTopInset（桌面=标题栏高度，
+                        // 避开 ADR-0020 标题拖拽带）；返回浮层与其顶部避让由页面内 PageBackAction 自行叠加。
+                        val contentTop = if (showNavigation) contentTopInset else 0.dp
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                // 面板需向 start 方向伸入侧边栏 overlap（露出圆角缺口），同时另一侧边界精确贴到
+                                // 内容区外框。requiredWidth + offset 不可靠：requiredWidth 把超出父约束的
+                                // 子项居中放置，再叠加 offset 会让边界短 overlap/2。改用确定性 layout +
+                                // placeRelative：以 (maxWidth + overlap) 测量并向 start 偏移 -overlap，
+                                // 在 LTR 与 RTL 下都能贴合侧边栏与外边框。
+                                .layout { measurable, constraints ->
+                                    val overlapPx = overlap.roundToPx()
+                                    val fullWidth = constraints.maxWidth + overlapPx
+                                    val placeable = measurable.measure(
+                                        constraints.copy(minWidth = fullWidth, maxWidth = fullWidth),
+                                    )
+                                    layout(constraints.maxWidth, placeable.height) {
+                                        placeable.placeRelative(-overlapPx, 0)
+                                    }
+                                }
+                                .then(exitSortingOnUnconsumedTapModifier),
+                            shape = RoundedCornerShape(topStart = overlap, bottomStart = overlap),
+                            // 毛玻璃模式：内容面板底色即内容区遮罩（background @ frostedContentScrimAlpha 半透明），
+                            // 透出 app-shell 铺在全窗口的模糊背景形成较通透的主内容毛玻璃；非毛玻璃模式为不透明
+                            // background 纯色底。此遮罩只铺在内容面板（含圆角切口精确贴合），不再覆盖侧边栏区域——
+                            // 侧边栏遮罩由 SideNavigation 单独承担，消除原「整窗内容遮罩 + 侧边栏遮罩」双重叠加。
+                            //
+                            // 底色改走绘制期（见 frostedContentPanelBackground）后必须画在 Surface **内部**：
+                            // Surface 的 `.clip(shape)` 只作用于其内容，画在外层 modifier 上会漏出方角、盖掉侧边栏圆角切口。
+                            color = Color.Transparent,
+                            contentColor = scaffoldContentColor,
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize().then(frostedContentPanelBackground)) {
+                                content(PaddingValues(start = overlap, top = contentTop))
+                            }
                         }
                     }
                 }

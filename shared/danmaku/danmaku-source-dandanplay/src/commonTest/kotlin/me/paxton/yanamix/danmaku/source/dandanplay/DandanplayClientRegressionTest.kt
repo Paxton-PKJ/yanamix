@@ -183,4 +183,51 @@ class DandanplayClientRegressionTest {
             http.close()
         }
     }
+
+    @Test
+    fun authFailureInvalidatesCachedCredentialsAndObservesExternalUpdate() = runTest {
+        val backing = mutableMapOf(
+            DandanplayClient.TOKEN_KEY_APP_ID to "stale-app",
+            DandanplayClient.TOKEN_KEY_APP_SECRET to "stale-secret",
+        )
+        val delegate = object : TokenStore {
+            override suspend fun read(key: String): String? = backing[key]
+            override suspend fun write(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+        }
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(delegate)
+        val seenAppIds = mutableListOf<String?>()
+        var attempt = 0
+        val http = HttpClient(MockEngine) {
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            engine {
+                addHandler { request ->
+                    seenAppIds += request.headers["X-AppId"]
+                    attempt += 1
+                    if (attempt == 1) {
+                        // Simulate external credential update before next request after 401 invalidation.
+                        backing[DandanplayClient.TOKEN_KEY_APP_ID] = "fresh-app"
+                        backing[DandanplayClient.TOKEN_KEY_APP_SECRET] = "fresh-secret"
+                        respond("Unauthorized", HttpStatusCode.Unauthorized)
+                    } else {
+                        respond(
+                            """{"success":true,"animes":[]}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+            }
+        }
+        try {
+            val client = DandanplayClient(cachingTokens, httpClient = http)
+            assertIs<DanmakuProviderResult.Error>(client.searchAnime("First"))
+            assertIs<DanmakuProviderResult.Success<*>>(client.searchAnime("Second"))
+            assertEquals(listOf<String?>("stale-app", "fresh-app"), seenAppIds)
+        } finally {
+            http.close()
+            cachingTokens.close()
+        }
+    }
 }
