@@ -33,9 +33,8 @@ import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 
 // Product requirement: List cards share one information-column slot so every tag column aligns.
-// Widened to 180.dp so localized auth states and lastPlayed timestamps fit without clipping;
-// the existing 65% responsive cap below still compresses this preferred width on narrow layouts.
-internal val ServerListInformationColumnWidth = 180.dp
+// The existing 65% responsive cap below only compresses this preferred width on narrow layouts.
+internal val ServerListInformationColumnWidth = 140.dp
 internal val ServerListCollectionCountColumnWidth = 70.dp
 private val ServerListTagColumnMaxWidth = 280.dp
 private val ServerListColumnSpacing = 4.dp
@@ -357,7 +356,12 @@ internal fun ServerCollectionCountsRow(
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(3.dp))
-            Text(movieCount, style = MaterialTheme.typography.labelMedium)
+            Text(
+                text = movieCount,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Row(
             modifier = Modifier,
@@ -369,7 +373,12 @@ internal fun ServerCollectionCountsRow(
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(3.dp))
-            Text(seriesCount, style = MaterialTheme.typography.labelMedium)
+            Text(
+                text = seriesCount,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

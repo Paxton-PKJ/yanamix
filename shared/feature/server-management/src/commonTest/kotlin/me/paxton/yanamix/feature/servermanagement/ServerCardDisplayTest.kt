@@ -321,7 +321,7 @@ class ServerCardDisplayTest {
 
     @Test
     fun listInformationColumnUsesTheExistingCompactWidthBaseline() {
-        assertEquals(180.dp, ServerListInformationColumnWidth)
+        assertEquals(140.dp, ServerListInformationColumnWidth)
     }
 
     @Test

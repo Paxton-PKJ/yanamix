@@ -580,8 +580,9 @@ fun YanamixNavigationScaffold(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                // 窄横屏窗口下收紧侧边栏最大展开宽度（不超过总宽 35%，且保持 220dp 简中基线），
-                // 避免展开侧边栏吞掉主内容区空间。
+                // 横屏窗口下按总宽 35% 收紧侧边栏最大展开宽度，并钳制在 220dp..280dp 区间内
+                // （当总宽 35% 小于 220dp 时，如 600dp 下为 210dp，优先保留 220dp 简中基线下限），
+                // 避免窄横屏下扩展到 280dp 吞掉主内容区空间。
                 val sideNavMaxExpandedWidth = (maxWidth * 0.35f)
                     .coerceIn(SideNavigationExpandedWidth, SideNavigationExpandedMaxWidth)
                 Row(
