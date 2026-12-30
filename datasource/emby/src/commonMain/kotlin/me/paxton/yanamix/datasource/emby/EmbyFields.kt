@@ -14,5 +14,6 @@ internal object EmbyFields {
     const val searchAndExternalIds = "ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"
     const val seriesSeasons = "Overview,ImageTags,ExternalUrls,CommunityRating,CriticRating,ChildCount"
     const val seriesEpisodes = "Overview,ImageTags,DateCreated,ExternalUrls,Chapters"
+    const val playbackSeriesHeader = "PremiereDate"
     const val playbackSeriesEpisodes = "ImageTags"
 }

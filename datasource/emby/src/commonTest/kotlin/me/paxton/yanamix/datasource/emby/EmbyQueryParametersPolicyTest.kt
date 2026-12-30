@@ -252,7 +252,7 @@ class EmbyQueryParametersPolicyTest {
         assertEquals("false", pbSeriesReq.param("EnableImages"))
         assertNull(pbSeriesReq.param("EnableUserData"))
         assertNull(pbSeriesReq.param("EnableImageTypes"))
-        assertNull(pbSeriesReq.param("Fields"))
+        assertEquals("PremiereDate", pbSeriesReq.param("Fields"))
         assertEquals("false", pbSeasonsReq.param("EnableImages"))
         assertNull(pbSeasonsReq.param("EnableUserData"))
         assertNull(pbSeasonsReq.param("EnableImageTypes"))
@@ -275,6 +275,39 @@ class EmbyQueryParametersPolicyTest {
         assertTrue(ep1.images.any { it.kind == MediaImageKind.Primary })
         assertEquals(WatchStatus.InProgress, ep1.watchedState?.status)
         assertTrue(ep1.chapters.isEmpty(), "Playback series context must not request episode chapters")
+    }
+
+    @Test
+    fun playbackSeriesContextRequestsPremiereDateAndFallsBackToPremiereYearWhenProductionYearMissing() = runTest {
+        val captured = MutableStateFlow(emptyList<CapturedRequest>())
+        val datasource = datasourceWith { url ->
+            captured.update { it + CapturedRequest(url) }
+            val path = url.encodedPath
+            when {
+                path == "/Users/user-1/Items" && url.parameters["Ids"] == "series-no-prod-year" -> {
+                    val requestedFields = url.parameters["Fields"]?.split(",").orEmpty()
+                    if ("PremiereDate" in requestedFields) {
+                        """{"Items":[{"Id":"series-no-prod-year","Name":"Fallback Series","Type":"Series","PremiereDate":"2023-07-08T00:00:00.0000000Z"}],"TotalRecordCount":1}"""
+                    } else {
+                        """{"Items":[{"Id":"series-no-prod-year","Name":"Fallback Series","Type":"Series"}],"TotalRecordCount":1}"""
+                    }
+                }
+                path == "/Shows/series-no-prod-year/Seasons" ->
+                    """{"Items":[{"Id":"season-1","Name":"Season 1","Type":"Season","IndexNumber":1}],"TotalRecordCount":1}"""
+                path == "/Shows/series-no-prod-year/Episodes" ->
+                    """{"Items":[{"Id":"episode-1","Name":"Pilot","Type":"Episode","ParentIndexNumber":1,"IndexNumber":1,"RunTimeTicks":24000000000,"ImageTags":{"Primary":"ep1-p"}}],"TotalRecordCount":1}"""
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = assertIs<DatasourceResult.Success<MediaDetail>>(
+            datasource.playbackSeriesContext(session(), MediaRef(serverId, MediaId("series-no-prod-year"))),
+        )
+
+        val seriesReq = captured.value.first { it.path == "/Users/user-1/Items" }
+        assertEquals("PremiereDate", seriesReq.param("Fields"))
+        assertEquals("false", seriesReq.param("EnableImages"))
+        assertEquals(2023, result.value.productionYear, "Series missing ProductionYear must fall back to PremiereDate year for danmaku matching")
     }
 
     @Test
@@ -376,7 +409,7 @@ class EmbyQueryParametersPolicyTest {
 
         val baselinePlaybackSeriesFields =
             "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated,ExternalUrls,Chapters,ParentLogoImageTag,CommunityRating,CriticRating,OfficialRating,PremiereDate,EndDate,Genres".split(",")
-        val trimmedPlaybackSeriesFields = emptyList<String>()
+        val trimmedPlaybackSeriesFields = EmbyFields.playbackSeriesHeader.split(",")
         val trimmedPlaybackSeasonFields = emptyList<String>()
         val trimmedPlaybackEpisodeFields = EmbyFields.playbackSeriesEpisodes.split(",")
 
@@ -500,6 +533,7 @@ class EmbyQueryParametersPolicyTest {
         put("Name", "Example Series")
         put("Type", "Series")
         put("ProductionYear", 2020)
+        put("PremiereDate", "2020-01-15T00:00:00.0000000Z")
         put("Overview", "Long series synopsis describing multiple seasons, characters, and production history.")
         put("PrimaryImageAspectRatio", 0.68)
         put("ProviderIds", buildJsonObject { put("Tmdb", "100565"); put("Tvdb", "378609") })

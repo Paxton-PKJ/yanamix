@@ -367,6 +367,9 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
     private fun playbackSeriesQueryParameters(seriesId: String): List<EmbyQueryParameter> = listOf(
         EmbyQueryParameter("Ids", seriesId),
         EmbyQueryParameter("EnableImages", "false"),
+        // PremiereDate 为 Emby Fields 门控字段：Series 缺失 ProductionYear 时，
+        // EmbyMediaMapper.toMediaDetail 依赖 PremiereDate 回退提取首播年份，供弹幕匹配 seriesYear 使用。
+        EmbyQueryParameter("Fields", EmbyFields.playbackSeriesHeader),
     )
 
     private fun playbackSeasonsQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
