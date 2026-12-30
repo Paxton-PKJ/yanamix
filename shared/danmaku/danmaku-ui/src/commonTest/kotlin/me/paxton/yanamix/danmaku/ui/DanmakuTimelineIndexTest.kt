@@ -2,6 +2,7 @@ package me.paxton.yanamix.danmaku.ui
 
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
+import me.paxton.yanamix.danmaku.api.DanmakuSpan
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -66,5 +67,56 @@ class DanmakuTimelineIndexTest {
         assertEquals(0, index.firstIndexAtOrAfter(Long.MIN_VALUE))
         assertEquals(0, index.firstIndexAtOrAfter(0L))
         assertEquals(DanmakuTimelineIndex.EMPTY.size, index.size)
+        assertEquals(0, index.rollingDisplayLengths.size)
+        assertEquals(0, index.prefixMaxRollingLength.size)
+    }
+
+    @Test
+    fun build_computesRollingDisplayLengthsAndPrefixMaxInSortedOrder() {
+        val fixedLong = Danmaku(
+            id = "fixed",
+            providerId = "r7",
+            playTimeMs = 10L,
+            color = 0xFFFFFF,
+            text = "fixed-comment-with-very-long-text",
+            location = DanmakuLocation.TOP,
+        )
+        val rollingShort = Danmaku(
+            id = "short",
+            providerId = "r7",
+            playTimeMs = 20L,
+            color = 0xFFFFFF,
+            text = "abc",
+            location = DanmakuLocation.ROLLING,
+        )
+        val rollingRich = Danmaku(
+            id = "rich",
+            providerId = "r7",
+            playTimeMs = 30L,
+            color = 0xFFFFFF,
+            text = "ignored-raw",
+            richContent = listOf(
+                DanmakuSpan.Text("hello"),
+                DanmakuSpan.Emoji("smile"),
+                DanmakuSpan.StyledRun("world!"),
+            ),
+            location = DanmakuLocation.ROLLING,
+        )
+        val rollingShorterAfter = Danmaku(
+            id = "after",
+            providerId = "r7",
+            playTimeMs = 40L,
+            color = 0xFFFFFF,
+            text = "xy",
+            location = DanmakuLocation.ROLLING,
+        )
+
+        val index = DanmakuTimelineIndex.build(
+            listOf(rollingShorterAfter, rollingRich, fixedLong, rollingShort),
+        ) { it.playTimeMs }
+
+        assertEquals(listOf("fixed", "short", "rich", "after"), index.entries.map { it.id })
+        assertContentEquals(intArrayOf(0, 3, 11, 2), index.rollingDisplayLengths)
+        assertContentEquals(intArrayOf(0, 3, 11, 11), index.prefixMaxRollingLength)
     }
 }

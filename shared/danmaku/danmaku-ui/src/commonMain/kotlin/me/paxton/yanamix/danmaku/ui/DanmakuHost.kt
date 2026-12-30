@@ -114,7 +114,8 @@ fun DanmakuHost(
     // 的一个单位 = 缩放前 1 物理 px（scale(s) 才映射到最终物理），故 measuredWidth 直接用物理 px 宽即与 P 空间
     // 的 hostWidth(=size.width/s) 同口径，不再 ÷density。
     LaunchedEffect(state, frameTrace, textMeasurer, fontFamily, bold, textDrawExperiment, widthMeasurerOwner) {
-        state.setWidthMeasurer(widthMeasurerOwner) { text ->
+        val maxCharAdvancePx = calibrateMaxCharAdvancePx(textMeasurer, fontFamily, bold)
+        state.setWidthMeasurer(widthMeasurerOwner, maxCharAdvancePx) { text ->
             // 真实文本测量调用计数（探针关闭时不计数）；渲染 layout 缓存命中不经此闭包。
             frameTrace?.onWidthMeasure()
             textDrawExperiment?.widthMeasured()
@@ -574,6 +575,35 @@ internal fun measureSingleLine(
         constraints = Constraints(maxWidth = Int.MAX_VALUE, maxHeight = Int.MAX_VALUE),
         skipCache = skipCache,
     )
+
+// 宽参考字形样本：覆盖宽拉丁字母、常用/复杂全角汉字、全角符号与破折号，每个样本按 BASE_FONT_SIZE.sp
+// 实测单字符宽度并乘安全系数作为回补剪枝的初始单字宽上界；若运行期实测出现更宽字形，DanmakuHostState
+// 会按真实测量值即时自校准抬升。
+private val CALIBRATION_REFERENCE_GLYPHS = arrayOf("W", "M", "国", "齉", "＠", "—")
+private const val MAX_CHAR_ADVANCE_SAFETY_MULTIPLIER = 1.5f
+
+internal fun calibrateMaxCharAdvancePx(
+    textMeasurer: TextMeasurer,
+    fontFamily: FontFamily?,
+    bold: Boolean,
+): Float? {
+    var maxPerChar = 0f
+    for (glyph in CALIBRATION_REFERENCE_GLYPHS) {
+        val width = measureSingleLine(
+            measurer = textMeasurer,
+            text = glyph,
+            fontSizePx = DanmakuHostState.BASE_FONT_SIZE,
+            fontFamily = fontFamily,
+            bold = bold,
+        ).size.width.toFloat()
+        val perChar = width / glyph.length
+        if (perChar.isFinite() && perChar > maxPerChar) {
+            maxPerChar = perChar
+        }
+    }
+    val bound = maxPerChar * MAX_CHAR_ADVANCE_SAFETY_MULTIPLIER
+    return bound.takeIf { it.isFinite() && it > 0f }
+}
 
 // 设计参考高度（dp）：scale = hostHeightDp / 此值。1080dp 窗口 → s=1 → density=1 时与历史完全一致；
 // 窗口更小弹幕按比例更小、更大更大。状态机几何跑在此设计高度坐标系，onDraw 用 scale 映射回物理 px。

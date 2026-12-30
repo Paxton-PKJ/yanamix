@@ -183,12 +183,19 @@ class DanmakuHostState internal constructor(
     // 实测文本宽度（BASE_FONT_SIZE 下，不含 fontScale）。由 DanmakuHost 注入；按文本缓存。
     // 生命周期：字体/测量器变化与**新数据装载**[repopulate]时清空；seek（同一份数据换位置）不清。
     private var widthMeasurer: ((String) -> Float)? = null
+    // 当前测量器世代（字体/粗体/density）的单字符宽度上界（BASE_FONT_SIZE 口径，不含 fontScale）。
+    // 为 null 时关闭上界剪枝，回退到全量精确测量（兼容任意测试测量器）；非 null 时用于回补剪枝，
+    // 并在任意真实测量返回更高单字宽时即时自校准抬升。
+    private var maxCharAdvancePx: Float? = null
     private val baseWidthCache = HashMap<String, Float>()
     private var widthMeasurerOwner: Any? = null
     private var widthPreparationEpoch = 0L
     private var widthCandidateIndex = -1
     private var widthCandidateEpoch = -1L
     private var widthCandidateText = ""
+
+    internal val baseWidthCacheSize: Int get() = baseWidthCache.size
+    internal val currentMaxCharAdvancePx: Float? get() = maxCharAdvancePx
 
     /**
      * **数据世代**：只在 [repopulate]（[timelineIndex] 的构建点）递增，[seek] 不增。
@@ -386,36 +393,81 @@ class DanmakuHostState internal constructor(
         val cursor = timelineIndex.firstIndexAtOrAfter(ceil(pos - config.globalOffsetMs).toLong())
         if (cursor == 0) return cursor
         val offset = config.globalOffsetMs
+        val pxPerSec = rollingPxPerSec()
+        val fontScale = config.fontScale
+        val fixedDwell = fixedDwellMs().toDouble()
+        val baseTraverseMs = if (pxPerSec > 0f) hostWidth.toDouble() / pxPerSec.toDouble() * 1000.0 else Double.POSITIVE_INFINITY
         var earliest = cursor
         for (i in cursor - 1 downTo 0) {
+            val entryTimeMs = timelineIndex.effectiveEntryBaseMs[i] + offset
+            val bound = maxCharAdvancePx
+            if (bound != null && pxPerSec > 0f && pos - entryTimeMs >= fixedDwell) {
+                val msPerChar = (bound.toDouble() * fontScale.toDouble()) / pxPerSec.toDouble() * 1000.0
+                val maxRollingEndMs = entryTimeMs.toDouble() + baseTraverseMs +
+                    timelineIndex.prefixMaxRollingLength[i].toDouble() * msPerChar
+                if (maxRollingEndMs < pos) {
+                    break
+                }
+            }
             val d = timelineIndex.entries[i]
             // 低成本预检先于昂贵文本处理：被类型开关/屏蔽词拒绝的条目不会发射，无需为它测宽。
             if (!isLocationAllowed(d.location)) continue
             if (blockPredicate(d)) continue
-            if (isPastEntryInFlight(d, timelineIndex.effectiveEntryBaseMs[i] + offset, pos)) earliest = i
+            if (isPastEntryInFlight(d, i, entryTimeMs, pos, pxPerSec)) earliest = i
         }
         return earliest
     }
 
     /**
      * **历史候选**（有效入场时刻早于当前位置）在当前位置是否仍在途——回补专用判据，与绘制/回收同源：
-     * - 滚动：`x + 实测宽 >= 0`（x = hostWidth − 已行进距离），用该条**真实宽度**，不用任何屏幕宽度上界；
+     * - 滚动：`x + 实测宽 >= 0`（x = hostWidth − 已行进距离），当存在校准上界 [maxCharAdvancePx] 时先按
+     *   `x + textLength * maxCharAdvancePx * fontScale < 0` 剪枝，避免为必然离屏的历史条目展开文本/繁转简/测宽；
+     *   通过上界但实测仍已离屏的候选不写入 [baseWidthCache]，避免缓存随过期历史膨胀。
      * - 固定：半开寿命区间 `[entry, entry+dwell)` 内（与 [isFixedDanmakuVisible]/[isFixedDanmakuExpired] 共用端点）。
      *
      * 已过期的历史条目不得回补：否则它会重新占住轨道 tail 与密度名额，把本应在途/后续的条目错误挤掉。
      */
-    private fun isPastEntryInFlight(d: Danmaku, entryTimeMs: Long, pos: Double): Boolean = when (d.location) {
+    private fun isPastEntryInFlight(
+        d: Danmaku,
+        index: Int,
+        entryTimeMs: Long,
+        pos: Double,
+        pxPerSec: Float,
+    ): Boolean = when (d.location) {
         DanmakuLocation.ROLLING -> {
-            val x = hostWidth - rollingTravelPx(entryTimeMs, pos, rollingPxPerSec())
-            // 左缘还没越过屏左缘（x >= 0）时必在屏内，无需测宽；越过了才按真实宽度判尾部是否仍在屏内。
-            x >= 0f || isRollingEntryInFlight(entryTimeMs, pos, measuredWidthOf(d))
+            val x = hostWidth - rollingTravelPx(entryTimeMs, pos, pxPerSec)
+            // 左缘还没越过屏左缘（x >= 0）时必在屏内，无需测宽；越过了先用单字宽上界剪枝，再按真实宽度判尾部。
+            if (x >= 0f) {
+                true
+            } else {
+                val bound = maxCharAdvancePx
+                if (bound != null) {
+                    val textLength = timelineIndex.rollingDisplayLengths[index]
+                    if (x + textLength * bound * config.fontScale < 0f) {
+                        return false
+                    }
+                }
+                val measuredWidth = measureRollingForBackfill(d, x)
+                x + measuredWidth >= 0f
+            }
         }
         DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> !isFixedDanmakuExpired(entryTimeMs, pos)
     }
 
-    /** 与发射/绘制同口径的一条弹幕实测宽度（rich 展开 + 可选繁简 + fontScale）；回补在途判定专用。 */
-    private fun measuredWidthOf(d: Danmaku): Float =
-        baseWidth(d.displayText(config.convertToSimplified)) * config.fontScale
+    /**
+     * 回补扫描专用测宽：命中缓存直接复用；未命中时实测并自校准上界，但若该条目已离屏（`x + measuredWidth < 0f`），
+     * 不将过期文本写入 [baseWidthCache]，避免缓存随历史回补膨胀。仍在途条目照常入缓存供发射与后续 seek 复用。
+     */
+    private fun measureRollingForBackfill(d: Danmaku, x: Float): Float {
+        val text = d.displayText(config.convertToSimplified)
+        baseWidthCache[text]?.let { return it * config.fontScale }
+        val base = measureBaseWidthUncached(text)
+        val measured = base * config.fontScale
+        if (x + measured >= 0f) {
+            baseWidthCache[text] = base
+        }
+        return measured
+    }
 
     /** 滚动弹幕按真实宽度是否仍在屏内：`x + 实测宽 >= 0`。发射回补与回补扫描共用，避免两处拼写分叉。 */
     private fun isRollingEntryInFlight(entryTimeMs: Long, pos: Double, measuredWidth: Float): Boolean =
@@ -541,13 +593,29 @@ class DanmakuHostState internal constructor(
     }
 
     internal fun setWidthMeasurer(measurer: (String) -> Float) {
-        setWidthMeasurer(Any(), measurer)
+        setWidthMeasurer(Any(), maxCharAdvancePx = null, measurer = measurer)
+    }
+
+    internal fun setWidthMeasurer(
+        maxCharAdvancePx: Float?,
+        measurer: (String) -> Float,
+    ) {
+        setWidthMeasurer(Any(), maxCharAdvancePx = maxCharAdvancePx, measurer = measurer)
     }
 
     internal fun setWidthMeasurer(owner: Any, measurer: (String) -> Float) {
+        setWidthMeasurer(owner, maxCharAdvancePx = null, measurer = measurer)
+    }
+
+    internal fun setWidthMeasurer(
+        owner: Any,
+        maxCharAdvancePx: Float?,
+        measurer: (String) -> Float,
+    ) {
         widthPreparationEpoch++
         widthMeasurerOwner = owner
         widthMeasurer = measurer
+        this.maxCharAdvancePx = maxCharAdvancePx?.takeIf { it.isFinite() && it > 0f }
         // 新测量器口径（字体/粗体变更后重建闭包，或首次注入）与旧缓存不一致：清空强制按新口径重测。
         baseWidthCache.clear()
         // 清缓存后**立刻**用新口径重登记占用：滚动净空 blockingDuration = (measuredWidth + gap)/pxPerSec 取决于
@@ -675,15 +743,30 @@ class DanmakuHostState internal constructor(
 
     private fun baseWidth(text: String): Float {
         baseWidthCache[text]?.let { return it }
+        val width = measureBaseWidthUncached(text)
+        baseWidthCache[text] = width
+        return width
+    }
+
+    private fun measureBaseWidthUncached(text: String): Float {
         val measurer = widthMeasurer
-        val width = if (measurer != null) {
-            measurer(text)
+        return if (measurer != null) {
+            val width = measurer(text)
+            observeMeasuredWidth(text, width)
+            width
         } else {
             // 测量器尚未注入（首帧前）时的保守回退：按字数估算，仅用于极早期帧，注入后即被实测覆盖。
             text.length * BASE_FONT_SIZE * FALLBACK_CHAR_WIDTH_FACTOR
         }
-        baseWidthCache[text] = width
-        return width
+    }
+
+    private fun observeMeasuredWidth(text: String, width: Float) {
+        val currentBound = maxCharAdvancePx ?: return
+        if (text.isEmpty() || !width.isFinite() || width <= 0f) return
+        val perChar = width / text.length
+        if (perChar > currentBound) {
+            maxCharAdvancePx = perChar
+        }
     }
 
     internal fun ownsWidthMeasurer(owner: Any): Boolean = widthMeasurerOwner === owner
@@ -760,6 +843,7 @@ class DanmakuHostState internal constructor(
 
     internal fun acceptPreparedWidth(ticket: InitialWidthTicket, width: Float): Boolean {
         if (!stillNeedsPreparedWidth(ticket)) return false
+        observeMeasuredWidth(ticket.text, width)
         baseWidthCache[ticket.text] = width
         preparedWidthRevision++
         return true
@@ -809,6 +893,18 @@ class DanmakuHostState internal constructor(
                 nextIndex++
                 continue
             }
+            val pastRollingX = if (isPastEntry && d.location == DanmakuLocation.ROLLING) {
+                hostWidth - rollingTravelPx(entryTimeMs, pos, rollingPxPerSec())
+            } else {
+                0f
+            }
+            if (isPastEntry && d.location == DanmakuLocation.ROLLING && pastRollingX < 0f) {
+                val bound = maxCharAdvancePx
+                if (bound != null && pastRollingX + timelineIndex.rollingDisplayLengths[nextIndex] * bound * config.fontScale < 0f) {
+                    nextIndex++
+                    continue
+                }
+            }
             // 空轨预检（仅 preflight 模式启用）：在展开富文本/繁简转换/测宽等昂贵文本处理之前，先只读判断是否有轨
             // 可入（判据与 allocate 完全一致，不预订、不改 tail）。无空轨时直接丢弃该条，省去其文本测量；有轨仍照旧
             // 测量后由 allocate 正式登记（允许一次便宜的二扫描），不改变占用登记、显示集合与轨道语义。
@@ -823,7 +919,24 @@ class DanmakuHostState internal constructor(
             } else {
                 null
             }
-            val measuredWidth = baseWidth(simplifiedDisplayText ?: rawDisplayText) * config.fontScale
+            val displayText = simplifiedDisplayText ?: rawDisplayText
+            val measuredWidth = if (isPastEntry && d.location == DanmakuLocation.ROLLING && pastRollingX < 0f) {
+                val cached = baseWidthCache[displayText]
+                if (cached != null) {
+                    cached * config.fontScale
+                } else {
+                    val base = measureBaseWidthUncached(displayText)
+                    val measured = base * config.fontScale
+                    if (pastRollingX + measured < 0f) {
+                        nextIndex++
+                        continue
+                    }
+                    baseWidthCache[displayText] = base
+                    measured
+                }
+            } else {
+                baseWidth(displayText) * config.fontScale
+            }
             // 滚动历史候选按**真实宽度**判是否仍在屏内（x + 实测宽 >= 0）：旧的固定回看窗口既会漏算超长条目
             // （A7），也会把窗口内已过期的历史条目重新登记进分配器、占住 tail 与密度名额。
             if (isPastEntry && !isFixedDanmakuLocation(d.location) && !isRollingEntryInFlight(entryTimeMs, pos, measuredWidth)) {
