@@ -4,6 +4,12 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import kotlinx.coroutines.runBlocking
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.log_viewer_clear_logs
+import me.paxton.yanamix.ui.strings.log_viewer_filter_level_cd
+import me.paxton.yanamix.ui.strings.log_viewer_open_folder
+import org.jetbrains.compose.resources.getString
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -25,7 +31,9 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription("打开日志目录").assertExists().performClick()
+        composeRule.onNodeWithContentDescription(runBlocking { getString(Res.string.log_viewer_open_folder) })
+            .assertExists()
+            .performClick()
         assertEquals(1, clicked)
     }
 
@@ -41,7 +49,10 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription("打开日志目录").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription(runBlocking { getString(Res.string.log_viewer_open_folder) })
+            .assertDoesNotExist()
+        composeRule.onNodeWithContentDescription(runBlocking { getString(Res.string.log_viewer_filter_level_cd) })
+            .assertExists()
     }
 
     /**
@@ -62,7 +73,8 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription("清空日志").performClick()
+        val clearLogsDescription = runBlocking { getString(Res.string.log_viewer_clear_logs) }
+        composeRule.onNodeWithContentDescription(clearLogsDescription).performClick()
         composeRule.waitForIdle()
         assertEquals(0, cleared, "点清空按钮只应弹出确认，不应直接清空")
         composeRule.onNodeWithText("确定要清空所有日志吗？此操作不可撤销。").assertExists()
@@ -72,7 +84,7 @@ class LogViewerTrailingActionsDesktopTest {
         assertEquals(0, cleared, "取消确认不应清空")
         composeRule.onNodeWithText("确定要清空所有日志吗？此操作不可撤销。").assertDoesNotExist()
 
-        composeRule.onNodeWithContentDescription("清空日志").performClick()
+        composeRule.onNodeWithContentDescription(clearLogsDescription).performClick()
         composeRule.onNodeWithText("确认清空").performClick()
         composeRule.waitForIdle()
         assertEquals(1, cleared, "确认后应清空一次")

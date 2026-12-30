@@ -626,6 +626,8 @@
     <string name="media_type_unknown">Unknown</string>
     <string name="media_year_present">Present</string>
     <string name="mpv_options_editor_hint">This editor saves plain-text mpv parameters without format validation. Acceptance is decided by the player backend when it calls mpv.</string>
+    <string name="navigation_close">Close navigation</string>
+    <string name="navigation_open">Open navigation</string>
     <string name="person_details_external_links">External links</string>
     <string name="person_details_loading">Loading person details…</string>
     <string name="person_details_movies">Movies</string>
@@ -891,6 +893,10 @@
     <string name="sync_center_retry">Retry</string>
     <string name="sync_center_title">Sync</string>
     <string name="sync_center_waiting_retry">Waiting to retry</string>
+    <string name="window_control_close">Close window</string>
+    <string name="window_control_maximize">Maximize window</string>
+    <string name="window_control_minimize">Minimize window</string>
+    <string name="window_control_restore">Restore window</string>
     <plurals name="app_shell_sync_failed_count">
         <item quantity="one">%1$s sync operation failed</item>
         <item quantity="other">%1$s sync operations failed</item>

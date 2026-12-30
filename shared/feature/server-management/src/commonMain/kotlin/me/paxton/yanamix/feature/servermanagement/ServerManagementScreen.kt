@@ -651,7 +651,7 @@ private fun ServerMenuButton(
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
-                contentDescription = optionsMenuDescription,
+                contentDescription = null,
             )
         }
         YanamixDropdownMenu(

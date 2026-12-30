@@ -14,6 +14,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import kotlin.test.assertEquals
+import kotlinx.coroutines.runBlocking
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.server_management_add
+import org.jetbrains.compose.resources.getString
 import org.junit.Rule
 import org.junit.Test
 
@@ -65,7 +69,7 @@ class ServerAddressHintLayoutDesktopTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("添加服务器").performClick()
+        composeRule.onNodeWithContentDescription(runBlocking { getString(Res.string.server_management_add) }).performClick()
         composeRule.waitForIdle()
 
         val hint = composeRule.onNodeWithText("默认 443，可覆盖")

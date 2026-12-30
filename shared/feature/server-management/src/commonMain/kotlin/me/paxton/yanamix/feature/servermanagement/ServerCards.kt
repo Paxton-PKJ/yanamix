@@ -386,7 +386,7 @@ private fun ServerCardOptionsButton(
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
-                contentDescription = optionsDescription,
+                contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
         }

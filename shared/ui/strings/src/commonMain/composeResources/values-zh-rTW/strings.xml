@@ -626,6 +626,8 @@
     <string name="media_type_unknown">未知</string>
     <string name="media_year_present">至今</string>
     <string name="mpv_options_editor_hint">這裡以純文字儲存 mpv 參數，不做格式檢查。參數是否被接受由播放器 backend 呼叫 mpv 時決定。</string>
+    <string name="navigation_close">關閉導覽</string>
+    <string name="navigation_open">開啟導覽</string>
     <string name="person_details_external_links">外部連結</string>
     <string name="person_details_loading">正在載入人物詳情…</string>
     <string name="person_details_movies">參與電影</string>
@@ -891,6 +893,10 @@
     <string name="sync_center_retry">重試</string>
     <string name="sync_center_title">同步</string>
     <string name="sync_center_waiting_retry">等待重試</string>
+    <string name="window_control_close">關閉視窗</string>
+    <string name="window_control_maximize">最大化視窗</string>
+    <string name="window_control_minimize">最小化視窗</string>
+    <string name="window_control_restore">還原視窗</string>
     <plurals name="app_shell_sync_failed_count">
         <item quantity="other">%1$s 項同步操作失敗</item>
     </plurals>

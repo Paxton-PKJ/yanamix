@@ -26,6 +26,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.window_control_close
+import me.paxton.yanamix.ui.strings.window_control_maximize
+import me.paxton.yanamix.ui.strings.window_control_minimize
+import me.paxton.yanamix.ui.strings.window_control_restore
+import org.jetbrains.compose.resources.stringResource
 
 data class YanamixWindowControlBounds(
     val left: Float,
@@ -73,7 +79,7 @@ fun YanamixDesktopWindowControlsOverlay(
         Row(verticalAlignment = Alignment.CenterVertically) {
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphMinimize,
-                contentDescription = "最小化窗口",
+                contentDescription = stringResource(Res.string.window_control_minimize),
                 onBoundsChanged = { updateButtonBounds("min", it) },
                 onClick = onMinimize,
             )
@@ -83,13 +89,19 @@ fun YanamixDesktopWindowControlsOverlay(
                 } else {
                     DesktopWindowControlGlyphMaximize
                 },
-                contentDescription = if (isMaximized) "还原窗口" else "最大化窗口",
+                contentDescription = stringResource(
+                    if (isMaximized) {
+                        Res.string.window_control_restore
+                    } else {
+                        Res.string.window_control_maximize
+                    },
+                ),
                 onBoundsChanged = { updateButtonBounds("max", it) },
                 onClick = onToggleMaximize,
             )
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphClose,
-                contentDescription = "关闭窗口",
+                contentDescription = stringResource(Res.string.window_control_close),
                 isClose = true,
                 onBoundsChanged = { updateButtonBounds("close", it) },
                 onClick = onClose,
