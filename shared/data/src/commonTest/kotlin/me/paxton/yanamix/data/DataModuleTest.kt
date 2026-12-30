@@ -442,41 +442,38 @@ class DataModuleTest {
             val prepared = assertIs<DomainResult.Success<PreparedPlaybackSession>>(
                 manager.prepare(
                     PlaybackSessionPrepareRequest(
-                        ref = MediaRef(ServerId("server-1"), MediaId("media-1")),
+                        ref = MediaRef(ServerId("server-1"), MediaId("media-stop-trace")),
                         userId = UserId("user-1"),
                         media = PlayerMedia(
-                            id = "media-1",
+                            id = "media-stop-trace",
                             sources = listOf(PlayerMediaSource(id = "source-1", uri = "https://example.test/video")),
                             duration = 30.minutes,
                         ),
-                        reporter = object : DatasourcePlaybackReporter {
-                            override suspend fun reportStart(report: me.paxton.yanamix.datasource.api.PlaybackStartReport) =
-                                DatasourceResult.Success(Unit)
-                            override suspend fun reportProgress(report: me.paxton.yanamix.datasource.api.PlaybackProgressReport) =
-                                DatasourceResult.Success(Unit)
-                            override suspend fun reportStop(report: me.paxton.yanamix.datasource.api.PlaybackStopReport) =
-                                error("stopSink should enqueue instead of calling reporter.reportStop directly")
-                            override suspend fun reportWatchState(report: me.paxton.yanamix.datasource.api.WatchStateReport) =
-                                DatasourceResult.Success(Unit)
-                        },
+                        reporter = null,
                     ),
                 ),
             )
-            assertIs<DomainResult.Success<Unit>>(manager.reportStarted(prepared.value.ref, 1.minutes))
+            // Offline start failure + actual local playback progress -> stop enqueues ReportStop inside withNewTrace.
+            manager.reportStarted(prepared.value.ref, 1.minutes)
+            assertIs<DomainResult.Success<Unit>>(
+                manager.reportProgress(prepared.value.ref, 2.minutes, PlaybackProgressReportReason.Checkpoint),
+            )
             assertIs<DomainResult.Success<Unit>>(manager.reportStopped(prepared.value.ref, 5.minutes))
 
             val enqueued = logger.entries.single {
                 it.context?.extras?.get(LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS) ==
-                    LogContext.PENDING_OPERATION_STATUS_ENQUEUED
+                    LogContext.PENDING_OPERATION_STATUS_ENQUEUED &&
+                    it.context?.extras?.get(LogContext.EXTRA_PENDING_OPERATION_KIND) ==
+                    PendingOperationKind.ReportStop.name
             }
             assertNotNull(
                 enqueued.traceId,
-                "停止入队日志必须带 traceId：${enqueued.message}",
+                "停止入队日志必须带 traceId——${enqueued.message}",
             )
+            assertEquals("上报播放停止", enqueued.context?.operation)
         } finally {
             koin.get<PendingOperationSynchronizer>().stop()
             stopKoin()
-            driver.close()
         }
     }
 

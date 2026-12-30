@@ -45,10 +45,65 @@ enum class PlaybackProgressReportReason {
 
 fun interface PlaybackProgressSink {
     suspend fun enqueue(report: PlaybackProgressReport): DomainResult<Unit>
+
+    suspend fun enqueue(
+        report: PlaybackProgressReport,
+        clientPlaybackSessionId: String?,
+    ): DomainResult<Unit> = enqueue(report)
 }
 
-fun interface PlaybackStopSink {
-    suspend fun enqueue(report: PlaybackStopReport): DomainResult<Unit>
+data class PlaybackStopReceipt(
+    val operationId: Long,
+    val serverId: me.paxton.yanamix.domain.id.ServerId,
+    val userId: UserId,
+    val clientPlaybackSessionId: String?,
+)
+
+interface PlaybackStopSink {
+    /**
+     * Durably persists the terminal stop intent locally. Must not wait for remote HTTP confirmation.
+     */
+    suspend fun enqueue(
+        report: PlaybackStopReport,
+        clientPlaybackSessionId: String? = null,
+    ): DomainResult<PlaybackStopReceipt>
+
+    /**
+     * Durably persists the terminal stop intent locally and indicates whether the caller intends to
+     * invoke [awaitConfirmation] for this stop (true only for natural completion under Option A).
+     */
+    suspend fun enqueue(
+        report: PlaybackStopReport,
+        clientPlaybackSessionId: String?,
+        expectConfirmation: Boolean,
+    ): DomainResult<PlaybackStopReceipt> = enqueue(report, clientPlaybackSessionId)
+
+    /**
+     * Awaits the immediate server confirmation outcome of the specific stop operation represented
+     * by [receipt]. Invoked only for natural completion (Option A); must not wait for future retry
+     * backoff or network recovery.
+     */
+    suspend fun awaitConfirmation(receipt: PlaybackStopReceipt): DomainResult<Unit> =
+        DomainResult.Success(Unit)
+
+    /**
+     * Releases any pending confirmation-tracking state for [receipt] when the caller decides not
+     * to wait (e.g. session closed/replaced while local enqueue was still in flight) or finishes
+     * awaiting confirmation.
+     */
+    fun cancelConfirmation(receipt: PlaybackStopReceipt) {}
+
+    /**
+     * Signals that the playback session producer for [clientPlaybackSessionId] has stopped and has
+     * no remaining in-flight progress writes, allowing the store to reclaim late-progress isolation
+     * state once its stop row is no longer active.
+     */
+    suspend fun releaseSession(
+        serverId: me.paxton.yanamix.domain.id.ServerId,
+        userId: UserId,
+        mediaId: me.paxton.yanamix.domain.id.MediaId,
+        clientPlaybackSessionId: String,
+    ) {}
 }
 
 data class PlaybackReportingPolicy(

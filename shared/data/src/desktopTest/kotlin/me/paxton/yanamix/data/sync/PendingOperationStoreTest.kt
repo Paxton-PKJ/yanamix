@@ -40,14 +40,10 @@ import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
 import me.paxton.yanamix.data.cache.toDetailUserState
-import me.paxton.yanamix.datasource.api.PlaybackProgressReport
-import me.paxton.yanamix.datasource.api.PlaybackStopReport
-import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
-import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -106,97 +102,6 @@ class PendingOperationStoreTest {
 
         assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
         assertTrue(ids.zipWithNext().all { (previous, current) -> current > previous })
-    }
-
-    @Test
-    fun enqueueStopSupersedesPendingProgressAndReplaysStrictlyAfterInFlightProgress() = runTest {
-        var now = 1_000L
-        val cache = YanamixCache(newDriver())
-        val store = PendingOperationStore(cache, clock = { now })
-
-        // 1. Existing Pending SetProgress is atomically superseded by enqueueStop under the same coalesce key.
-        val pendingProgress = store.enqueueProgress(
-            PlaybackProgressReport(
-                serverId = ServerId("server-1"),
-                userId = UserId("user-1"),
-                mediaId = MediaId("media-1"),
-                position = 35.minutes,
-                duration = 60.minutes,
-                playSessionId = "play-1",
-                mediaSourceId = "source-1",
-            ),
-            lastPlayedEpochMs = 1_000L,
-        )
-        now = 2_000L
-        val coalescedStop = store.enqueueStop(
-            PlaybackStopReport(
-                serverId = ServerId("server-1"),
-                userId = UserId("user-1"),
-                mediaId = MediaId("media-1"),
-                position = 40.minutes,
-                duration = 60.minutes,
-                playSessionId = "play-1",
-                mediaSourceId = "source-1",
-            ),
-            lastPlayedEpochMs = 2_000L,
-        )
-
-        assertTrue(coalescedStop.id > pendingProgress.id)
-        assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
-        val decodedStop = decodePendingProgressPayload(coalescedStop.payload)
-        assertEquals(40.minutes.inWholeMilliseconds, decodedStop.positionMs)
-        assertTrue(decodedStop.isStop)
-
-        // 2. When a SetProgress row is already InFlight, enqueueStop queues behind it and drainBucket
-        // processes the InFlight progress first and the stop strictly second.
-        val cache2 = YanamixCache(newDriver())
-        val store2 = PendingOperationStore(cache2, clock = { now })
-        store2.enqueueProgress(
-            PlaybackProgressReport(
-                serverId = ServerId("server-1"),
-                userId = UserId("user-1"),
-                mediaId = MediaId("media-2"),
-                position = 35.minutes,
-                duration = 60.minutes,
-            ),
-            lastPlayedEpochMs = 3_000L,
-        )
-        val replayed = mutableListOf<Pair<Long, Boolean>>()
-        var stopEnqueued = false
-        store2.drainBucket("server-1", "user-1", "media-2") { op ->
-            val payload = decodePendingProgressPayload(op.payload)
-            replayed += payload.positionMs!! to payload.isStop
-            if (!stopEnqueued) {
-                stopEnqueued = true
-                store2.enqueueStop(
-                    PlaybackStopReport(
-                        serverId = ServerId("server-1"),
-                        userId = UserId("user-1"),
-                        mediaId = MediaId("media-2"),
-                        position = 40.minutes,
-                        duration = 60.minutes,
-                    ),
-                    lastPlayedEpochMs = 4_000L,
-                )
-            }
-            store2.completeProgress(
-                id = op.id,
-                positionMs = payload.positionMs,
-                durationMs = payload.durationMs,
-                lastPlayedEpochMs = payload.lastPlayedEpochMs!!,
-                responseReceivedAtEpochMs = 5_000L,
-            )
-            PendingOperationDisposition.Completed
-        }
-
-        assertEquals(
-            listOf(
-                35.minutes.inWholeMilliseconds to false,
-                40.minutes.inWholeMilliseconds to true,
-            ),
-            replayed,
-        )
-        assertEquals(0L, store2.countByBucket("server-1", "user-1", "media-2"))
     }
 
     @Test
@@ -1303,6 +1208,7 @@ class PendingOperationStoreTest {
         store.enqueue(input(payload = "true", kind = PendingOperationKind.SetFavorite))
         store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
         store.enqueue(input(payload = progressPayload(10_000L), kind = PendingOperationKind.SetProgress))
+        store.enqueue(input(payload = progressPayload(20_000L), kind = PendingOperationKind.ReportStop))
 
         val operations = logger.entries
             .filter {
@@ -1311,10 +1217,681 @@ class PendingOperationStoreTest {
             }
             .map { it.context?.operation }
         assertEquals(
-            listOf("设置收藏状态", "上报观看状态", "上报播放进度"),
+            listOf("设置收藏状态", "上报观看状态", "上报播放进度", "上报播放停止"),
             operations,
-            "三种 kind 的入队日志都必须带业务目的 operation，取值与数据源层写操作同字符串",
+            "四种 kind 的入队日志都必须带业务目的 operation，取值与数据源层写操作同字符串",
         )
+    }
+
+    @Test
+    fun reportStopUsesDistinctCoalesceKeyPreservesFifoAfterProgressAndUpdatesEffectiveUserState() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+
+        val progress = store.enqueueProgress(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = me.paxton.yanamix.domain.id.ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-1"),
+                position = 10_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 1_500L,
+        )
+        val firstStop = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = me.paxton.yanamix.domain.id.ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-1"),
+                position = 25_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 2_000L,
+        )
+        val coalescedStop = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = me.paxton.yanamix.domain.id.ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-1"),
+                position = 30_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 2_500L,
+        )
+
+        val bucket = store.pendingByBucket("server-1", "user-1", "media-1")
+        assertEquals(listOf(PendingOperationKind.SetProgress, PendingOperationKind.ReportStop), bucket.map { it.kind })
+        assertTrue(progress.id < firstStop.id)
+        assertTrue(firstStop.id < coalescedStop.id)
+        assertEquals(30_000L, decodePendingStopPayload(bucket.last().payload).positionMs)
+
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(30_000L, effective.playback_position_ms)
+        assertEquals(60_000L, effective.playback_duration_ms)
+        assertEquals(2_500L, effective.last_played_epoch_ms)
+
+        store.markInFlight(coalescedStop.id)
+        assertTrue(
+            store.completeStop(
+                id = coalescedStop.id,
+                positionMs = 30_000L,
+                durationMs = 60_000L,
+                lastPlayedEpochMs = 2_500L,
+                responseReceivedAtEpochMs = 3_000L,
+            ),
+        )
+        val confirmed = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(30_000L, confirmed.playback_position_ms)
+        assertEquals(60_000L, confirmed.playback_duration_ms)
+        assertEquals(2_500L, confirmed.last_played_epoch_ms)
+        assertNull(cache.pendingOperationQueries.selectById(coalescedStop.id).executeAsOneOrNull())
+    }
+
+    @Test
+    fun sameSessionStopCleansUpOnlyMatchingPendingProgressAndSuppressesLateSameSessionProgress() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+        val server = me.paxton.yanamix.domain.id.ServerId("server-1")
+        val user = me.paxton.yanamix.domain.id.UserId("user-1")
+        val media = me.paxton.yanamix.domain.id.MediaId("media-cleanup")
+
+        // 1. Same-session Pending progress is deleted atomically when ReportStop enqueues.
+        val p1 = store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server,
+                userId = user,
+                mediaId = media,
+                position = 10_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "session-a",
+            lastPlayedEpochMs = 1_500L,
+        )
+        assertNotNull(p1)
+        val stop1 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server,
+                userId = user,
+                mediaId = media,
+                position = 20_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "session-a",
+        )
+        assertEquals(listOf(stop1.id), store.pendingByBucket("server-1", "user-1", "media-cleanup").map { it.id })
+
+        // 2. Late non-terminal progress from already-terminated session-a is suppressed.
+        val late = store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server,
+                userId = user,
+                mediaId = media,
+                position = 12_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "session-a",
+            lastPlayedEpochMs = 2_100L,
+        )
+        assertNull(late)
+        assertEquals(listOf(stop1.id), store.pendingByBucket("server-1", "user-1", "media-cleanup").map { it.id })
+
+        // 3. Different-session progress and InFlight progress are NEVER deleted by another session's stop.
+        val media2 = me.paxton.yanamix.domain.id.MediaId("media-different-session")
+        val pOther = store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server,
+                userId = user,
+                mediaId = media2,
+                position = 5_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "session-x",
+            lastPlayedEpochMs = 1_000L,
+        )!!
+        store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server,
+                userId = user,
+                mediaId = media2,
+                position = 15_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "session-y",
+        )
+        assertEquals(
+            listOf(PendingOperationKind.SetProgress, PendingOperationKind.ReportStop),
+            store.pendingByBucket("server-1", "user-1", "media-different-session").map { it.kind },
+        )
+        assertNotNull(store.operationById(pOther.id))
+
+        // 4. Historical Pending progress without clientPlaybackSessionId is NEVER deleted.
+        val media3 = me.paxton.yanamix.domain.id.MediaId("media-legacy")
+        val pLegacy = store.enqueueProgress(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server,
+                userId = user,
+                mediaId = media3,
+                position = 5_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 1_000L,
+        )
+        store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server,
+                userId = user,
+                mediaId = media3,
+                position = 15_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "session-z",
+        )
+        assertNotNull(store.operationById(pLegacy.id))
+
+        // 5. InFlight same-session progress is NEVER deleted by enqueueStop.
+        val media4 = me.paxton.yanamix.domain.id.MediaId("media-inflight")
+        val pInFlight = store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server,
+                userId = user,
+                mediaId = media4,
+                position = 8_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "session-if",
+            lastPlayedEpochMs = 1_000L,
+        )!!
+        store.markInFlight(pInFlight.id)
+        store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server,
+                userId = user,
+                mediaId = media4,
+                position = 18_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "session-if",
+        )
+        assertEquals(PendingOperationState.InFlight, store.operationById(pInFlight.id)?.state)
+    }
+
+    @Test
+    fun twoConsecutiveOfflinePlaybacksKeepConsistentEffectiveProgressAndQueueState() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+        val server = me.paxton.yanamix.domain.id.ServerId("server-1")
+        val user = me.paxton.yanamix.domain.id.UserId("user-1")
+        val media = me.paxton.yanamix.domain.id.MediaId("media-two-offline")
+
+        // First offline playback: progress at 5m, stops at 10m.
+        store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 300_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 1_800_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "offline-s1",
+            lastPlayedEpochMs = 1_000L,
+        )
+        store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 600_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 1_800_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "offline-s1",
+        )
+
+        // Second offline playback: progress at 15m, stops at 20m.
+        store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 900_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 1_800_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "offline-s2",
+            lastPlayedEpochMs = 3_000L,
+        )
+        store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 1_200_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 1_800_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 4_000L,
+            clientPlaybackSessionId = "offline-s2",
+        )
+
+        val bucket = store.pendingByBucket("server-1", "user-1", "media-two-offline")
+        assertEquals(listOf(PendingOperationKind.ReportStop), bucket.map { it.kind })
+        assertEquals(1_200_000L, decodePendingStopPayload(bucket.single().payload).positionMs)
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-two-offline"))
+            .executeAsOne()
+        assertEquals(1_200_000L, effective.playback_position_ms)
+    }
+
+    @Test
+    fun staleStopConfirmationDoesNotOverwriteNewerIntentWhileIntentionalSeekBackAndRewatchSucceed() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+        val server = me.paxton.yanamix.domain.id.ServerId("server-1")
+        val user = me.paxton.yanamix.domain.id.UserId("user-1")
+        val media = me.paxton.yanamix.domain.id.MediaId("media-stale-guard")
+
+        // Session 1 stop enters InFlight at 20m.
+        val stop1 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 1_200_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 1_800_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 1_000L,
+            clientPlaybackSessionId = "s1",
+        )
+        store.markInFlight(stop1.id)
+
+        // Session 2 intentionally rewatches / seeks back to 2m and stops while stop1 is still InFlight.
+        val stop2 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 120_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 1_800_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "s2",
+        )
+
+        // Stale stop1 finishes while stop2 is still Pending: must remove stop1 row but NOT write 20m to cache.
+        assertTrue(
+            store.completeStop(
+                id = stop1.id,
+                positionMs = 1_200_000L,
+                durationMs = 1_800_000L,
+                lastPlayedEpochMs = 1_000L,
+                responseReceivedAtEpochMs = 2_500L,
+            ),
+        )
+        assertNull(store.operationById(stop1.id))
+        assertNull(
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds("server-1", "user-1", listOf("media-stale-guard"))
+                .executeAsOneOrNull(),
+        )
+
+        // Newer stop2 confirms at 2m (seek-back/rewatch): must update confirmed cache to 2m.
+        store.markInFlight(stop2.id)
+        assertTrue(
+            store.completeStop(
+                id = stop2.id,
+                positionMs = 120_000L,
+                durationMs = 1_800_000L,
+                lastPlayedEpochMs = 2_000L,
+                responseReceivedAtEpochMs = 3_000L,
+            ),
+        )
+        assertEquals(
+            120_000L,
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds("server-1", "user-1", listOf("media-stale-guard"))
+                .executeAsOne()
+                .playback_position_ms,
+        )
+
+        // Subsequent intentional seek-back to 30s (smaller than 2m, newer timestamps) MUST apply (not max(position)).
+        val stop3 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 30_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 1_800_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 4_000L,
+            clientPlaybackSessionId = "s3",
+        )
+        store.markInFlight(stop3.id)
+        assertTrue(
+            store.completeStop(
+                id = stop3.id,
+                positionMs = 30_000L,
+                durationMs = 1_800_000L,
+                lastPlayedEpochMs = 4_000L,
+                responseReceivedAtEpochMs = 5_000L,
+            ),
+        )
+        assertEquals(
+            30_000L,
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds("server-1", "user-1", listOf("media-stale-guard"))
+                .executeAsOne()
+                .playback_position_ms,
+        )
+    }
+
+    @Test
+    fun bidirectionalWatchedAndReportStopOrderingPreservesNewestIntent() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+        val server = me.paxton.yanamix.domain.id.ServerId("server-1")
+        val user = me.paxton.yanamix.domain.id.UserId("user-1")
+
+        // Case A: ReportStop (id=1, InFlight) followed by manual SetWatched(Watched) (id=2, Pending).
+        val stopA = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("media-order-a"),
+                position = 40_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 1_000L,
+        )
+        store.markInFlight(stopA.id)
+        val watchedA = store.enqueue(
+            input(
+                payload = me.paxton.yanamix.domain.playback.WatchStatus.Watched.name,
+                kind = PendingOperationKind.SetWatched,
+                entityId = "media-order-a",
+            ),
+        )
+        // Effective state must reflect newer SetWatched (position cleared, status Watched).
+        val effA = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-order-a"))
+            .executeAsOne()
+        assertEquals("Watched", effA.watched_status)
+        assertNull(effA.playback_position_ms)
+
+        // Older stopA completes: skipped because newer SetWatched is active.
+        assertTrue(store.completeStop(stopA.id, 40_000L, 60_000L, 1_000L, 2_000L))
+        assertNull(
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds("server-1", "user-1", listOf("media-order-a"))
+                .executeAsOneOrNull(),
+        )
+        store.markInFlight(watchedA.id)
+        assertTrue(store.completeWatched(watchedA.id, me.paxton.yanamix.domain.playback.WatchStatus.Watched, 3_000L))
+        val confirmedA = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-order-a"))
+            .executeAsOne()
+        assertEquals("Watched", confirmedA.watched_status)
+        assertNull(confirmedA.playback_position_ms)
+
+        // Case B: Manual SetWatched(Unwatched) (id=3) followed by new playback ReportStop (id=4).
+        val watchedB = store.enqueue(
+            input(
+                payload = me.paxton.yanamix.domain.playback.WatchStatus.Unwatched.name,
+                kind = PendingOperationKind.SetWatched,
+                entityId = "media-order-b",
+            ),
+        )
+        val stopB = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("media-order-b"),
+                position = 25_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 4_000L,
+        )
+        val effB = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-order-b"))
+            .executeAsOne()
+        assertEquals(25_000L, effB.playback_position_ms)
+        store.markInFlight(watchedB.id)
+        assertTrue(store.completeWatched(watchedB.id, me.paxton.yanamix.domain.playback.WatchStatus.Unwatched, 4_500L))
+        store.markInFlight(stopB.id)
+        assertTrue(store.completeStop(stopB.id, 25_000L, 60_000L, 4_000L, 5_000L))
+        val confirmedB = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-order-b"))
+            .executeAsOne()
+        assertEquals(25_000L, confirmedB.playback_position_ms)
+        assertEquals("Unwatched", confirmedB.watched_status)
+    }
+
+    @Test
+    fun cancelPendingReportStopPreservesOtherOpsAndRejectsInFlightStop() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+        val server = me.paxton.yanamix.domain.id.ServerId("server-1")
+        val user = me.paxton.yanamix.domain.id.UserId("user-1")
+        val media = me.paxton.yanamix.domain.id.MediaId("media-cancel")
+
+        val fav = store.enqueue(input(payload = "true", kind = PendingOperationKind.SetFavorite, entityId = "media-cancel"))
+        val stop = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 35_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+        )
+
+        // Cancelling Pending ReportStop preserves SetFavorite and rolls back derived playback position.
+        assertTrue(store.cancelPending(stop.id))
+        assertEquals(listOf(fav.id), store.pendingByBucket("server-1", "user-1", "media-cancel").map { it.id })
+        val effAfterCancel = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-cancel"))
+            .executeAsOne()
+        assertEquals(1L, effAfterCancel.is_favorite)
+        assertNull(effAfterCancel.playback_position_ms)
+
+        // Once ReportStop enters InFlight, cancelPending returns false and clearQueue leaves it untouched.
+        val stop2 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media,
+                position = 45_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 3_000L,
+        )
+        store.markInFlight(stop2.id)
+        assertFalse(store.cancelPending(stop2.id))
+        assertEquals(1, store.clearQueue()) // Only fav (Pending) cleared; InFlight stop2 remains.
+        assertEquals(PendingOperationState.InFlight, store.operationById(stop2.id)?.state)
+    }
+
+    @Test
+    fun terminatedPlaybackSessionsPreservesLateProgressIsolationAfterCompleteStopAndReleasesDeterministically() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+        val server = me.paxton.yanamix.domain.id.ServerId("server-1")
+        val user = me.paxton.yanamix.domain.id.UserId("user-1")
+        val media1 = me.paxton.yanamix.domain.id.MediaId("media-term-1")
+        val media2 = me.paxton.yanamix.domain.id.MediaId("media-term-2")
+
+        // Session s1 stops on media1 and completes quickly online.
+        val stop1 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media1,
+                position = 40_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "session-1",
+        )
+        assertEquals(1, store.terminatedPlaybackSessionCountForTest())
+        store.markInFlight(stop1.id)
+        assertTrue(store.completeStop(stop1.id, 40_000L, 60_000L, 2_000L, 2_500L))
+
+        // Late SetProgress from s1 arriving right after fast completeStop MUST still be suppressed.
+        val lateProgress1 = store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = media1,
+                position = 15_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "session-1",
+            lastPlayedEpochMs = 2_600L,
+        )
+        assertNull(lateProgress1)
+        assertEquals(0L, store.countByBucket("server-1", "user-1", "media-term-1"))
+
+        // Once a subsequent session s2 commits a stop on media2, s1 on media1 MUST STILL stay
+        // protected so late progress from s1 cannot rebuild old progress or overwrite new intent.
+        val stop2 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media2,
+                position = 50_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 3_000L,
+            clientPlaybackSessionId = "session-2",
+        )
+        assertNull(
+            store.enqueueProgressForSession(
+                me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                    serverId = server, userId = user, mediaId = media1,
+                    position = 12_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                ),
+                clientPlaybackSessionId = "session-1",
+                lastPlayedEpochMs = 3_050L,
+            ),
+            "Late progress from s1 after s2 stopped on media2 must still be suppressed",
+        )
+        assertEquals(0L, store.countByBucket("server-1", "user-1", "media-term-1"))
+        // Even after a brand-new session s3 records new progress on media1, late progress from s1
+        // must still be rejected and cannot overwrite s3's new intent.
+        val newIntentS3 = store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = media1,
+                position = 5_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "session-3",
+            lastPlayedEpochMs = 3_060L,
+        )
+        assertNotNull(newIntentS3)
+        assertNull(
+            store.enqueueProgressForSession(
+                me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                    serverId = server, userId = user, mediaId = media1,
+                    position = 18_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                ),
+                clientPlaybackSessionId = "session-1",
+                lastPlayedEpochMs = 3_070L,
+            ),
+            "Late progress from s1 must not overwrite newer session s3 intent on media1",
+        )
+        val remainingProgress = store.pendingByBucket("server-1", "user-1", "media-term-1").single()
+        assertEquals(5_000L, decodePendingProgressPayload(remainingProgress.payload).positionMs)
+        assertNull(
+            store.enqueueProgressForSession(
+                me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                    serverId = server, userId = user, mediaId = media2,
+                    position = 20_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                ),
+                clientPlaybackSessionId = "session-2",
+                lastPlayedEpochMs = 3_100L,
+            ),
+        )
+        assertNotNull(store.operationById(stop2.id))
+
+        // deleteByServer immediately releases all entries for that server.
+        store.deleteByServer("server-1")
+        assertEquals(0, store.terminatedPlaybackSessionCountForTest())
+
+        // Lifecycle & in-flight owned reclamation (no arbitrary numeric cap):
+        // Complete 4 sessions while keeping 1 active stop; sessions whose producer released are
+        // reclaimed immediately on completion, while s-done-1 (whose producer has not released yet)
+        // stays protected so late progress from s-done-1 cannot overwrite a new session's intent.
+        val lifecycleStore = PendingOperationStore(
+            cache = YanamixCache(newDriver()),
+            clock = { 4_000L },
+        )
+        val bActive = lifecycleStore.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-active"),
+                position = 10_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 4_000L,
+            clientPlaybackSessionId = "s-active",
+        )
+        for (i in 1..4) {
+            val done = lifecycleStore.enqueueStop(
+                me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                    serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-done-$i"),
+                    position = 20_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                ),
+                lastPlayedEpochMs = 4_000L + i,
+                clientPlaybackSessionId = "s-done-$i",
+            )
+            lifecycleStore.markInFlight(done.id)
+            assertTrue(lifecycleStore.completeStop(done.id, 20_000L, 60_000L, 4_000L + i, 4_500L + i))
+            // Sessions 2..4 have exited their progress producers; session 1 still has a pending late progress.
+            if (i >= 2) {
+                lifecycleStore.releaseTerminatedPlaybackSession("server-1", "user-1", "m-done-$i", "s-done-$i")
+            }
+        }
+        // Only s-active (stopRowActive) + s-done-1 (producer not yet released) remain = 2 total;
+        // s-done-2..s-done-4 were reclaimed immediately upon release without any numeric cap.
+        assertEquals(2, lifecycleStore.terminatedPlaybackSessionCountForTest())
+        assertNotNull(lifecycleStore.operationById(bActive.id))
+        assertNull(
+            lifecycleStore.enqueueProgressForSession(
+                me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                    serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-active"),
+                    position = 5_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                ),
+                clientPlaybackSessionId = "s-active",
+                lastPlayedEpochMs = 5_000L,
+            ),
+        )
+        // New session writes progress on m-done-1, then suspended/late progress from s-done-1 arrives:
+        // s-done-1 must NOT be re-accepted or overwrite the new session's progress!
+        val newSessionProgress = lifecycleStore.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-done-1"),
+                position = 7_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "s-new-1",
+            lastPlayedEpochMs = 5_100L,
+        )
+        assertNotNull(newSessionProgress)
+        val lateOldProgress = lifecycleStore.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = me.paxton.yanamix.domain.id.MediaId("m-done-1"),
+                position = 19_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "s-done-1",
+            lastPlayedEpochMs = 5_200L,
+        )
+        assertNull(
+            lateOldProgress,
+            "Late progress from s-done-1 must NOT be accepted or overwrite s-new-1 after 4 other stops completed",
+        )
+        val currentDone1Progress = lifecycleStore.pendingByBucket("server-1", "user-1", "m-done-1").single()
+        assertEquals(7_000L, decodePendingProgressPayload(currentDone1Progress.payload).positionMs)
+
+        // Once s-done-1's producer exits and releases, its terminated state is immediately reclaimed.
+        lifecycleStore.releaseTerminatedPlaybackSession("server-1", "user-1", "m-done-1", "s-done-1")
+        assertEquals(1, lifecycleStore.terminatedPlaybackSessionCountForTest())
+
+        // Even if s-active's producer releases BEFORE completeStop, s-active stays protected while
+        // its stop row is active and is reclaimed immediately upon completeStop.
+        lifecycleStore.releaseTerminatedPlaybackSession("server-1", "user-1", "m-active", "s-active")
+        assertEquals(1, lifecycleStore.terminatedPlaybackSessionCountForTest())
+        lifecycleStore.markInFlight(bActive.id)
+        assertTrue(lifecycleStore.completeStop(bActive.id, 10_000L, 60_000L, 4_000L, 5_500L))
+        assertEquals(0, lifecycleStore.terminatedPlaybackSessionCountForTest())
     }
 
     /**

@@ -19,8 +19,10 @@ import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.decodePendingProgressPayload
+import me.paxton.yanamix.data.sync.decodePendingStopPayload
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
@@ -30,6 +32,7 @@ import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -141,8 +144,14 @@ class RealPlaybackUseCase(
                         null
                     }
                 }
+                val remoteResumePosition = if (request.resume) detail?.watchedState?.position else null
                 val resumePosition = if (request.resume) {
-                    readPendingResumePosition(session, request.ref) ?: detail?.watchedState?.position
+                    readEffectiveResumePosition(
+                        serverId = request.ref.serverId,
+                        userId = session.user.id,
+                        mediaId = request.ref.mediaId,
+                        remotePosition = remoteResumePosition,
+                    )
                 } else {
                     null
                 }
@@ -407,33 +416,51 @@ class RealPlaybackUseCase(
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> =
         sessionManager.close(session)
 
-    private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? =
-        readStoredSession(serverId, settingsStore, tokenStore)
-
-    private suspend fun readPendingResumePosition(
-        session: DatasourceAuthSession,
-        ref: MediaRef,
+    private suspend fun readEffectiveResumePosition(
+        serverId: ServerId,
+        userId: UserId,
+        mediaId: MediaId,
+        remotePosition: PlaybackPosition?,
     ): PlaybackPosition? {
-        val localCache = cache ?: return null
+        val localCache = cache ?: return remotePosition
         val effective = withContext(storageContext) {
             localCache.cachedMediaUserStateQueries
                 .selectEffectiveByMediaIds(
-                    server_id = session.serverId.value,
-                    user_id = session.user.id.value,
-                    media_id = listOf(ref.mediaId.value),
+                    server_id = serverId.value,
+                    user_id = userId.value,
+                    media_id = listOf(mediaId.value),
                 )
                 .executeAsOneOrNull()
-        } ?: return null
-        val progressId = effective.progress_id ?: return null
+        } ?: return remotePosition
         val watchedId = effective.watched_id
-        if (watchedId != null && watchedId >= progressId) return null
-        val payload = effective.progress_payload?.let(::decodePendingProgressPayload) ?: return null
-        val positionMs = payload.positionMs ?: return null
-        return PlaybackPosition(
-            position = positionMs.milliseconds,
-            duration = payload.durationMs?.milliseconds,
-        )
+        val progressId = effective.progress_id
+        if (watchedId != null && (progressId == null || watchedId > progressId)) {
+            return null
+        }
+        if (progressId != null) {
+            val rawPayload = effective.progress_payload ?: return remotePosition
+            val (positionMs, durationMs) = when (effective.progress_kind) {
+                PendingOperationKind.ReportStop.name -> {
+                    val stop = decodePendingStopPayload(rawPayload)
+                    stop.positionMs to stop.durationMs
+                }
+                else -> {
+                    val prog = decodePendingProgressPayload(rawPayload)
+                    prog.positionMs to prog.durationMs
+                }
+            }
+            if (positionMs != null) {
+                return PlaybackPosition(
+                    position = positionMs.milliseconds,
+                    duration = durationMs?.milliseconds ?: remotePosition?.duration,
+                )
+            }
+        }
+        return remotePosition
     }
+
+    private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? =
+        readStoredSession(serverId, settingsStore, tokenStore)
 
     private fun nextPrepareSequence(): Long = latestPrepareSequence.updateAndGet { it + 1L }
 

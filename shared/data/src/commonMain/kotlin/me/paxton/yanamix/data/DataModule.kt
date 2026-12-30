@@ -2,6 +2,8 @@ package me.paxton.yanamix.data
 
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
 import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
@@ -11,8 +13,10 @@ import me.paxton.yanamix.data.aggregation.RealFindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
+import me.paxton.yanamix.data.sync.SessionProgressEnqueueOutcome
+import me.paxton.yanamix.data.sync.StopConfirmationKey
 import me.paxton.yanamix.data.sync.SyncQueueObserver
-import me.paxton.yanamix.data.sync.enqueueProgressIfCurrent
+import me.paxton.yanamix.data.sync.enqueueProgressForSessionIfCurrent
 import me.paxton.yanamix.data.sync.enqueueStopIfCurrent
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
@@ -52,6 +56,7 @@ import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackProgressSink
 import me.paxton.yanamix.playback.session.PlaybackSessionManager
+import me.paxton.yanamix.playback.session.PlaybackStopReceipt
 import me.paxton.yanamix.playback.session.PlaybackStopSink
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.withNewTrace
@@ -73,37 +78,123 @@ val dataRealServerModule get() = module {
     single {
         DefaultPlaybackSessionManager(
             dataChangeBus = get<DataChangeBus>(),
-            progressSink = PlaybackProgressSink { report ->
-                // 进度入队是本地用户状态的第三处写入口（另两处：CachingMediaRepository.setFavorite、
-                // RealMediaUserDataUseCase.writeWatchState）。它不包 trace 时，入队日志没有操作节点，
-                // 在查看器里就是一条「本地操作已入队」素行——真机实测剩 4 条，全是 kind=SetProgress。
-                // 此前漏掉的原因：排查时按「enqueue 这个函数名的调用点」搜，而进度走的是另一个函数名
-                // enqueueProgress，前者的字面量搜不到它。
-                // 注：本注释刻意不写出那两个带括号的调用形态，免得下次同款 grep 被这行命中。
-                withNewTrace {
-                    val enqueued = get<PendingOperationStore>().enqueueProgressIfCurrent(report)
-                    if (enqueued == null) {
-                        me.paxton.yanamix.domain.error.DomainResult.Failure(
-                            me.paxton.yanamix.domain.error.DomainError.Unauthorized(
-                                "No active Emby session for server: ${report.serverId.value}",
-                            ),
-                        )
-                    } else {
-                        me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
+            progressSink = object : PlaybackProgressSink {
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackProgressReport,
+                ): me.paxton.yanamix.domain.error.DomainResult<Unit> = enqueue(report, clientPlaybackSessionId = null)
+
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackProgressReport,
+                    clientPlaybackSessionId: String?,
+                ): me.paxton.yanamix.domain.error.DomainResult<Unit> =
+                    // 进度入队是本地用户状态的第三处写入口（另两处：CachingMediaRepository.setFavorite、
+                    // RealMediaUserDataUseCase.writeWatchState）。它不包 trace 时，入队日志没有操作节点，
+                    // 在查看器里就是一条「本地操作已入队」素行——真机实测剩 4 条，全是 kind=SetProgress。
+                    // 此前漏掉的原因：排查时按「enqueue 这个函数名的调用点」搜，而进度走的是另一个函数名
+                    // enqueueProgress，前者的字面量搜不到它。
+                    // 注：本注释刻意不写出那两个带括号的调用形态，免得下次同款 grep 被这行命中。
+                    withNewTrace {
+                        when (
+                            get<PendingOperationStore>().enqueueProgressForSessionIfCurrent(
+                                report = report,
+                                clientPlaybackSessionId = clientPlaybackSessionId,
+                            )
+                        ) {
+                            SessionProgressEnqueueOutcome.ServerDeleted ->
+                                me.paxton.yanamix.domain.error.DomainResult.Failure(
+                                    me.paxton.yanamix.domain.error.DomainError.Unauthorized(
+                                        "No active Emby session for server: ${report.serverId.value}",
+                                    ),
+                                )
+                            is SessionProgressEnqueueOutcome.Enqueued,
+                            SessionProgressEnqueueOutcome.Suppressed,
+                            -> me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
+                        }
                     }
-                }
             },
-            stopSink = PlaybackStopSink { report ->
-                withNewTrace {
-                    val enqueued = get<PendingOperationStore>().enqueueStopIfCurrent(report)
-                    if (enqueued == null) {
-                        me.paxton.yanamix.domain.error.DomainResult.Failure(
-                            me.paxton.yanamix.domain.error.DomainError.Unauthorized(
-                                "No active Emby session for server: ${report.serverId.value}",
-                            ),
+            stopSink = object : PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): me.paxton.yanamix.domain.error.DomainResult<PlaybackStopReceipt> =
+                    enqueue(
+                        report = report,
+                        clientPlaybackSessionId = clientPlaybackSessionId,
+                        expectConfirmation = false,
+                    )
+
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                    expectConfirmation: Boolean,
+                ): me.paxton.yanamix.domain.error.DomainResult<PlaybackStopReceipt> =
+                    // Local terminal persistence uses minimal NonCancellable so page exit / route
+                    // teardown does not drop the SQLite write, while remote confirmation below
+                    // remains strictly cancellable.
+                    withContext(NonCancellable) {
+                        withNewTrace {
+                            val synchronizer = get<PendingOperationSynchronizer>()
+                            val record = get<PendingOperationStore>().enqueueStopIfCurrent(
+                                report = report,
+                                clientPlaybackSessionId = clientPlaybackSessionId,
+                                onCommitted = { committed ->
+                                    if (expectConfirmation) {
+                                        synchronizer.registerExpectedStopConfirmation(
+                                            operationId = committed.id,
+                                            serverId = committed.serverId,
+                                            userId = committed.userId,
+                                        )
+                                    }
+                                },
+                            )
+                            if (record == null) {
+                                me.paxton.yanamix.domain.error.DomainResult.Failure(
+                                    me.paxton.yanamix.domain.error.DomainError.Unauthorized(
+                                        "No active Emby session for server: ${report.serverId.value}",
+                                    ),
+                                )
+                            } else {
+                                me.paxton.yanamix.domain.error.DomainResult.Success(
+                                    PlaybackStopReceipt(
+                                        operationId = record.id,
+                                        serverId = me.paxton.yanamix.domain.id.ServerId(record.serverId),
+                                        userId = me.paxton.yanamix.domain.id.UserId(record.userId),
+                                        clientPlaybackSessionId = clientPlaybackSessionId,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                override suspend fun awaitConfirmation(
+                    receipt: PlaybackStopReceipt,
+                ): me.paxton.yanamix.domain.error.DomainResult<Unit> =
+                    get<PendingOperationSynchronizer>().awaitStopConfirmation(
+                        StopConfirmationKey(
+                            operationId = receipt.operationId,
+                            serverId = receipt.serverId.value,
+                            userId = receipt.userId.value,
+                            clientPlaybackSessionId = receipt.clientPlaybackSessionId,
+                        ),
+                    )
+
+                override fun cancelConfirmation(receipt: PlaybackStopReceipt) {
+                    get<PendingOperationSynchronizer>().cancelExpectedStopConfirmation(receipt.operationId)
+                }
+
+                override suspend fun releaseSession(
+                    serverId: me.paxton.yanamix.domain.id.ServerId,
+                    userId: me.paxton.yanamix.domain.id.UserId,
+                    mediaId: me.paxton.yanamix.domain.id.MediaId,
+                    clientPlaybackSessionId: String,
+                ) {
+                    withContext(NonCancellable) {
+                        get<PendingOperationStore>().releaseTerminatedPlaybackSession(
+                            serverId = serverId.value,
+                            userId = userId.value,
+                            entityId = mediaId.value,
+                            clientPlaybackSessionId = clientPlaybackSessionId,
                         )
-                    } else {
-                        me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
                     }
                 }
             },
@@ -161,6 +252,7 @@ val dataRealServerModule get() = module {
             networkMonitor = get<me.paxton.yanamix.platform.api.PlatformServices>().networkMonitor,
             scope = get<DataResources>().scope,
             logger = getOrNull(),
+            dataChangeBus = get<DataChangeBus>(),
         ).also { it.start() }
     } onClose { it?.close() }
     // ADR-0072 决策 C：同步中心唯一状态源。无 createdAtStart——Koin 的 single 在首次被解析时
@@ -227,6 +319,9 @@ val dataRealServerModule get() = module {
                 get<PendingOperationSynchronizer>().discardServer(serverId)
             },
             cpuDispatcher = Dispatchers.Default,
+            onSessionCleared = { serverId ->
+                get<PendingOperationSynchronizer>().onSessionCleared(serverId)
+            },
             onSessionUpdated = { serverId ->
                 get<PendingOperationSynchronizer>().onSessionUpdated(serverId)
                 get<CachingMediaRepository>().onSessionUpdated(serverId)

@@ -2346,6 +2346,26 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun logoutInvokesOnSessionClearedAfterLocalCommitWithoutDiscardingQueue() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val cleared = mutableListOf<ServerId>()
+        val discarded = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { discarded += it },
+            onSessionCleared = { cleared += it },
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.logout(ServerId("s1")))
+        assertEquals(listOf(ServerId("s1")), cleared)
+        assertTrue(discarded.isEmpty(), "Ordinary logout must not discard pending operations")
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+    }
+
+    @Test
     fun failedLogoutAndDeleteDoNotFireOnSessionIdentityChangedDespiteEarlyInFlightInvalidation() = runTest {
         val serverId = ServerId("s1")
         val backing = seededServerStore()
@@ -2464,6 +2484,7 @@ class RealServerRepositoryTest {
         invalidateServerCache: suspend (ServerId) -> Unit = {},
         invalidateInFlightCache: suspend (ServerId) -> Unit = {},
         discardPendingOperations: suspend (ServerId) -> Unit = {},
+        onSessionCleared: suspend (ServerId) -> Unit = {},
         onSessionUpdated: suspend (ServerId) -> Unit = {},
         onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
     ): RealServerRepository = RealServerRepository(
@@ -2474,6 +2495,7 @@ class RealServerRepositoryTest {
         invalidateInFlightCache = invalidateInFlightCache,
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = StandardTestDispatcher(testScheduler),
+        onSessionCleared = onSessionCleared,
         onSessionUpdated = onSessionUpdated,
         onSessionIdentityChanged = onSessionIdentityChanged,
     )
