@@ -1277,6 +1277,188 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun staleDownloadBeforeDeleteDoesNotCommitOldBytesToReimportedPack() = runTest {
+        val oldBytes = byteArrayOf(1, 2, 3)
+        val newBytes = byteArrayOf(9, 8, 7)
+        val oldDownloadReached = CompletableDeferred<Unit>()
+        val releaseOldDownload = CompletableDeferred<Unit>()
+        var iconRequestCount = 0
+        val fileSystem = MemoryFileSystem()
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        rawPackUrl -> respond(
+                            content = packJson("first" to firstIconUrl),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> {
+                            iconRequestCount += 1
+                            if (iconRequestCount == 1) {
+                                val responseBytes = oldBytes
+                                oldDownloadReached.complete(Unit)
+                                releaseOldDownload.await()
+                                respond(
+                                    content = responseBytes,
+                                    headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                                )
+                            } else {
+                                respond(
+                                    content = newBytes,
+                                    headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                                )
+                            }
+                        }
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+
+            // 1. Import A and start cacheIcons, suspending after the old request has obtained old bytes
+            //    but before returning them to the repository.
+            val initialPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val staleCacheJob = async { repository.cacheIcons(initialPack.id, listOf(firstIconUrl)) }
+            oldDownloadReached.await()
+
+            // 2. Delete A and re-import A with the same source URL, pack name, and icon URL without caching yet.
+            assertSuccess<Unit>(repository.delete(initialPack.id, clearServerIcons = false))
+            val reimportedPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            assertEquals(initialPack.id, reimportedPack.id)
+            assertEquals("", reimportedPack.icons.single().localFilePath)
+
+            // 3. Release the old request and verify it cannot publish old bytes/path to the new pack
+            //    and cleans up its own staging file.
+            releaseOldDownload.complete(Unit)
+            val staleResult = assertIs<DomainResult.Failure>(staleCacheJob.await())
+            assertIs<DomainError.Validation>(staleResult.error)
+
+            val persistedAfterStale = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(reimportedPack.id, persistedAfterStale.id)
+            assertEquals(
+                "",
+                persistedAfterStale.icons.single().localFilePath,
+                "Expected stale pre-delete download not to publish a localFilePath to the re-imported pack",
+            )
+            assertTrue(
+                fileSystem.filePaths().isEmpty(),
+                "Expected stale pre-delete download to clean up its staging file and write no cached file, found: ${fileSystem.filePaths()}",
+            )
+
+            // 4. Cache icons on the new pack and verify it fetches and persists the new bytes.
+            val recached = assertSuccess<IconPack>(repository.cacheIcons(reimportedPack.id, listOf(firstIconUrl)))
+            assertEquals(2, iconRequestCount, "Expected new pack cacheIcons to perform a fresh HTTP request")
+            val newPath = recached.icons.single().localFilePath
+            assertTrue(newPath.isNotBlank())
+            assertContentEquals(newBytes, fileSystem.readBytes(FileRef(newPath)))
+
+            val persistedAfterNew = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(newPath, persistedAfterNew.icons.single().localFilePath)
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun staleDownloadAcrossManifestABATransitionDoesNotCommitOldBytes() = runTest {
+        val oldBytes = byteArrayOf(1, 2, 3)
+        val newBytes = byteArrayOf(4, 5, 6)
+        var currentPackJson = packJson("first" to firstIconUrl)
+        val oldDownloadReached = CompletableDeferred<Unit>()
+        val releaseOldDownload = CompletableDeferred<Unit>()
+        var iconRequestCount = 0
+        val fileSystem = MemoryFileSystem()
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        rawPackUrl -> respond(
+                            content = currentPackJson,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> {
+                            iconRequestCount += 1
+                            if (iconRequestCount == 1) {
+                                val responseBytes = oldBytes
+                                oldDownloadReached.complete(Unit)
+                                releaseOldDownload.await()
+                                respond(
+                                    content = responseBytes,
+                                    headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                                )
+                            } else {
+                                respond(
+                                    content = newBytes,
+                                    headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                                )
+                            }
+                        }
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+
+            // 1. Import manifest A and suspend cacheIcons while the old request holds old bytes.
+            val initialPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val staleCacheJob = async { repository.cacheIcons(initialPack.id, listOf(firstIconUrl)) }
+            oldDownloadReached.await()
+
+            // 2. Transition manifest A -> B -> A without caching icons for the reverted manifest A yet.
+            currentPackJson = packJson("replacement" to replacementIconUrl)
+            assertSuccess<IconPack>(repository.update(initialPack.id))
+            currentPackJson = packJson("first" to firstIconUrl)
+            val revertedPack = assertSuccess<IconPack>(repository.update(initialPack.id))
+            assertEquals("", revertedPack.icons.single().localFilePath)
+
+            // 3. Release the old download and verify it is rejected and cleaned up.
+            releaseOldDownload.complete(Unit)
+            val staleResult = assertIs<DomainResult.Failure>(staleCacheJob.await())
+            assertIs<DomainError.Validation>(staleResult.error)
+
+            val persistedAfterStale = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(
+                "",
+                persistedAfterStale.icons.single().localFilePath,
+                "Expected stale download across A->B->A not to publish a localFilePath to the reverted pack",
+            )
+            assertTrue(
+                fileSystem.filePaths().isEmpty(),
+                "Expected stale download across A->B->A to clean up its staging file and write no cached file, found: ${fileSystem.filePaths()}",
+            )
+
+            // 4. Cache icons on the reverted pack and verify it fetches and persists the new bytes.
+            val recached = assertSuccess<IconPack>(repository.cacheIcons(revertedPack.id, listOf(firstIconUrl)))
+            assertEquals(2, iconRequestCount, "Expected reverted pack cacheIcons to perform a fresh HTTP request")
+            val newPath = recached.icons.single().localFilePath
+            assertTrue(newPath.isNotBlank())
+            assertContentEquals(newBytes, fileSystem.readBytes(FileRef(newPath)))
+        } finally {
+            httpClient.close()
+        }
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
