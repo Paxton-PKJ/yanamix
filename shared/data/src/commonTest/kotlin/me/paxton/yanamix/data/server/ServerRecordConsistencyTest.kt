@@ -100,8 +100,58 @@ class ServerRecordConsistencyTest {
         assertEquals(setOf("trackSelection.${serverId.value}.${login.profile.id.value}"), settings.values.keys.filter { it.startsWith("trackSelection.") }.toSet())
     }
 
+    @Test
+    fun currentUserAuthFailureInvalidatesCachedTokenAndObservesExternalUpdate() = runTest {
+        val settings = MemorySettingsStore()
+        val backingTokens = MemoryTokenStore()
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens)
+        val observedTokens = mutableListOf<String?>()
+        val datasource = object : FakeAuthDatasourceForRecords() {
+            override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> {
+                observedTokens += session.accessToken
+                return if (session.accessToken == "token-1") {
+                    DatasourceResult.Failure(DatasourceError.AuthenticationFailed("expired token"))
+                } else {
+                    DatasourceResult.Success(session)
+                }
+            }
+        }
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+        )
+        try {
+            val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://example.test", "demo", "pw")),
+            ).value
+            val serverId = login.server.id
+            val tokenKey = RealServerRepository.tokenKey(serverId)
+
+            // First restore uses cached "token-1", receives AuthenticationFailed, and invalidates cache.
+            val failedRestore = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                repository.currentUser(serverId),
+            ).value
+            kotlin.test.assertNull(failedRestore)
+
+            // Simulate external OS keyring update to a fresh token.
+            backingTokens.values[tokenKey] = "token-2-external"
+
+            // Next restore must re-read from backingTokens and succeed with the updated token.
+            val recovered = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                repository.currentUser(serverId),
+            ).value
+            kotlin.test.assertNotNull(recovered)
+            assertEquals("token-2-external", cachingTokens.read(tokenKey))
+            assertEquals(listOf<String?>("token-1", "token-2-external"), observedTokens)
+        } finally {
+            cachingTokens.close()
+        }
+    }
+
     /** 只实现登录所需的认证调用；其余接口本测试不触达。 */
-    private class FakeAuthDatasourceForRecords : MediaDatasource {
+    private open class FakeAuthDatasourceForRecords : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
         override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)

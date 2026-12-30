@@ -102,95 +102,99 @@ class StorageCachingBenchmarkTest {
         val settingsStore = InMemorySettingsStore(mutableMapOf(ServerRecordStore.serversKey to serversJson))
         val cachedDelegate = DelayedTokenStore(initialTokens, simulatedBackendDelayMs)
         val cachingTokenStore = CachingTokenStore(cachedDelegate)
-        val resolver = ServerTokenResolver(settingsStore, cachingTokenStore)
+        try {
+            val resolver = ServerTokenResolver(settingsStore, cachingTokenStore)
 
-        // Warm one initial pass so the steady-state measurement reflects warm cache behavior,
-        // while still verifying cold single-flight coalescing across all unique keys.
-        val coldAndConcurrentNanos = measureNanoTime {
-            val imageJobs = imageUrls.map { url ->
-                async(Dispatchers.Default) {
-                    val resolution = resolver.resolveRequest(url)
-                    assertIs<ServerImageRequestResolution.Authenticated>(resolution)
+            // Warm one initial pass so the steady-state measurement reflects warm cache behavior,
+            // while still verifying cold single-flight coalescing across all unique keys.
+            val coldAndConcurrentNanos = measureNanoTime {
+                val imageJobs = imageUrls.map { url ->
+                    async(Dispatchers.Default) {
+                        val resolution = resolver.resolveRequest(url)
+                        assertIs<ServerImageRequestResolution.Authenticated>(resolution)
+                    }
                 }
-            }
-            val mediaJobs = List(mediaReadCount) { index ->
-                async(Dispatchers.Default) {
-                    val session = readStoredSession(ServerId("server-${index % serverCount}"), settingsStore, cachingTokenStore)
-                    assertNotNull(session)
+                val mediaJobs = List(mediaReadCount) { index ->
+                    async(Dispatchers.Default) {
+                        val session = readStoredSession(ServerId("server-${index % serverCount}"), settingsStore, cachingTokenStore)
+                        assertNotNull(session)
+                    }
                 }
-            }
-            val danmakuJobs = List(danmakuRequestCount) {
-                async(Dispatchers.Default) {
-                    assertEquals("dandan-app-id", cachingTokenStore.read("danmaku.dandanplay.appId"))
-                    assertEquals("dandan-app-secret", cachingTokenStore.read("danmaku.dandanplay.appSecret"))
+                val danmakuJobs = List(danmakuRequestCount) {
+                    async(Dispatchers.Default) {
+                        assertEquals("dandan-app-id", cachingTokenStore.read("danmaku.dandanplay.appId"))
+                        assertEquals("dandan-app-secret", cachingTokenStore.read("danmaku.dandanplay.appSecret"))
+                    }
                 }
+                (imageJobs + mediaJobs + danmakuJobs).awaitAll()
             }
-            (imageJobs + mediaJobs + danmakuJobs).awaitAll()
+
+            val coldDelegateReads = cachedDelegate.readCount.get()
+            val coldJsonDecodes = ServerRecordStore.jsonDecodeCountForTest()
+
+            // Steady-state second pass: zero additional backend token reads and zero additional JSON decodes.
+            val warmNanos = measureNanoTime {
+                val imageJobs = imageUrls.map { url ->
+                    async(Dispatchers.Default) {
+                        assertIs<ServerImageRequestResolution.Authenticated>(resolver.resolveRequest(url))
+                    }
+                }
+                val mediaJobs = List(mediaReadCount) { index ->
+                    async(Dispatchers.Default) {
+                        assertNotNull(readStoredSession(ServerId("server-${index % serverCount}"), settingsStore, cachingTokenStore))
+                    }
+                }
+                val danmakuJobs = List(danmakuRequestCount) {
+                    async(Dispatchers.Default) {
+                        assertEquals("dandan-app-id", cachingTokenStore.read("danmaku.dandanplay.appId"))
+                        assertEquals("dandan-app-secret", cachingTokenStore.read("danmaku.dandanplay.appSecret"))
+                    }
+                }
+                (imageJobs + mediaJobs + danmakuJobs).awaitAll()
+            }
+
+            val warmAdditionalTokenReads = cachedDelegate.readCount.get() - coldDelegateReads
+            val warmAdditionalJsonDecodes = ServerRecordStore.jsonDecodeCountForTest() - coldJsonDecodes
+
+            val baselineMs = baselineNanos / 1_000_000.0
+            val coldCachedMs = coldAndConcurrentNanos / 1_000_000.0
+            val warmCachedMs = warmNanos / 1_000_000.0
+            println(
+                ("[storage-cache-benchmark] baselineMs=%.2f coldCachedMs=%.2f warmCachedMs=%.2f " +
+                    "baselineTokenReads=%d coldTokenReads=%d warmAdditionalTokenReads=%d " +
+                    "baselineJsonDecodes=%d coldJsonDecodes=%d warmAdditionalJsonDecodes=%d")
+                    .format(
+                        baselineMs,
+                        coldCachedMs,
+                        warmCachedMs,
+                        baselineDelegate.readCount.get(),
+                        coldDelegateReads,
+                        warmAdditionalTokenReads,
+                        baselineJsonDecodes.get(),
+                        coldJsonDecodes,
+                        warmAdditionalJsonDecodes,
+                    ),
+            )
+
+            // Regression assertions: fail immediately if single-flight token caching or raw-keyed record caching regresses.
+            val uniqueTokenKeys = serverCount + 2
+            assertEquals(
+                uniqueTokenKeys,
+                coldDelegateReads,
+                "Concurrent cold misses must coalesce to exactly 1 delegate read per unique key",
+            )
+            assertEquals(0, warmAdditionalTokenReads, "Steady-state warm requests must perform 0 delegate token reads")
+            assertTrue(
+                coldJsonDecodes <= imageRequestCount + mediaReadCount && warmAdditionalJsonDecodes == 0,
+                "Warm requests with unchanged emby.servers must perform 0 JSON decodes (cold=$coldJsonDecodes, warmAdditional=$warmAdditionalJsonDecodes)",
+            )
+            assertTrue(
+                warmCachedMs < baselineMs,
+                "Warm cached workload ($warmCachedMs ms) must be faster than uncached baseline ($baselineMs ms)",
+            )
+        } finally {
+            cachingTokenStore.close()
         }
-
-        val coldDelegateReads = cachedDelegate.readCount.get()
-        val coldJsonDecodes = ServerRecordStore.jsonDecodeCountForTest()
-
-        // Steady-state second pass: zero additional backend token reads and zero additional JSON decodes.
-        val warmNanos = measureNanoTime {
-            val imageJobs = imageUrls.map { url ->
-                async(Dispatchers.Default) {
-                    assertIs<ServerImageRequestResolution.Authenticated>(resolver.resolveRequest(url))
-                }
-            }
-            val mediaJobs = List(mediaReadCount) { index ->
-                async(Dispatchers.Default) {
-                    assertNotNull(readStoredSession(ServerId("server-${index % serverCount}"), settingsStore, cachingTokenStore))
-                }
-            }
-            val danmakuJobs = List(danmakuRequestCount) {
-                async(Dispatchers.Default) {
-                    assertEquals("dandan-app-id", cachingTokenStore.read("danmaku.dandanplay.appId"))
-                    assertEquals("dandan-app-secret", cachingTokenStore.read("danmaku.dandanplay.appSecret"))
-                }
-            }
-            (imageJobs + mediaJobs + danmakuJobs).awaitAll()
-        }
-
-        val warmAdditionalTokenReads = cachedDelegate.readCount.get() - coldDelegateReads
-        val warmAdditionalJsonDecodes = ServerRecordStore.jsonDecodeCountForTest() - coldJsonDecodes
-
-        val baselineMs = baselineNanos / 1_000_000.0
-        val coldCachedMs = coldAndConcurrentNanos / 1_000_000.0
-        val warmCachedMs = warmNanos / 1_000_000.0
-        println(
-            ("[storage-cache-benchmark] baselineMs=%.2f coldCachedMs=%.2f warmCachedMs=%.2f " +
-                "baselineTokenReads=%d coldTokenReads=%d warmAdditionalTokenReads=%d " +
-                "baselineJsonDecodes=%d coldJsonDecodes=%d warmAdditionalJsonDecodes=%d")
-                .format(
-                    baselineMs,
-                    coldCachedMs,
-                    warmCachedMs,
-                    baselineDelegate.readCount.get(),
-                    coldDelegateReads,
-                    warmAdditionalTokenReads,
-                    baselineJsonDecodes.get(),
-                    coldJsonDecodes,
-                    warmAdditionalJsonDecodes,
-                ),
-        )
-
-        // Regression assertions: fail immediately if single-flight token caching or raw-keyed record caching regresses.
-        val uniqueTokenKeys = serverCount + 2
-        assertEquals(
-            uniqueTokenKeys,
-            coldDelegateReads,
-            "Concurrent cold misses must coalesce to exactly 1 delegate read per unique key",
-        )
-        assertEquals(0, warmAdditionalTokenReads, "Steady-state warm requests must perform 0 delegate token reads")
-        assertTrue(
-            coldJsonDecodes <= imageRequestCount + mediaReadCount && warmAdditionalJsonDecodes == 0,
-            "Warm requests with unchanged emby.servers must perform 0 JSON decodes (cold=$coldJsonDecodes, warmAdditional=$warmAdditionalJsonDecodes)",
-        )
-        assertTrue(
-            warmCachedMs < baselineMs,
-            "Warm cached workload ($warmCachedMs ms) must be faster than uncached baseline ($baselineMs ms)",
-        )
     }
 
     private class DelayedTokenStore(

@@ -21,6 +21,7 @@ import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.ownedChildScope
 import me.paxton.yanamix.data.media.readStoredSession
+import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.WatchStateReport
@@ -654,6 +655,9 @@ class PendingOperationSynchronizer(
                 responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                 continueImmediately = true,
             )
+        }
+        if (storedSessionUserId != null) {
+            tokenStore.invalidate(RealServerRepository.tokenKey(ServerId(operation.serverId)))
         }
         logBlocked(operation, status, blockedErrorKind, detail)
         return blocked

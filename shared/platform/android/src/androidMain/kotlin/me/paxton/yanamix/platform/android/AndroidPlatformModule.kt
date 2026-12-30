@@ -46,7 +46,7 @@ fun androidPlatformModule(context: Context): Module {
     val appContext = context.applicationContext
     return module {
         single { appContext }
-        single { CachingTokenStore(AndroidTokenStore(appContext)) } bind TokenStore::class
+        single { CachingTokenStore(AndroidTokenStore(appContext)) }.onClose { it?.close() } bind TokenStore::class
         single { AndroidSettingsStore(appContext) } bind SettingsStore::class
         single { AndroidSystemLanguageProvider } bind SystemLanguageProvider::class
         single { AndroidSystemAppearanceProvider(appContext) }.onClose { it?.close() } bind SystemAppearanceProvider::class

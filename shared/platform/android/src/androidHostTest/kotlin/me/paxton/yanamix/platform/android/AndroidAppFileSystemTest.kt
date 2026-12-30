@@ -20,12 +20,17 @@ class AndroidAppFileSystemTest {
         val root = createTempDirectory("yanamix-android-module").toFile()
         val module = androidPlatformModule(TestContext(root.resolve("files"), root.resolve("cache")))
         assertTrue(module.eagerInstances.any { it.beanDefinition.primaryType == AndroidPlatformServices::class })
+        val tokenStoreFactory = module.mappings.values.firstOrNull { factory ->
+            factory.beanDefinition.primaryType == CachingTokenStore::class &&
+                TokenStore::class in factory.beanDefinition.secondaryTypes
+        }
         assertTrue(
-            module.mappings.values.any { factory ->
-                factory.beanDefinition.primaryType == CachingTokenStore::class &&
-                    TokenStore::class in factory.beanDefinition.secondaryTypes
-            },
+            tokenStoreFactory != null,
             "androidPlatformModule must wrap AndroidTokenStore with CachingTokenStore",
+        )
+        assertTrue(
+            tokenStoreFactory.beanDefinition.callbacks.onClose != null,
+            "androidPlatformModule must register onClose lifecycle hook for CachingTokenStore",
         )
     }
 

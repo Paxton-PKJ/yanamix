@@ -165,12 +165,173 @@ class CachingTokenStoreTest {
         assertEquals("fresh-token", store.read("emby.token.s1"))
     }
 
+    @Test
+    fun closeCancelsInFlightCoalescedReadersAndRejectsSubsequentOperations() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val delegateCancelled = CompletableDeferred<Unit>()
+        val delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "secret-1"),
+            onRead = {
+                started.complete(Unit)
+                try {
+                    gate.await()
+                } catch (cancelled: CancellationException) {
+                    delegateCancelled.complete(Unit)
+                    throw cancelled
+                }
+            },
+        )
+        val store = CachingTokenStore(delegate)
+
+        val callers = List(8) {
+            async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+        }
+        started.await()
+        assertEquals(1, delegate.readCount.get())
+
+        store.close()
+        // Idempotent second close must be a safe no-op.
+        store.close()
+
+        delegateCancelled.await()
+        callers.forEach { caller ->
+            assertFailsWith<CancellationException> { caller.await() }
+        }
+
+        // Subsequent reads and writes must fail with CancellationException without touching delegate.
+        assertFailsWith<CancellationException> { store.read("emby.token.s1") }
+        assertFailsWith<CancellationException> { store.write("emby.token.s1", "new-value") }
+        assertEquals(1, delegate.readCount.get())
+        assertEquals("secret-1", delegate.values["emby.token.s1"])
+    }
+
+    @Test
+    fun invalidateKeyEvictsSingleEntryAndObservesExternalDelegateChange() = runTest {
+        val delegate = FakeDelegateTokenStore(
+            mutableMapOf(
+                "emby.token.s1" to "token-v1",
+                "emby.token.s2" to "other-v1",
+            ),
+        )
+        CachingTokenStore(delegate).use { store ->
+            assertEquals("token-v1", store.read("emby.token.s1"))
+            assertEquals("other-v1", store.read("emby.token.s2"))
+            assertEquals(2, delegate.readCount.get())
+
+            // Simulate external OS keyring mutation outside the running app process.
+            delegate.values["emby.token.s1"] = "token-v2-external"
+            delegate.values["emby.token.s2"] = "other-v2-external"
+
+            // Warm cache still serves previous values until invalidated.
+            assertEquals("token-v1", store.read("emby.token.s1"))
+            assertEquals("other-v1", store.read("emby.token.s2"))
+            assertEquals(2, delegate.readCount.get())
+
+            store.invalidate("emby.token.s1")
+            assertEquals(listOf("emby.token.s1"), delegate.invalidatedKeys)
+
+            // Only invalidated key re-reads from delegate; untouched key remains cached.
+            assertEquals("token-v2-external", store.read("emby.token.s1"))
+            assertEquals("other-v1", store.read("emby.token.s2"))
+            assertEquals(3, delegate.readCount.get())
+        }
+    }
+
+    @Test
+    fun invalidateAllEvictsAllEntriesIncludingCachedNullsAndObservesExternalChanges() = runTest {
+        val delegate = FakeDelegateTokenStore(mutableMapOf("emby.token.s1" to "token-v1"))
+        CachingTokenStore(delegate).use { store ->
+            assertEquals("token-v1", store.read("emby.token.s1"))
+            assertNull(store.read("emby.token.s2"))
+            assertEquals(2, delegate.readCount.get())
+
+            // Simulate external OS keyring updates (rotating s1 and adding previously absent s2).
+            delegate.values["emby.token.s1"] = "token-v2-external"
+            delegate.values["emby.token.s2"] = "added-externally"
+
+            store.invalidateAll()
+            assertEquals(1, delegate.invalidateAllCount.get())
+
+            assertEquals("token-v2-external", store.read("emby.token.s1"))
+            assertEquals("added-externally", store.read("emby.token.s2"))
+            assertEquals(4, delegate.readCount.get())
+        }
+    }
+
+    @Test
+    fun concurrentInvalidatePreventsStaleInFlightReadFromRepopulatingCache() = runTest {
+        val firstReadStarted = CompletableDeferred<Unit>()
+        val allowFirstReadToFinish = CompletableDeferred<Unit>()
+        val invocation = AtomicInteger(0)
+        val delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "stale-token"),
+            onRead = {
+                if (invocation.incrementAndGet() == 1) {
+                    firstReadStarted.complete(Unit)
+                    allowFirstReadToFinish.await()
+                }
+            },
+        )
+        CachingTokenStore(delegate).use { store ->
+            val staleRead = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            firstReadStarted.await()
+
+            // External rotation + explicit invalidation while staleRead is still suspended.
+            delegate.values["emby.token.s1"] = "fresh-external-token"
+            store.invalidate("emby.token.s1")
+
+            // A new reader arriving after invalidation must NOT coalesce onto the pre-invalidation flight.
+            assertEquals("fresh-external-token", store.read("emby.token.s1"))
+            assertEquals(2, delegate.readCount.get())
+
+            // Allow the stale read to finish; its old value must not overwrite the fresh cache entry.
+            allowFirstReadToFinish.complete(Unit)
+            assertEquals("stale-token", staleRead.await())
+            assertEquals("fresh-external-token", store.read("emby.token.s1"))
+            assertEquals(2, delegate.readCount.get())
+        }
+    }
+
+    @Test
+    fun concurrentInvalidateAllPreventsStaleInFlightReadFromRepopulatingCache() = runTest {
+        val firstReadStarted = CompletableDeferred<Unit>()
+        val allowFirstReadToFinish = CompletableDeferred<Unit>()
+        val invocation = AtomicInteger(0)
+        val delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "stale-token"),
+            onRead = {
+                if (invocation.incrementAndGet() == 1) {
+                    firstReadStarted.complete(Unit)
+                    allowFirstReadToFinish.await()
+                }
+            },
+        )
+        CachingTokenStore(delegate).use { store ->
+            val staleRead = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            firstReadStarted.await()
+
+            delegate.values["emby.token.s1"] = "fresh-after-invalidate-all"
+            store.invalidateAll()
+
+            // Allow stale read to complete first; it must NOT populate cache with stale-token.
+            allowFirstReadToFinish.complete(Unit)
+            assertEquals("stale-token", staleRead.await())
+
+            // Subsequent read must miss cache and fetch the fresh value from delegate.
+            assertEquals("fresh-after-invalidate-all", store.read("emby.token.s1"))
+            assertEquals(2, delegate.readCount.get())
+        }
+    }
+
     private class FakeDelegateTokenStore(
         val values: MutableMap<String, String> = mutableMapOf(),
         private val onRead: suspend (String) -> Unit = {},
         private val onWrite: suspend (String) -> Unit = {},
     ) : TokenStore {
         val readCount = AtomicInteger(0)
+        val invalidatedKeys = mutableListOf<String>()
+        val invalidateAllCount = AtomicInteger(0)
 
         override suspend fun read(key: String): String? {
             readCount.incrementAndGet()
@@ -182,6 +343,14 @@ class CachingTokenStoreTest {
         override suspend fun write(key: String, value: String?) {
             onWrite(key)
             if (value == null) values.remove(key) else values[key] = value
+        }
+
+        override suspend fun invalidate(key: String) {
+            invalidatedKeys += key
+        }
+
+        override suspend fun invalidateAll() {
+            invalidateAllCount.incrementAndGet()
         }
     }
 }

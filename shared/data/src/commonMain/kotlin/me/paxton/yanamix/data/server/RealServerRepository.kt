@@ -238,7 +238,10 @@ class RealServerRepository(
             }
             is DatasourceResult.Failure -> when (restored.error) {
                 is DatasourceError.InvalidSession,
-                is DatasourceError.AuthenticationFailed -> DomainResult.Success(null)
+                is DatasourceError.AuthenticationFailed -> {
+                    tokenStore.invalidate(tokenKey(serverId))
+                    DomainResult.Success(null)
+                }
                 else -> DomainResult.Failure(restored.error.toDomainError())
             }
         }

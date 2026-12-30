@@ -1,13 +1,17 @@
 package me.paxton.yanamix.platform.api.storage
 
 import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -15,46 +19,57 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Write-through in-memory cache decorator for [TokenStore] with per-key single-flight read coalescing.
+ * Write-through in-memory cache decorator for [TokenStore] with per-key single-flight read coalescing,
+ * explicit cache invalidation, and [AutoCloseable] lifecycle management.
  *
  * - Warm hits (both present tokens and absent `null` results) are served lock-free from a volatile snapshot.
  * - Concurrent cold misses for the same key share a single [delegate] `read` call; canceling one caller
  *   does not cancel other callers awaiting the same key.
  * - `write(key, value)` writes to [delegate] first and updates/evicts the cache only after the delegate
  *   succeeds. Writing `null` immediately removes the key from the cache map.
+ * - `invalidate(key)` and `invalidateAll()` evict cached entries and bump version counters so stale
+ *   in-flight reads started before invalidation cannot repopulate the cache.
+ * - `close()` cancels the internal single-flight scope (propagating [CancellationException] to any
+ *   in-flight coalesced readers), drops cached credentials from memory, and rejects subsequent reads/writes.
  * - Delegate exceptions are never cached and always propagate to callers.
- *
- * Note: External edits made directly to the OS keyring outside this process are not observed until restart.
  */
+@OptIn(ExperimentalAtomicApi::class)
 class CachingTokenStore(
     private val delegate: TokenStore,
-) : TokenStore {
+) : TokenStore, AutoCloseable {
     private data class CacheEntry(val value: String?)
 
     private class InFlightRead(
         val deferred: CompletableDeferred<Result<String?>>,
-        val version: Long,
+        val keyVersion: Long,
+        val globalVersion: Long,
     )
 
     private val stateMutex = Mutex()
     private val writeMutex = Mutex()
-    private val leaderScope = CoroutineScope(SupervisorJob())
+    private val leaderJob = SupervisorJob()
+    private val leaderScope = CoroutineScope(leaderJob)
+    private val closed = AtomicBoolean(false)
 
     @Volatile
     private var cache: Map<String, CacheEntry> = emptyMap()
 
     private val inFlight = mutableMapOf<String, InFlightRead>()
     private val keyVersions = mutableMapOf<String, Long>()
+    private var globalVersion = 0L
 
     override suspend fun read(key: String): String? {
+        ensureOpen()
         cache[key]?.let { return it.value }
 
         var leaderToStart: InFlightRead? = null
         val flight = stateMutex.withLock {
+            ensureOpen()
             cache[key]?.let { return it.value }
             inFlight[key] ?: InFlightRead(
                 deferred = CompletableDeferred(),
-                version = keyVersions[key] ?: 0L,
+                keyVersion = keyVersions[key] ?: 0L,
+                globalVersion = globalVersion,
             ).also { created ->
                 inFlight[key] = created
                 leaderToStart = created
@@ -63,8 +78,18 @@ class CachingTokenStore(
 
         if (leaderToStart != null) {
             val callerDispatcher = currentCoroutineContext()[ContinuationInterceptor] ?: EmptyCoroutineContext
-            leaderScope.launch(context = callerDispatcher, start = CoroutineStart.UNDISPATCHED) {
+            val job = leaderScope.launch(context = callerDispatcher, start = CoroutineStart.UNDISPATCHED) {
                 executeLeaderRead(key, leaderToStart)
+            }
+            // If close() raced between stateMutex release and leaderScope.launch, leaderScope is already
+            // cancelled so the coroutine body will not run. Completing the deferred here guarantees that
+            // neither this caller nor any coalesced follower can hang indefinitely.
+            job.invokeOnCompletion { cause ->
+                if (!leaderToStart.deferred.isCompleted) {
+                    leaderToStart.deferred.complete(
+                        Result.failure(cause ?: closedException()),
+                    )
+                }
             }
         }
 
@@ -72,41 +97,100 @@ class CachingTokenStore(
     }
 
     override suspend fun write(key: String, value: String?) {
+        ensureOpen()
         writeMutex.withLock {
+            ensureOpen()
             delegate.write(key, value)
             withContext(NonCancellable) {
                 stateMutex.withLock {
                     keyVersions[key] = (keyVersions[key] ?: 0L) + 1L
                     inFlight.remove(key)
-                    cache = if (value == null) {
-                        cache - key
+                    if (closed.load()) {
+                        cache = emptyMap()
                     } else {
-                        cache + (key to CacheEntry(value))
+                        cache = if (value == null) {
+                            cache - key
+                        } else {
+                            cache + (key to CacheEntry(value))
+                        }
                     }
                 }
             }
         }
     }
 
+    override suspend fun invalidate(key: String) {
+        withContext(NonCancellable) {
+            stateMutex.withLock {
+                keyVersions[key] = (keyVersions[key] ?: 0L) + 1L
+                inFlight.remove(key)
+                cache = cache - key
+            }
+        }
+        delegate.invalidate(key)
+    }
+
+    override suspend fun invalidateAll() {
+        withContext(NonCancellable) {
+            stateMutex.withLock {
+                globalVersion += 1L
+                inFlight.clear()
+                cache = emptyMap()
+            }
+        }
+        delegate.invalidateAll()
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(expectedValue = false, newValue = true)) {
+            return
+        }
+        cache = emptyMap()
+        leaderScope.cancel(closedException())
+    }
+
     private suspend fun executeLeaderRead(key: String, flight: InFlightRead) {
         try {
             val value = delegate.read(key)
-            stateMutex.withLock {
-                if (inFlight[key] === flight) {
-                    inFlight.remove(key)
-                }
-                if ((keyVersions[key] ?: 0L) == flight.version) {
-                    cache = cache + (key to CacheEntry(value))
+            val closedDuringRead = withContext(NonCancellable) {
+                stateMutex.withLock {
+                    if (inFlight[key] === flight) {
+                        inFlight.remove(key)
+                    }
+                    if (closed.load()) {
+                        cache = emptyMap()
+                        true
+                    } else {
+                        if (globalVersion == flight.globalVersion && (keyVersions[key] ?: 0L) == flight.keyVersion) {
+                            cache = cache + (key to CacheEntry(value))
+                        }
+                        false
+                    }
                 }
             }
-            flight.deferred.complete(Result.success(value))
+            if (closedDuringRead) {
+                flight.deferred.complete(Result.failure(closedException()))
+            } else {
+                flight.deferred.complete(Result.success(value))
+            }
         } catch (error: Throwable) {
-            stateMutex.withLock {
-                if (inFlight[key] === flight) {
-                    inFlight.remove(key)
+            withContext(NonCancellable) {
+                stateMutex.withLock {
+                    if (inFlight[key] === flight) {
+                        inFlight.remove(key)
+                    }
                 }
             }
             flight.deferred.complete(Result.failure(error))
         }
     }
+
+    private fun ensureOpen() {
+        if (closed.load()) {
+            throw closedException()
+        }
+    }
+
+    private fun closedException(): CancellationException =
+        CancellationException("CachingTokenStore is closed")
 }

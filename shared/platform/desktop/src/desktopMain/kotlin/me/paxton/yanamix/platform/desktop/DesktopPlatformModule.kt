@@ -55,7 +55,7 @@ import org.koin.dsl.onClose
 fun desktopPlatformModule(): Module = module {
 	single { DesktopAppPaths() }
 	single { DesktopSystemSecureStorage() } bind SecureStorage::class
-	single { CachingTokenStore(DesktopTokenStore(get())) } bind TokenStore::class
+	single { CachingTokenStore(DesktopTokenStore(get())) }.onClose { it?.close() } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
 	single { DesktopSystemAppearanceProvider() }.onClose { it?.close() } bind SystemAppearanceProvider::class

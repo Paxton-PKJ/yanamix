@@ -78,12 +78,17 @@ class DesktopStringFileStoreTest {
     @Test
     fun desktopPlatformModuleBindsCachingTokenStore() {
         val module = desktopPlatformModule()
+        val tokenStoreFactory = module.mappings.values.firstOrNull { factory ->
+            factory.beanDefinition.primaryType == CachingTokenStore::class &&
+                TokenStore::class in factory.beanDefinition.secondaryTypes
+        }
         assertTrue(
-            module.mappings.values.any { factory ->
-                factory.beanDefinition.primaryType == CachingTokenStore::class &&
-                    TokenStore::class in factory.beanDefinition.secondaryTypes
-            },
+            tokenStoreFactory != null,
             "desktopPlatformModule must wrap DesktopTokenStore with CachingTokenStore",
+        )
+        assertTrue(
+            tokenStoreFactory.beanDefinition.callbacks.onClose != null,
+            "desktopPlatformModule must register onClose lifecycle hook for CachingTokenStore",
         )
     }
 }
