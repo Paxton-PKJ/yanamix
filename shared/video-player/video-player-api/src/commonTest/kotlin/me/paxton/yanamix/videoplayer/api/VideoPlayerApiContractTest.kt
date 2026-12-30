@@ -199,6 +199,53 @@ class VideoPlayerApiContractTest {
         assertIs<PlayerEvent.PauseCheckpoint>(events[1])
     }
 
+    @Test
+    fun playerEventSessionScopeAndEpochMatchingCoverAllEvents() {
+        val pos = PlayerPosition(10.seconds, 30.seconds)
+        val sessionScopedEpoch2 = listOf<PlayerEvent>(
+            PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading, sessionEpoch = 2L),
+            PlayerEvent.PositionChanged(pos, sessionEpoch = 2L),
+            PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = true), sessionEpoch = 2L),
+            PlayerEvent.TracksChanged(PlayerTracks(), SelectedTrackState(), TrackChangeOrigin.System, sessionEpoch = 2L),
+            PlayerEvent.SourceChanged("src-2", sessionEpoch = 2L),
+            PlayerEvent.SeekCompleted(pos, sessionEpoch = 2L),
+            PlayerEvent.PauseCheckpoint(pos, sessionEpoch = 2L),
+            PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("boom"), sessionEpoch = 2L),
+            PlayerEvent.ActionFailed(PlayerError.InvalidState("bad"), sessionEpoch = 2L),
+            PlayerEvent.PlaybackCompleted(sessionEpoch = 2L),
+            PlayerEvent.FirstFrameRendered(sessionEpoch = 2L),
+        )
+        sessionScopedEpoch2.forEach { event ->
+            assertEquals(true, event.isSessionScoped, "$event should be session-scoped")
+            assertEquals(true, event.matchesSessionEpoch(activeSessionEpoch = 2L), "$event should match epoch 2")
+            assertEquals(false, event.matchesSessionEpoch(activeSessionEpoch = 3L), "$event should reject epoch 3")
+            assertEquals(false, event.matchesSessionEpoch(activeSessionEpoch = null), "$event should reject null active epoch")
+        }
+
+        val untaggedSessionScoped = listOf<PlayerEvent>(
+            PlayerEvent.FirstFrameRendered(),
+            PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false)),
+            PlayerEvent.SourceChanged("src-1"),
+            PlayerEvent.ActionFailed(PlayerError.InvalidState("bad")),
+            PlayerEvent.PlaybackCompleted(),
+        )
+        untaggedSessionScoped.forEach { event ->
+            assertEquals(true, event.isSessionScoped)
+            assertEquals(false, event.matchesSessionEpoch(activeSessionEpoch = 2L), "untagged $event must be rejected when active epoch is non-null")
+            assertEquals(true, event.matchesSessionEpoch(activeSessionEpoch = null), "untagged $event must pass in double-null transitional mode")
+        }
+
+        val playerGlobalEvents = listOf<PlayerEvent>(
+            PlayerEvent.SurfaceChanged(PlayerSurfaceHandle("s1")),
+            PlayerEvent.SpeedChanged(PlaybackSpeed(1.5f)),
+        )
+        playerGlobalEvents.forEach { event ->
+            assertEquals(false, event.isSessionScoped, "$event should be player-global")
+            assertEquals(true, event.matchesSessionEpoch(activeSessionEpoch = 2L))
+            assertEquals(true, event.matchesSessionEpoch(activeSessionEpoch = null))
+        }
+    }
+
     private fun <T> runSuspend(block: suspend () -> T): T {
         var outcome: Result<T>? = null
         block.startCoroutine(

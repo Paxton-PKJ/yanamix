@@ -29,6 +29,7 @@ import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealDataChangeBus
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
+import me.paxton.yanamix.data.playback.PlaybackSeriesDetailCache
 import me.paxton.yanamix.data.playback.PlaybackTracksCacheStore
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
@@ -37,6 +38,7 @@ import me.paxton.yanamix.data.playback.RealSeekPreviewProvider
 import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.playback.SeekPreviewProvider
+import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.settings.RealLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
@@ -206,6 +208,7 @@ val dataRealServerModule get() = module {
     // 两处 storageContext 的生产值都是 Dispatchers.IO（ADR-0051 v1.2）：队列写入口与缓存清理
     // 都由页面 Holder / LaunchedEffect 发起，即 Compose 主线程调度器。
     single { SqlCacheLifecycle(get<YanamixCache>(), storageContext = Dispatchers.IO) }
+    single { AuthSessionLifecycle() }
     single { PendingOperationStore(get<YanamixCache>(), logger = getOrNull(), storageContext = Dispatchers.IO) }
     single(createdAtStart = true) {
         PendingOperationSynchronizer(
@@ -293,6 +296,7 @@ val dataRealServerModule get() = module {
             onSessionIdentityChanged = { serverId ->
                 get<CachingMediaRepository>().onSessionChanged(serverId)
             },
+            authSessionLifecycle = get<AuthSessionLifecycle>(),
         )
     } bind ServerRepository::class
     single {
@@ -309,8 +313,9 @@ val dataRealServerModule get() = module {
             logger = getOrNull(),
             // 生产值 Dispatchers.IO（ADR-0051）
             storageContext = Dispatchers.IO,
+            authSessionLifecycle = get<AuthSessionLifecycle>(),
         )
-    } binds arrayOf(MediaRepository::class, CachedMediaSummarySource::class)
+    } binds arrayOf(MediaRepository::class, CachedMediaSummarySource::class, PlaybackSeriesDetailCache::class)
     single {
         RealMediaUserDataUseCase(
             settingsStore = get<SettingsStore>(),
@@ -378,6 +383,8 @@ val dataRealServerModule get() = module {
             playbackCacheCoordinator = get<CacheInFlightCoordinator>(),
             cache = get<YanamixCache>(),
             storageContext = Dispatchers.IO,
+            seriesDetailCache = get<PlaybackSeriesDetailCache>(),
+            authSessionLifecycle = get<AuthSessionLifecycle>(),
         )
     } binds arrayOf(PlaybackUseCase::class, CachedPlaybackTracksSource::class)
     // 进度条悬停预览缩略图（只读元数据 + 图片 URL，不建播放会话）。

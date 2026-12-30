@@ -5,6 +5,7 @@ import me.paxton.yanamix.datasource.api.PlaybackProgressReport
 import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.PlaybackError
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
@@ -22,6 +23,7 @@ data class PlaybackSessionPrepareRequest(
     val playSessionId: String? = null,
     val mediaSourceId: String? = null,
     val resumePosition: PlaybackPosition? = null,
+    val validateBeforeInstall: (suspend () -> PlaybackError?)? = null,
 )
 
 data class PreparedPlaybackSession(

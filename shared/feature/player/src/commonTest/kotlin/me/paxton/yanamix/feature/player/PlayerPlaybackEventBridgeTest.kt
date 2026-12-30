@@ -2,15 +2,20 @@ package me.paxton.yanamix.feature.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
@@ -100,7 +105,7 @@ class PlayerPlaybackEventBridgeTest {
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped)))
-        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PlaybackCompleted))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PlaybackCompleted()))
 
         assertEquals(listOf(12.seconds), useCase.startedPositions)
         assertEquals(listOf(12.seconds), useCase.stoppedPositions)
@@ -305,7 +310,7 @@ class PlayerPlaybackEventBridgeTest {
         val bridge = bridge(useCase, initialPosition = 30.seconds)
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
-        assertIs<DomainResult.Failure>(bridge.onEvent(PlayerEvent.PlaybackCompleted))
+        assertIs<DomainResult.Failure>(bridge.onEvent(PlayerEvent.PlaybackCompleted()))
         assertIs<DomainResult.Success<Unit>>(bridge.close())
 
         assertEquals(listOf(30.seconds), useCase.completedPositions)
@@ -391,7 +396,7 @@ class PlayerPlaybackEventBridgeTest {
         val bridge = bridge(useCase, initialPosition = 90.seconds)
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
 
-        val completedJob = async { bridge.onEvent(PlayerEvent.PlaybackCompleted) }
+        val completedJob = async { bridge.onEvent(PlayerEvent.PlaybackCompleted()) }
         completedEntered.await()
 
         // Manual exit / episode switch while natural-completion confirmation is in flight must not block.
@@ -416,7 +421,7 @@ class PlayerPlaybackEventBridgeTest {
         val bridge = bridge(useCase, initialPosition = 90.seconds)
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
 
-        val completedJob = async { bridge.onEvent(PlayerEvent.PlaybackCompleted) }
+        val completedJob = async { bridge.onEvent(PlayerEvent.PlaybackCompleted()) }
         completedEntered.await()
 
         // Concurrent close() fails without latching terminalReported; terminalInFlightCount must
@@ -427,6 +432,55 @@ class PlayerPlaybackEventBridgeTest {
 
         completedRelease.complete(Unit)
         assertIs<DomainResult.Success<Unit>>(completedJob.await())
+    }
+
+    @Test
+    fun errorOccurredEventReturnsSuccessWithoutReportingFailure() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val bridge = bridge(useCase)
+
+        val result = bridge.onEvent(
+            PlayerEvent.ErrorOccurred(
+                me.paxton.yanamix.videoplayer.api.PlayerError.PlaybackFailed("stream dropped"),
+            ),
+        )
+
+        assertIs<DomainResult.Success<Unit>>(result)
+        assertEquals(0, useCase.startedPositions.size)
+        assertEquals(0, useCase.progressPositions.size)
+        assertEquals(0, useCase.stoppedPositions.size)
+        assertEquals(0, useCase.completedPositions.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun onEventWithOutcomeRollsBackTerminalReportedOnCancellationAndMarksDuplicateNoOp() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val useCase = RecordingPlaybackUseCase(completedGate = gate)
+        val bridge = bridge(useCase, initialPosition = 20.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+
+        val cancelledJob = launch {
+            bridge.onEventWithOutcome(PlayerEvent.PlaybackCompleted())
+        }
+        advanceUntilIdle()
+        assertEquals(listOf(20.seconds), useCase.completedPositions)
+        cancelledJob.cancel()
+        advanceUntilIdle()
+
+        // 取消回滚 terminalReported 后，再次调用仍应执行真实上报且返回 completionReported == true。
+        gate.complete(Unit)
+        val reported = bridge.onEventWithOutcome(PlayerEvent.PlaybackCompleted())
+        assertIs<DomainResult.Success<Unit>>(reported.result)
+        assertTrue(reported.completionReported)
+        assertEquals(2, useCase.completedPositions.size)
+
+        // 已完成后的重复 PlaybackCompleted 走 no-op，completionReported 必须为 false。
+        val duplicate = bridge.onEventWithOutcome(PlayerEvent.PlaybackCompleted())
+        assertIs<DomainResult.Success<Unit>>(duplicate.result)
+        assertFalse(duplicate.completionReported)
+        assertEquals(2, useCase.completedPositions.size)
     }
 
     private fun fakeMedia(): PlayerMedia = PlayerMedia(
@@ -460,6 +514,7 @@ class PlayerPlaybackEventBridgeTest {
         private val closeResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val onStop: (suspend () -> Unit)? = null,
         private val onCompleted: (suspend () -> Unit)? = null,
+        private val completedGate: CompletableDeferred<Unit>? = null,
     ) : PlaybackUseCase {
         val startedPositions = mutableListOf<Duration>()
         val progressPositions = mutableListOf<Duration>()
@@ -493,6 +548,7 @@ class PlayerPlaybackEventBridgeTest {
         override suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
             onCompleted?.invoke()
             completedPositions += position
+            completedGate?.await()
             return completedResult
         }
 

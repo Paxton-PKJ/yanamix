@@ -166,7 +166,7 @@ internal class AndroidMediampMediaPlayer(
                     val rate = feature.value
                     if (rate > 0f) emitForSession(next.epoch, PlayerEvent.SpeedChanged(PlaybackSpeed(rate)))
                 }
-                if (firstFrame) emitForSession(next.epoch, PlayerEvent.FirstFrameRendered)
+                if (firstFrame) emitForSession(next.epoch, PlayerEvent.FirstFrameRendered())
                 if (next.completionPending) complete(next)
                 PlayerResult.Success(Unit)
             }
@@ -406,9 +406,9 @@ internal class AndroidMediampMediaPlayer(
                     val timeline = native.currentTimeline
                     if (timeline.getIndexOfPeriod(periodUid) == C.INDEX_UNSET) return
                     val periods = (0 until timeline.periodCount).mapTo(mutableSetOf()) { timeline.getUidOfPeriod(it) }
-                    if (epoch.ready(active.epoch, periods)) emitForSession(active.epoch, PlayerEvent.FirstFrameRendered)
+                    if (epoch.ready(active.epoch, periods)) emitForSession(active.epoch, PlayerEvent.FirstFrameRendered())
                 }
-                if (epoch.rendered(active.epoch, periodUid)) emitForSession(active.epoch, PlayerEvent.FirstFrameRendered)
+                if (epoch.rendered(active.epoch, periodUid)) emitForSession(active.epoch, PlayerEvent.FirstFrameRendered())
             }
         }
         native.addAnalyticsListener(listener)
@@ -428,7 +428,7 @@ internal class AndroidMediampMediaPlayer(
         active.completionEmitted = true
         emitPosition(active.epoch)
         transition(PlayerState.Completed, active.epoch)
-        emitForSession(active.epoch, PlayerEvent.PlaybackCompleted)
+        emitForSession(active.epoch, PlayerEvent.PlaybackCompleted())
     }
 
     private fun updateState(sessionEpoch: Long? = session?.epoch) {
@@ -758,13 +758,13 @@ internal class AndroidMediampEventDispatcher(
                 terminalEvent = terminalEvent,
             )
         }
-        PlayerEvent.PlaybackCompleted -> current.copy(terminalEvent = event)
+        is PlayerEvent.PlaybackCompleted -> current.copy(terminalEvent = event)
         is PlayerEvent.ErrorOccurred -> current.copy(terminalEvent = event)
         is PlayerEvent.BufferingChanged,
         is PlayerEvent.SourceChanged,
         is PlayerEvent.SurfaceChanged,
         is PlayerEvent.SpeedChanged,
-        PlayerEvent.FirstFrameRendered,
+        is PlayerEvent.FirstFrameRendered,
         is PlayerEvent.ActionFailed,
         -> current
     }
@@ -876,7 +876,7 @@ internal class AndroidMediampEventDispatcher(
                         latestSystemTracks = entry
                     }
                 }
-                PlayerEvent.FirstFrameRendered -> if (firstFrameRendered == null) firstFrameRendered = entry
+                is PlayerEvent.FirstFrameRendered -> if (firstFrameRendered == null) firstFrameRendered = entry
                 is PlayerEvent.SpeedChanged -> latestSpeed = entry
                 is PlayerEvent.SurfaceChanged -> latestSurface = entry
                 is PlayerEvent.SeekCompleted -> {
@@ -887,7 +887,7 @@ internal class AndroidMediampEventDispatcher(
                     latestPauseCheckpoint = entry
                     latestPositionSinceAnchor = null
                 }
-                PlayerEvent.PlaybackCompleted -> {
+                is PlayerEvent.PlaybackCompleted -> {
                     playbackCompleted = entry
                     if (positionBeforeTerminal == null) {
                         positionBeforeTerminal = latestPositionSinceAnchor
@@ -1117,7 +1117,7 @@ internal class AndroidMediampEventDispatcher(
                         lastPositionSinceAnchor = -1
                     }
                     // Completion depends on the most recent causal PositionChanged before it.
-                    PlayerEvent.PlaybackCompleted -> {
+                    is PlayerEvent.PlaybackCompleted -> {
                         keep[i] = true
                         if (lastPositionSinceAnchor >= 0) {
                             keep[lastPositionSinceAnchor] = true
@@ -1126,7 +1126,7 @@ internal class AndroidMediampEventDispatcher(
                     // Every user action, lifecycle boundary, and error is irreplaceable.
                     is PlayerEvent.SourceChanged,
                     is PlayerEvent.SurfaceChanged,
-                    PlayerEvent.FirstFrameRendered,
+                    is PlayerEvent.FirstFrameRendered,
                     is PlayerEvent.ErrorOccurred,
                     is PlayerEvent.ActionFailed,
                     -> keep[i] = true

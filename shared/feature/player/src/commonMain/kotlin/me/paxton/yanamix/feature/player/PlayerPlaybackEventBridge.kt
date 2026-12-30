@@ -42,8 +42,22 @@ class PlayerPlaybackEventBridge(
     // 为什么绑在方法入口而非某个作用域：播放器是覆盖层、不入标签栈，事件流由 PlayerRoute 的
     // LaunchedEffect（组合作用域）驱动，拿不到壳层 entryHolder 的自动注入路径；而这两个方法是所有
     // 上报的唯一必经之处，在此包裹即可全覆盖，且不必改动调用方。
-    suspend fun onEvent(event: PlayerEvent): DomainResult<Unit> = withPageScope(PlayerPageScope) {
-        dispatchEvent(event)
+    internal data class BridgeEventOutcome(
+        val result: DomainResult<Unit>,
+        val completionReported: Boolean = false,
+    )
+
+    suspend fun onEvent(event: PlayerEvent): DomainResult<Unit> = onEventWithOutcome(event).result
+
+    internal suspend fun onEventWithOutcome(event: PlayerEvent): BridgeEventOutcome = withPageScope(PlayerPageScope) {
+        if (event is PlayerEvent.PlaybackCompleted) {
+            reportCompletedOnceWithOutcome()
+        } else {
+            BridgeEventOutcome(
+                result = dispatchEvent(event),
+                completionReported = false,
+            )
+        }
     }
 
     private suspend fun dispatchEvent(event: PlayerEvent): DomainResult<Unit> = when (event) {
@@ -73,13 +87,13 @@ class PlayerPlaybackEventBridge(
             PlayerState.Stopped -> reportStoppedOnce()
             else -> DomainResult.Success(Unit)
         }
-        PlayerEvent.PlaybackCompleted -> reportCompletedOnce()
+        is PlayerEvent.PlaybackCompleted -> reportCompletedOnceWithOutcome().result
         is PlayerEvent.TracksChanged -> persistUserTrackSelection(event)
         is PlayerEvent.BufferingChanged,
         is PlayerEvent.SourceChanged,
         is PlayerEvent.SurfaceChanged,
         is PlayerEvent.SpeedChanged,
-        PlayerEvent.FirstFrameRendered,
+        is PlayerEvent.FirstFrameRendered,
         is PlayerEvent.ErrorOccurred,
         is PlayerEvent.ActionFailed,
         -> DomainResult.Success(Unit)
@@ -169,9 +183,14 @@ class PlayerPlaybackEventBridge(
         return reportProgressCheckpoint(isPaused)
     }
 
-    private suspend fun reportCompletedOnce(): DomainResult<Unit> {
+    private suspend fun reportCompletedOnceWithOutcome(): BridgeEventOutcome {
         val finalPosition = terminalStateMutex.withLock {
-            if (terminalReported || terminalInFlight) return DomainResult.Success(Unit)
+            if (terminalReported || terminalInFlight) {
+                return BridgeEventOutcome(
+                    result = DomainResult.Success(Unit),
+                    completionReported = false,
+                )
+            }
             terminalInFlightCount++
             currentPosition
         }
@@ -179,7 +198,10 @@ class PlayerPlaybackEventBridge(
         return try {
             val result = playbackUseCase.reportCompleted(session, finalPosition)
             succeeded = result is DomainResult.Success
-            result
+            BridgeEventOutcome(
+                result = result,
+                completionReported = true,
+            )
         } finally {
             terminalStateMutex.withLock {
                 if (succeeded) terminalReported = true

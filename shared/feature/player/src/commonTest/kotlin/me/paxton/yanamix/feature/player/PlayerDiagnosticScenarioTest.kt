@@ -38,7 +38,7 @@ class PlayerDiagnosticScenarioTest {
         suspend fun autoplayFirstFrame(at: Duration) {
             position = at
             stateFlow.value = PlayerState.Playing
-            flow.emit(PlayerEvent.FirstFrameRendered)
+            flow.emit(PlayerEvent.FirstFrameRendered())
             flow.emit(PlayerEvent.PositionChanged(PlayerPosition(at, null)))
         }
         override suspend fun pause(): PlayerResult<Unit> { commands += "pause"; stateFlow.value = PlayerState.Paused; return PlayerResult.Success(Unit) }

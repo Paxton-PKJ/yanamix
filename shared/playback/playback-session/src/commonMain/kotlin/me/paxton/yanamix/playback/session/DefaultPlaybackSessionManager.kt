@@ -45,6 +45,8 @@ class DefaultPlaybackSessionManager(
     // Never masquerades as Emby's server-issued playSessionId.
     private val clientSessionIdFactory: () -> String = ::randomClientPlaybackSessionId,
 ) : PlaybackSessionManager {
+    private val installMutex = Mutex()
+    private var prepareGeneration: Long = 0
     private var activeSession: PlaybackSessionState? = null
     private var lastClosedSessionRef: PlaybackSessionRef? = null
     // Serializes local-only session lifecycle transitions (prepare / reportStopped / close /
@@ -62,21 +64,41 @@ class DefaultPlaybackSessionManager(
     private val progressProducers = MutableStateFlow<Map<String, ProgressProducerLifecycle>>(emptyMap())
 
     override suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession> {
-        // Switching/replacing sessions immediately invalidates any in-flight or active
-        // natural-completion confirmation wait so the old session stops waiting without affecting
-        // its persisted stop.
-        invalidateAllConfirmations()
-        return localTerminalMutex.withLock {
+        val (myGeneration, previous) = installMutex.withLock {
+            val preValidationError = request.validateBeforeInstall?.invoke()
+            if (preValidationError != null) {
+                return DomainResult.Failure(preValidationError)
+            }
+            // Switching/replacing sessions immediately invalidates any in-flight or active
+            // natural-completion confirmation wait so the old session stops waiting without affecting
+            // its persisted stop.
             invalidateAllConfirmations()
-            // 替换旧会话：stop 失败也丢弃旧会话，不阻断新会话。旧行为（失败即返回、旧会话保留）会让此后每次 prepare
-            // 重试同一个必败的 stop（例如 token 已撤销），本单例在进程内永远无法再播放。失败原因经
-            // replacedSessionStopFailure 交给调用方记录，不静默吞掉。见 docs/architecture/playback.md 与
-            // docs/adr/d3cb0e70-606e-4deb-a370-1a83b60f53c8-playback-action-failure-and-session-replacement.md。
-            val replacedSessionStopFailure = activeSession
-                ?.let { previous -> closeForReplacementLocked(previous) as? DomainResult.Failure }
-                ?.error
+            val generation = ++prepareGeneration
+            val current = activeSession
             activeSession = null
+            generation to current
+        }
 
+        // 替换旧会话：stop 失败也丢弃旧会话，不阻断新会话。旧行为（失败即返回、旧会话保留）会让此后每次 prepare
+        // 重试同一个必败的 stop（例如 token 已撤销），本单例在进程内永远无法再播放。失败原因经
+        // replacedSessionStopFailure 交给调用方记录，不静默吞掉。在 installMutex 外执行挂起的
+        // closeForReplacement，避免持锁跨远端等待；已提前摘除 activeSession，防止并发新请求重复 stop。
+        // 见 docs/architecture/playback.md 与
+        // docs/adr/d3cb0e70-606e-4deb-a370-1a83b60f53c8-playback-action-failure-and-session-replacement.md。
+        val replacedSessionStopFailure = previous
+            ?.let { prev -> closeForReplacement(prev) as? DomainResult.Failure }
+            ?.error
+
+        return installMutex.withLock {
+            val postValidationError = request.validateBeforeInstall?.invoke()
+            if (postValidationError != null) {
+                return@withLock DomainResult.Failure(postValidationError)
+            }
+            if (myGeneration != prepareGeneration) {
+                return@withLock DomainResult.Failure(
+                    PlaybackError.MissingSession("Playback prepare was superseded while closing previous session."),
+                )
+            }
             val sessionRef = PlaybackSessionRef(nextSessionId())
             val clientPlaybackSessionId = clientSessionIdFactory()
             activeSession = PlaybackSessionState(
@@ -238,25 +260,40 @@ class DefaultPlaybackSessionManager(
 
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
         invalidateConfirmationFor(session)
-        return localTerminalMutex.withLock {
-            val state = activeSessionFor(session) ?: run {
-                invalidateConfirmationFor(session)
-                return@withLock closedOrMissingSession(session)
-            }
-            if (!shouldReportStop(state)) {
-                if (activeSession?.ref == state.ref) {
-                    activeSession = null
+        return withOptionalLocalTerminalLock {
+            val (state, claimGeneration) = installMutex.withLock {
+                val current = activeSessionFor(session) ?: run {
+                    invalidateConfirmationFor(session)
+                    return@withOptionalLocalTerminalLock closedOrMissingSession(session)
                 }
-                lastClosedSessionRef = state.ref
-                return@withLock DomainResult.Success(Unit)
+                if (!shouldReportStop(current)) {
+                    activeSession = null
+                    lastClosedSessionRef = current.ref
+                    return@withOptionalLocalTerminalLock DomainResult.Success(Unit)
+                }
+                activeSession = null
+                current to prepareGeneration
             }
             val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
-            stopStartedStateLocalLocked(
+            val result = stopStartedState(
                 state = state,
                 position = position,
                 removeWhenStopped = true,
                 expectConfirmation = false,
+                updateLastClosedOnSuccess = false,
             ).toUnitResult()
+            installMutex.withLock {
+                if (result is DomainResult.Success) {
+                    if (prepareGeneration == claimGeneration || lastClosedSessionRef == null) {
+                        lastClosedSessionRef = state.ref
+                    }
+                } else if (activeSession == null && prepareGeneration == claimGeneration) {
+                    // Restore only if no newer prepare arrived while close() was in flight, preserving
+                    // single-retry on subsequent replacement without double-stopping a concurrent prepare.
+                    activeSession = state
+                }
+            }
+            result
         }
     }
 
@@ -265,17 +302,20 @@ class DefaultPlaybackSessionManager(
         return PlaybackSessionId(randomClientPlaybackSessionId())
     }
 
-    private suspend fun closeForReplacementLocked(state: PlaybackSessionState): DomainResult<Unit> {
+    private suspend fun closeForReplacement(state: PlaybackSessionState): DomainResult<Unit> {
         if (!shouldReportStop(state)) {
-            activeSession = null
+            if (activeSession?.ref == state.ref) {
+                activeSession = null
+            }
             return DomainResult.Success(Unit)
         }
         val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
-        return stopStartedStateLocalLocked(
+        return stopStartedState(
             state = state,
             position = position,
             removeWhenStopped = true,
             expectConfirmation = false,
+            updateLastClosedOnSuccess = false,
         ).toUnitResult()
     }
 
@@ -287,12 +327,23 @@ class DefaultPlaybackSessionManager(
     ): DomainResult<Unit> {
         var pendingConfirmation: Pair<PlaybackStopReceipt, Job>? = null
         var stoppedSessionRef: PlaybackSessionRef? = null
-        val localResult: DomainResult<Unit>? = localTerminalMutex.withLock {
-            val state = activeSessionFor(session) ?: return@withLock closedOrMissingSession(session)
-            if (!shouldReportStop(state)) {
-                activeSession = null
-                lastClosedSessionRef = state.ref
-                return@withLock state.startFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
+        val localResult: DomainResult<Unit>? = withOptionalLocalTerminalLock {
+            val (state, claimGeneration) = installMutex.withLock {
+                val current = activeSessionFor(session)
+                    ?: return@withOptionalLocalTerminalLock closedOrMissingSession(session)
+                if (!shouldReportStop(current)) {
+                    activeSession = null
+                    lastClosedSessionRef = current.ref
+                    return@withOptionalLocalTerminalLock current.startFailure?.let { DomainResult.Failure(it) }
+                        ?: DomainResult.Success(Unit)
+                }
+                if (removeWhenStopped) {
+                    // Claim terminal stop ownership synchronously before suspending so a concurrent
+                    // prepare() neither stalls on this stop nor sends a duplicate closeForReplacement()
+                    // stop at an older position.
+                    activeSession = null
+                }
+                current to prepareGeneration
             }
             stoppedSessionRef = state.ref
             if (awaitServerConfirmation) {
@@ -304,17 +355,38 @@ class DefaultPlaybackSessionManager(
                 }
             }
             val phase1 = try {
-                stopStartedStateLocalLocked(
+                stopStartedState(
                     state = state,
                     position = position,
                     removeWhenStopped = removeWhenStopped,
                     expectConfirmation = awaitServerConfirmation,
+                    updateLastClosedOnSuccess = false,
                 )
             } catch (error: Throwable) {
                 if (awaitServerConfirmation) {
                     clearInFlightEnqueue(state.ref)
                 }
+                if (removeWhenStopped) {
+                    installMutex.withLock {
+                        if (activeSession == null && prepareGeneration == claimGeneration) {
+                            activeSession = state
+                        }
+                    }
+                }
                 throw error
+            }
+            val localSucceeded = phase1 is LocalStopOutcome.Enqueued ||
+                (phase1 is LocalStopOutcome.Completed && phase1.result is DomainResult.Success)
+            if (removeWhenStopped) {
+                installMutex.withLock {
+                    if (localSucceeded) {
+                        if (prepareGeneration == claimGeneration || lastClosedSessionRef == null) {
+                            lastClosedSessionRef = state.ref
+                        }
+                    } else if (activeSession == null && prepareGeneration == claimGeneration) {
+                        activeSession = state
+                    }
+                }
             }
             when (phase1) {
                 is LocalStopOutcome.Completed -> {
@@ -432,11 +504,15 @@ class DefaultPlaybackSessionManager(
         }
     }
 
-    private suspend fun stopStartedStateLocalLocked(
+    private suspend inline fun <T> withOptionalLocalTerminalLock(block: () -> T): T =
+        if (stopSink != null) localTerminalMutex.withLock { block() } else block()
+
+    private suspend fun stopStartedState(
         state: PlaybackSessionState,
         position: Duration,
         removeWhenStopped: Boolean,
         expectConfirmation: Boolean,
+        updateLastClosedOnSuccess: Boolean = true,
     ): LocalStopOutcome {
         val report = PlaybackStopReport(
             serverId = state.mediaRef.serverId,
@@ -452,7 +528,9 @@ class DefaultPlaybackSessionManager(
                 if (activeSession?.ref == state.ref) {
                     activeSession = null
                 }
-                lastClosedSessionRef = state.ref
+                if (updateLastClosedOnSuccess) {
+                    lastClosedSessionRef = state.ref
+                }
             } else if (activeSession?.ref == state.ref) {
                 activeSession = state.copy(lastKnownPosition = position)
             }
