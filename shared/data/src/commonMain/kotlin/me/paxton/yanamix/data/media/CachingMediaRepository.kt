@@ -132,7 +132,7 @@ class CachingMediaRepository internal constructor(
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
 ) : MediaRepository, CachedMediaSummarySource {
     private val cache = sqlCacheLifecycle.sqlCache
-    private val commits = MediaCacheCommitPipeline(inFlightCoordinator, monotonicClock, logger, ::readSession)
+    private val commits = MediaCacheCommitPipeline(sqlCacheLifecycle, inFlightCoordinator, monotonicClock, logger, ::readSession)
     private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
     private val writes = MediaCacheWrites(sqlCacheLifecycle, sharedScopeMediaGc, clock, logger, commits, ::readSession)
     private val membership = MediaCacheMembership(
@@ -262,6 +262,7 @@ class CachingMediaRepository internal constructor(
         refresh = { context -> refreshBrowse(query, context) },
     )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeGenres(query: GenreQuery): Flow<Resource<List<Genre>>> = channelFlow {
         withNewTrace {
             val session = readSession(query.serverId)
@@ -291,118 +292,131 @@ class CachingMediaRepository internal constructor(
                 kind = CachedContentKind.Genres.name,
                 cacheKey = cacheKey,
             )
-            val snapshots = cache.cachedGenreQueries.selectSnapshotByLibrary(
-                libraryId = query.libraryId.value,
-                cacheKey = cacheKey,
-                serverId = snapshot.scope.serverId.value,
-                userId = snapshot.scope.userId.value,
-                mapper = ::CachedGenreSnapshotRow,
-            ).asFlow()
-                .mapToList(storageContext)
-                .map { rows -> cacheSnapshots.readCachedGenres(rows, query) }
-                .shareIn(this@channelFlow, SharingStarted.Eagerly, replay = 1)
-            val initialRead = snapshots.first()
-            val intent = when {
-                query.cachePolicy == CachePolicy.CacheOnly -> null
-                query.cachePolicy == CachePolicy.ForceRefresh -> CacheRefreshIntent.ForceRefresh
-                initialRead is CacheRead.Hit && !isStale(
-                    initialRead.lastLoadedAtEpochMs,
-                    cacheMaxAgeMs,
-                ) -> null
-                initialRead is CacheRead.Hit -> CacheRefreshIntent.StaleRevalidate
-                else -> CacheRefreshIntent.DefaultMiss
-            }
-            when {
-                query.cachePolicy == CachePolicy.ForceRefresh ->
-                    logCacheResult("获取题材列表", query.serverId, LogContext.CACHE_RESULT_MISS, forceRefresh = true)
-                initialRead is CacheRead.Hit -> logCacheResult(
-                    operation = "获取题材列表",
-                    serverId = query.serverId,
-                    cacheResult = if (intent == CacheRefreshIntent.StaleRevalidate) {
-                        LogContext.CACHE_RESULT_HIT_STALE
-                    } else {
-                        LogContext.CACHE_RESULT_HIT_FRESH
-                    },
-                )
-                query.cachePolicy != CachePolicy.CacheOnly && initialRead is CacheRead.Corrupt ->
-                    logCacheResult(
-                        "获取题材列表",
-                        query.serverId,
-                        LogContext.CACHE_RESULT_MISS,
-                        corruptReason = initialRead.reason,
-                    )
-                query.cachePolicy != CachePolicy.CacheOnly ->
-                    logCacheResult("获取题材列表", query.serverId, LogContext.CACHE_RESULT_MISS)
-            }
-            val observation = CacheObservation(
-                initial = initialRead,
-                refreshing = intent != null,
-                cacheOnly = query.cachePolicy == CachePolicy.CacheOnly,
-                readBack = { cacheSnapshots.readCachedGenres(snapshot.scope, query, cacheKey) },
-            )
-            launch(start = CoroutineStart.UNDISPATCHED) {
-                snapshots.collect { read -> observation.onRead(read) }
-            }
-            launch(start = CoroutineStart.UNDISPATCHED) {
-                observation.resources().collect { send(it) }
-            }
-
-            // trace 显式传播：`launch` 的接收者是**这个 channelFlow 的 ProducerScope**，而 withNewTrace 的
-            // ThreadContextElement 只加在它自己的 withContext 作用域上，不在 ProducerScope 的上下文里
-            // （与 launchBackgroundRefresh 面对的情形同类）。实测：不显式传播时终态日志写出的 traceId 为
-            // null——它会另起一个顶层节点，「刷新被取消/成功」就落不回陈旧命中的那个盒子。取当前值再注入，
-            // 值不变时与既有上下文链等价。
-            val refreshTraceContext = traceIdContextElement(currentTraceId())
-            // ATOMIC（与 observeCachedResource 同）：页面停止订阅时这个 launch 往往**已被取消但尚未开跑**，
-            // 默认的 DEFAULT 会直接跳过协程体，于是「刷新被取消」这件事一条日志都不留，查看器里永远停在
-            // 「刷新中」。ATOMIC 保证协程体一定被进入，体内第一个挂起点照常响应取消。
-            if (intent != null) launch(refreshTraceContext, start = CoroutineStart.ATOMIC) {
-                val result = try {
-                    commits.measuredExecute(CacheParticipationSite.GenresObserve, identity, intent) { commitIfCurrent, participation ->
-                        refreshGenres(
-                            query,
-                            CacheRefreshContext(
-                                snapshot = snapshot,
-                                cacheKey = cacheKey,
-                                commitIfCurrent = commitIfCurrent,
-                                kind = CachedContentKind.Genres,
-                                intent = intent,
-                                participationTiming = participation,
-                            ),
+            sqlCacheLifecycle.observeReadGeneration(snapshot.scope).flatMapLatest { generation ->
+                if (generation.isClearing) return@flatMapLatest emptyFlow()
+                channelFlow {
+                    val snapshots = cache.cachedGenreQueries.selectSnapshotByLibrary(
+                        libraryId = query.libraryId.value,
+                        cacheKey = cacheKey,
+                        serverId = snapshot.scope.serverId.value,
+                        userId = snapshot.scope.userId.value,
+                        mapper = ::CachedGenreSnapshotRow,
+                    ).asFlow()
+                        .mapToList(storageContext)
+                        .map { rows -> cacheSnapshots.readCachedGenres(rows, query) }
+                        .shareIn(this, SharingStarted.Eagerly, replay = 1)
+                    val initialRead = snapshots.first()
+                    val intent = when {
+                        query.cachePolicy == CachePolicy.CacheOnly -> null
+                        query.cachePolicy == CachePolicy.ForceRefresh -> CacheRefreshIntent.ForceRefresh
+                        initialRead is CacheRead.Hit && !isStale(
+                            initialRead.lastLoadedAtEpochMs,
+                            cacheMaxAgeMs,
+                        ) -> null
+                        initialRead is CacheRead.Hit -> CacheRefreshIntent.StaleRevalidate
+                        else -> CacheRefreshIntent.DefaultMiss
+                    }
+                    when {
+                        query.cachePolicy == CachePolicy.ForceRefresh ->
+                            logCacheResult("获取题材列表", query.serverId, LogContext.CACHE_RESULT_MISS, forceRefresh = true)
+                        initialRead is CacheRead.Hit -> logCacheResult(
+                            operation = "获取题材列表",
+                            serverId = query.serverId,
+                            cacheResult = if (intent == CacheRefreshIntent.StaleRevalidate) {
+                                LogContext.CACHE_RESULT_HIT_STALE
+                            } else {
+                                LogContext.CACHE_RESULT_HIT_FRESH
+                            },
                         )
+                        query.cachePolicy != CachePolicy.CacheOnly && initialRead is CacheRead.Corrupt ->
+                            logCacheResult(
+                                "获取题材列表",
+                                query.serverId,
+                                LogContext.CACHE_RESULT_MISS,
+                                corruptReason = initialRead.reason,
+                            )
+                        query.cachePolicy != CachePolicy.CacheOnly ->
+                            logCacheResult("获取题材列表", query.serverId, LogContext.CACHE_RESULT_MISS)
                     }
-                } catch (error: CancellationException) {
-                    // 只包协调器调用：拿到结果之后的取消已经有 success/failed 终态了，不该再记一条 cancelled。
-                    if (intent == CacheRefreshIntent.StaleRevalidate) {
-                        logBackgroundRefreshCancelled("获取题材列表")
-                    }
-                    throw error
-                } catch (error: Throwable) {
-                    // 刷新有三个出口（成功 / 失败 / 取消），只记两个时，代码没预料到的异常会让盒子永远停在
-                    // 「陈旧缓存·刷新中」。真机 2026-09-24 16:20 日志有 4 例：HTTP 200 已记录，却既没有
-                    // success/failed 也没有 cancelled；只读查询缓存库确认这 4 个身份的
-                    // CacheMetadata.last_refresh_epoch_ms 仍是上一次启动（12:01）写入的值，说明本次从未提交。
-                    // 记录后**原样重抛**：吞掉会改变页面行为（下游把异常翻成 StorageFailure 等语义不在本单范围）。
-                    if (intent == CacheRefreshIntent.StaleRevalidate) {
-                        logBackgroundRefreshCrashed("获取题材列表", error)
-                    }
-                    throw error
-                }
-                if (intent == CacheRefreshIntent.StaleRevalidate) {
-                    logBackgroundRefreshResult("获取题材列表", result)
-                }
-                when (result) {
-                    is DomainResult.Success -> observation.onSuccess { read ->
-                        logPostRefreshReadNotHit("获取题材列表", read)
-                        when (read) {
-                            is CacheRead.Hit -> null
-                            CacheRead.Miss -> DomainError.NotFound("Cache refresh completed but the genre snapshot was not found.")
-                            is CacheRead.Corrupt -> DomainError.Validation("Cache refresh completed but the genre snapshot could not be read back.")
+                    val observation = CacheObservation(
+                        initial = initialRead,
+                        refreshing = intent != null,
+                        cacheOnly = query.cachePolicy == CachePolicy.CacheOnly,
+                        readBack = { cacheSnapshots.readCachedGenres(snapshot.scope, query, cacheKey) },
+                    )
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        snapshots.collect { read ->
+                            if (sqlCacheLifecycle.isCurrentReadGeneration(snapshot.scope, generation)) {
+                                observation.onRead(read)
+                            }
                         }
                     }
-                    is DomainResult.Failure -> observation.onFailure(result.error)
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        observation.resources {
+                            sqlCacheLifecycle.isCurrentReadGeneration(snapshot.scope, generation)
+                        }.collect { send(it) }
+                    }
+
+                    // trace 显式传播：`launch` 的接收者是**这个 channelFlow 的 ProducerScope**，而 withNewTrace 的
+                    // ThreadContextElement 只加在它自己的 withContext 作用域上，不在 ProducerScope 的上下文里
+                    // （与 launchBackgroundRefresh 面对的情形同类）。实测：不显式传播时终态日志写出的 traceId 为
+                    // null——它会另起一个顶层节点，「刷新被取消/成功」就落不回陈旧命中的那个盒子。取当前值再注入，
+                    // 值不变时与既有上下文链等价。
+                    val refreshTraceContext = traceIdContextElement(currentTraceId())
+                    // ATOMIC（与 observeCachedResource 同）：页面停止订阅时这个 launch 往往**已被取消但尚未开跑**，
+                    // 默认的 DEFAULT 会直接跳过协程体，于是「刷新被取消」这件事一条日志都不留，查看器里永远停在
+                    // 「刷新中」。ATOMIC 保证协程体一定被进入，体内第一个挂起点照常响应取消。
+                    if (intent != null) launch(refreshTraceContext, start = CoroutineStart.ATOMIC) {
+                        val result = try {
+                            commits.measuredExecute(CacheParticipationSite.GenresObserve, identity, intent) { commitIfCurrent, participation ->
+                                val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+                                refreshGenres(
+                                    query,
+                                    CacheRefreshContext(
+                                        snapshot = snapshot,
+                                        cacheKey = cacheKey,
+                                        commitIfCurrent = commitIfCurrent,
+                                        writeEpoch = writeEpoch,
+                                        kind = CachedContentKind.Genres,
+                                        intent = intent,
+                                        participationTiming = participation,
+                                    ),
+                                )
+                            }
+                        } catch (error: CancellationException) {
+                            // 只包协调器调用：拿到结果之后的取消已经有 success/failed 终态了，不该再记一条 cancelled。
+                            if (intent == CacheRefreshIntent.StaleRevalidate) {
+                                logBackgroundRefreshCancelled("获取题材列表")
+                            }
+                            throw error
+                        } catch (error: Throwable) {
+                            // 刷新有三个出口（成功 / 失败 / 取消），只记两个时，代码没预料到的异常会让盒子永远停在
+                            // 「陈旧缓存·刷新中」。真机 2026-09-24 16:20 日志有 4 例：HTTP 200 已记录，却既没有
+                            // success/failed 也没有 cancelled；只读查询缓存库确认这 4 个身份的
+                            // CacheMetadata.last_refresh_epoch_ms 仍是上一次启动（12:01）写入的值，说明本次从未提交。
+                            // 记录后**原样重抛**：吞掉会改变页面行为（下游把异常翻成 StorageFailure 等语义不在本单范围）。
+                            if (intent == CacheRefreshIntent.StaleRevalidate) {
+                                logBackgroundRefreshCrashed("获取题材列表", error)
+                            }
+                            throw error
+                        }
+                        if (intent == CacheRefreshIntent.StaleRevalidate) {
+                            logBackgroundRefreshResult("获取题材列表", result)
+                        }
+                        when (result) {
+                            is DomainResult.Success -> observation.onSuccess { read ->
+                                logPostRefreshReadNotHit("获取题材列表", read)
+                                when (read) {
+                                    is CacheRead.Hit -> null
+                                    CacheRead.Miss -> DomainError.NotFound("Cache refresh completed but the genre snapshot was not found.")
+                                    is CacheRead.Corrupt -> DomainError.Validation("Cache refresh completed but the genre snapshot could not be read back.")
+                                }
+                            }
+                            is DomainResult.Failure -> observation.onFailure(result.error)
+                        }
+                    }
                 }
-            }
+            }.collect { send(it) }
         }
     }.catch { error ->
         if (error is CancellationException) throw error
@@ -628,11 +642,13 @@ class CachingMediaRepository internal constructor(
                         if (intent != null) launch(refreshTraceContext, start = CoroutineStart.ATOMIC) {
                             val result = try {
                                 commits.measuredExecute(CacheParticipationSite.ResourceObserve, identity, intent) { commitIfCurrent, participation ->
+                                    val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
                                     refresh(
                                         CacheRefreshContext(
                                             snapshot = snapshot,
                                             cacheKey = key,
                                             commitIfCurrent = commitIfCurrent,
+                                            writeEpoch = writeEpoch,
                                             kind = kind,
                                             intent = intent,
                                             participationTiming = participation,
@@ -780,11 +796,12 @@ class CachingMediaRepository internal constructor(
         session: DatasourceAuthSession,
         scope: CacheScope,
         ref: MediaRef,
-    ): RealtimeRefresh<MediaDetail> =
-        when (val result = datasource.details(session, ref)) {
+    ): RealtimeRefresh<MediaDetail> {
+        val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(scope)
+        return when (val result = datasource.details(session, ref)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
-                when (writes.writeCachedDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
+                when (writes.writeCachedDetail(scope, session.fingerprint(), writeEpoch, ref, result.value, responseReceivedAtEpochMs)) {
                     CacheWriteOutcome.Committed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = true)
                     CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
@@ -800,6 +817,7 @@ class CachingMediaRepository internal constructor(
                 cacheCommitted = false,
             )
         }
+    }
 
     /**
      * 条目级完整详情缓存读（ADR-0056）。零网络、按主键直取，与 [cachedSummary] 同构。
@@ -912,11 +930,12 @@ class CachingMediaRepository internal constructor(
         session: DatasourceAuthSession,
         scope: CacheScope,
         ref: PersonRef,
-    ): RealtimeRefresh<PersonDetail> =
-        when (val result = datasource.personDetails(session, ref)) {
+    ): RealtimeRefresh<PersonDetail> {
+        val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(scope)
+        return when (val result = datasource.personDetails(session, ref)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
-                when (writes.writeCachedPersonDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
+                when (writes.writeCachedPersonDetail(scope, session.fingerprint(), writeEpoch, ref, result.value, responseReceivedAtEpochMs)) {
                     CacheWriteOutcome.Committed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = true)
                     CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
@@ -932,6 +951,7 @@ class CachingMediaRepository internal constructor(
                 cacheCommitted = false,
             )
         }
+    }
 
     /**
      * 人物级完整详情缓存读（ADR-0059）。零网络、按主键直取，与 [cachedDetail] 同构。
@@ -1021,31 +1041,48 @@ class CachingMediaRepository internal constructor(
             // 必须跳过而不能写入无用户作用域的行，业务数据结果本身仍保持成功。
             val session = readSession(serverId) ?: return@withContext
             val scope = CacheScope(serverId, session.user.id)
-            val now = clock()
-            // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
-            val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
-            try {
-                commits.runObservedCacheWriteLock(writeLock) {
-                    cache.transaction {
-                        entries.forEach { (itemId, libraryId) ->
-                            val existing = cache.itemLibraryAttributionQueries
-                                .selectByServerAndItem(scope.serverId.value, scope.userId.value, itemId.value)
-                                .executeAsOneOrNull()
-                            // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
-                            if (existing == libraryId.value) return@forEach
-                            cache.itemLibraryAttributionQueries.insertOrReplace(
-                                server_id = scope.serverId.value,
-                                user_id = scope.userId.value,
-                                item_id = itemId.value,
-                                library_id = libraryId.value,
-                                cached_at_epoch_ms = now,
-                            )
-                        }
+            val expectedFingerprint = session.fingerprint()
+            val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(scope)
+            writeItemLibraryAttribution(scope, expectedFingerprint, writeEpoch, entries)
+        }
+    }
+
+    private suspend fun writeItemLibraryAttribution(
+        scope: CacheScope,
+        expectedFingerprint: SessionFingerprint,
+        expectedWriteEpoch: SqlCacheLifecycle.WriteEpoch,
+        entries: Map<MediaId, LibraryId>,
+    ) {
+        val now = clock()
+        // CT.4：锁尝试的分类是固定常量；记录在进入取锁动作之前建好，日志在解锁之后才发。
+        val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.ItemLibraryAttribution)
+        try {
+            commits.runObservedCacheWriteLock(writeLock) {
+                if (!sqlCacheLifecycle.isCurrentWriteEpoch(scope, expectedWriteEpoch)) {
+                    return@runObservedCacheWriteLock
+                }
+                if (readSession(scope.serverId)?.fingerprint() != expectedFingerprint) {
+                    return@runObservedCacheWriteLock
+                }
+                cache.transaction {
+                    entries.forEach { (itemId, libraryId) ->
+                        val existing = cache.itemLibraryAttributionQueries
+                            .selectByServerAndItem(scope.serverId.value, scope.userId.value, itemId.value)
+                            .executeAsOneOrNull()
+                        // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
+                        if (existing == libraryId.value) return@forEach
+                        cache.itemLibraryAttributionQueries.insertOrReplace(
+                            server_id = scope.serverId.value,
+                            user_id = scope.userId.value,
+                            item_id = itemId.value,
+                            library_id = libraryId.value,
+                            cached_at_epoch_ms = now,
+                        )
                     }
                 }
-            } finally {
-                commits.emitCacheWriteLockAttempt(writeLock)
             }
+        } finally {
+            commits.emitCacheWriteLockAttempt(writeLock)
         }
     }
 
@@ -1055,18 +1092,20 @@ class CachingMediaRepository internal constructor(
         val session = readSession(ref.serverId)
             ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         val scope = CacheScope(ref.serverId, session.user.id)
+        val expectedFingerprint = session.fingerprint()
         val cached = cache.itemLibraryAttributionQueries
             .selectByServerAndItem(scope.serverId.value, scope.userId.value, ref.mediaId.value)
             .executeAsOneOrNull()
         if (cached != null) {
             return@withStorageErrorMapping DomainResult.Success(LibraryId(cached))
         }
+        val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(scope)
         when (val result = datasource.resolveLibraryId(session, ref)) {
             is DatasourceResult.Success -> {
                 val libraryId = result.value
                 if (libraryId != null) {
                     // 兜底解析成功即写回缓存，后续该条目稳态零请求。
-                    cacheItemLibraryAttribution(ref.serverId, mapOf(ref.mediaId to libraryId))
+                    writeItemLibraryAttribution(scope, expectedFingerprint, writeEpoch, mapOf(ref.mediaId to libraryId))
                 }
                 DomainResult.Success(libraryId)
             }
@@ -1112,11 +1151,13 @@ class CachingMediaRepository internal constructor(
         )
         suspend fun coordinatedRefresh(intent: CacheRefreshIntent): DomainResult<T> =
             commits.measuredExecute(CacheParticipationSite.Load, identity, intent) { commitIfCurrent, participation ->
+                val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
                 refresh(
                     CacheRefreshContext(
                         snapshot = snapshot,
                         cacheKey = key,
                         commitIfCurrent = commitIfCurrent,
+                        writeEpoch = writeEpoch,
                         kind = kind,
                         intent = intent,
                         participationTiming = participation,

@@ -125,26 +125,47 @@ class CacheInFlightCoordinator internal constructor(
         } finally {
             // 参与计数必须归还，否则 identity 永不移除；取消路径上同样不可被打断。
             withContext(NonCancellable) {
-                val removable = state.mutex.withLock {
+                val maybeRemovable = state.mutex.withLock {
                     state.participants -= 1
                     state.participants == 0 && state.current == null
                 }
-                if (removable) {
+                if (maybeRemovable) {
                     registryMutex.withLock {
-                        if (states[identity] === state) states.remove(identity)
+                        if (states[identity] === state) {
+                            val stillRemovable = state.mutex.withLock {
+                                state.participants == 0 && state.current == null
+                            }
+                            if (stillRemovable) {
+                                states.remove(identity)
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    internal suspend fun invalidateServer(serverId: String) {
+    internal suspend fun invalidateServer(serverId: String) = invalidateMatching { it.serverId == serverId }
+
+    internal suspend fun invalidateUser(serverId: String, userId: String) =
+        invalidateMatching { it.serverId == serverId && it.userId == userId }
+
+    internal suspend fun invalidateAll() = invalidateMatching { true }
+
+    private suspend fun invalidateMatching(predicate: (CacheIdentity) -> Boolean) {
         registryMutex.withLock {
             states.forEach { (identity, state) ->
-                if (identity.serverId == serverId) {
+                if (predicate(identity)) {
                     state.mutex.withLock {
                         state.generation += 1
-                        observer(CacheCoordinationEvent(identity, state.current?.intent ?: CacheRefreshIntent.DefaultMiss, state.generation, "invalidated"))
+                        observer(
+                            CacheCoordinationEvent(
+                                identity,
+                                state.current?.intent ?: CacheRefreshIntent.DefaultMiss,
+                                state.generation,
+                                "invalidated",
+                            ),
+                        )
                         state.current?.result?.cancel(CancellationException("Cache scope invalidated"))
                         state.current = null
                     }

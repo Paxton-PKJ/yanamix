@@ -442,18 +442,11 @@ class RealServerRepository(
             val previousToken = tokenStore.read(storageTokenKey)
 
             // ── 最小不可取消区（ADR-0051 v1.2 §3.2 手段 2）──
-            // 依据：清缓存 → 丢弃队列是本地一致性的第一处不可逆修改；此后每一步（active → pins →
-            // records → token）若被打断，都会留下半套本地状态——最典型的是「服务器还在，它的待同步
-            // 意图却没了」，或「记录还在、token 已清」。区间内没有网络请求，也不含登录流程；唯一
-            // 可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句，故等待不是无限期的。
+            // 依据：active → pins → records → token → 失效在途与 SQL 缓存 → 丢弃待同步队列。
+            // 先移除服务器记录与 token，确保此后再无并发写入能通过 readSession(serverId) 校验；
+            // 随后立即执行在途失效与清缓存（仍在同一 try/catch 内），若任一步失败则完整回滚
+            // active/pins/records/token，保证失败不留半提交状态且不误丢待同步队列。
             withContext(NonCancellable) {
-                // Cache invalidation precedes account-storage mutation: if it fails, the server, token,
-                // active selection, and sidebar pins remain untouched. Losing cache before a later storage
-                // rollback is safe because cache data is disposable and can be fetched again.
-                invalidateServerCache(serverId)
-                // 删除服务器明确丢弃该服务器所有用户的待同步意图；登出路径不调用此回调，因此保留队列。
-                discardPendingOperations(serverId)
-
                 val session = record.session
 
                 val remaining = records.filterNot { it.id == serverId.value }
@@ -474,6 +467,10 @@ class RealServerRepository(
                     writeRecords(remaining)
                     tokenWriteAttempted = true
                     tokenStore.write(storageTokenKey, null)
+                    // 记录与 token 已移除：readSession(serverId) 此后恒返回 null。再次撤销在途提交权并清空
+                    // 该服务器所有 SQL 缓存表，彻底关闭「先清缓存、后删记录」窗口期的孤儿行复活。
+                    invalidateInFlightCache(serverId)
+                    invalidateServerCache(serverId)
                 } catch (error: Throwable) {
                     val rollbackFailure = rollbackDeletedServerStorage(
                         storageTokenKey = storageTokenKey,
@@ -488,6 +485,8 @@ class RealServerRepository(
                     )
                     return@withContext storageFailure("Failed to delete Emby server.", error, rollbackFailure)
                 }
+                // 删除服务器明确丢弃该服务器所有用户的待同步意图；登出路径不调用此回调，因此保留队列。
+                discardPendingOperations(serverId)
                 remoteLogoutSession = if (session != null && previousToken != null) {
                     session.toDatasourceSession(serverId, record.baseUrl, previousToken)
                 } else {

@@ -1,6 +1,8 @@
 package me.paxton.yanamix.data.playback
 
 import kotlin.time.Duration
+import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
@@ -57,6 +59,7 @@ class RealPlaybackUseCase(
      */
     private val playbackTracksCache: PlaybackTracksCache? = null,
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
+    private val sqlCacheLifecycle: SqlCacheLifecycle? = null,
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
@@ -146,6 +149,7 @@ class RealPlaybackUseCase(
                 cacheKey = ref.mediaId.value,
             )
             playbackCacheCoordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { commitIfCurrent ->
+                val writeEpoch = sqlCacheLifecycle?.currentWriteEpoch(CacheScope(ref.serverId, session.user.id))
                 val playbackRequest = DatasourcePlaybackRequest(
                     ref = ref,
                     profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
@@ -169,12 +173,25 @@ class RealPlaybackUseCase(
                     is DomainResult.Success -> {
                         if (playbackTracksCache != null) {
                             commitIfCurrent {
-                                val currentSession = readSession(ref.serverId)
-                                if (currentSession?.cacheFingerprint() != sessionFingerprint) {
-                                    false
+                                if (playbackTracksCache is PlaybackTracksCacheStore) {
+                                    playbackTracksCache.writeFenced(
+                                        ref = ref,
+                                        userId = session.user.id,
+                                        playback = playback,
+                                        media = result.value,
+                                        expectedWriteEpoch = writeEpoch,
+                                        validateSession = {
+                                            readSession(ref.serverId)?.cacheFingerprint() == sessionFingerprint
+                                        },
+                                    )
                                 } else {
-                                    playbackTracksCache.write(ref, session.user.id, playback, result.value)
-                                    true
+                                    val currentSession = readSession(ref.serverId)
+                                    if (currentSession?.cacheFingerprint() != sessionFingerprint) {
+                                        false
+                                    } else {
+                                        playbackTracksCache.write(ref, session.user.id, playback, result.value)
+                                        true
+                                    }
                                 }
                             }
                         }

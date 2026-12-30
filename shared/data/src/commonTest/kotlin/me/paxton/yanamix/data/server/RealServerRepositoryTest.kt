@@ -995,6 +995,34 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun deleteServerClearsServerRecordsAndTokensBeforeCacheInvalidation() = runTest {
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        var tokenDuringCacheInvalidation: String? = "uninitialized"
+        var serversJsonDuringCacheInvalidation: String? = "uninitialized"
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateServerCache = { deletedId ->
+                tokenDuringCacheInvalidation = tokenStore.read(RealServerRepository.tokenKey(deletedId))
+                serversJsonDuringCacheInvalidation = settingsStore.readString("emby.servers")
+            },
+        )
+        val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://ordered-delete.example.test", "demo", "secret")),
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(login.value.server.id))
+
+        assertNull(tokenDuringCacheInvalidation, "token must be cleared before cache invalidation runs")
+        assertFalse(
+            serversJsonDuringCacheInvalidation.orEmpty().contains(login.value.server.id.value),
+            "server record must be removed before cache invalidation runs",
+        )
+    }
+
+    @Test
     fun logoutRetainsServerCache() = runTest {
         val invalidated = mutableListOf<ServerId>()
         val discarded = mutableListOf<ServerId>()

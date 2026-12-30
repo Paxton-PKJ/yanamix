@@ -55,7 +55,7 @@ private data class CachedUserStateInput(
 )
 
 internal class MediaCacheWrites(
-    sqlCacheLifecycle: SqlCacheLifecycle,
+    private val sqlCacheLifecycle: SqlCacheLifecycle,
     private val sharedScopeMediaGc: SharedScopeMediaGc,
     private val clock: () -> Long,
     private val logger: AppLogger?,
@@ -72,6 +72,7 @@ internal class MediaCacheWrites(
     internal suspend fun writeCachedDetail(
         scope: CacheScope,
         expectedFingerprint: SessionFingerprint,
+        expectedWriteEpoch: SqlCacheLifecycle.WriteEpoch,
         ref: MediaRef,
         detail: MediaDetail,
         responseReceivedAtEpochMs: Long = clock(),
@@ -87,6 +88,15 @@ internal class MediaCacheWrites(
                             LogLevel.Warning,
                             tag = cacheLogTag,
                             message = "详情缓存写入被拒绝：会话身份已变化",
+                            context = LogContext(domain = LogDomain.Library, operation = cachedDetailOperation),
+                        )
+                        return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
+                    }
+                    if (!sqlCacheLifecycle.isCurrentWriteEpoch(scope, expectedWriteEpoch)) {
+                        logger?.log(
+                            LogLevel.Warning,
+                            tag = cacheLogTag,
+                            message = "详情缓存写入被拒绝：缓存代际已失效",
                             context = LogContext(domain = LogDomain.Library, operation = cachedDetailOperation),
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
@@ -147,6 +157,7 @@ internal class MediaCacheWrites(
     internal suspend fun writeCachedPersonDetail(
         scope: CacheScope,
         expectedFingerprint: SessionFingerprint,
+        expectedWriteEpoch: SqlCacheLifecycle.WriteEpoch,
         ref: PersonRef,
         detail: PersonDetail,
         responseReceivedAtEpochMs: Long = clock(),
@@ -161,6 +172,15 @@ internal class MediaCacheWrites(
                             LogLevel.Warning,
                             tag = cacheLogTag,
                             message = "人物详情缓存写入被拒绝：会话身份已变化",
+                            context = LogContext(domain = LogDomain.Library, operation = cachedPersonDetailOperation),
+                        )
+                        return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
+                    }
+                    if (!sqlCacheLifecycle.isCurrentWriteEpoch(scope, expectedWriteEpoch)) {
+                        logger?.log(
+                            LogLevel.Warning,
+                            tag = cacheLogTag,
+                            message = "人物详情缓存写入被拒绝：缓存代际已失效",
                             context = LogContext(domain = LogDomain.Library, operation = cachedPersonDetailOperation),
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected

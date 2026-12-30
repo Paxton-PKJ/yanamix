@@ -89,6 +89,7 @@ internal class MediaCacheMembership(
             scope = CacheScope(serverId, session.user.id),
             fingerprint = session.fingerprint(),
         )
+        val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
         val store = MediaMembershipStore(cache)
         val lists = when (val result = pullActivityLists(session)) {
             is DomainResult.Success -> result.value
@@ -99,7 +100,7 @@ internal class MediaCacheMembership(
             is DomainResult.Failure -> return@withStorageErrorMapping result
         }
         val userKey = lists.cacheKey + ":user"
-        val committed = commitMembershipRefresh(snapshot, userKey) { timing ->
+        val committed = commitMembershipRefresh(snapshot, userKey, writeEpoch) { timing ->
             // 这条外层事务是本次尝试拥有的最外层事务，故它是第二层记录的归属者；里面那次
             // writeCachedItems 的事务与之嵌套，只贡献第三、四层，不另记一条第二层。
             writes.timingTransaction(timing) {
@@ -433,6 +434,7 @@ internal class MediaCacheMembership(
     private suspend fun commitMembershipRefresh(
         snapshot: SessionSnapshot,
         cacheKey: String,
+        writeEpoch: SqlCacheLifecycle.WriteEpoch,
         write: suspend (CacheCommitTiming) -> Unit,
     ): DomainResult<Unit> {
         val identity = CacheIdentity(
@@ -449,6 +451,7 @@ internal class MediaCacheMembership(
                     commitIfCurrent = commitIfCurrent,
                     kind = CachedContentKind.Browse,
                     intent = CacheRefreshIntent.ForceRefresh,
+                    writeEpoch = writeEpoch,
                     participationTiming = participation,
                 ),
                 value = Unit,

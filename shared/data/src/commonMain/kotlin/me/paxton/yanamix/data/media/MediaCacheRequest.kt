@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
@@ -40,6 +41,7 @@ internal data class CacheRefreshContext(
     val commitIfCurrent: CacheCommitIfCurrent,
     val kind: CachedContentKind,
     val intent: CacheRefreshIntent,
+    val writeEpoch: SqlCacheLifecycle.WriteEpoch,
     /**
      * 本次 `execute` 调用的参与记录（CT.1b，ADR-0075）。由调用点**显式**从 produce 闭包传入，
      * 不是一个仓库级「当前记录」字段——同一次提交可能来自四条不同的 produce 路径，靠共享字段
