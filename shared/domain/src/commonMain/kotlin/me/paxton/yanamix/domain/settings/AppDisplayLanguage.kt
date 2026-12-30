@@ -26,7 +26,7 @@ object AppLanguageSettings {
 
     val commonDisplayLanguageOptions: List<AppDisplayLanguageOption> = listOf(
         AppDisplayLanguageOption(AppDisplayLanguage.SimplifiedChinese, "简体中文"),
-        AppDisplayLanguageOption(AppDisplayLanguage.TraditionalChinese, "繁体中文"),
+        AppDisplayLanguageOption(AppDisplayLanguage.TraditionalChinese, "繁體中文"),
         AppDisplayLanguageOption(AppDisplayLanguage.English, "English"),
         AppDisplayLanguageOption(AppDisplayLanguage.Japanese, "日本語"),
         AppDisplayLanguageOption(AppDisplayLanguage.Korean, "한국어"),

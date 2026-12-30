@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration
@@ -78,7 +79,7 @@ internal fun ActionRow(
             // 第一行：播放按钮
             PlayButton(
                 button = state.playbackButton,
-                modifier = Modifier.width(DetailsPlayButtonWidth),
+                modifier = Modifier.widthIn(min = DetailsPlayButtonWidth),
                 onClick = { state.playbackTargetRef?.let { onPlay(it, true, null) } },
             )
             // 第二行：版本 + 音轨 + 字幕合并为单个三分胶囊；任一段无数据则隐藏该段，全无则整胶囊不显示。
@@ -107,7 +108,7 @@ internal fun ActionRow(
             playButton = {
                 PlayButton(
                     button = state.playbackButton,
-                    modifier = Modifier.width(DetailsPlayButtonWidth),
+                    modifier = Modifier.widthIn(min = DetailsPlayButtonWidth),
                     onClick = { state.playbackTargetRef?.let { onPlay(it, true, null) } },
                 )
             },
@@ -141,10 +142,16 @@ private fun LandscapeActionLayout(
             minHeight = 0,
             maxHeight = constraints.maxHeight,
         )
+        val playConstraints = Constraints(
+            minWidth = 0,
+            maxWidth = constraints.maxWidth,
+            minHeight = 0,
+            maxHeight = constraints.maxHeight,
+        )
         val gap = spacingS.roundToPx()
         val playPlaceable = subcompose(LandscapeActionSlot.Play) {
             Box { playButton() }
-        }.first().measure(looseConstraints)
+        }.first().measure(playConstraints)
         val dividerPlaceable = subcompose(LandscapeActionSlot.Divider) {
             Box(
                 modifier = Modifier.height(buttonMinHeight),
@@ -288,7 +295,7 @@ internal fun MarkWatchedButton(
 }
 
 @Composable
-private fun PlayButton(
+internal fun PlayButton(
     button: PlaybackButtonState,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -304,31 +311,39 @@ private fun PlayButton(
         contentAlignment = Alignment.Center,
     ) {
         // 进度填充：按 position/duration 百分比，duration 缺失则不填；与外层共享胶囊裁剪。
+        // 外层用 matchParentSize 隔离测量，使 fillMaxWidth(animatedFraction) 严格按按钮实测宽度比例绘制，
+        // 不会在按钮采用 widthIn(min = ...) 时把按钮撑到父容器全宽。
         // 切集时进度比例变化（如 30%→新集 0%）用 animateFloatAsState 平滑伸缩，而非瞬跳。
         val targetFraction = button.progressFraction ?: 0f
         val animatedFraction by animateFloatAsState(targetFraction, label = "playButtonProgress")
         if (animatedFraction > 0f) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxHeight()
-                    .fillMaxWidth(animatedFraction)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-            )
+            Box(modifier = Modifier.matchParentSize()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .fillMaxWidth(animatedFraction)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                )
+            }
         }
         // 文案分两层同布局绘制，按进度切分点互补裁切，各自取所压底色的配对 on 色。
-        // 单色在此处无解：暗色下 primary(L≈0.36) 与 primaryContainer(L≈0.04) 的可读区间不相交，
-        // 任何单一文本色都必然在其中一段跌破 WCAG 4.5:1（原实现两段都用 onPrimary，
-        // 进度覆盖段只有约 1.5:1，进度扫过文字即不可读）。
-        PlayButtonLabel(
-            button = button,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.matchParentSize().clipToProgressSide(animatedFraction, filled = true),
-        )
+        // 未填充层承担尺寸测量（widthIn(min = DetailsPlayButtonWidth).height(buttonMinHeight)），
+        // 使长英文文案能撑宽按钮并在达到父容器上限时以省略号截断；填充层用 matchParentSize 对齐同一边界。
         PlayButtonLabel(
             button = button,
             color = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier.matchParentSize().clipToProgressSide(animatedFraction, filled = false),
+            modifier = Modifier
+                .widthIn(min = DetailsPlayButtonWidth)
+                .height(buttonMinHeight)
+                .clipToProgressSide(animatedFraction, filled = false),
+        )
+        PlayButtonLabel(
+            button = button,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .matchParentSize()
+                .clipToProgressSide(animatedFraction, filled = true),
         )
     }
 }
@@ -383,6 +398,7 @@ private fun PlayButtonLabel(
                     style = MaterialTheme.typography.labelLarge,
                     color = color,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = spacingL),
                 )
             }

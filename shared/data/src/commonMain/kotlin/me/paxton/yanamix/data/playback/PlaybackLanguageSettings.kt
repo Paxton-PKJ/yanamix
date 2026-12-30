@@ -11,7 +11,7 @@ object PlaybackLanguageSettings {
 
     val commonLanguageOptions: List<PlaybackLanguageOption> = listOf(
         PlaybackLanguageOption("zh-Hans", "简体中文"),
-        PlaybackLanguageOption("zh-Hant", "繁体中文"),
+        PlaybackLanguageOption("zh-Hant", "繁體中文"),
         PlaybackLanguageOption("eng", "English"),
         PlaybackLanguageOption("jpn", "日本語"),
         PlaybackLanguageOption("kor", "한국어"),

@@ -1,7 +1,7 @@
 package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
@@ -31,7 +31,7 @@ fun YanamixButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(buttonMinHeight),
+        modifier = modifier.heightIn(min = buttonMinHeight),
         enabled = enabled && !loading,
         colors = ButtonDefaults.buttonColors(),
     ) {
@@ -57,7 +57,7 @@ fun YanamixTonalButton(
 ) {
     FilledTonalButton(
         onClick = onClick,
-        modifier = modifier.height(buttonMinHeight),
+        modifier = modifier.heightIn(min = buttonMinHeight),
         enabled = enabled && !loading,
     ) {
         if (loading) {
@@ -81,7 +81,7 @@ fun YanamixTextButton(
 ) {
     TextButton(
         onClick = onClick,
-        modifier = modifier.height(buttonMinHeight),
+        modifier = modifier.heightIn(min = buttonMinHeight),
         enabled = enabled,
     ) {
         Text(text = text)

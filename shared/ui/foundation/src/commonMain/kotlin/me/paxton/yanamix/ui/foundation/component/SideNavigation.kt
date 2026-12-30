@@ -3,6 +3,7 @@ package me.paxton.yanamix.ui.foundation.component
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.updateTransition
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -52,9 +54,11 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -64,6 +68,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
 private val SideNavigationExpandedWidth = 220.dp
+private val SideNavigationExpandedMaxWidth = 280.dp
+private val SideNavigationSortingEndContentWidth = 48.dp
 private val SideNavigationCollapsedWidth = 80.dp
 private val SideNavigationItemHeight = 56.dp
 private val SideNavigationCollapsedItemHeight = 48.dp
@@ -140,11 +146,39 @@ internal fun SideNavigation(
     onSidebarDragCancelled: () -> Unit = {},
     onSidebarDragStopped: () -> Unit = {},
 ) {
-    val targetWidth = if (expanded) SideNavigationExpandedWidth else SideNavigationCollapsedWidth
-    val transition = updateTransition(targetState = expanded, label = "sideNav")
-    val animatedWidth = transition.animateDp(label = "width") {
-        if (it) SideNavigationExpandedWidth else SideNavigationCollapsedWidth
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val baseLabelStyle = LocalTextStyle.current
+    val expandedWidth = remember(
+        items,
+        backLabel,
+        sidebarServers,
+        sidebarSorting,
+        contentOverlap,
+        density,
+        baseLabelStyle,
+    ) {
+        val labelTexts = buildList {
+            if (backLabel != null) add(backLabel)
+            items.forEach { add(it.label) }
+            sidebarServers.forEach { add(it.name) }
+        }
+        val maxLabelWidth = with(density) {
+            labelTexts.maxOfOrNull { text ->
+                textMeasurer.measure(text = text, style = baseLabelStyle, maxLines = 1).size.width.toDp()
+            } ?: 0.dp
+        }
+        val iconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS - contentOverlap) / 2f
+        val labelStart = (iconCenter + SideNavigationIconBoxSize / 2f + spacingM).coerceAtMost(SideNavigationIconSlotSize)
+        val trailingInset = maxOf(spacingS, contentOverlap)
+        val sortingReserve = if (sidebarSorting && sidebarServers.isNotEmpty()) SideNavigationSortingEndContentWidth else 0.dp
+        // 至少保留 220dp 基线；遇到较长非中文标签或排序态删除按钮时按需扩展至上限（280dp），超出上限则由省略号收尾。
+        val neededWidth = spacingS * 2 + labelStart + maxLabelWidth + trailingInset + sortingReserve
+        neededWidth.coerceIn(SideNavigationExpandedWidth, SideNavigationExpandedMaxWidth)
     }
+    val targetWidth = if (expanded) expandedWidth else SideNavigationCollapsedWidth
+    val transition = updateTransition(targetState = expanded, label = "sideNav")
+    val animatedWidth = animateDpAsState(targetValue = targetWidth, label = "width")
     val animatedItemHeight = transition.animateDp(label = "itemHeight") {
         if (it) SideNavigationItemHeight else SideNavigationCollapsedItemHeight
     }
@@ -421,8 +455,10 @@ internal fun SideNavigationActionSurface(
     // 图标位置固定在收起态可见区域中轴，展开收起过程不移动。
     // 页面面板从右侧遮挡 contentOverlap，收起态按钮宽度减去遮挡部分取中点。
     val iconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS - contentOverlap) / 2f
-    val labelStart = SideNavigationIconSlotSize
-    val labelWidth = (buttonWidth - labelStart - spacingS - endContentWidth).coerceAtLeast(0.dp)
+    val labelStart = (iconCenter + SideNavigationIconBoxSize / 2f + spacingM).coerceAtMost(SideNavigationIconSlotSize)
+    // 右侧预留须覆盖 contentOverlap，确保单行省略号在内容面板圆角切口左侧可见，不被遮挡。
+    val trailingInset = maxOf(spacingS, contentOverlap)
+    val labelWidth = (buttonWidth - labelStart - trailingInset - endContentWidth).coerceAtLeast(0.dp)
     // 选中项高亮容器按明暗分档取色：浅色态用饱和的 primary（够深，叠在浅色侧边栏 / 浅底毛玻璃上才明显），
     // 深色态用较亮的 primaryContainer（够亮，叠在深色侧边栏 / 明度不定的模糊封面上才脱得出）。
     // 原统一用 secondaryContainer（深色态暗蓝）在深色毛玻璃态对比塌陷；改统一用 primaryContainer 又让浅色态过淡——

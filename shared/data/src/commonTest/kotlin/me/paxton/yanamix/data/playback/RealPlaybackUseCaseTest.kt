@@ -204,7 +204,7 @@ class RealPlaybackUseCaseTest {
             PlaybackLanguageSettings.commonLanguageOptions.map { it.code },
         )
         assertEquals(
-            listOf("简体中文", "繁体中文"),
+            listOf("简体中文", "繁體中文"),
             PlaybackLanguageSettings.commonLanguageOptions.take(2).map { it.label },
         )
     }
