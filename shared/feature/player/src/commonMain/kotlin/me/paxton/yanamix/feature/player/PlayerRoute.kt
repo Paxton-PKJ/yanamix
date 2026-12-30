@@ -256,15 +256,17 @@ fun PlayerRoute(
             player = activePlayer
             try {
                 activePlayer.events.collect { event ->
-                    // 播放中途后端上报的错误经会话代际门控校验后归入 route 级 error 状态，使 PlayerPageBody 统一
-                    // 呈现锁态感知的「重试 / 退出播放」恢复边界；陈旧会话的迟到 ErrorOccurred 直接丢弃，既不覆盖
-                    // 新会话的 error / switching，也不误伤新会话的自动续播资格。
+                    // 播放中途后端上报的错误经会话代际门控与事件自身 sessionEpoch 校验后归入 route 级 error 状态，
+                    // 使 PlayerPageBody 统一呈现锁态感知的「重试 / 退出播放」恢复边界；旧会话缓冲中迟到的
+                    // ErrorOccurred / StateChanged 直接按事件会话身份丢弃，既不污染新界面也不误伤新会话资格。
                     if (event is PlayerEvent.ErrorOccurred) {
-                        if (!errorGuard.shouldAcceptPlaybackError(eventBridge, activePlayer.state.value)) {
+                        if (!errorGuard.shouldAcceptPlaybackError(eventBridge, event.sessionEpoch)) {
                             return@collect
                         }
                         switching = false
                         error = event.error.displayMessage()
+                    } else if (!errorGuard.shouldAcceptSessionEvent(eventBridge, event.sessionEpoch)) {
+                        return@collect
                     }
                     val bridge = eventBridge ?: return@collect
                     // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。放在 onEvent 之前
@@ -309,7 +311,7 @@ fun PlayerRoute(
                 withContext(NonCancellable) {
                     val closingBridge = eventBridge
                     eventBridge = null
-                    errorGuard.invalidateMediaSession()
+                    errorGuard.invalidateMediaSession(activePlayer.currentSessionEpoch)
                     if (closingBridge != null) {
                         closeBridgeSafely(closingBridge, appLogger)
                     }
@@ -345,12 +347,12 @@ fun PlayerRoute(
         // 任意一场新媒体生命周期开始（换集 / 续播参数变化 / player 就绪 / 退出）即同步作废旧会话的自动续播
         // 资格与错误归属：这样即便旧集的完成上报正挂起、或旧会话有迟到 ErrorOccurred，都不会污染新会话。
         autoNextController.invalidate()
-        errorGuard.invalidateMediaSession()
+        errorGuard.invalidateMediaSession(mediaLifecyclePlayer?.currentSessionEpoch)
         val activePlayer = mediaLifecyclePlayer ?: return@LaunchedEffect
         if (isExiting) return@LaunchedEffect
         // 早退分支不记日志，故放在 withPageScope 之外——避免为两个 return 把整段包进嵌套 lambda。
         withPageScope(PlayerPageScope) {
-            val sessionEpoch = errorGuard.beginMediaSession()
+            val sessionEpoch = errorGuard.beginMediaSession(activePlayer.currentSessionEpoch)
             error = null
             // On an episode switch the previous episode is already loaded: stop it immediately so it does
             // not keep playing through the prepare() network window, and raise the switching flag so the
@@ -426,7 +428,11 @@ fun PlayerRoute(
                         if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
                         when (loadResult) {
                             is PlayerResult.Success -> {
-                                errorGuard.markSessionActive(sessionEpoch, newBridge)
+                                errorGuard.markSessionActive(
+                                    epoch = sessionEpoch,
+                                    identity = newBridge,
+                                    backendSessionEpoch = activePlayer.currentSessionEpoch,
+                                )
                             }
                             is PlayerResult.Failure -> {
                                 if (eventBridge === newBridge) {
@@ -502,7 +508,7 @@ fun PlayerRoute(
 
     fun retryPlayback() {
         error = null
-        errorGuard.invalidateMediaSession()
+        errorGuard.invalidateMediaSession(player?.currentSessionEpoch)
         if (player == null) {
             playerCreationGeneration += 1
         } else {
@@ -623,7 +629,7 @@ fun PlayerRoute(
                             { episodeId ->
                                 // 用户手动换集：同步作废旧集的自动续播资格与错误归属并清除陈旧错误，避免旧集状态干扰新集恢复。
                                 error = null
-                                errorGuard.invalidateMediaSession()
+                                errorGuard.invalidateMediaSession(player?.currentSessionEpoch)
                                 autoNextController.invalidate()
                                 play(MediaRef(mediaRef.serverId, MediaId(episodeId)))
                             }

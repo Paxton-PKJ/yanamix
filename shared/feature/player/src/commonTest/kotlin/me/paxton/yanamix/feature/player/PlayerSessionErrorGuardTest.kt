@@ -3,7 +3,6 @@ package me.paxton.yanamix.feature.player
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import me.paxton.yanamix.videoplayer.api.PlayerState
 
 class PlayerSessionErrorGuardTest {
     @Test
@@ -18,31 +17,69 @@ class PlayerSessionErrorGuardTest {
     }
 
     @Test
-    fun playbackErrorRejectedUntilSessionIsActiveAndPlayerStateIsError() {
+    fun playbackErrorRequiresActiveSessionAndMatchingBackendEpoch() {
         val guard = PlayerSessionErrorGuard()
         val bridge1 = Any()
         val bridge2 = Any()
 
         // Idle: reject
-        assertFalse(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Error))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge1, eventSessionEpoch = 1L))
 
         // Preparing: reject
         val epoch1 = guard.beginMediaSession()
-        assertFalse(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Error))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge1, eventSessionEpoch = 1L))
 
         // Loading: reject (load failure is surfaced directly by load()'s return/exception path)
         assertTrue(guard.markSessionLoading(epoch1, bridge1))
-        assertFalse(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Error))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge1, eventSessionEpoch = 1L))
 
-        // Active: accept only for matching bridge AND PlayerState.Error
-        assertTrue(guard.markSessionActive(epoch1, bridge1))
-        assertTrue(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Error))
-        assertFalse(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Playing))
-        assertFalse(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Ready))
-        assertFalse(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Loading))
-        assertFalse(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Stopped))
-        assertFalse(guard.shouldAcceptPlaybackError(bridge2, PlayerState.Error))
-        assertFalse(guard.shouldAcceptPlaybackError(null, PlayerState.Error))
+        // Active with backendSessionEpoch = 1L: accept only exact matching bridge AND sessionEpoch = 1L
+        assertTrue(guard.markSessionActive(epoch1, bridge1, backendSessionEpoch = 1L))
+        assertTrue(guard.shouldAcceptPlaybackError(bridge1, eventSessionEpoch = 1L))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge1, eventSessionEpoch = 0L))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge1, eventSessionEpoch = 2L))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge1, eventSessionEpoch = null))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge2, eventSessionEpoch = 1L))
+        assertFalse(guard.shouldAcceptPlaybackError(null, eventSessionEpoch = 1L))
+    }
+
+    @Test
+    fun playbackErrorFallbackForBackendWithoutSessionEpochAcceptsOnlyUntaggedActiveEvent() {
+        val guard = PlayerSessionErrorGuard()
+        val bridge = Any()
+
+        val epoch = guard.beginMediaSession()
+        assertTrue(guard.markSessionLoading(epoch, bridge))
+        assertTrue(guard.markSessionActive(epoch, bridge, backendSessionEpoch = null))
+
+        assertTrue(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = null))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 1L))
+    }
+
+    @Test
+    fun sessionEventsRejectStaleBufferedEpochDuringLoadingAndActive() {
+        val guard = PlayerSessionErrorGuard()
+        val bridge1 = Any()
+        val bridge2 = Any()
+
+        val epoch1 = guard.beginMediaSession()
+        assertTrue(guard.markSessionLoading(epoch1, bridge1))
+        assertTrue(guard.markSessionActive(epoch1, bridge1, backendSessionEpoch = 1L))
+
+        // Switch to ep2: supersede backend epoch 1L
+        val epoch2 = guard.beginMediaSession(supersededBackendSessionEpoch = 1L)
+        assertTrue(guard.markSessionLoading(epoch2, bridge2))
+
+        // During Loading, stale epoch 1L events are rejected while new epoch 2L (and untagged) events pass
+        assertFalse(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 1L))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 2L))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = null))
+
+        // Once Active with backendSessionEpoch = 2L, stale epoch 1L events are still rejected
+        assertTrue(guard.markSessionActive(epoch2, bridge2, backendSessionEpoch = 2L))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 1L))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 2L))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = null))
     }
 
     @Test
@@ -53,26 +90,27 @@ class PlayerSessionErrorGuardTest {
 
         val epoch1 = guard.beginMediaSession()
         assertTrue(guard.markSessionLoading(epoch1, bridge1))
-        assertTrue(guard.markSessionActive(epoch1, bridge1))
+        assertTrue(guard.markSessionActive(epoch1, bridge1, backendSessionEpoch = 1L))
 
         // Episode switch starts epoch2
-        val epoch2 = guard.beginMediaSession()
+        val epoch2 = guard.beginMediaSession(supersededBackendSessionEpoch = 1L)
         assertFalse(guard.isCurrentMediaSession(epoch1))
         assertTrue(guard.isCurrentMediaSession(epoch2))
 
         // Stale epoch1 transitions are rejected
         assertFalse(guard.markSessionLoading(epoch1, bridge1))
-        assertFalse(guard.markSessionActive(epoch1, bridge1))
+        assertFalse(guard.markSessionActive(epoch1, bridge1, backendSessionEpoch = 1L))
         assertFalse(guard.markSessionFailed(epoch1))
-        assertFalse(guard.shouldAcceptPlaybackError(bridge1, PlayerState.Error))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge1, eventSessionEpoch = 1L))
         assertFalse(guard.shouldAcceptBridgeFailure(bridge1))
 
         // New epoch2 completes normally
         assertTrue(guard.markSessionLoading(epoch2, bridge2))
         assertTrue(guard.shouldAcceptBridgeFailure(bridge2))
         assertFalse(guard.shouldAcceptBridgeFailure(bridge1))
-        assertTrue(guard.markSessionActive(epoch2, bridge2))
-        assertTrue(guard.shouldAcceptPlaybackError(bridge2, PlayerState.Error))
+        assertTrue(guard.markSessionActive(epoch2, bridge2, backendSessionEpoch = 2L))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge2, eventSessionEpoch = 1L))
+        assertTrue(guard.shouldAcceptPlaybackError(bridge2, eventSessionEpoch = 2L))
         assertTrue(guard.shouldAcceptBridgeFailure(bridge2))
     }
 
@@ -83,13 +121,13 @@ class PlayerSessionErrorGuardTest {
 
         val epoch = guard.beginMediaSession()
         assertTrue(guard.markSessionLoading(epoch, bridge))
-        assertTrue(guard.markSessionActive(epoch, bridge))
-        assertTrue(guard.shouldAcceptPlaybackError(bridge, PlayerState.Error))
+        assertTrue(guard.markSessionActive(epoch, bridge, backendSessionEpoch = 1L))
+        assertTrue(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 1L))
         assertTrue(guard.shouldAcceptBridgeFailure(bridge))
 
-        guard.invalidateMediaSession()
+        guard.invalidateMediaSession(supersededBackendSessionEpoch = 1L)
         assertFalse(guard.isCurrentMediaSession(epoch))
-        assertFalse(guard.shouldAcceptPlaybackError(bridge, PlayerState.Error))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 1L))
         assertFalse(guard.shouldAcceptBridgeFailure(bridge))
     }
 }

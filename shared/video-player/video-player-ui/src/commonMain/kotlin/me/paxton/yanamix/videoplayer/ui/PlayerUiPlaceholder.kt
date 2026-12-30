@@ -196,8 +196,16 @@ fun VideoPlayerUi(
                 is PlayerEvent.SourceChanged -> selected = selected.copy(sourceId = event.sourceId)
                 is PlayerEvent.SeekCompleted -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.PauseCheckpoint -> position = position.withRetainedDuration(event.position)
-                is PlayerEvent.ErrorOccurred -> if (!currentLoadingOverride && player.state.value == PlayerState.Error) {
-                    playerError = event.error
+                is PlayerEvent.ErrorOccurred -> {
+                    val activeEpoch = player.currentSessionEpoch
+                    val matchesSession = when {
+                        event.sessionEpoch != null && activeEpoch != null -> event.sessionEpoch == activeEpoch
+                        event.sessionEpoch == null && activeEpoch == null -> true
+                        else -> false
+                    }
+                    if (!currentLoadingOverride && matchesSession) {
+                        playerError = event.error
+                    }
                 }
                 // 后端异步发现的动作级失败（如 file-loaded 时外挂字幕被拒）：与同步命令失败同口径，进 overlay
                 // 的命令错误提示，不替换视频。

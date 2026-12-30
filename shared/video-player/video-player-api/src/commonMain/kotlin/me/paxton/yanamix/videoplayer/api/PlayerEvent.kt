@@ -1,9 +1,18 @@
 package me.paxton.yanamix.videoplayer.api
 
 sealed interface PlayerEvent {
+    /**
+     * Monotonic load/session epoch of the backend session that produced this event, matching
+     * [MediaPlayer.currentSessionEpoch]. `null` when emitted by a backend that does not yet tag
+     * events with a session epoch or for player-level events outside any load session.
+     */
+    val sessionEpoch: Long?
+        get() = null
+
     data class StateChanged(
         val from: PlayerState,
         val to: PlayerState,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class PositionChanged(
@@ -51,6 +60,7 @@ sealed interface PlayerEvent {
      */
     data class ErrorOccurred(
         val error: PlayerError,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     /**

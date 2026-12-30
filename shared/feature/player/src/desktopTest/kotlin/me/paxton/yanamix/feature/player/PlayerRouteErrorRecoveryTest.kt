@@ -17,7 +17,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
@@ -52,6 +55,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
 import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
 import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerRenderPath
@@ -392,6 +396,112 @@ class PlayerRouteErrorRecoveryTest {
         assertEquals(PlayerState.Playing, f.player.state.value)
     }
 
+    @Test
+    fun bufferedOldSessionErrorAfterNewSessionActiveDoesNotInvalidateAutoNextAndNewErrorRecoversAndExits() =
+        runComposeUiTest {
+            val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // 旧会话 (ep1) 的错误事件已携带 ep1 的 sessionEpoch 进入可控缓冲区，尚未被采集器读取。
+            val ep1Epoch = f.player.currentSessionEpoch
+            val bufferedOldEvents = listOf(
+                PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Error, sessionEpoch = ep1Epoch),
+                PlayerEvent.ErrorOccurred(
+                    PlayerError.PlaybackFailed("ep1 buffered stale error"),
+                    sessionEpoch = ep1Epoch,
+                ),
+            )
+
+            // 切到 ep2 并等待新会话完全激活且进入播放。
+            f.currentRef = ref("ep2")
+            waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // 在 ep2 已激活播放后，释放缓冲区中迟到的 ep1 错误事件。
+            bufferedOldEvents.forEach { f.player.injectBufferedEvent(it) }
+            waitForIdle()
+
+            // 旧错误不得污染 ep2 界面。
+            onNodeWithText("ep1 buffered stale error").assertDoesNotExist()
+            onNodeWithText(retryLabel).assertDoesNotExist()
+            assertEquals(PlayerState.Playing, f.player.state.value)
+
+            // 验证 ep2 会话未被旧错误作废：先让 ep2 自然播完，自动续播仍应切到 ep3。
+            f.player.completePlayback()
+            waitUntil { f.currentRef == ref("ep3") && f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // 再让新会话 (ep3) 自身真实报错：应正常进入恢复边界，且可重试与退出。
+            f.player.triggerFatalError(PlayerError.PlaybackFailed("ep3 real playback error"))
+            waitForIdle()
+
+            onNodeWithText("ep3 real playback error").assertExists()
+            onNodeWithText(retryLabel).assertExists()
+            onNodeWithText(exitLabel).assertExists()
+
+            onNodeWithText(retryLabel).performClick()
+            waitUntil { f.useCase.prepareCalls == 4 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            onNodeWithText("ep3 real playback error").assertDoesNotExist()
+            onNodeWithText(retryLabel).assertDoesNotExist()
+
+            // 重试恢复后再次真实报错，点击退出可正常退出。
+            f.player.triggerFatalError(PlayerError.PlaybackFailed("ep3 second real error"))
+            waitForIdle()
+            onNodeWithText("ep3 second real error").assertExists()
+            onNodeWithText(exitLabel).assertExists().performClick()
+            waitForIdle()
+            assertEquals(1, f.exitCount)
+        }
+
+    @Test
+    fun bufferedOldSessionErrorDrainedWhileNewSessionIsInErrorStateIsStillRejectedBeforeNewError() =
+        runComposeUiTest {
+            val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // ep1 报错并携带 ep1 的 sessionEpoch 进入缓冲区（尚未被采集器消费）。
+            val ep1Epoch = f.player.currentSessionEpoch
+            val bufferedOldError = PlayerEvent.ErrorOccurred(
+                PlayerError.PlaybackFailed("ep1 stale buffered error"),
+                sessionEpoch = ep1Epoch,
+            )
+
+            // 切到 ep2 并等待新会话激活起播。
+            f.currentRef = ref("ep2")
+            waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // ep2 自身进入 Error 态（模拟后端状态已切 Error，但采集器先读到缓冲区中排在前面的 ep1 旧 ErrorOccurred）。
+            f.player.enterErrorStateWithoutEmittingErrorEvent()
+            f.player.injectBufferedEvent(bufferedOldError)
+            waitForIdle()
+
+            // 即使当前 player.state.value 已经是 PlayerState.Error，旧会话的 ErrorOccurred 仍不得冒充新会话错误展示。
+            onNodeWithText("ep1 stale buffered error").assertDoesNotExist()
+            onNodeWithText("ep2 real fatal error").assertDoesNotExist()
+
+            // 随后真正属于 ep2 的 ErrorOccurred 到达：应展示 ep2 的真实错误，且可重试恢复与退出。
+            f.player.emitErrorEventForCurrentSession(PlayerError.PlaybackFailed("ep2 real fatal error"))
+            waitForIdle()
+
+            onNodeWithText("ep2 real fatal error").assertExists()
+            onNodeWithText(retryLabel).assertExists()
+            onNodeWithText(exitLabel).assertExists()
+
+            onNodeWithText(retryLabel).performClick()
+            waitUntil { f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            onNodeWithText("ep2 real fatal error").assertDoesNotExist()
+            onNodeWithText(retryLabel).assertDoesNotExist()
+        }
+
     // ---------------------------------------------------------------- Fixtures
 
     private fun ref(id: String): MediaRef = MediaRef(ServerId("srv"), MediaId(id))
@@ -481,6 +591,20 @@ class PlayerRouteErrorRecoveryTest {
             ),
         )
 
+        private val injectedEvents = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 32)
+        private var suppressNextDelegateErrorEvent = false
+        override val events: Flow<PlayerEvent> = merge(
+            delegate.events.filter { event ->
+                if (suppressNextDelegateErrorEvent && event is PlayerEvent.ErrorOccurred) {
+                    suppressNextDelegateErrorEvent = false
+                    false
+                } else {
+                    true
+                }
+            },
+            injectedEvents,
+        )
+
         var bindCount = 0
         var unbindCount = 0
         var nextLoadGate: CompletableDeferred<Unit>? = null
@@ -529,6 +653,23 @@ class PlayerRouteErrorRecoveryTest {
         fun triggerFatalError(error: PlayerError) = delegate.triggerFatalError(error)
 
         fun completePlayback() = delegate.completePlayback()
+
+        fun injectBufferedEvent(event: PlayerEvent) {
+            injectedEvents.tryEmit(event)
+        }
+
+        fun enterErrorStateWithoutEmittingErrorEvent() {
+            // 仅把底层状态推入 Error（抑制本次 delegate ErrorOccurred 发射），用于验证当新会话已处于 Error 状态时，
+            // 先于新错误到达的旧会话缓冲 ErrorOccurred 不会仅凭 player.state == Error 被误认领。
+            suppressNextDelegateErrorEvent = true
+            delegate.triggerFatalError(PlayerError.PlaybackFailed("suppressed placeholder error"))
+        }
+
+        fun emitErrorEventForCurrentSession(error: PlayerError) {
+            injectedEvents.tryEmit(
+                PlayerEvent.ErrorOccurred(error, sessionEpoch = delegate.currentSessionEpoch),
+            )
+        }
     }
 
     private class FakePlaybackUseCase(
