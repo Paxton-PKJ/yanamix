@@ -30,3 +30,12 @@ fun localizedAppText(
     AppDisplayLanguage.SimplifiedChinese -> simplifiedChinese
     else -> english
 }
+
+fun currentLocalizedAppText(
+    simplifiedChinese: String,
+    english: String,
+): String = localizedAppText(
+    language = AppLanguageSettings.currentDisplayLanguage,
+    simplifiedChinese = simplifiedChinese,
+    english = english,
+)
