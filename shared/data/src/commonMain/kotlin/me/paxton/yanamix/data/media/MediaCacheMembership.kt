@@ -282,31 +282,24 @@ internal class MediaCacheMembership(
                     episodes.count { it.seasonNumber == season.seasonNumber } == season.episodeCount
             }
 
-    private fun membershipProtocolFailure(reason: MembershipFailure): DomainResult.Failure = when (reason) {
-        MembershipFailure.ActivityType -> DomainResult.Failure(
+    private fun membershipProtocolFailure(reason: MembershipFailure): DomainResult.Failure =
+        DomainResult.Failure(
             DomainError.ResponseFailure(
-                "User activity synchronization returned a non-media item.",
-                code = DomainErrorCode.MembershipNonMediaItem,
+                message = membershipFailureText(reason),
+                code = when (reason) {
+                    MembershipFailure.ActivityType -> DomainErrorCode.MembershipNonMediaItem
+                    MembershipFailure.ForeignRef -> DomainErrorCode.MembershipForeignMediaRef
+                    MembershipFailure.Details -> DomainErrorCode.MembershipIncompleteDetails
+                    MembershipFailure.Series -> DomainErrorCode.MembershipMissingSeriesContext
+                },
             ),
         )
-        MembershipFailure.ForeignRef -> DomainResult.Failure(
-            DomainError.ResponseFailure(
-                "Membership synchronization returned a media reference from another server.",
-                code = DomainErrorCode.MembershipForeignRef,
-            ),
-        )
-        MembershipFailure.Details -> DomainResult.Failure(
-            DomainError.ResponseFailure(
-                "Episode detail hydration did not return the complete requested reference set.",
-                code = DomainErrorCode.MembershipIncompleteEpisodeDetails,
-            ),
-        )
-        MembershipFailure.Series -> DomainResult.Failure(
-            DomainError.ResponseFailure(
-                "Episode hydration is missing complete matching series context.",
-                code = DomainErrorCode.MembershipMissingSeriesContext,
-            ),
-        )
+
+    private fun membershipFailureText(reason: MembershipFailure): String = when (reason) {
+        MembershipFailure.ActivityType -> "User activity synchronization returned a non-media item."
+        MembershipFailure.ForeignRef -> "Membership synchronization returned a media reference from another server."
+        MembershipFailure.Details -> "Episode detail hydration did not return the complete requested reference set."
+        MembershipFailure.Series -> "Episode hydration is missing complete matching series context."
     }
 
     /**
@@ -459,13 +452,19 @@ internal class MediaCacheMembership(
                     items += result.value.items
                     totalRecordCount = result.value.totalRecordCount ?: totalRecordCount
                     val date = result.serverDate ?: return DomainResult.Failure(
-                        DomainError.ResponseFailure("Membership response did not include HTTP Date."),
+                        DomainError.ResponseFailure(
+                            message = "Membership response did not include HTTP Date.",
+                            code = DomainErrorCode.MembershipMissingHttpDate,
+                        ),
                     )
                     serverDate = serverDate?.let { minOf(it, date) } ?: date
                     if (result.value.items.isEmpty()) {
                         if (totalRecordCount != null && items.size < totalRecordCount!!) {
                             return DomainResult.Failure(
-                                DomainError.ResponseFailure("Membership page ended before TotalRecordCount was reached."),
+                                DomainError.ResponseFailure(
+                                    message = "Membership page ended before TotalRecordCount was reached.",
+                                    code = DomainErrorCode.MembershipIncompletePage,
+                                ),
                             )
                         }
                         break
@@ -484,7 +483,10 @@ internal class MediaCacheMembership(
                 ),
             )
         } ?: DomainResult.Failure(
-            DomainError.ResponseFailure("Membership response did not include HTTP Date."),
+            DomainError.ResponseFailure(
+                message = "Membership response did not include HTTP Date.",
+                code = DomainErrorCode.MembershipMissingHttpDate,
+            ),
         )
     }
 

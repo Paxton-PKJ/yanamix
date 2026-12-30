@@ -36,12 +36,12 @@ sealed interface DomainError {
     data class ExternalFailure(
         override val message: String,
         val cause: String? = null,
-        override val code: DomainErrorCode? = null,
         /**
          * 标记该失败源于会话切换或并发代际更替导致的在途结果失效（而非普通网络/服务端故障）。
          * 消费端应据此显式放弃旧批次提交，不得通过匹配错误文案判断。
          */
         val superseded: Boolean = false,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     data class NetworkFailure(

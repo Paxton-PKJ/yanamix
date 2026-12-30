@@ -36,17 +36,12 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.aggregate_error_external_failure
-import me.paxton.yanamix.ui.strings.aggregate_error_not_found
-import me.paxton.yanamix.ui.strings.aggregate_error_permission_denied
-import me.paxton.yanamix.ui.strings.aggregate_error_unauthorized
-import me.paxton.yanamix.ui.strings.aggregate_error_unsupported
-import me.paxton.yanamix.ui.strings.aggregate_error_validation
 import me.paxton.yanamix.ui.strings.aggregate_favorites_partition_empty
 import me.paxton.yanamix.ui.strings.aggregate_history_no_participating_servers
 import me.paxton.yanamix.ui.strings.aggregate_history_single_server_fallback
-import me.paxton.yanamix.ui.strings.aggregate_partition_degraded
 import me.paxton.yanamix.ui.strings.common_retry
 import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.server.ServerProfile
@@ -59,6 +54,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
+import me.paxton.yanamix.ui.foundation.i18n.presentAggregatePartitionError
 import me.paxton.yanamix.ui.foundation.media.episodeMainTitle
 import me.paxton.yanamix.ui.foundation.media.episodeSubtitle
 import me.paxton.yanamix.ui.foundation.media.imageUrl
@@ -558,13 +554,7 @@ private fun aggregateFavoritesStrings(): AggregateFavoritesStrings =
         singleServerFallback = stringResource(Res.string.aggregate_history_single_server_fallback),
         partitionEmpty = stringResource(Res.string.aggregate_favorites_partition_empty),
         retry = stringResource(Res.string.common_retry),
-        errorNotFound = stringResource(Res.string.aggregate_error_not_found),
-        errorUnauthorized = stringResource(Res.string.aggregate_error_unauthorized),
-        errorPermissionDenied = stringResource(Res.string.aggregate_error_permission_denied),
-        errorUnsupported = stringResource(Res.string.aggregate_error_unsupported),
-        errorValidation = stringResource(Res.string.aggregate_error_validation),
-        errorExternalFailure = stringResource(Res.string.aggregate_error_external_failure),
-        partitionDegradedTemplate = stringResource(Res.string.aggregate_partition_degraded, "__REASON__"),
+        language = LocalAppDisplayLanguage.current,
     )
 
 private data class AggregateFavoritesStrings(
@@ -572,26 +562,10 @@ private data class AggregateFavoritesStrings(
     val singleServerFallback: String,
     val partitionEmpty: String,
     val retry: String,
-    val errorNotFound: String,
-    val errorUnauthorized: String,
-    val errorPermissionDenied: String,
-    val errorUnsupported: String,
-    val errorValidation: String,
-    val errorExternalFailure: String,
-    val partitionDegradedTemplate: String,
+    val language: AppDisplayLanguage,
 ) {
-    fun partitionDegraded(error: DomainError): String {
-        val reason = when (error) {
-            is DomainError.NotFound -> errorNotFound
-            is DomainError.Unauthorized -> errorUnauthorized
-            is DomainError.PermissionDenied -> errorPermissionDenied
-            is DomainError.Unsupported -> errorUnsupported
-            is DomainError.Validation -> errorValidation
-            is DomainError.ExternalFailure -> errorExternalFailure
-            else -> error.message
-        }
-        return partitionDegradedTemplate.replace("__REASON__", reason)
-    }
+    fun partitionDegraded(error: DomainError): String =
+        presentAggregatePartitionError(error, language)
 }
 
 // endregion

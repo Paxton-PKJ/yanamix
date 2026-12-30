@@ -1495,7 +1495,22 @@ private fun AppShell(
                                 playerEngineSettingsRepository = playerEngineSettingsRepository,
                                 appLogger = appLogger,
                                 onDanmakuSettingsWriteFailure = { operation, error ->
-                                    settingsWriteErrors.report("PlayerDanmakuEffect", operation, error)
+                                    reportPlayerDanmakuSettingsWriteFailure(
+                                        operation = operation,
+                                        error = error,
+                                        settingsWriteErrors = settingsWriteErrors,
+                                        appLogger = appLogger,
+                                        onShowSafeSnackbar = { text ->
+                                            appScope.launch {
+                                                snackbarManager.show(
+                                                    AppSnackbarMessage(
+                                                        text = text,
+                                                        severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
+                                                    ),
+                                                )
+                                            }
+                                        },
+                                    )
                                 },
                                 onExit = { activePlayerRoute?.let(requestPlayerExit) },
                                 isExiting = playerExitInProgress,

@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.sync.SyncQueueRow
 import me.paxton.yanamix.data.sync.SyncQueueSnapshot
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.repository.ServerRepository
 
 /**
@@ -156,7 +157,7 @@ private fun SyncQueueRow.toRowUi(): RowUi = RowUi(
     kind = kind,
     state = state,
     summary = summaryOf(),
-    lastErrorKind = lastErrorKind,
+    lastErrorKind = SyncErrorKind.fromWireName(lastErrorKind),
     attemptCount = attemptCount,
     backoffUntilEpochMs = nextAttemptAtEpochMs,
 )

@@ -17,6 +17,7 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainErrorCode
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.strings.Res
@@ -54,25 +55,49 @@ fun DomainError.toUiText(): UiText = when (val errorCode = code) {
         errorCode.serverCount,
     )
     DomainErrorCode.IconPackJsonParseFailed -> UiText.Resource(Res.string.error_icon_pack_json_parse_failed)
-    DomainErrorCode.IconPackBlankPackName -> UiText.Resource(Res.string.error_icon_pack_blank_pack_name)
+    DomainErrorCode.IconPackBlankName -> UiText.Resource(Res.string.error_icon_pack_blank_pack_name)
     DomainErrorCode.IconPackBlankIconName -> UiText.Resource(Res.string.error_icon_pack_blank_icon_name)
     is DomainErrorCode.IconPackMissingIconUrl -> UiText.Resource(
         Res.string.error_icon_pack_missing_icon_url,
         errorCode.iconName,
     )
-    DomainErrorCode.IconPackRequestFailed -> UiText.Resource(Res.string.error_icon_pack_request_failed)
-    DomainErrorCode.IconPackDownloadFailed -> UiText.Resource(Res.string.error_icon_pack_download_failed)
+    is DomainErrorCode.IconPackRequestFailed -> if (errorCode.httpStatusCode == null) {
+        UiText.Resource(Res.string.error_icon_pack_request_failed)
+    } else {
+        UiText.Raw(presentDomainErrorCode(errorCode))
+    }
+    is DomainErrorCode.IconPackIconDownloadFailed -> if (errorCode.httpStatusCode == null) {
+        UiText.Resource(Res.string.error_icon_pack_download_failed)
+    } else {
+        UiText.Raw(presentDomainErrorCode(errorCode))
+    }
     DomainErrorCode.IconPackLocalStorageFailed -> UiText.Resource(Res.string.error_icon_pack_local_storage_failed)
     DomainErrorCode.IconPackChangedDuringCaching -> UiText.Resource(Res.string.error_icon_pack_changed_during_caching)
     DomainErrorCode.IconPackChangedDuringUpdate -> UiText.Resource(Res.string.error_icon_pack_changed_during_update)
     DomainErrorCode.MembershipNonMediaItem -> UiText.Resource(Res.string.error_membership_non_media_item)
-    DomainErrorCode.MembershipForeignRef -> UiText.Resource(Res.string.error_membership_foreign_ref)
-    DomainErrorCode.MembershipIncompleteEpisodeDetails -> UiText.Resource(
+    DomainErrorCode.MembershipForeignMediaRef -> UiText.Resource(Res.string.error_membership_foreign_ref)
+    DomainErrorCode.MembershipIncompleteDetails -> UiText.Resource(
         Res.string.error_membership_incomplete_episode_details,
     )
     DomainErrorCode.MembershipMissingSeriesContext -> UiText.Resource(
         Res.string.error_membership_missing_series_context,
     )
+    is DomainErrorCode.ServerLogoutLocalClearFailed,
+    is DomainErrorCode.ServerDeleteLocalFailed,
+    DomainErrorCode.ServerStorageFailure,
+    is DomainErrorCode.IconPackIconNotFound,
+    DomainErrorCode.MembershipMissingHttpDate,
+    DomainErrorCode.MembershipIncompletePage,
+    DomainErrorCode.DanmakuNoEnabledSources,
+    DomainErrorCode.DanmakuAllSourcesSearchFailed,
+    is DomainErrorCode.DanmakuProviderNotFound,
+    DomainErrorCode.DanmakuMissingProviderAddress,
+    DomainErrorCode.DanmakuInvalidEpisodeId,
+    is DomainErrorCode.DanmakuProviderHttpFailure,
+    DomainErrorCode.DanmakuProviderBusinessFailure,
+    DomainErrorCode.DanmakuProviderRequestFailure,
+    DomainErrorCode.DanmakuBindingSaveFailed,
+    -> UiText.Raw(presentDomainErrorCode(errorCode))
     null -> UiText.Raw(message)
 }
 

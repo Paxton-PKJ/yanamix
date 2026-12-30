@@ -12,7 +12,10 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.ServerStorageRollbackFailure
+import me.paxton.yanamix.domain.error.ServerStorageRollbackTarget
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.server.AuthSessionRef
 import me.paxton.yanamix.domain.id.LibraryId
@@ -213,8 +216,8 @@ class ServerManagementStateHolderTest {
         assertTrue(content.sidebarPinUpdatesInProgress.isEmpty())
         val message = requireNotNull(content.dialogMessage)
         assertEquals(ServerManagementDialogMessageType.Error, message.type)
-        assertTrue(message.text.contains("写入失败"))
-        assertTrue(message.text.contains("磁盘不可用"))
+        assertTrue(message.text.contains("侧边栏钉选设置保存失败"))
+        assertTrue(message.text.contains("网络或服务端异常"))
         assertFalse(updated)
     }
 
@@ -238,7 +241,20 @@ class ServerManagementStateHolderTest {
             logoutResult = DomainResult.Failure(
                 DomainError.ExternalFailure(
                     message = "Failed to clear local Emby session.",
-                    cause = "IOException: disk unavailable; rollback: token rollback failed: IOException: token restore denied; server rollback failed: IOException: records restore denied",
+                    cause = "IOException: C:\\Users\\alice\\AppData\\Local\\Yanamix\\tokens.db?sig=secret-sig; rollback: token rollback failed: IOException; server rollback failed: IOException",
+                    code = DomainErrorCode.ServerLogoutLocalClearFailed(
+                        primaryErrorType = "IOException",
+                        rollbackFailures = listOf(
+                            ServerStorageRollbackFailure(
+                                target = ServerStorageRollbackTarget.Token,
+                                errorType = "IOException",
+                            ),
+                            ServerStorageRollbackFailure(
+                                target = ServerStorageRollbackTarget.ServerRecord,
+                                errorType = "IOException",
+                            ),
+                        ),
+                    ),
                 ),
             ),
         )
@@ -252,12 +268,12 @@ class ServerManagementStateHolderTest {
         assertEquals(0, failureCalls)
         val failureMessage = assertIs<ServerManagementUiState.Content>(failureHolder.state.value).message.orEmpty()
         assertTrue(failureMessage.contains("退出登录失败"))
-        assertTrue(failureMessage.contains("IOException: disk unavailable"))
         assertTrue(failureMessage.contains("回滚失败"))
         assertTrue(failureMessage.contains("令牌回滚失败"))
         assertTrue(failureMessage.contains("服务器记录回滚失败"))
-        assertTrue(failureMessage.contains("IOException: token restore denied"))
-        assertTrue(failureMessage.contains("IOException: records restore denied"))
+        assertFalse(failureMessage.contains("IOException"))
+        assertFalse(failureMessage.contains("tokens.db"))
+        assertFalse(failureMessage.contains("sig=secret-sig"))
         assertFalse(failureMessage.contains("Failed to clear local Emby session"))
         assertFalse(failureMessage.contains("rollback failed"))
     }
@@ -296,7 +312,7 @@ class ServerManagementStateHolderTest {
         assertEquals(0, failureCalls)
         val failed = assertIs<ServerManagementUiState.Content>(failureHolder.state.value)
         assertEquals(listOf(target), failed.servers)
-        assertTrue(failed.message.orEmpty().contains("删除失败"))
+        assertTrue(failed.message.orEmpty().contains("网络或服务端异常"))
         assertNotNull(failureCacheStore.read(target.id))
     }
 
@@ -533,7 +549,8 @@ class ServerManagementStateHolderTest {
         assertEquals(listOf("家庭"), content.servers.single().customTags)
         assertEquals(listOf("家庭"), content.tagEditor?.tags)
         assertEquals(listOf("家庭"), content.tagEditor?.lastPersistedTags)
-        assertTrue(content.tagEditor?.message?.contains("disk failed") == true)
+        assertTrue(content.tagEditor?.message?.contains("服务器标签保存失败：网络或服务端异常") == true)
+        assertFalse(content.tagEditor?.message?.contains("disk failed") == true)
         assertEquals(null, content.message)
     }
 
@@ -561,7 +578,8 @@ class ServerManagementStateHolderTest {
         assertEquals(listOf(target.id to listOf("家庭", "4K")), repository.customTagUpdates)
         assertEquals(listOf("家庭"), content.servers.single().customTags)
         assertEquals(null, content.tagEditor)
-        assertTrue(content.message?.contains("disk failed") == true)
+        assertTrue(content.message?.contains("服务器标签保存失败：网络或服务端异常") == true)
+        assertFalse(content.message?.contains("disk failed") == true)
     }
 
     @Test
@@ -639,7 +657,7 @@ class ServerManagementStateHolderTest {
 
         val manager = assertIs<ServerManagementUiState.Content>(holder.state.value).categoryManager
         val error = assertIs<ServerCategoryManagerPhase.Error>(manager?.phase)
-        assertTrue(error.message.contains("未登录"), "应暴露真实错误信息，实际：${error.message}")
+        assertTrue(error.message.contains("网络或服务端异常"), "应展示本地化错误信息，实际：${error.message}")
     }
 
     @Test
@@ -1023,7 +1041,8 @@ class ServerManagementStateHolderTest {
         assertEquals(kotlin.time.Instant.fromEpochMilliseconds(1L), details.cachedAt)
         assertEquals(listOf(server.id), failures.map { it.serverId })
         assertTrue(failures.single().message.contains("部分失败服"))
-        assertTrue(failures.single().message.contains("offline"))
+        assertTrue(failures.single().message.contains("网络或服务端异常"))
+        assertFalse(failures.single().message.contains("offline"))
     }
 
     @Test
@@ -1070,7 +1089,8 @@ class ServerManagementStateHolderTest {
         assertFalse(details.isRefreshing)
         assertEquals(listOf(server.id), failures.map { it.serverId })
         assertTrue(failures.single().message.contains("断网服"))
-        assertTrue(failures.single().message.contains("network unreachable"))
+        assertTrue(failures.single().message.contains("网络或服务端异常"))
+        assertFalse(failures.single().message.contains("network unreachable"))
     }
 
     @Test

@@ -16,8 +16,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import me.paxton.yanamix.data.sync.PendingOperationState
+import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -29,7 +31,6 @@ import me.paxton.yanamix.ui.strings.sync_center_clear_confirm_body
 import me.paxton.yanamix.ui.strings.sync_center_clear_confirm_title
 import me.paxton.yanamix.ui.strings.sync_center_discard
 import me.paxton.yanamix.ui.strings.sync_center_empty
-import me.paxton.yanamix.ui.strings.sync_center_failed
 import me.paxton.yanamix.ui.strings.sync_center_in_flight
 import me.paxton.yanamix.ui.strings.sync_center_loading
 import me.paxton.yanamix.ui.strings.sync_center_missing_summary
@@ -229,7 +230,7 @@ private fun RowItem(
 private fun rowStatusText(row: RowUi): String? = when (row.state) {
     PendingOperationState.Pending -> if (row.backoffUntilEpochMs != null) waitingRetryText else null
     PendingOperationState.InFlight -> inFlightStatusText
-    PendingOperationState.Failed -> row.lastErrorKind?.let { syncFailedText(it) }
+    PendingOperationState.Failed -> presentSyncFailure(row.lastErrorKind ?: SyncErrorKind.Unknown)
 }
 
 /** 行内动作：用户能做什么**只由行状态决定**（Pending 可取消 / Failed 可重试丢弃 / InFlight 只读）。 */
@@ -323,14 +324,6 @@ private val inFlightStatusText: String @Composable get() = stringResource(Res.st
 @Composable
 private fun retainedInFlightText(count: Int): String =
     pluralStringResource(Res.plurals.sync_center_retained_in_flight, count, count, inFlightStatusText)
-
-/**
- * 失败原因：错误分类是 data 层的**机器可读取值**（`Offline` / `StorageFailure` / …），不是用户文案，
- * 故它嵌在一句本地化句子里显示，而不是单独当作界面文案渲染。
- */
-@Composable
-private fun syncFailedText(kind: String): String =
-    stringResource(Res.string.sync_center_failed, kind)
 
 /** 集数标记：`S2E3`（季集齐全）/ `E3`（只有集号）/ 无（构不成标记）。 */
 private fun episodeMarker(seasonNumber: Long?, episodeNumber: Long?): String? = when {

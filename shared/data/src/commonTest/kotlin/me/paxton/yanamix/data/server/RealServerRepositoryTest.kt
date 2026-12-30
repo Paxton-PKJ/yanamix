@@ -859,6 +859,64 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun logoutRollbackErrorCodeRedactsSensitiveExceptionMessagesWhileKeepingFailureStage() = runTest {
+        val sensitivePath = "C:\\Users\\alice\\AppData\\Local\\Yanamix\\session.db"
+        val sensitiveUrl = "https://emby.example.test/Users/Me?api_key=synth-key&X-Amz-Signature=synth-sig"
+        val tokenStore = object : me.paxton.yanamix.platform.api.storage.TokenStore {
+            private val values = mutableMapOf(RealServerRepository.tokenKey(ServerId("s1")) to "token-s1")
+            private var writeCount = 0
+            override suspend fun read(key: String): String? = values[key]
+            override suspend fun write(key: String, value: String?) {
+                writeCount += 1
+                if (writeCount == 1) {
+                    values.remove(key)
+                } else {
+                    throw IllegalStateException("rollback failed at $sensitivePath for $sensitiveUrl")
+                }
+            }
+        }
+        val settingsStore = object : me.paxton.yanamix.platform.api.storage.SettingsStore {
+            private val values = mutableMapOf(
+                "emby.servers" to """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}}]}""",
+            )
+            override suspend fun readString(key: String): String? = values[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == "emby.servers") {
+                    throw IllegalStateException("write failed at $sensitivePath for $sensitiveUrl")
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) {}
+        }
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+
+        val failure = assertIs<DomainResult.Failure>(repository.logout(ServerId("s1")))
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        val code = assertIs<me.paxton.yanamix.domain.error.DomainErrorCode.ServerLogoutLocalClearFailed>(error.code)
+        assertEquals("IllegalStateException", code.primaryErrorType)
+        assertEquals(
+            listOf(
+                me.paxton.yanamix.domain.error.ServerStorageRollbackFailure(
+                    target = me.paxton.yanamix.domain.error.ServerStorageRollbackTarget.Token,
+                    errorType = "IllegalStateException",
+                ),
+                me.paxton.yanamix.domain.error.ServerStorageRollbackFailure(
+                    target = me.paxton.yanamix.domain.error.ServerStorageRollbackTarget.ServerRecord,
+                    errorType = "IllegalStateException",
+                ),
+            ),
+            code.rollbackFailures,
+        )
+        assertFalse(code.primaryErrorType.orEmpty().contains("session.db"))
+        assertFalse(code.primaryErrorType.orEmpty().contains("synth-sig"))
+        code.rollbackFailures.forEach { rollback ->
+            assertFalse(rollback.errorType.orEmpty().contains("session.db"))
+            assertFalse(rollback.errorType.orEmpty().contains("synth-sig"))
+        }
+    }
+
+    @Test
     fun loginTokenWriteFailureIncludesCauseAndDoesNotPersistServer() = runTest {
         val tokenStore = MemoryTokenStore(writeFailure = IllegalStateException("credential write denied"))
         val settingsStore = MemorySettingsStore()

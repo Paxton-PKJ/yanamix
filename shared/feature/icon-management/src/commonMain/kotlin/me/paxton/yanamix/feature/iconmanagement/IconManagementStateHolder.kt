@@ -11,6 +11,7 @@ import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackIcon
 import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.repository.IconPackRepository
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.icon_pack_deleted
 import me.paxton.yanamix.ui.strings.icon_pack_imported
@@ -303,10 +304,7 @@ class IconManagementStateHolder(
     }
 }
 
-private fun DomainError.toDisplayMessage(): String = when (this) {
-    is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
-    else -> message
-}
+private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
 
 

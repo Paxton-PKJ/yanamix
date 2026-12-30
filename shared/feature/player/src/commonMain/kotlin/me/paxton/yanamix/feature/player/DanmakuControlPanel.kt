@@ -73,6 +73,8 @@ import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
@@ -81,6 +83,9 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainErrorCode
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.common_add
 import me.paxton.yanamix.ui.strings.common_cancel
@@ -903,7 +908,7 @@ private class CenterInViewportPositionProvider(
 }
 
 @Composable
-private fun ManualSelectionSection(
+internal fun ManualSelectionSection(
     state: DanmakuPanelState,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
@@ -1006,7 +1011,7 @@ private fun ManualSelectionSection(
             }
             // 结果区限高并独立滚动，避免某个源结果过多把整个弹窗撑得很长。用 LazyColumn 仅组合可见行，
             // 切 Tab 时不再一次性组合全部结果行（消除条目多时的切换卡顿）。
-            val activeError = active.error
+            val activeError = active.errorCode?.let { presentDomainErrorCode(it) } ?: active.error
             when {
                 activeError != null -> ManualSelectionHint(text = activeError, isError = true)
                 active.matches.isEmpty() -> ManualSelectionHint(
@@ -1078,10 +1083,16 @@ private fun ManualSelectionSection(
         }
     }
 
-    state.manualFetchError?.let { error ->
+    val manualFetchErrorText = resolveManualFetchErrorText(state, LocalAppDisplayLanguage.current)
+    manualFetchErrorText?.let { error ->
         ManualSelectionHint(text = error, isError = true)
     }
 }
+
+internal fun resolveManualFetchErrorText(
+    state: DanmakuPanelState,
+    language: AppDisplayLanguage = AppLanguageSettings.defaultDisplayLanguage,
+): String? = state.manualFetchDomainError?.let { presentDomainError(it, language) } ?: state.manualFetchError
 
 /**
  * 单条搜索结果行：左侧标题 + 弹幕数量小徽标 + 匹配度百分比小徽标，整行可点选。

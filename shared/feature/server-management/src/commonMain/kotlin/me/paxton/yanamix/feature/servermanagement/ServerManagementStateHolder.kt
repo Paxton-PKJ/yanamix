@@ -22,16 +22,13 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.server_card_cache_delete_failed
 import me.paxton.yanamix.ui.strings.server_card_refresh_failed
 import me.paxton.yanamix.ui.strings.server_custom_tags_save_failed
 import me.paxton.yanamix.ui.strings.server_last_played_visibility_load_failed
 import me.paxton.yanamix.ui.strings.server_last_played_visibility_save_failed
-import me.paxton.yanamix.ui.strings.server_logout_local_session_clear_failed
-import me.paxton.yanamix.ui.strings.server_logout_rollback_separator
-import me.paxton.yanamix.ui.strings.server_logout_server_rollback_failed
-import me.paxton.yanamix.ui.strings.server_logout_token_rollback_failed
 import me.paxton.yanamix.ui.strings.server_order_save_failed
 import me.paxton.yanamix.ui.strings.server_sidebar_pin_save_failed
 import me.paxton.yanamix.ui.strings.server_signed_out_message
@@ -1054,25 +1051,9 @@ private fun ServerManagementUiState.Content?.displayModeOrDefault(): ServerDispl
 private fun ServerManagementUiState.Content?.iconPresentationOrDefault(): ServerIconPresentation =
     this?.iconPresentation ?: ServerIconPresentation.Leading
 
-private fun DomainError.toDisplayMessage(): String = when (this) {
-    is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
-    else -> message
-}
+private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
-private const val LocalLogoutSessionClearFailure = "Failed to clear local Emby session."
-
-private suspend fun logoutFailedMessage(error: DomainError): String {
-    if (error !is DomainError.ExternalFailure || error.message != LocalLogoutSessionClearFailure) {
-        return error.toDisplayMessage()
-    }
-    val base = getString(Res.string.server_logout_local_session_clear_failed)
-    val cause = error.cause?.takeIf { it.isNotBlank() } ?: return base
-    val formattedCause = cause
-        .replace("; rollback: ", getString(Res.string.server_logout_rollback_separator))
-        .replace("token rollback failed: ", getString(Res.string.server_logout_token_rollback_failed))
-        .replace("server rollback failed: ", getString(Res.string.server_logout_server_rollback_failed))
-    return "$base $formattedCause"
-}
+private fun logoutFailedMessage(error: DomainError): String = presentDomainError(error)
 
 private suspend fun serverOrderSaveFailedMessage(error: DomainError): String =
     getString(Res.string.server_order_save_failed, error.toDisplayMessage())
@@ -1104,10 +1085,6 @@ private suspend fun serverCardCacheDeleteFailedMessage(error: Throwable): String
 internal suspend fun warmServerManagementStrings() {
     getString(Res.string.server_test_connection_success)
     getString(Res.string.server_signed_out_message)
-    getString(Res.string.server_logout_local_session_clear_failed)
-    getString(Res.string.server_logout_rollback_separator)
-    getString(Res.string.server_logout_token_rollback_failed)
-    getString(Res.string.server_logout_server_rollback_failed)
     getString(Res.string.server_order_save_failed, "")
     getString(Res.string.server_username_visibility_load_failed, "")
     getString(Res.string.server_username_visibility_save_failed, "")
