@@ -224,6 +224,15 @@ fun YanamixApp(
     }) {
         val settingsRepository = koinInject<SettingsRepository>()
         val appDisplayLanguage by settingsRepository.resolvedDisplayLanguage.collectAsState()
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            val previousDisplayLanguage =
+                me.paxton.yanamix.domain.settings.AppLanguageSettings.currentDisplayLanguage
+            onDispose {
+                me.paxton.yanamix.domain.settings.AppLanguageSettings.updateCurrentDisplayLanguage(
+                    previousDisplayLanguage,
+                )
+            }
+        }
         androidx.compose.runtime.SideEffect {
             me.paxton.yanamix.domain.settings.AppLanguageSettings.updateCurrentDisplayLanguage(appDisplayLanguage)
         }

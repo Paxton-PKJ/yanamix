@@ -7,10 +7,10 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 val LocalAppDisplayLanguage: ProvidableCompositionLocal<AppDisplayLanguage> =
-    staticCompositionLocalOf { AppLanguageSettings.currentDisplayLanguage }
+    staticCompositionLocalOf { AppDisplayLanguage.SimplifiedChinese }
 
 val LocalAppLocale: ProvidableCompositionLocal<String> =
-    staticCompositionLocalOf { AppLanguageSettings.currentDisplayLanguage.tag }
+    staticCompositionLocalOf { AppDisplayLanguage.SimplifiedChinese.tag }
 
 @Composable
 fun localizedAppText(
