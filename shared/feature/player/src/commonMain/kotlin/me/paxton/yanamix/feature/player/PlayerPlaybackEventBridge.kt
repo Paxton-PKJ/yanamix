@@ -75,14 +75,32 @@ class PlayerPlaybackEventBridge(
         -> DomainResult.Success(Unit)
     }
 
-    suspend fun close(): DomainResult<Unit> = withPageScope(PlayerPageScope) {
-        closeInner()
+    suspend fun close(
+        finalPosition: Duration? = null,
+        playbackStarted: Boolean = false,
+    ): DomainResult<Unit> = withPageScope(PlayerPageScope) {
+        closeInner(finalPosition = finalPosition, playbackStarted = playbackStarted)
     }
 
-    private suspend fun closeInner(): DomainResult<Unit> {
+    private suspend fun closeInner(
+        finalPosition: Duration?,
+        playbackStarted: Boolean,
+    ): DomainResult<Unit> {
+        if (finalPosition != null) {
+            currentPosition = finalPosition
+        }
+        if (playbackStarted) {
+            playingObserved = true
+        }
         if (terminalReported) return DomainResult.Success(Unit)
         terminalReported = true
-        return playbackUseCase.close(session)
+        // 退出与换集时若本会话已进入播放且尚未终态上报，显式通过 reportStopped 持久化最终播放位置；
+        // 未起播的预备会话仍走 playbackUseCase.close(session) 清理，不伪造停止上报。
+        return if (started || playingObserved) {
+            playbackUseCase.reportStopped(session, currentPosition)
+        } else {
+            playbackUseCase.close(session)
+        }
     }
 
     // Player-internal track changes are a valid selection origin (see ADR-0023). Only persist when

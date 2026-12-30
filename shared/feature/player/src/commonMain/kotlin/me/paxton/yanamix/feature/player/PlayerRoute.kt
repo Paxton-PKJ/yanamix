@@ -222,25 +222,21 @@ fun PlayerRoute(
                 activePlayer.events.collect { event ->
                     val queue = eventBridgeQueue ?: return@collect
                     val bridge = queue.bridge
-                    // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。放在入队之前
-                    // 与终止态判定同一处理步，使「本会话已播」这一事实不被本事件可能挂起的网络上报推迟。
+                    // 非挂起入队到本会话专属有序队列：同时隔离换集前旧会话的迟到事件，并合并高频 PositionChanged，
+                    // 避免慢 Emby HTTP 上报阻塞事件采集循环或旧会话事件污染新会话。
+                    if (!queue.enqueue(event)) return@collect
+                    // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。同步执行于
+                    // 采集步内，使「本会话已播」这一事实不被本事件可能挂起的网络上报推迟。
                     if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
                         autoNextController.markPlaying(bridge)
                     }
                     // 会话终态事件（stop/error/release）一到即作废本会话的自动续播资格，且必须在网络上报之前：
                     // 这样即便随后有一个**迟到**的 PlaybackCompleted（其上报入口会因 terminalReported 已置位而
                     // 直接返回 no-op Success），也因会话已作废而不放行——stop/error 后的迟到完成不得重启续播。
-                    // 放在入队之前使作废与「停/错」在同一处理步内原子发生，不被本事件可能挂起的网络上报推迟。
                     // 自然播完的 Completed **不**作废：那正是要放行的一种终态。
-                    //
-                    // **按「已激活」作废**（invalidateActiveSession）：换集 `stop()` 的 Stopped 若因 prepare 命中
-                    // 缓存而被采集器归属到刚建立、尚未收到自身 Playing 的**新** bridge，不得把新会话一并作废——
-                    // 否则一次快速 prepare 就会让新集无法自动续播。已激活会话收到自身终态则如实作废。
                     if (event.endsAutoNextEligibility()) {
                         autoNextController.invalidateActiveSession(bridge)
                     }
-                    // 非挂起入队到本会话专属有序队列，避免慢 Emby HTTP 上报阻塞事件采集循环。
-                    queue.enqueue(event)
                 }
             } finally {
                 withContext(NonCancellable) {
@@ -332,6 +328,7 @@ fun PlayerRoute(
                     val newQueue = PlayerPlaybackEventQueue(
                         bridge = newBridge,
                         scope = routeScope,
+                        awaitingSessionStart = isSwitch,
                         onEventResult = { bridge, event, eventResult ->
                             when (eventResult) {
                                 // 上报成功后，仅当本事件是「自然播完」（MediaMP MediaEnded → PlaybackCompleted）

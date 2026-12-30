@@ -87,7 +87,7 @@ class PlayerSurfaceAutoplayConcurrencyTest {
         private val _state = MutableStateFlow(PlayerState.Ready)
         override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
-        private val _events = MutableSharedFlow<PlayerEvent>(replay = 32, extraBufferCapacity = Int.MAX_VALUE)
+        private val _events = MutableSharedFlow<PlayerEvent>(replay = 32, extraBufferCapacity = 64)
         override val events: Flow<PlayerEvent> = _events.asSharedFlow()
 
         override val capabilities = PlayerCapabilities(

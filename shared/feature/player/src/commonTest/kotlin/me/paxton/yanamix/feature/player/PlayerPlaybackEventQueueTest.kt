@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -11,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
@@ -26,6 +28,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
@@ -34,11 +37,12 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerPlaybackEventQueueTest {
     private val session = PlaybackSessionRef(PlaybackSessionId("session-1"))
+    private val session2 = PlaybackSessionRef(PlaybackSessionId("session-2"))
     private val ref = MediaRef(ServerId("server-1"), MediaId("ep-1"))
     private val nextRef = MediaRef(ServerId("server-1"), MediaId("ep-2"))
 
     @Test
-    fun enqueueNeverSuspendsDuringSlowHttpAndPreservesStrictSessionOrder() = runTest {
+    fun highFrequencyPositionUpdatesCoalesceWithoutDroppingCriticalEventsOrUnboundedBacklog() = runTest {
         val useCase = GatedPlaybackUseCase()
         val startGate = CompletableDeferred<Unit>()
         useCase.startGate = startGate
@@ -49,50 +53,69 @@ class PlayerPlaybackEventQueueTest {
             ref = ref,
             trackSelectionRepository = NoopTrackSelectionRepository,
         )
-        val callbackOrder = mutableListOf<String>()
+        val callbackEvents = mutableListOf<PlayerEvent>()
         val queue = PlayerPlaybackEventQueue(
             bridge = bridge,
             scope = this,
             onEventResult = { _, event, result ->
                 assertIs<DomainResult.Success<Unit>>(result)
-                callbackOrder += event::class.simpleName.orEmpty()
+                callbackEvents += event
             },
         )
 
-        // 连续非挂起入队超过 32 条事件（Started + 40 条 PositionChanged + Completed）。
-        queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
-        for (sec in 1..40) {
-            queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
-        }
-        queue.enqueue(PlayerEvent.PlaybackCompleted)
-
-        // 推进调度：worker 应停在 reportStarted 的 gate 上，不得并发触发后续 progress/completed。
+        // 先入队 Playing 并推进调度，使 worker 停在慢网络 reportStarted 上。
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
         advanceUntilIdle()
         assertEquals(listOf("start:0s"), useCase.calls)
         assertEquals(1, useCase.maxConcurrentCalls)
 
-        // 放行 reportStarted：队列按严格 FIFO 顺序处理所有 40 条 progress 与最后的 completed。
+        // 慢网络期间涌入 500 条高频 PositionChanged + SeekCompleted + 500 条 PositionChanged + Paused + Completed。
+        for (sec in 1..500) {
+            assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds))))
+        }
+        assertTrue(queue.enqueue(PlayerEvent.SeekCompleted(PlayerPosition(600.seconds))))
+        for (sec in 601..1_100) {
+            assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds))))
+        }
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted))
+
+        // 相邻位置更新合并为单槽：队列长度保持 O(关键事件数)（5 项），绝不产生 1,000+ 无界积压。
+        assertEquals(
+            5,
+            queue.pendingCountForTest(),
+            "连续 PositionChanged 应原地合并，避免无界积压且保留关键事件因果边界",
+        )
+
+        // 放行 reportStarted：按严格因果序依次送达合并后的位置与全部关键事件，无一丢弃。
         startGate.complete(Unit)
         advanceUntilIdle()
 
         assertEquals(1, useCase.maxConcurrentCalls, "同一会话桥内不得并发调用 onEvent")
-        assertEquals(42, useCase.calls.size)
-        assertEquals("start:0s", useCase.calls.first())
-        for (sec in 1..40) {
-            assertEquals("progress:${sec}s", useCase.calls[sec])
-        }
-        assertEquals("completed:40s", useCase.calls.last())
-        assertEquals(42, callbackOrder.size)
-        assertEquals("PlaybackCompleted", callbackOrder.last())
+        assertEquals(
+            listOf(
+                "start:0s",
+                "progress:500s:Periodic:paused=false",
+                "progress:600s:Checkpoint:paused=false",
+                "progress:1100s:Periodic:paused=false",
+                "progress:1100s:Checkpoint:paused=true",
+                "completed:1100s",
+            ),
+            useCase.calls,
+        )
+        assertEquals(6, callbackEvents.size)
+        assertEquals(PlayerEvent.PlaybackCompleted, callbackEvents.last())
 
+        // Completed 已上报终态，随后 close() 必须幂等不重复上报 stop。
         assertIs<DomainResult.Success<Unit>>(queue.close())
+        assertEquals(6, useCase.calls.size)
     }
 
     @Test
-    fun cancelPendingAndCloseSupersedeStalledReportsWithoutOverlapAndAreIdempotent() = runTest {
+    fun exitPersistsFinalPlaybackPositionWhileCancellingStalledHttpWithoutOverlap() = runTest {
         val useCase = GatedPlaybackUseCase()
-        val startGate = CompletableDeferred<Unit>()
-        useCase.startGate = startGate
+        val progressGate = CompletableDeferred<Unit>()
+        useCase.progressGate = progressGate
 
         val bridge = PlayerPlaybackEventBridge(
             playbackUseCase = useCase,
@@ -100,32 +123,164 @@ class PlayerPlaybackEventQueueTest {
             ref = ref,
             trackSelectionRepository = NoopTrackSelectionRepository,
         )
-        var callbackCount = 0
         val queue = PlayerPlaybackEventQueue(
             bridge = bridge,
             scope = this,
-            onEventResult = { _, _, _ -> callbackCount++ },
         )
 
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(10.seconds))))
+        advanceUntilIdle()
+        // worker 已完成 start:0s，当前卡在 10s 的慢网络 progress 上。
+        assertEquals(listOf("start:0s", "progress:10s:Periodic:paused=false"), useCase.calls)
+
+        // 在慢请求挂起期间继续播放到 95s，随后用户退出。
+        for (sec in 11..95) {
+            assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds))))
+        }
+
+        // 模拟 PlayerRoute 退出路径：先 cancelPending 取消在途慢请求，再立即释放播放器，最后 close 持久化最终位置。
+        val executionOrder = mutableListOf<String>()
+        queue.cancelPending()
+        executionOrder += "native-release"
+        assertIs<DomainResult.Success<Unit>>(queue.close())
+        executionOrder += "session-closed"
+
+        // 幂等关闭：二次调用不再重复触发 stop。
+        assertIs<DomainResult.Success<Unit>>(queue.close())
+        // 关闭后再入队必须返回 false 并被忽略。
+        assertFalse(queue.enqueue(PlayerEvent.PlaybackCompleted))
+        advanceUntilIdle()
+
+        assertEquals(listOf("native-release", "session-closed"), executionOrder)
+        assertEquals(1, useCase.maxConcurrentCalls, "close 必须等待 worker 退出后才执行，绝不与 onEvent 并发")
+        assertEquals(
+            listOf(
+                "start:0s",
+                "progress:10s:Periodic:paused=false",
+                "stopped:95s",
+            ),
+            useCase.calls,
+            "退出时即便在途 progress 被取消，仍必须显式持久化最新播放位置 95s",
+        )
+    }
+
+    @Test
+    fun blockedNetworkIoNeverBlocksNativeReleaseOrderOnExit() = runTest {
+        val useCase = GatedPlaybackUseCase().apply {
+            progressGate = CompletableDeferred()
+            stopGate = CompletableDeferred()
+        }
+        val bridge = PlayerPlaybackEventBridge(
+            playbackUseCase = useCase,
+            session = session,
+            ref = ref,
+            trackSelectionRepository = NoopTrackSelectionRepository,
+        )
+        val queue = PlayerPlaybackEventQueue(bridge = bridge, scope = this)
+
         queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
-        for (sec in 1..40) {
-            queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
+        queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(30.seconds)))
+        advanceUntilIdle()
+        // progress:30s 永久阻塞在网络门上；随后位置推进到 42s。
+        queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(42.seconds)))
+
+        var playerReleased = false
+        var closeCompleted = false
+
+        val exitJob = launch {
+            queue.cancelPending()
+            // 原生释放必须在任何慢网络关闭之前完成。
+            playerReleased = true
+            queue.close()
+            closeCompleted = true
         }
         advanceUntilIdle()
-        assertEquals(listOf("start:0s"), useCase.calls)
 
-        // 退出/换集路径：先 cancelPending 再 close，应立即取消在途 start 并跳过排队的 40 条 progress。
-        queue.cancelPending()
-        assertIs<DomainResult.Success<Unit>>(queue.close())
-        // 幂等关闭：二次调用不再重复触发 close。
-        assertIs<DomainResult.Success<Unit>>(queue.close())
-        // 关闭后再入队必须静默忽略。
-        queue.enqueue(PlayerEvent.PlaybackCompleted)
+        assertTrue(playerReleased, "慢/阻塞网络 IO 不得阻塞原生播放器 release()")
+        assertFalse(closeCompleted, "reportStopped 仍停在网络门上，但 release 已完成")
+
+        useCase.stopGate!!.complete(Unit)
+        advanceUntilIdle()
+        exitJob.join()
+
+        assertTrue(closeCompleted)
+        assertEquals("stopped:42s", useCase.calls.last())
+    }
+
+    @Test
+    fun episodeSwitchPersistsFinalPositionAndIsolatesLateEventsFromSupersededSession() = runTest {
+        val useCase = GatedPlaybackUseCase().apply {
+            progressGate = CompletableDeferred()
+        }
+        val bridge1 = PlayerPlaybackEventBridge(
+            playbackUseCase = useCase,
+            session = session,
+            ref = ref,
+            trackSelectionRepository = NoopTrackSelectionRepository,
+        )
+        val queue1 = PlayerPlaybackEventQueue(bridge = bridge1, scope = this)
+
+        // 第一集起播并播放到 88s（期间 15s 的周期上报挂起在慢网络上）。
+        assertTrue(queue1.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertTrue(queue1.enqueue(PlayerEvent.PositionChanged(PlayerPosition(15.seconds))))
+        advanceUntilIdle()
+        for (sec in 16..88) {
+            assertTrue(queue1.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds))))
+        }
+
+        // 换集：关闭旧会话队列（显式持久化第一集最终位置 88s），构造开启会话隔离门的新会话队列。
+        assertIs<DomainResult.Success<Unit>>(queue1.close())
+        assertEquals(
+            listOf(
+                "start:0s",
+                "progress:15s:Periodic:paused=false",
+                "stopped:88s",
+            ),
+            useCase.calls,
+        )
+
+        // 放行新会话的 progress（模拟正常网络）并记录第二集的调用。
+        useCase.progressGate = null
+        val ep2UseCase = GatedPlaybackUseCase()
+        val bridge2 = PlayerPlaybackEventBridge(
+            playbackUseCase = ep2UseCase,
+            session = session2,
+            ref = nextRef,
+            trackSelectionRepository = NoopTrackSelectionRepository,
+            initialPosition = 5.seconds,
+        )
+        val queue2 = PlayerPlaybackEventQueue(
+            bridge = bridge2,
+            scope = this,
+            awaitingSessionStart = true,
+        )
+
+        // 旧会话的迟到事件在第二集 load 边界前到达：必须全部被隔离拒绝，绝不污染第二集位置或终态。
+        assertFalse(queue2.enqueue(PlayerEvent.PositionChanged(PlayerPosition(88.seconds))))
+        assertFalse(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
+        assertFalse(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped)))
+        assertFalse(queue2.enqueue(PlayerEvent.PlaybackCompleted))
+        assertFalse(queue2.enqueue(PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("stale error"))))
+        advanceUntilIdle()
+        assertTrue(ep2UseCase.calls.isEmpty(), "旧会话迟到事件不得触发新会话任何上报")
+
+        // 第二集 load 边界到达（Stopped → Loading → Playing）：隔离门打开，按第二集自身初始位置 5s 正常上报。
+        assertTrue(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading)))
+        assertTrue(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        assertTrue(queue2.enqueue(PlayerEvent.PositionChanged(PlayerPosition(12.seconds))))
         advanceUntilIdle()
 
-        assertEquals(1, useCase.maxConcurrentCalls, "close 必须等待 worker 退出后才执行，绝不与 onEvent 并发")
-        assertEquals(listOf("start:0s", "close"), useCase.calls)
-        assertEquals(0, callbackCount)
+        assertEquals(
+            listOf(
+                "start:5s",
+                "progress:12s:Periodic:paused=false",
+            ),
+            ep2UseCase.calls,
+            "第二集必须以自身初始位置 5s 起播，不被旧会话的 88s 或 Stopped 污染",
+        )
+        assertIs<DomainResult.Success<Unit>>(queue2.close())
+        assertEquals("stopped:12s", ep2UseCase.calls.last())
     }
 
     @Test
@@ -159,8 +314,9 @@ class PlayerPlaybackEventQueueTest {
             },
         )
 
-        // 模拟 PlayerRoute 采集器：同步更新 autoNextController，再非挂起入队。
+        // 模拟 PlayerRoute 采集器：先经 queue.enqueue 过滤与入队，再同步更新 autoNextController。
         fun collectLikeRoute(event: PlayerEvent) {
+            if (!queue.enqueue(event)) return
             if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
                 autoNextController.markPlaying(bridge)
             }
@@ -170,7 +326,6 @@ class PlayerPlaybackEventQueueTest {
             ) {
                 autoNextController.invalidateActiveSession(bridge)
             }
-            queue.enqueue(event)
         }
 
         collectLikeRoute(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
@@ -191,6 +346,8 @@ class PlayerPlaybackEventQueueTest {
 
     private class GatedPlaybackUseCase : PlaybackUseCase {
         var startGate: CompletableDeferred<Unit>? = null
+        var progressGate: CompletableDeferred<Unit>? = null
+        var stopGate: CompletableDeferred<Unit>? = null
         var failCompleted: Boolean = false
         val calls = mutableListOf<String>()
         var inFlight = 0
@@ -213,7 +370,7 @@ class PlayerPlaybackEventQueueTest {
         override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> = error("unused")
 
         override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
-            track("start:$position") {
+            track("start:${position.inWholeSeconds}s") {
                 startGate?.await()
                 DomainResult.Success(Unit)
             }
@@ -223,12 +380,13 @@ class PlayerPlaybackEventQueueTest {
             position: Duration,
             reason: PlaybackProgressReason,
             isPaused: Boolean,
-        ): DomainResult<Unit> = track("progress:$position") {
+        ): DomainResult<Unit> = track("progress:${position.inWholeSeconds}s:$reason:paused=$isPaused") {
+            progressGate?.await()
             DomainResult.Success(Unit)
         }
 
         override suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
-            track("completed:$position") {
+            track("completed:${position.inWholeSeconds}s") {
                 if (failCompleted) {
                     DomainResult.Failure(PlaybackError.NetworkFailure("completed failed"))
                 } else {
@@ -237,7 +395,8 @@ class PlayerPlaybackEventQueueTest {
             }
 
         override suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
-            track("stopped:$position") {
+            track("stopped:${position.inWholeSeconds}s") {
+                stopGate?.await()
                 DomainResult.Success(Unit)
             }
 

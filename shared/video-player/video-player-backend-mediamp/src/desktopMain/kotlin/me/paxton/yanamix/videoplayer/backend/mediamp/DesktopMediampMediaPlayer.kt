@@ -11,10 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -192,11 +190,10 @@ internal class DesktopMediampMediaPlayer(
     private val _state = MutableStateFlow(PlayerState.Idle)
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
-    // 命令可能由事件收集器发起（如 SurfaceChanged 自动起播），事件发射不得在持有 commandMutex /
-    // bufferingMutex / stateMutex 时挂起等待慢收集器。与 AndroidMediampMediaPlayer 一致采用无界
-    // extraBufferCapacity + 非挂起 tryEmit 保持无损且不死锁。
-    private val eventSink = MutableSharedFlow<PlayerEvent>(replay = 32, extraBufferCapacity = Int.MAX_VALUE)
-    override val events: Flow<PlayerEvent> = eventSink.asSharedFlow()
+    // 统一事件可靠性契约：非挂起发射、相邻 PositionChanged 原地合并（无 Int.MAX_VALUE 无界积压）、
+    // 关键事件无损按因果序送达，避免在 commandMutex / bufferingMutex / stateMutex 下挂起死锁。
+    private val eventBus = DesktopMediampEventBus()
+    override val events: Flow<PlayerEvent> = eventBus.events
 
     private var currentMedia: PlayerMedia? = null
     private var session: MediampLoadSession? = null
@@ -795,8 +792,12 @@ internal class DesktopMediampMediaPlayer(
         scope.launch {
             mediamp.events.collect { event ->
                 when (event) {
-                    is PlaybackEvent.MediaEnded -> emit(PlayerEvent.PlaybackCompleted)
+                    is PlaybackEvent.MediaEnded -> {
+                        if (loadInProgress || session == null || isReleased()) return@collect
+                        emit(PlayerEvent.PlaybackCompleted)
+                    }
                     is PlaybackEvent.SeekCompleted -> {
+                        if (loadInProgress || session == null || isReleased()) return@collect
                         val duration = mediamp.mediaProperties.value?.durationMillis
                             ?.takeIf { it > 0 }?.milliseconds
                             ?: currentMedia?.duration
@@ -806,14 +807,17 @@ internal class DesktopMediampMediaPlayer(
                             ),
                         )
                     }
-                    is PlaybackEvent.ErrorOccurred -> emit(
-                        PlayerEvent.ErrorOccurred(
-                            PlayerError.PlaybackFailed(
-                                message = "MediaMP playback ended with an error.",
-                                cause = "${event.error.code}: ${event.error.message}",
+                    is PlaybackEvent.ErrorOccurred -> {
+                        if (loadInProgress || session == null || isReleased()) return@collect
+                        emit(
+                            PlayerEvent.ErrorOccurred(
+                                PlayerError.PlaybackFailed(
+                                    message = "MediaMP playback ended with an error.",
+                                    cause = "${event.error.code}: ${event.error.message}",
+                                ),
                             ),
-                        ),
-                    )
+                        )
+                    }
                     // 平台侧（媒体键、音频焦点等）改变了播放意图：同步适配器意图，避免下一次
                     // 原地换集按陈旧意图续播。
                     is PlaybackEvent.ExternalPlayWhenReadyChanged -> desiredPlaying = event.value
@@ -826,8 +830,8 @@ internal class DesktopMediampMediaPlayer(
         scope.launch {
             // drop(1)：跳过 StateFlow 的当前值重放（构造时恒 0）。
             mediamp.currentPositionMillis.drop(1).collect { positionMillis ->
-                // 装载期间的位置更新是换源复位产物（归 0），不外发。
-                if (loadInProgress || session == null) return@collect
+                // 装载期间或会话已结束的位置更新是换源复位/旧会话迟到产物，不外发。
+                if (loadInProgress || session == null || isReleased()) return@collect
                 val duration = mediamp.mediaProperties.value?.durationMillis
                     ?.takeIf { it > 0 }?.milliseconds
                     ?: currentMedia?.duration
@@ -1108,7 +1112,7 @@ internal class DesktopMediampMediaPlayer(
         val diagnosticId = me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.begin("mediamp.emit", event)
         var completed = false
         try {
-            check(eventSink.tryEmit(event))
+            eventBus.emit(event)
             completed = true
         } finally {
             me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.end("mediamp.emit", event, diagnosticId, completed)
