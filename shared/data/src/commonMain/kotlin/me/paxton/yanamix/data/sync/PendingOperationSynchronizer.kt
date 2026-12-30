@@ -715,7 +715,7 @@ class PendingOperationSynchronizer(
     ): PendingOperationDisposition {
         val operation = claimed.record
         if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
-            return PendingOperationDisposition.Completed
+            return abandonDiscardedOperation(operation)
         }
         val existingBlock = blockStateMutex.withLock {
             if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
@@ -729,7 +729,7 @@ class PendingOperationSynchronizer(
             )
         }
         if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
-            return PendingOperationDisposition.Completed
+            return abandonDiscardedOperation(operation)
         }
         if (existingBlock != null) {
             if (operation.kind == PendingOperationKind.ReportStop) {
@@ -775,7 +775,7 @@ class PendingOperationSynchronizer(
         // 复核取行时的删除代际：若取行后到读会话前或读会话中发生了服务器删除（即使同 URL/同用户重建），
         // 该内存操作已丧失发送资格，不得借用新凭据发出。
         if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
-            return PendingOperationDisposition.Completed
+            return abandonDiscardedOperation(operation)
         }
         if (session == null) {
             if (RealServerRepository.isServerCleanupActive(operation.serverId) ||
@@ -844,6 +844,19 @@ class PendingOperationSynchronizer(
                 }
             }
         }
+    }
+
+    private fun abandonDiscardedOperation(operation: PendingOperationRecord): PendingOperationDisposition {
+        if (operation.kind == PendingOperationKind.ReportStop) {
+            publishStopOutcome(
+                operation = operation,
+                outcome = StopConfirmationOutcome.NotConfirmed(
+                    DomainError.ExternalFailure("Server ${operation.serverId} was discarded."),
+                ),
+                terminalForOperation = true,
+            )
+        }
+        return PendingOperationDisposition.Completed
     }
 
     private fun deferDuringActiveServerCleanup(): PendingOperationDisposition =
@@ -1029,14 +1042,7 @@ class PendingOperationSynchronizer(
                 )
             }
         if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
-            publishStopOutcome(
-                operation = operation,
-                outcome = StopConfirmationOutcome.NotConfirmed(
-                    DomainError.ExternalFailure("Server ${operation.serverId} was discarded."),
-                ),
-                terminalForOperation = true,
-            )
-            return PendingOperationDisposition.Completed
+            return abandonDiscardedOperation(operation)
         }
         logRequestStarted(operation)
         val result = try {

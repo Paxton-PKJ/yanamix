@@ -3880,6 +3880,685 @@ class PendingOperationSynchronizerTest {
     }
 
     @Test
+    fun lateSessionProgressAndReportStopFromDeletedSessionAreRejectedAfterSameUserReAdd() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val store = PendingOperationStore(cache, clock = { 1_000L }, sqlCacheLifecycle = sqlCacheLifecycle)
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val datasource = AuthCapableMultiServerDatasource()
+        val dataChangeBus = RealDataChangeBus()
+        val changeEvents = mutableListOf<DataChangeEvent>()
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            dataChangeBus.events.collect { changeEvents += it }
+        }
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+            dataChangeBus = dataChangeBus,
+        )
+        val serverRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = {},
+            discardPendingOperations = { synchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionCleared = { synchronizer.onSessionCleared(it) },
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+        // Wire session-aware progressSink and stopSink identically to DataModule.kt.
+        val sessionManager = DefaultPlaybackSessionManager(
+            dataChangeBus = dataChangeBus,
+            progressSink = object : PlaybackProgressSink {
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackProgressReport,
+                ): DomainResult<Unit> = enqueue(report, clientPlaybackSessionId = null)
+
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackProgressReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<Unit> = when (
+                    store.enqueueProgressForSessionIfCurrent(
+                        report = report,
+                        clientPlaybackSessionId = clientPlaybackSessionId,
+                    )
+                ) {
+                    SessionProgressEnqueueOutcome.ServerDeleted ->
+                        DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${report.serverId.value}"))
+                    is SessionProgressEnqueueOutcome.Enqueued,
+                    SessionProgressEnqueueOutcome.Suppressed,
+                    -> DomainResult.Success(Unit)
+                }
+            },
+            stopSink = object : me.paxton.yanamix.playback.session.PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<me.paxton.yanamix.playback.session.PlaybackStopReceipt> =
+                    enqueue(report, clientPlaybackSessionId, expectConfirmation = false)
+
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                    expectConfirmation: Boolean,
+                ): DomainResult<me.paxton.yanamix.playback.session.PlaybackStopReceipt> {
+                    val record = store.enqueueStopIfCurrent(
+                        report = report,
+                        clientPlaybackSessionId = clientPlaybackSessionId,
+                        onCommitted = { committed ->
+                            if (expectConfirmation) {
+                                synchronizer.registerExpectedStopConfirmation(
+                                    operationId = committed.id,
+                                    serverId = committed.serverId,
+                                    userId = committed.userId,
+                                )
+                            }
+                        },
+                    )
+                    return if (record == null) {
+                        DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${report.serverId.value}"))
+                    } else {
+                        DomainResult.Success(
+                            me.paxton.yanamix.playback.session.PlaybackStopReceipt(
+                                operationId = record.id,
+                                serverId = ServerId(record.serverId),
+                                userId = UserId(record.userId),
+                                clientPlaybackSessionId = clientPlaybackSessionId,
+                            ),
+                        )
+                    }
+                }
+
+                override suspend fun awaitConfirmation(
+                    receipt: me.paxton.yanamix.playback.session.PlaybackStopReceipt,
+                ): DomainResult<Unit> = synchronizer.awaitStopConfirmation(
+                    StopConfirmationKey(
+                        operationId = receipt.operationId,
+                        serverId = receipt.serverId.value,
+                        userId = receipt.userId.value,
+                        clientPlaybackSessionId = receipt.clientPlaybackSessionId,
+                    ),
+                )
+
+                override fun cancelConfirmation(receipt: me.paxton.yanamix.playback.session.PlaybackStopReceipt) {
+                    synchronizer.cancelExpectedStopConfirmation(receipt.operationId)
+                }
+            },
+        )
+
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://stop-readd.example.test", "user-same", "secret")),
+        ).value.server.id
+        val mediaRef = MediaRef(alphaId, MediaId("media-stop-readd"))
+        val media = PlayerMedia(
+            id = "media-stop-readd",
+            sources = emptyList(),
+            title = "Episode 1",
+            duration = 600.seconds,
+        )
+
+        // Prepare & start playback session before server deletion (capturing deletion epoch 0).
+        val oldEpoch = store.currentDeletionEpoch(alphaId.value)
+        val oldSession = assertIs<DomainResult.Success<me.paxton.yanamix.playback.session.PreparedPlaybackSession>>(
+            sessionManager.prepare(
+                PlaybackSessionPrepareRequest(
+                    ref = mediaRef,
+                    userId = UserId("user-same"),
+                    media = media,
+                    reporter = datasource.reporter(alphaId.value),
+                    serverDeletionEpoch = oldEpoch,
+                ),
+            ),
+        ).value.ref
+        assertIs<DomainResult.Success<Unit>>(sessionManager.reportStarted(oldSession, 0.seconds))
+        changeEvents.clear()
+
+        // Delete server and re-add the EXACT SAME URL and SAME USER.
+        assertIs<DomainResult.Success<Unit>>(serverRepo.deleteServer(alphaId))
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://stop-readd.example.test", "user-same", "secret-2")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id)
+
+        // Stale session-aware progress, manual stop, and natural completion must all be rejected.
+        val staleProgress = sessionManager.reportProgress(
+            session = oldSession,
+            position = 120.seconds,
+            reason = PlaybackProgressReportReason.Checkpoint,
+            isPaused = true,
+        )
+        assertIs<DomainError.Unauthorized>(assertIs<DomainResult.Failure>(staleProgress).error)
+
+        val staleStop = sessionManager.reportStopped(oldSession, 120.seconds)
+        assertIs<DomainError.Unauthorized>(assertIs<DomainResult.Failure>(staleStop).error)
+
+        val staleCompleted = sessionManager.reportCompleted(oldSession, 600.seconds)
+        assertIs<DomainError.Unauthorized>(assertIs<DomainResult.Failure>(staleCompleted).error)
+
+        assertTrue(store.pendingOperations().isEmpty(), "stale session writes must not enter re-added server's queue")
+        assertEquals(0, synchronizer.awaitedStopIntentCountForTest(), "rejected stop must not register awaited intent")
+        assertEquals(0, synchronizer.activeStopWaiterCountForTest())
+        assertEquals(0, synchronizer.completedStopOutcomeCountForTest())
+        assertTrue(changeEvents.isEmpty(), "rejected stale writes must not emit DataChangeBus events: $changeEvents")
+
+        synchronizer.drainOnce()
+        assertTrue(datasource.reporter(alphaId.value).progresses.isEmpty(), "stale progress must never replay")
+        assertTrue(datasource.reporter(alphaId.value).stops.isEmpty(), "stale ReportStop must never replay")
+
+        // A new playback session on the re-added server captures the new deletion epoch and succeeds.
+        synchronizer.start()
+        val newEpoch = store.currentDeletionEpoch(alphaId.value)
+        val newSession = assertIs<DomainResult.Success<me.paxton.yanamix.playback.session.PreparedPlaybackSession>>(
+            sessionManager.prepare(
+                PlaybackSessionPrepareRequest(
+                    ref = mediaRef,
+                    userId = UserId("user-same"),
+                    media = media,
+                    reporter = datasource.reporter(alphaId.value),
+                    serverDeletionEpoch = newEpoch,
+                ),
+            ),
+        ).value.ref
+        assertIs<DomainResult.Success<Unit>>(sessionManager.reportStarted(newSession, 0.seconds))
+        assertIs<DomainResult.Success<Unit>>(
+            sessionManager.reportProgress(
+                session = newSession,
+                position = 240.seconds,
+                reason = PlaybackProgressReportReason.Checkpoint,
+                isPaused = false,
+            ),
+        )
+        assertIs<DomainResult.Success<Unit>>(sessionManager.reportCompleted(newSession, 600.seconds))
+        assertEquals(1, datasource.reporter(alphaId.value).stops.size)
+        assertEquals(600.seconds, datasource.reporter(alphaId.value).stops.single().position)
+        assertEquals(0, synchronizer.awaitedStopIntentCountForTest())
+        assertEquals(0, synchronizer.activeStopWaiterCountForTest())
+        assertEquals(0, synchronizer.completedStopOutcomeCountForTest())
+
+        synchronizer.stop()
+        collectJob.cancel()
+        syncScope.cancel()
+    }
+
+    @Test
+    fun staleReportStopReceiptAfterServerDeleteOrCacheClearDoesNotRecreateUserState() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val store = PendingOperationStore(cache, clock = { 2_000L }, sqlCacheLifecycle = sqlCacheLifecycle)
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val dataChangeBus = RealDataChangeBus()
+        val reconciledMedia = mutableListOf<MediaRef>()
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            dataChangeBus.events.collect { event ->
+                if (event is DataChangeEvent.PlaybackProgressChanged) {
+                    reconciledMedia += event.ref
+                }
+            }
+        }
+        val gatedServerId = RealServerRepository.serverIdFromUrl("https://stop-receipt.example.test").value
+        var stopEntered = CompletableDeferred<Unit>()
+        var releaseStop = CompletableDeferred<Unit>()
+        val datasource = object : BaseDatasource() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+                DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "session-${request.username}",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(request.username), request.username),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = "token-${request.username}",
+                    ),
+                )
+
+            override suspend fun resolveServerInfo(
+                request: DatasourceServerNameRequest,
+            ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> =
+                DatasourceResult.Success(null)
+
+            override fun playbackReporter(session: DatasourceAuthSession): me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter =
+                object : me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter {
+                    override suspend fun reportStart(report: me.paxton.yanamix.datasource.api.PlaybackStartReport) =
+                        DatasourceResult.Success(Unit)
+
+                    override suspend fun reportProgress(report: me.paxton.yanamix.datasource.api.PlaybackProgressReport) =
+                        DatasourceResult.Success(Unit)
+
+                    override suspend fun reportWatchState(report: me.paxton.yanamix.datasource.api.WatchStateReport) =
+                        DatasourceResult.Success(Unit)
+
+                    override suspend fun reportStop(report: me.paxton.yanamix.datasource.api.PlaybackStopReport): DatasourceResult<Unit> {
+                        if (session.serverId.value == gatedServerId) {
+                            stopEntered.complete(Unit)
+                            releaseStop.await()
+                        }
+                        return DatasourceResult.Success(Unit)
+                    }
+                }
+        }
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 2_000L },
+            backoffDelay = { _ -> },
+            dataChangeBus = dataChangeBus,
+        )
+        val beforeDiscardEntered = CompletableDeferred<Unit>()
+        val releaseDiscard = CompletableDeferred<Unit>()
+        var gateDiscardForAlpha = false
+        val alphaIdExpected = RealServerRepository.serverIdFromUrl("https://stop-receipt.example.test")
+        val serverRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = {},
+            discardPendingOperations = { serverId ->
+                if (gateDiscardForAlpha && serverId == alphaIdExpected) {
+                    beforeDiscardEntered.complete(Unit)
+                    releaseDiscard.await()
+                }
+                synchronizer.discardServer(serverId)
+            },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionCleared = { synchronizer.onSessionCleared(it) },
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://stop-receipt.example.test", "user-same", "secret")),
+        ).value.server.id
+        val betaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://other-stop-receipt.example.test", "user-b", "secret")),
+        ).value.server.id
+
+        // Part 1: Server delete between invalidateServer and discardPendingOperations while ReportStop HTTP is in flight.
+        val alphaStopRecord = store.enqueueStop(
+            report = me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = alphaId,
+                userId = UserId("user-same"),
+                mediaId = MediaId("media-stop-delete"),
+                position = 600.seconds,
+                duration = 600.seconds,
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "session-delete-1",
+            onCommitted = { committed ->
+                synchronizer.registerExpectedStopConfirmation(committed.id, committed.serverId, committed.userId)
+            },
+        )
+        store.enqueueStop(
+            report = me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = betaId,
+                userId = UserId("user-b"),
+                mediaId = MediaId("media-stop-beta"),
+                position = 300.seconds,
+                duration = 600.seconds,
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "session-beta-1",
+        )
+        val alphaWaitJob = async {
+            synchronizer.awaitStopConfirmation(
+                StopConfirmationKey(
+                    operationId = alphaStopRecord.id,
+                    serverId = alphaId.value,
+                    userId = "user-same",
+                    clientPlaybackSessionId = "session-delete-1",
+                ),
+            )
+        }
+        val drainJob1 = async { synchronizer.drainOnce() }
+        stopEntered.await()
+
+        gateDiscardForAlpha = true
+        val deleteJob = async { serverRepo.deleteServer(alphaId) }
+        beforeDiscardEntered.await()
+
+        // Release ReportStop HTTP success AFTER invalidateServer and BEFORE discardPendingOperations.
+        releaseStop.complete(Unit)
+        drainJob1.await()
+        releaseDiscard.complete(Unit)
+        assertIs<DomainResult.Success<Unit>>(deleteJob.await())
+
+        val alphaWaitResult = alphaWaitJob.await()
+        assertIs<DomainResult.Failure>(alphaWaitResult, "deleted server's late ReportStop must not confirm auto-next")
+        assertTrue(
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds(alphaId.value, "user-same", listOf("media-stop-delete"))
+                .executeAsList()
+                .isEmpty(),
+            "stale ReportStop receipt after invalidateServer must not recreate CachedMediaUserState",
+        )
+        assertTrue(
+            reconciledMedia.none { it.serverId == alphaId },
+            "deleted server must not emit PlaybackProgressChanged reconciliation: $reconciledMedia",
+        )
+        assertEquals(
+            1,
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds(betaId.value, "user-b", listOf("media-stop-beta"))
+                .executeAsList()
+                .size,
+            "other server's ReportStop user state must remain intact",
+        )
+        assertEquals(0, synchronizer.activeStopWaiterCountForTest())
+        assertEquals(0, synchronizer.awaitedStopIntentCountForTest())
+        assertEquals(0, synchronizer.completedStopOutcomeCountForTest())
+
+        // Re-add same URL and same user: effective state must read clean.
+        gateDiscardForAlpha = false
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://stop-receipt.example.test", "user-same", "secret-2")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id)
+        assertTrue(
+            cache.cachedMediaUserStateQueries
+                .selectEffectiveByMediaIds(alphaId.value, "user-same", listOf("media-stop-delete"))
+                .executeAsList()
+                .isEmpty(),
+            "re-added server must not read stale ReportStop user state",
+        )
+
+        // Part 2: Normal clearAll() while ReportStop HTTP is in flight must not recreate CachedMediaUserState,
+        // while still removing the completed row and confirming natural completion for the active account.
+        stopEntered = CompletableDeferred()
+        releaseStop = CompletableDeferred()
+        reconciledMedia.clear()
+        val clearStopRecord = store.enqueueStop(
+            report = me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = alphaId,
+                userId = UserId("user-same"),
+                mediaId = MediaId("media-stop-clear"),
+                position = 590.seconds,
+                duration = 600.seconds,
+            ),
+            lastPlayedEpochMs = 3_000L,
+            clientPlaybackSessionId = "session-clear-1",
+            onCommitted = { committed ->
+                synchronizer.registerExpectedStopConfirmation(committed.id, committed.serverId, committed.userId)
+            },
+        )
+        val clearWaitJob = async {
+            synchronizer.awaitStopConfirmation(
+                StopConfirmationKey(
+                    operationId = clearStopRecord.id,
+                    serverId = alphaId.value,
+                    userId = "user-same",
+                    clientPlaybackSessionId = "session-clear-1",
+                ),
+            )
+        }
+        val drainJob2 = async { synchronizer.drainOnce() }
+        stopEntered.await()
+
+        sqlCacheLifecycle.clearAll()
+
+        releaseStop.complete(Unit)
+        drainJob2.await()
+        assertIs<DomainResult.Success<Unit>>(clearWaitJob.await())
+        assertTrue(
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds(alphaId.value, "user-same", listOf("media-stop-clear"))
+                .executeAsList()
+                .isEmpty(),
+            "stale ReportStop receipt after clearAll() must not recreate CachedMediaUserState",
+        )
+        assertTrue(store.pendingOperations().isEmpty(), "completed ReportStop row must still be removed after clearAll()")
+        assertEquals(listOf(MediaRef(alphaId, MediaId("media-stop-clear"))), reconciledMedia)
+
+        // Part 3: Normal clearAll() and logout retain pending ReportStop rows, while logout revokes active waits immediately.
+        stopEntered = CompletableDeferred()
+        releaseStop = CompletableDeferred()
+        val logoutStopRecord = store.enqueueStop(
+            report = me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = alphaId,
+                userId = UserId("user-same"),
+                mediaId = MediaId("media-stop-logout"),
+                position = 580.seconds,
+                duration = 600.seconds,
+            ),
+            lastPlayedEpochMs = 4_000L,
+            clientPlaybackSessionId = "session-logout-1",
+            onCommitted = { committed ->
+                synchronizer.registerExpectedStopConfirmation(committed.id, committed.serverId, committed.userId)
+            },
+        )
+        sqlCacheLifecycle.clearAll()
+        assertEquals(1, store.pendingOperations().count { it.id == logoutStopRecord.id })
+        val logoutWaitJob = async {
+            synchronizer.awaitStopConfirmation(
+                StopConfirmationKey(
+                    operationId = logoutStopRecord.id,
+                    serverId = alphaId.value,
+                    userId = "user-same",
+                    clientPlaybackSessionId = "session-logout-1",
+                ),
+            )
+        }
+        assertIs<DomainResult.Success<Unit>>(serverRepo.logout(alphaId))
+        assertIs<DomainError.Unauthorized>(assertIs<DomainResult.Failure>(logoutWaitJob.await()).error)
+        assertEquals(
+            1,
+            store.pendingOperations().count { it.id == logoutStopRecord.id },
+            "normal logout must retain queued ReportStop while immediately revoking active confirmation wait",
+        )
+
+        collectJob.cancel()
+        syncScope.cancel()
+    }
+
+    @Test
+    fun claimedReportStopPausedBeforeOrMidReadStoredSessionIsNotSentWithReAddedCredentials() = runTest {
+        suspend fun runScenario(pauseAtTokenRead: Boolean) {
+            val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            YanamixCache.Schema.create(database)
+            val cache = YanamixCache(database)
+            val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+            val store = PendingOperationStore(cache, clock = { 1_000L }, sqlCacheLifecycle = sqlCacheLifecycle)
+            val settings = GatedSettingsStore()
+            val tokenReadEntered = CompletableDeferred<Unit>()
+            val releaseTokenRead = CompletableDeferred<Unit>()
+            var armTokenRead = false
+            val tokenValues = mutableMapOf<String, String>()
+            val tokens = object : TokenStore {
+                override suspend fun read(key: String): String? {
+                    if (armTokenRead) {
+                        armTokenRead = false
+                        tokenReadEntered.complete(Unit)
+                        releaseTokenRead.await()
+                    }
+                    return tokenValues[key]
+                }
+
+                override suspend fun write(key: String, value: String?) {
+                    if (value == null) tokenValues.remove(key) else tokenValues[key] = value
+                }
+            }
+            val sentStopRecords = mutableListOf<Pair<String, String?>>()
+            var authCounter = 0
+            val datasource = object : BaseDatasource() {
+                override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                    authCounter++
+                    return DatasourceResult.Success(
+                        DatasourceAuthSession(
+                            sessionId = "session-$authCounter",
+                            serverId = request.serverId,
+                            serverUrl = request.serverUrl,
+                            user = DatasourceUser(UserId(request.username), request.username),
+                            authState = DatasourceAuthState.Authenticated,
+                            accessToken = "synthetic-token-$authCounter",
+                        ),
+                    )
+                }
+
+                override suspend fun resolveServerInfo(
+                    request: DatasourceServerNameRequest,
+                ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> =
+                    DatasourceResult.Success(null)
+
+                override fun playbackReporter(session: DatasourceAuthSession): me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter =
+                    object : me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter {
+                        override suspend fun reportStart(report: me.paxton.yanamix.datasource.api.PlaybackStartReport) =
+                            DatasourceResult.Success(Unit)
+
+                        override suspend fun reportProgress(report: me.paxton.yanamix.datasource.api.PlaybackProgressReport) =
+                            DatasourceResult.Success(Unit)
+
+                        override suspend fun reportWatchState(report: me.paxton.yanamix.datasource.api.WatchStateReport) =
+                            DatasourceResult.Success(Unit)
+
+                        override suspend fun reportStop(report: me.paxton.yanamix.datasource.api.PlaybackStopReport): DatasourceResult<Unit> {
+                            sentStopRecords += report.mediaId.value to session.accessToken
+                            return DatasourceResult.Success(Unit)
+                        }
+                    }
+            }
+            val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+            val synchronizer = PendingOperationSynchronizer(
+                store = store,
+                datasource = datasource,
+                settingsStore = settings,
+                tokenStore = tokens,
+                networkMonitor = ControlledNetworkMonitor(online = true),
+                scope = syncScope,
+                clock = { 1_000L },
+                backoffDelay = { _ -> },
+            )
+            val serverRepo = RealServerRepository(
+                datasource = datasource,
+                settingsStore = settings,
+                tokenStore = tokens,
+                invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+                invalidateInFlightCache = {},
+                discardPendingOperations = { synchronizer.discardServer(it) },
+                cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+                onSessionCleared = { synchronizer.onSessionCleared(it) },
+                onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+            )
+
+            val url = if (pauseAtTokenRead) "https://stop-recred-mid.example.test" else "https://stop-recred-pre.example.test"
+            val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(url, "user-same", "pw-1")),
+            ).value.server.id
+            val oldStop = store.enqueueStop(
+                report = me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                    serverId = alphaId,
+                    userId = UserId("user-same"),
+                    mediaId = MediaId("media-old-stop"),
+                    position = 600.seconds,
+                    duration = 600.seconds,
+                ),
+                lastPlayedEpochMs = 1_000L,
+                clientPlaybackSessionId = "session-old-stop",
+                onCommitted = { committed ->
+                    synchronizer.registerExpectedStopConfirmation(committed.id, committed.serverId, committed.userId)
+                },
+            )
+            val oldWaitJob = async {
+                synchronizer.awaitStopConfirmation(
+                    StopConfirmationKey(
+                        operationId = oldStop.id,
+                        serverId = alphaId.value,
+                        userId = "user-same",
+                        clientPlaybackSessionId = "session-old-stop",
+                    ),
+                )
+            }
+
+            if (pauseAtTokenRead) {
+                armTokenRead = true
+            } else {
+                settings.armServersGate()
+            }
+            val drainJob = async { synchronizer.drainOnce() }
+            if (pauseAtTokenRead) {
+                tokenReadEntered.await()
+            } else {
+                settings.entered.await()
+            }
+
+            // Complete real deleteServer and re-add SAME URL, SAME userId, DIFFERENT synthetic credentials.
+            assertIs<DomainResult.Success<Unit>>(serverRepo.deleteServer(alphaId))
+            assertIs<DomainResult.Failure>(oldWaitJob.await(), "old ReportStop confirmation wait must fail on deleteServer")
+
+            val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                serverRepo.login(ServerLoginRequest(url, "user-same", "pw-2")),
+            ).value
+            assertEquals(alphaId, reAdded.server.id)
+            val newStop = store.enqueueStop(
+                report = me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                    serverId = alphaId,
+                    userId = UserId("user-same"),
+                    mediaId = MediaId("media-new-stop"),
+                    position = 600.seconds,
+                    duration = 600.seconds,
+                ),
+                lastPlayedEpochMs = 2_000L,
+                clientPlaybackSessionId = "session-new-stop",
+                onCommitted = { committed ->
+                    synchronizer.registerExpectedStopConfirmation(committed.id, committed.serverId, committed.userId)
+                },
+            )
+
+            // Release paused readStoredSession so it sees synthetic-token-2.
+            if (pauseAtTokenRead) {
+                releaseTokenRead.complete(Unit)
+            } else {
+                settings.release.complete(Unit)
+            }
+            drainJob.await()
+            synchronizer.drainOnce()
+
+            val newWaitResult = synchronizer.awaitStopConfirmation(
+                StopConfirmationKey(
+                    operationId = newStop.id,
+                    serverId = alphaId.value,
+                    userId = "user-same",
+                    clientPlaybackSessionId = "session-new-stop",
+                ),
+            )
+            assertIs<DomainResult.Success<Unit>>(newWaitResult, "new ReportStop after re-add must confirm normally")
+            assertEquals(
+                0,
+                sentStopRecords.count { it.first == "media-old-stop" },
+                "claimed old ReportStop must never borrow re-added credentials: $sentStopRecords",
+            )
+            assertEquals(
+                listOf<Pair<String, String?>>("media-new-stop" to "synthetic-token-2"),
+                sentStopRecords,
+                "new ReportStop must be sent exactly once with synthetic-token-2",
+            )
+            assertEquals(0, synchronizer.activeStopWaiterCountForTest())
+            assertEquals(0, synchronizer.awaitedStopIntentCountForTest())
+            assertEquals(0, synchronizer.completedStopOutcomeCountForTest())
+            syncScope.cancel()
+        }
+
+        runScenario(pauseAtTokenRead = false)
+        runScenario(pauseAtTokenRead = true)
+    }
+
+    @Test
     fun cancellingLastBlockedPendingRowClearsBlockedScopeWhileKeepingOtherBlockedServers() = runTest {
         val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(database)
