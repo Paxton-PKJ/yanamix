@@ -173,7 +173,24 @@ internal class DandanplayCompatibleClient(
                 )
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
-                val result = parse(response)
+                val result = try {
+                    parse(response)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val safeReason = formatParseFailureReason(e)
+                    logger?.log(
+                        AppLogLevel.Error,
+                        TAG,
+                        "请求异常: $safeEndpointLabel: $safeReason",
+                        cause = null,
+                        context = LogContext(
+                            domain = LogDomain.Danmaku,
+                            extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
+                        ),
+                    )
+                    return@withNewRequest DanmakuProviderResult.Error(safeReason, cause = null)
+                }
                 val businessError = (result as? DandanplayCompatibleResponse)?.businessError()
                 if (businessError != null) {
                     val safeBusinessError = redactSensitiveText(businessError, normalizedBaseUrl)
@@ -224,10 +241,21 @@ internal class DandanplayCompatibleClient(
         private val REQUEST_BASE_URL = AttributeKey<String>("dandanplay-compatible.requestBaseUrl")
         private const val REDACTED_SOURCE_LABEL = "<compatible-source>"
         private val URL_REGEX = Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+""")
+        private val AUTH_HEADER_REGEX = Regex(
+            """(?i)\b(authorization|proxy-authorization)\s*([:=])\s*[^;,\r\n]+""",
+        )
+        private val AUTH_SCHEME_VALUE_REGEX = Regex(
+            """(?i)\b(Bearer|Basic|Digest)\s+[^\s,;'"&}]+""",
+        )
         private val SENSITIVE_PAIR_REGEX = Regex(
-            """(?i)\b(token|api[_-]?key|secret|password|passwd|auth|authorization|signature|x-signature|x-appid|sign|cookie)\s*([:=])\s*[^\s,;'"&}]+""",
+            """(?i)\b(token|api[_-]?key|secret|password|passwd|auth|authorization|signature|x-signature|x-appid|sign|cookie)\s*([:=])\s*(?:(?:bearer|basic|digest|token)\s+)?[^\s,;'"&}]+""",
         )
         private val INLINE_QUERY_REGEX = Regex("""\?[^\s"'<>]+""")
+
+        private fun formatParseFailureReason(error: Throwable): String {
+            val errorType = error::class.simpleName ?: "Exception"
+            return "响应解析失败 ($errorType)"
+        }
 
         private fun redactPathForLog(path: String): String {
             if ("://" in path) return "/<redacted>"
@@ -266,6 +294,12 @@ internal class DandanplayCompatibleClient(
                         }
                     }
                 }
+            }
+            redacted = AUTH_HEADER_REGEX.replace(redacted) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}<redacted>"
+            }
+            redacted = AUTH_SCHEME_VALUE_REGEX.replace(redacted) { match ->
+                "${match.groupValues[1]} <redacted>"
             }
             redacted = SENSITIVE_PAIR_REGEX.replace(redacted) { match ->
                 "${match.groupValues[1]}${match.groupValues[2]}<redacted>"

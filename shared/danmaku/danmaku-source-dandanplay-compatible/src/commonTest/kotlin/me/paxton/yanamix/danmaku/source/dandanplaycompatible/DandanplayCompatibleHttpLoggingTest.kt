@@ -268,4 +268,152 @@ class DandanplayCompatibleHttpLoggingTest {
             }
         }
     }
+
+    @Test
+    fun parseFailureWithUnexpectedJsonShape_redactsPayloadAcrossLogsAndReturnValue() = runTest {
+        val secretHost = "private.invalid"
+        val secretMarker = "review_marker_33"
+        val privateAddress = "https://$secretHost/danmu?token=$secretMarker"
+        val payloadToken = "synthetic_payload_33"
+        val payloadSignature = "synthetic_sig_33"
+        val body = """{"animes":"unexpected","token":"$payloadToken","signature":"$payloadSignature"}"""
+
+        val client = mockClient(HttpStatusCode.OK, body)
+        val entriesMutex = Mutex()
+        val entries = mutableListOf<LogEntry>()
+        val sink = object : LogSink {
+            override suspend fun append(entry: LogEntry) {
+                entriesMutex.withLock { entries += entry }
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val storageLogger = StorageBackedLogger(noopDelegate, sink, this)
+        val danmakuClient = DandanplayCompatibleClient(logger = storageLogger, httpClient = client)
+
+        val result = try {
+            withNewTrace {
+                danmakuClient.searchAnime(privateAddress, "Test")
+            }
+        } finally {
+            storageLogger.close()
+            client.close()
+        }
+
+        assertTrue(result is DanmakuProviderResult.Error, "响应类型不符时应返回 Error")
+        assertTrue(
+            result.message.contains("响应解析失败") || result.message.contains("Exception"),
+            "返回错误应保留安全的解析失败阶段或异常类型: ${result.message}",
+        )
+        val sensitiveMarkers = listOf(
+            secretHost,
+            secretMarker,
+            "token=$secretMarker",
+            payloadToken,
+            payloadSignature,
+        )
+        for (marker in sensitiveMarkers) {
+            assertTrue(marker !in result.message, "返回 Error.message 不得泄露 $marker: ${result.message}")
+            assertTrue(
+                marker !in result.cause?.message.orEmpty(),
+                "返回 Error.cause 不得泄露 $marker: ${result.cause?.message}",
+            )
+        }
+
+        val snapshot = entriesMutex.withLock { entries.toList() }
+        val http200 = snapshot.firstOrNull { it.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS) == "200" }
+        val businessErrorLog = snapshot.firstOrNull {
+            it.level == LogLevel.Error &&
+                it.context?.extras?.get(LogContext.EXTRA_REQUEST_KIND) == LogContext.REQUEST_KIND_DANMAKU_SEARCH
+        }
+        assertNotNull(http200, "解析失败时仍应保留 HTTP 200 结构化日志")
+        assertNotNull(businessErrorLog, "解析失败时应保留 Error 业务日志")
+        assertNotNull(http200.traceId, "HTTP 200 日志应保留 traceId")
+        assertNotNull(http200.requestId, "HTTP 200 日志应保留 requestId")
+        assertEquals(http200.traceId, businessErrorLog.traceId, "HTTP 日志与业务日志应共享 traceId")
+        assertEquals(http200.requestId, businessErrorLog.requestId, "HTTP 日志与业务日志应共享 requestId")
+
+        snapshot.forEach { entry ->
+            val throwable = entry.throwableMessage.orEmpty()
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            for (marker in sensitiveMarkers) {
+                assertTrue(marker !in entry.message, "日志 message 不得泄露 $marker: ${entry.message}")
+                assertTrue(marker !in throwable, "日志 throwableMessage 不得泄露 $marker: $throwable")
+                assertTrue(marker !in extrasText, "日志 extras 不得泄露 $marker: $extrasText")
+            }
+        }
+    }
+
+    @Test
+    fun businessErrorWithBearerAuthorization_redactsFullCredentialWhilePreservingStatusCode() = runTest {
+        val secretHost = "private.invalid"
+        val secretMarker = "review_marker_33"
+        val privateAddress = "https://$secretHost/danmu?token=$secretMarker"
+        val bearerSecret = "synthetic_value_33"
+        val body = """{"success":false,"errorCode":403,"errorMessage":"Authorization: Bearer $bearerSecret"}"""
+
+        val client = mockClient(HttpStatusCode.OK, body)
+        val entriesMutex = Mutex()
+        val entries = mutableListOf<LogEntry>()
+        val sink = object : LogSink {
+            override suspend fun append(entry: LogEntry) {
+                entriesMutex.withLock { entries += entry }
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val storageLogger = StorageBackedLogger(noopDelegate, sink, this)
+        val danmakuClient = DandanplayCompatibleClient(logger = storageLogger, httpClient = client)
+
+        val result = try {
+            withNewTrace {
+                danmakuClient.searchAnime(privateAddress, "Test")
+            }
+        } finally {
+            storageLogger.close()
+            client.close()
+        }
+
+        assertTrue(result is DanmakuProviderResult.Error, "业务错误应返回 Error")
+        assertTrue(result.message.contains("403"), "返回错误应保留 403 状态码: ${result.message}")
+        val sensitiveMarkers = listOf(
+            secretHost,
+            secretMarker,
+            "token=$secretMarker",
+            bearerSecret,
+        )
+        for (marker in sensitiveMarkers) {
+            assertTrue(marker !in result.message, "返回 Error.message 不得泄露 $marker: ${result.message}")
+            assertTrue(
+                marker !in result.cause?.message.orEmpty(),
+                "返回 Error.cause 不得泄露 $marker: ${result.cause?.message}",
+            )
+        }
+
+        val snapshot = entriesMutex.withLock { entries.toList() }
+        val http200 = snapshot.firstOrNull { it.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS) == "200" }
+        val businessWarnLog = snapshot.firstOrNull {
+            it.level == LogLevel.Warning &&
+                it.context?.extras?.get(LogContext.EXTRA_REQUEST_KIND) == LogContext.REQUEST_KIND_DANMAKU_SEARCH
+        }
+        assertNotNull(http200, "业务错误时仍应保留 HTTP 200 结构化日志")
+        assertNotNull(businessWarnLog, "业务错误时应保留 Warning 业务日志")
+        assertTrue(businessWarnLog.message.contains("403"), "业务日志应保留 403 状态码: ${businessWarnLog.message}")
+        assertNotNull(http200.traceId, "HTTP 200 日志应保留 traceId")
+        assertNotNull(http200.requestId, "HTTP 200 日志应保留 requestId")
+        assertEquals(http200.traceId, businessWarnLog.traceId, "HTTP 日志与业务日志应共享 traceId")
+        assertEquals(http200.requestId, businessWarnLog.requestId, "HTTP 日志与业务日志应共享 requestId")
+
+        snapshot.forEach { entry ->
+            val throwable = entry.throwableMessage.orEmpty()
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            for (marker in sensitiveMarkers) {
+                assertTrue(marker !in entry.message, "日志 message 不得泄露 $marker: ${entry.message}")
+                assertTrue(marker !in throwable, "日志 throwableMessage 不得泄露 $marker: $throwable")
+                assertTrue(marker !in extrasText, "日志 extras 不得泄露 $marker: $extrasText")
+            }
+        }
+    }
 }
