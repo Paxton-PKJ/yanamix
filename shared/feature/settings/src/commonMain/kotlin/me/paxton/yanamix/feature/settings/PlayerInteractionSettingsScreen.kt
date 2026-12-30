@@ -23,6 +23,7 @@ import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -306,10 +307,10 @@ private const val MULTIPLIER_STEPS = 6
 private fun snapMultiplier(raw: Float): Float =
     ((raw * 2f).roundToInt() / 2f).coerceIn(MIN_MULTIPLIER, MAX_MULTIPLIER)
 
-/** 倍率显示：整数档显示为「Nx」，半档显示为「N.5x」（区域无关，避免 String.format 的地区化小数点）。 */
-private fun formatMultiplier(value: Float): String {
-    val tenths = (value * 10f).roundToInt()
-    val whole = tenths / 10
-    val frac = tenths % 10
-    return if (frac == 0) "${whole}x" else "$whole.${frac}x"
-}
+/** 倍率显示：整数档显示为「Nx」，半档显示为「N.5x」，小数点遵循当前应用语言。 */
+private fun formatMultiplier(value: Float): String =
+    LocaleFormatters.formatMultiplier(
+        value = value.toDouble(),
+        minFractionDigits = 0,
+        maxFractionDigits = 1,
+    )

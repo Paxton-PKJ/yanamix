@@ -46,6 +46,8 @@ import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.currentEpochMs
+import me.paxton.yanamix.data.playback.PlaybackSeriesDetailCache
+import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
@@ -144,14 +146,21 @@ class CachingMediaRepository internal constructor(
      * 必须设限：避免冷缓存 100+ 条目同时扇出压垮媒体服务端或耗尽连接池；做成可注入参数便于测试与调优。
      */
     private val attributionResolveConcurrency: Int = DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY,
-) : MediaRepository, CachedMediaSummarySource {
+    private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
+) : MediaRepository, CachedMediaSummarySource, PlaybackSeriesDetailCache {
     init {
         require(attributionResolveConcurrency > 0) {
             "attributionResolveConcurrency must be positive, got $attributionResolveConcurrency"
         }
     }
     private val cache = sqlCacheLifecycle.sqlCache
-    private val commits = MediaCacheCommitPipeline(inFlightCoordinator, monotonicClock, logger, ::readSession)
+    private val commits = MediaCacheCommitPipeline(
+        inFlightCoordinator = inFlightCoordinator,
+        monotonicClock = monotonicClock,
+        logger = logger,
+        readSession = ::readSession,
+        cacheWriteMutex = sqlCacheLifecycle.mutationMutex,
+    )
     private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
     private val writes = MediaCacheWrites(sqlCacheLifecycle, sharedScopeMediaGc, clock, logger, commits, ::readSession)
     private val membership = MediaCacheMembership(
@@ -1363,8 +1372,12 @@ class CachingMediaRepository internal constructor(
      * 但**不静默吞掉**——记一条 Warning，否则「缓存一直没生效」将无从排查（AGENTS.md 错误处理原则）。
      */
     override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = withStorageErrorMapping(storageContext) {
+        val authVersion = authSessionLifecycle.currentVersion(ref.serverId)
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
-        refreshDetail(session, CacheScope(ref.serverId, session.user.id), ref).result
+        if (!authSessionLifecycle.isCurrent(ref.serverId, authVersion)) {
+            return@withStorageErrorMapping unauthorized(ref.serverId)
+        }
+        refreshDetail(session, CacheScope(ref.serverId, session.user.id), ref, authVersion).result
     }
 
     override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = observeRealtimeResource(
@@ -1380,11 +1393,23 @@ class CachingMediaRepository internal constructor(
         session: DatasourceAuthSession,
         scope: CacheScope,
         ref: MediaRef,
+        expectedAuthVersion: Long? = null,
     ): RealtimeRefresh<MediaDetail> =
         when (val result = datasource.details(session, ref)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
-                when (val outcome = writes.writeCachedDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
+                when (
+                    val outcome = writes.writeCachedDetail(
+                        scope = scope,
+                        expectedFingerprint = session.fingerprint(),
+                        ref = ref,
+                        detail = result.value,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                        canCommit = {
+                            expectedAuthVersion == null || authSessionLifecycle.isCurrent(ref.serverId, expectedAuthVersion)
+                        },
+                    )
+                ) {
                     is CacheWriteOutcome.Committed -> RealtimeRefresh(
                         result = DomainResult.Success(result.value),
                         committedAtEpochMs = outcome.committedAtEpochMs,
@@ -1447,6 +1472,73 @@ class CachingMediaRepository internal constructor(
                 }
             }
         }
+    }
+
+    override fun captureCacheGeneration(serverId: ServerId, userId: UserId): Any =
+        sqlCacheLifecycle.currentReadGeneration(CacheScope(serverId, userId))
+
+    override suspend fun readFresh(seriesRef: MediaRef, userId: UserId): MediaDetail? =
+        withContext(storageContext) {
+            val scope = CacheScope(seriesRef.serverId, userId)
+            when (val read = cacheSnapshots.readCachedDetail(scope, seriesRef)) {
+                is CacheRead.Hit -> {
+                    if (isStale(read.lastLoadedAtEpochMs, cacheMaxAgeMs)) {
+                        logCacheResult(
+                            operation = cachedDetailOperation,
+                            serverId = seriesRef.serverId,
+                            cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+                        )
+                        null
+                    } else {
+                        logCacheResult(
+                            operation = cachedDetailOperation,
+                            serverId = seriesRef.serverId,
+                            cacheResult = LogContext.CACHE_RESULT_HIT_FRESH,
+                        )
+                        read.value
+                    }
+                }
+                is CacheRead.Corrupt -> {
+                    logCacheResult(
+                        operation = cachedDetailOperation,
+                        serverId = seriesRef.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                        corruptReason = read.reason,
+                    )
+                    null
+                }
+                CacheRead.Miss -> {
+                    logCacheResult(
+                        operation = cachedDetailOperation,
+                        serverId = seriesRef.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                    )
+                    null
+                }
+            }
+        }
+
+    override suspend fun writeFullSeriesDetailIfSessionMatches(
+        session: DatasourceAuthSession,
+        seriesRef: MediaRef,
+        fullDetail: MediaDetail,
+        expectedGeneration: Any?,
+        canCommit: () -> Boolean,
+    ): Boolean = withContext(storageContext) {
+        val scope = CacheScope(seriesRef.serverId, session.user.id)
+        val responseReceivedAtEpochMs = clock()
+        writes.writeCachedDetail(
+            scope = scope,
+            expectedFingerprint = session.fingerprint(),
+            ref = seriesRef,
+            detail = fullDetail,
+            responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+            canCommit = {
+                (expectedGeneration !is SqlCacheLifecycle.ReadGeneration ||
+                    sqlCacheLifecycle.isCurrentReadGeneration(scope, expectedGeneration)) &&
+                    canCommit()
+            },
+        ) is CacheWriteOutcome.Committed
     }
 
     /**

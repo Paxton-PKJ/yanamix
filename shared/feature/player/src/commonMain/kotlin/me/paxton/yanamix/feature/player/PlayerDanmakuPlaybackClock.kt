@@ -22,7 +22,7 @@ internal class PlayerDanmakuPlaybackClock(private val host: DanmakuHostState) {
                 latestPositionMs = event.position.position.inWholeMilliseconds
                 host.syncPosition(latestPositionMs, speed)
             }
-            PlayerEvent.FirstFrameRendered -> {
+            is PlayerEvent.FirstFrameRendered -> {
                 firstFrameRendered = true
                 applyClock()
             }

@@ -52,6 +52,7 @@ import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -491,12 +492,8 @@ private fun LanguagePreferenceDialog(
     }
 }
 
-private fun formatSizeBytes(bytes: Long): String = when {
-    bytes < 1024L -> "$bytes B"
-    bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
-    bytes < 1024L * 1024L * 1024L -> "${"%.1f".format(bytes / (1024.0 * 1024.0))} MB"
-    else -> "${"%.2f".format(bytes / (1024.0 * 1024.0 * 1024.0))} GB"
-}
+private fun formatSizeBytes(bytes: Long): String =
+    LocaleFormatters.formatFileSize(bytes)
 
 @Composable
 private fun playbackLanguageSummary(value: String?): String =

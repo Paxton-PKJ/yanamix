@@ -641,8 +641,9 @@
     <string name="player_danmaku">Danmaku</string>
     <string name="player_danmaku_add_filter">Add danmaku filter</string>
     <string name="player_danmaku_bold">Bold</string>
-    <string name="player_danmaku_count_badge">%1$d</string>
-    <string name="player_danmaku_count_status">%1$d danmaku</string>
+    <string name="player_creation_failed">Failed to initialize player</string>
+    <string name="player_danmaku_count_badge">%1$s</string>
+    <string name="player_danmaku_count_status">%1$s danmaku</string>
     <string name="player_danmaku_display_area">Display area</string>
     <string name="player_danmaku_filter_as_regex">Treat as regex</string>
     <string name="player_danmaku_filter_delete_cd">Delete filter %1$s</string>
@@ -754,6 +755,7 @@
     <string name="player_settings_local_limit_summary">Maximum size the local buffer file may reach during this playback. Writing stops at the limit; already-buffered content stays usable.</string>
     <string name="player_settings_storage_local">Local storage</string>
     <string name="player_settings_storage_memory">Memory</string>
+    <string name="player_session_load_failed">Failed to load playback session</string>
     <string name="player_source">Version</string>
     <string name="player_stats_overlay">Playback stats</string>
     <string name="player_stop">Stop</string>

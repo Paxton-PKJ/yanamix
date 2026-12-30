@@ -2,16 +2,23 @@ package me.paxton.yanamix.playback.session
 
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.resume
 import kotlin.coroutines.startCoroutine
+import kotlin.coroutines.suspendCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStartReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
+import me.paxton.yanamix.datasource.api.WatchStateReport
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
@@ -444,6 +451,162 @@ class PlaybackSessionManagerTest {
 
         assertEquals(listOf(2.seconds), reports.map { it.position })
         assertEquals(0, reporter.progresses.size)
+    }
+
+    @Test
+    fun prepareRevalidatesAfterCloseForReplacementSuspension() {
+        var resumeStop: (() -> Unit)? = null
+        val stops = mutableListOf<PlaybackStopReport>()
+        val reporter = object : DatasourcePlaybackReporter {
+            override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> {
+                if (report.mediaId == MediaId("media-1")) {
+                    suspendCoroutine<Unit> { continuation ->
+                        resumeStop = { continuation.resume(Unit) }
+                    }
+                }
+                stops += report
+                return DatasourceResult.Success(Unit)
+            }
+            override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        }
+        val manager = manager()
+        val first = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-1"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
+
+        var sessionValid = true
+        var secondOutcome: Result<DomainResult<PreparedPlaybackSession>>? = null
+        val secondBlock: suspend () -> DomainResult<PreparedPlaybackSession> = {
+            manager.prepare(
+                request(ref = mediaRef("media-2"), reporter = reporter).copy(
+                    validateBeforeInstall = {
+                        if (sessionValid) null else PlaybackError.AuthenticationExpired("switched")
+                    },
+                ),
+            )
+        }
+        secondBlock.startCoroutine(
+            object : Continuation<DomainResult<PreparedPlaybackSession>> {
+                override val context = EmptyCoroutineContext
+                override fun resumeWith(result: Result<DomainResult<PreparedPlaybackSession>>) {
+                    secondOutcome = result
+                }
+            },
+        )
+        assertNotNull(resumeStop, "prepare must suspend inside closeForReplacement(first)")
+        assertNull(secondOutcome)
+
+        // Account becomes invalid while closeForReplacement(first) is suspended.
+        sessionValid = false
+        resumeStop.invoke()
+
+        val secondFailure = assertIs<DomainResult.Failure>(assertNotNull(secondOutcome).getOrThrow())
+        assertIs<PlaybackError.AuthenticationExpired>(secondFailure.error)
+        assertEquals(listOf(MediaId("media-1")), stops.map { it.mediaId })
+    }
+
+    @Test
+    fun newerPrepareDuringCloseForReplacementDoesNotWaitAndPreventsStaleInstall() {
+        var resumeStop: (() -> Unit)? = null
+        val stops = mutableListOf<PlaybackStopReport>()
+        val reporter = object : DatasourcePlaybackReporter {
+            override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> {
+                if (report.mediaId == MediaId("media-1")) {
+                    suspendCoroutine<Unit> { continuation ->
+                        resumeStop = { continuation.resume(Unit) }
+                    }
+                }
+                stops += report
+                return DatasourceResult.Success(Unit)
+            }
+            override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        }
+        val manager = manager()
+        val first = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-1"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
+
+        var staleOutcome: Result<DomainResult<PreparedPlaybackSession>>? = null
+        val staleBlock: suspend () -> DomainResult<PreparedPlaybackSession> = {
+            manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter))
+        }
+        staleBlock.startCoroutine(
+            object : Continuation<DomainResult<PreparedPlaybackSession>> {
+                override val context = EmptyCoroutineContext
+                override fun resumeWith(result: Result<DomainResult<PreparedPlaybackSession>>) {
+                    staleOutcome = result
+                }
+            },
+        )
+        assertNotNull(resumeStop, "stale prepare must suspend inside closeForReplacement(first)")
+        assertNull(staleOutcome)
+
+        // Newer prepare arrives while stale prepare is suspended in closeForReplacement(first):
+        // it must complete synchronously without blocking on stale's remote stop.
+        val newer = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-3"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(newer, 20.seconds) })
+
+        resumeStop.invoke()
+        val staleFailure = assertIs<DomainResult.Failure>(assertNotNull(staleOutcome).getOrThrow())
+        assertIs<PlaybackError.MissingSession>(staleFailure.error)
+        assertEquals(listOf(MediaId("media-1")), stops.map { it.mediaId })
+
+        // Newer session must still be active and able to complete.
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportCompleted(newer, 9.minutes) })
+        assertEquals(listOf(MediaId("media-1"), MediaId("media-3")), stops.map { it.mediaId })
+    }
+
+    @Test
+    fun prepareDuringInFlightExplicitStopDoesNotDoubleStopOrStallNewSession() {
+        var resumeFirstStop: (() -> Unit)? = null
+        val stops = mutableListOf<PlaybackStopReport>()
+        var stopCalls = 0
+        val reporter = object : DatasourcePlaybackReporter {
+            override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+            override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> {
+                stopCalls += 1
+                if (stopCalls == 1) {
+                    suspendCoroutine<Unit> { continuation ->
+                        resumeFirstStop = { continuation.resume(Unit) }
+                    }
+                }
+                stops += report
+                return DatasourceResult.Success(Unit)
+            }
+            override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        }
+        val manager = manager()
+        val first = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-1"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
+
+        var explicitStopOutcome: Result<DomainResult<Unit>>? = null
+        val stopBlock: suspend () -> DomainResult<Unit> = {
+            manager.reportStopped(first, 90.seconds)
+        }
+        stopBlock.startCoroutine(
+            object : Continuation<DomainResult<Unit>> {
+                override val context = EmptyCoroutineContext
+                override fun resumeWith(result: Result<DomainResult<Unit>>) {
+                    explicitStopOutcome = result
+                }
+            },
+        )
+        assertNotNull(resumeFirstStop, "explicit reportStopped must suspend in reporter.reportStop")
+        assertNull(explicitStopOutcome)
+
+        // New prepare arrives while explicit stop is in flight: must complete without waiting and
+        // without calling closeForReplacement on first.
+        val second = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(second, 5.seconds) })
+
+        resumeFirstStop.invoke()
+        assertIs<DomainResult.Success<Unit>>(assertNotNull(explicitStopOutcome).getOrThrow())
+
+        val firstStops = stops.filter { it.mediaId == MediaId("media-1") }.map { it.position }
+        assertEquals(listOf(90.seconds), firstStops)
     }
 
     private fun manager(clock: FakePlaybackReportClock = FakePlaybackReportClock()): DefaultPlaybackSessionManager {

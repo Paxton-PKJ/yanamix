@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -261,7 +262,7 @@ internal fun DanmakuControlPanel(
                 value = state.config.opacity,
                 valueRange = 0.1f..1.0f,
                 defaultValue = DEFAULT_CONFIG.opacity,
-                valueFormat = { "%.0f%%".format(it * 100) },
+                valueFormat = { LocaleFormatters.formatPercent(it.toDouble()) },
                 onValueChange = { onConfigChange { config -> config.copy(opacity = it) } },
             )
             SliderRow(
@@ -269,7 +270,13 @@ internal fun DanmakuControlPanel(
                 value = state.config.fontScale,
                 valueRange = 0.5f..2.0f,
                 defaultValue = DEFAULT_CONFIG.fontScale,
-                valueFormat = { "%.2fx".format(it) },
+                valueFormat = {
+                    LocaleFormatters.formatMultiplier(
+                        value = it.toDouble(),
+                        minFractionDigits = 2,
+                        maxFractionDigits = 2,
+                    )
+                },
                 onValueChange = { onConfigChange { config -> config.copy(fontScale = it) } },
                 commitOnRelease = true,
             )
@@ -278,7 +285,13 @@ internal fun DanmakuControlPanel(
                 value = state.config.speed,
                 valueRange = 0.5f..2.0f,
                 defaultValue = DEFAULT_CONFIG.speed,
-                valueFormat = { "%.2fx".format(it) },
+                valueFormat = {
+                    LocaleFormatters.formatMultiplier(
+                        value = it.toDouble(),
+                        minFractionDigits = 2,
+                        maxFractionDigits = 2,
+                    )
+                },
                 onValueChange = { onConfigChange { config -> config.copy(speed = it) } },
             )
             SliderRow(
@@ -286,7 +299,7 @@ internal fun DanmakuControlPanel(
                 value = state.config.displayAreaRatio,
                 valueRange = 0.05f..1.0f,
                 defaultValue = DEFAULT_CONFIG.displayAreaRatio,
-                valueFormat = { "%.0f%%".format(it * 100) },
+                valueFormat = { LocaleFormatters.formatPercent(it.toDouble()) },
                 onValueChange = { onConfigChange { config -> config.copy(displayAreaRatio = it) } },
             )
             SliderRow(
@@ -294,7 +307,7 @@ internal fun DanmakuControlPanel(
                 value = state.config.strokeWidth,
                 valueRange = 0f..6f,
                 defaultValue = DEFAULT_CONFIG.strokeWidth,
-                valueFormat = { "%.1f".format(it) },
+                valueFormat = { LocaleFormatters.formatDecimal(it.toDouble(), fractionDigits = 1) },
                 onValueChange = { onConfigChange { config -> config.copy(strokeWidth = it) } },
                 commitOnRelease = true,
             )
@@ -547,8 +560,9 @@ private fun CurrentMatchStatus(sourceName: String?, animeTitle: String?, danmaku
                     }
                     // 当前已注入渲染层的弹幕条数，让用户确认「这一集加载了多少弹幕」。
                     if (danmakuCount != null) {
+                        val formattedCount = LocaleFormatters.formatInteger(danmakuCount)
                         Text(
-                            text = stringResource(Res.string.player_danmaku_count_status, danmakuCount),
+                            text = stringResource(Res.string.player_danmaku_count_status, formattedCount),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -735,7 +749,7 @@ private fun OffsetRow(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${"%.1f".format(offsetSeconds)}s",
+                text = "${LocaleFormatters.formatDecimal(offsetSeconds, fractionDigits = 1)}s",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1097,7 +1111,7 @@ private fun MatchResultRow(
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
                     Text(
-                        text = "${"%.0f".format(score * 100)}%",
+                        text = LocaleFormatters.formatPercent(score),
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
@@ -1121,8 +1135,9 @@ private fun DanmakuCountBadge(countState: DanmakuCountState?) {
             color = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         ) {
+            val formattedCount = LocaleFormatters.formatInteger(countState.count)
             Text(
-                text = stringResource(Res.string.player_danmaku_count_badge, countState.count),
+                text = stringResource(Res.string.player_danmaku_count_badge, formattedCount),
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )

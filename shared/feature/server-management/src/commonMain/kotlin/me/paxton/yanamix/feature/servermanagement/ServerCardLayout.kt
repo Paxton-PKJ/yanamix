@@ -28,10 +28,13 @@ import kotlin.time.Instant
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.applyPlatformLocale
+import me.paxton.yanamix.ui.strings.currentAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.common_signed_out
 import me.paxton.yanamix.ui.strings.server_card_aggregation
 import me.paxton.yanamix.ui.strings.server_card_alternate_lines
@@ -340,11 +343,21 @@ internal fun serverCardLastPlayedText(
     return strings.lastPlayedDays(days)
 }
 
-internal fun serverCardMovieCountText(state: ServerCardFieldState<ServerCardCollectionCounts>): String =
-    (state as? ServerCardFieldState.Ready)?.value?.movieCount?.toString() ?: "—"
+internal fun serverCardMovieCountText(
+    state: ServerCardFieldState<ServerCardCollectionCounts>,
+    language: AppDisplayLanguage = currentAppDisplayLanguage(),
+): String =
+    (state as? ServerCardFieldState.Ready)?.value?.movieCount?.let {
+        LocaleFormatters.formatInteger(it, language)
+    } ?: "—"
 
-internal fun serverCardSeriesCountText(state: ServerCardFieldState<ServerCardCollectionCounts>): String =
-    (state as? ServerCardFieldState.Ready)?.value?.seriesCount?.toString() ?: "—"
+internal fun serverCardSeriesCountText(
+    state: ServerCardFieldState<ServerCardCollectionCounts>,
+    language: AppDisplayLanguage = currentAppDisplayLanguage(),
+): String =
+    (state as? ServerCardFieldState.Ready)?.value?.seriesCount?.let {
+        LocaleFormatters.formatInteger(it, language)
+    } ?: "—"
 
 @Composable
 internal fun ServerCollectionCountsRow(
@@ -352,8 +365,9 @@ internal fun ServerCollectionCountsRow(
     strings: ServerCardStatusStrings,
     layout: ServerCollectionCountsLayout = ServerCollectionCountsLayout.SpaceBetween,
 ) {
-    val movieCount = serverCardMovieCountText(state)
-    val seriesCount = serverCardSeriesCountText(state)
+    val language = LocalAppDisplayLanguage.current
+    val movieCount = serverCardMovieCountText(state, language)
+    val seriesCount = serverCardSeriesCountText(state, language)
     val equalColumns = layout == ServerCollectionCountsLayout.EqualColumns
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -421,6 +435,7 @@ internal data class ServerCardStatusStrings(
 
 @Composable
 internal fun serverCardStatusStrings(): ServerCardStatusStrings {
+    val language = LocalAppDisplayLanguage.current
     val lastPlayedDaysTemplate = stringResource(Res.string.server_card_last_played_days, "__DAYS__")
     val localLabel = stringResource(Res.string.server_type_local)
     val unknownLabel = stringResource(Res.string.server_type_unknown)
@@ -433,7 +448,12 @@ internal fun serverCardStatusStrings(): ServerCardStatusStrings {
         showLastPlayed = stringResource(Res.string.server_card_show_last_played),
         signedOut = stringResource(Res.string.common_signed_out),
         loginExpired = stringResource(Res.string.server_card_login_expired),
-        lastPlayedDays = { days -> lastPlayedDaysTemplate.replace("__DAYS__", days.toString()) },
+        lastPlayedDays = { days ->
+            lastPlayedDaysTemplate.replace(
+                "__DAYS__",
+                LocaleFormatters.formatInteger(days.coerceAtLeast(0L), language),
+            )
+        },
         movies = stringResource(Res.string.server_card_movies),
         series = stringResource(Res.string.server_card_series),
         type = { type ->
@@ -446,7 +466,10 @@ internal fun serverCardStatusStrings(): ServerCardStatusStrings {
             }
         },
         alternateLines = { count ->
-            (if (count == 1) alternateLineOne else alternateLineOther).replace("__COUNT__", count.toString())
+            (if (count == 1) alternateLineOne else alternateLineOther).replace(
+                "__COUNT__",
+                LocaleFormatters.formatInteger(count, language),
+            )
         },
     )
 }
@@ -457,6 +480,7 @@ internal suspend fun resolveServerCardStatusStrings(
     if (language != null) {
         applyPlatformLocale(language)
     }
+    val resolvedLanguage = language ?: currentAppDisplayLanguage()
     val lastPlayedDaysTemplate = getString(Res.string.server_card_last_played_days, "__DAYS__")
     val localLabel = getString(Res.string.server_type_local)
     val unknownLabel = getString(Res.string.server_type_unknown)
@@ -469,7 +493,12 @@ internal suspend fun resolveServerCardStatusStrings(
         showLastPlayed = getString(Res.string.server_card_show_last_played),
         signedOut = getString(Res.string.common_signed_out),
         loginExpired = getString(Res.string.server_card_login_expired),
-        lastPlayedDays = { days -> lastPlayedDaysTemplate.replace("__DAYS__", days.toString()) },
+        lastPlayedDays = { days ->
+            lastPlayedDaysTemplate.replace(
+                "__DAYS__",
+                LocaleFormatters.formatInteger(days.coerceAtLeast(0L), resolvedLanguage),
+            )
+        },
         movies = getString(Res.string.server_card_movies),
         series = getString(Res.string.server_card_series),
         type = { type ->
@@ -482,7 +511,10 @@ internal suspend fun resolveServerCardStatusStrings(
             }
         },
         alternateLines = { count ->
-            (if (count == 1) alternateLineOne else alternateLineOther).replace("__COUNT__", count.toString())
+            (if (count == 1) alternateLineOne else alternateLineOther).replace(
+                "__COUNT__",
+                LocaleFormatters.formatInteger(count, resolvedLanguage),
+            )
         },
     )
 }

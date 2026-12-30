@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.library
 
 import androidx.compose.animation.AnimatedVisibility
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -2301,7 +2302,7 @@ internal fun formatRecommendationMetaLine(
     genreSeparator: String,
 ): String {
     val parts = buildList {
-        media.communityRating?.let { add("★ ${formatRating(it)}") }
+        media.communityRating?.let { add("★ ${LocaleFormatters.formatRating(it)}") }
         media.productionYear?.let { add(it.toString()) }
         typeLabel?.takeIf { it.isNotEmpty() }?.let { add(it) }
         media.genres
@@ -2932,11 +2933,6 @@ private fun mediaPrimaryImageUrl(media: MediaItem): String? =
 private fun libraryPrimaryImageUrl(library: LibrarySummary): String? =
     library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
         ?: library.images.firstOrNull()?.url
-
-private fun formatRating(value: Double): String {
-    val rounded = (value * 10).toLong() / 10.0
-    return rounded.toString()
-}
 
 private class NoHoverInteractionSource : MutableInteractionSource {
     override val interactions = kotlinx.coroutines.flow.MutableSharedFlow<androidx.compose.foundation.interaction.Interaction>()

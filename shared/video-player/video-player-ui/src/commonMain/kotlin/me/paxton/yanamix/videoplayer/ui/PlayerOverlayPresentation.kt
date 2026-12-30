@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -98,7 +99,7 @@ internal fun formatSignedClock(deltaMillis: Long): String {
 }
 
 // 缓冲下载速率 → 自动单位文案：<1024 B/s 显示「B/s」，<1024 KB/s 显示「KB/s」，否则「MB/s」（按 1024 进制）。
-// KB/s、MB/s 保留一位小数，B/s 取整。纯数字/符号指示，语言中立，无需本地化。纯函数，供单测覆盖。
+// KB/s、MB/s 保留一位小数，B/s 取整。纯数字/符号指示，语言中立，无需本地化（ADR-0038）。纯函数，供单测覆盖。
 // 负值（不应出现）按 0 处理。
 internal fun formatDownloadRate(bytesPerSec: Long): String {
     val rate = bytesPerSec.coerceAtLeast(0L)
@@ -341,16 +342,6 @@ internal fun playerOverlayStrings(): PlayerOverlayStrings {
 internal suspend fun androidMissingVideoSurfaceErrorMessage(): String =
     getString(Res.string.player_android_missing_video_surface)
 
-internal fun Duration.formatClock(): String {
-    val totalSeconds = inWholeSeconds
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        "$hours:${minutes.twoDigits()}:${seconds.twoDigits()}"
-    } else {
-        "${minutes.twoDigits()}:${seconds.twoDigits()}"
-    }
-}
+internal fun Duration.formatClock(): String = LocaleFormatters.formatDuration(this)
 
 private fun Long.twoDigits(): String = if (this < 10) "0$this" else toString()

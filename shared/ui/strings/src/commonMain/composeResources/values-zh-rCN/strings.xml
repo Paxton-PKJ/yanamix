@@ -641,8 +641,9 @@
     <string name="player_danmaku">弹幕</string>
     <string name="player_danmaku_add_filter">添加弹幕过滤器</string>
     <string name="player_danmaku_bold">粗体</string>
-    <string name="player_danmaku_count_badge">%1$d 条</string>
-    <string name="player_danmaku_count_status">%1$d 条弹幕</string>
+    <string name="player_creation_failed">播放器初始化失败</string>
+    <string name="player_danmaku_count_badge">%1$s 条</string>
+    <string name="player_danmaku_count_status">%1$s 条弹幕</string>
     <string name="player_danmaku_display_area">显示区域占比</string>
     <string name="player_danmaku_filter_as_regex">作为正则表达式</string>
     <string name="player_danmaku_filter_delete_cd">删除过滤器 %1$s</string>
@@ -754,6 +755,7 @@
     <string name="player_settings_local_limit_summary">本次播放缓冲文件的最大体量；达到上限后停止写入，已缓冲内容仍可用。</string>
     <string name="player_settings_storage_local">本地存储</string>
     <string name="player_settings_storage_memory">内存</string>
+    <string name="player_session_load_failed">播放会话加载失败</string>
     <string name="player_source">版本</string>
     <string name="player_stats_overlay">播放统计数据</string>
     <string name="player_stop">停止</string>

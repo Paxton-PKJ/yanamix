@@ -107,7 +107,7 @@ private fun remainingDuration(position: Duration?, duration: Duration?): Duratio
     return (duration - position).coerceAtLeast(Duration.ZERO)
 }
 
-/** 时长格式化为「分:秒」（分、秒均零填充两位，如 35 分钟 → `35:00`，1 分 5 秒 → `01:05`）。纯数字，无本地化词汇。 */
+/** 时长格式化为累计「分:秒」（分、秒均零填充两位，如 35 分钟 → `35:00`，1 分 5 秒 → `01:05`，75 分钟 → `75:00`）。纯数字，无本地化词汇。 */
 fun Duration.toMinuteSecondLabel(): String {
     val totalSeconds = inWholeSeconds.coerceAtLeast(0L)
     val minutes = totalSeconds / 60

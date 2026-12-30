@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.librarybrowser
 
 import androidx.compose.animation.AnimatedContent
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.slideInHorizontally
@@ -65,6 +66,7 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.Tag
 import me.paxton.yanamix.domain.media.TagRef
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.common_all
 import me.paxton.yanamix.ui.strings.common_display
@@ -939,6 +941,7 @@ private fun BrowserPosterCardSlot(content: @Composable () -> Unit) {
 
 @Composable
 private fun libraryBrowserStrings(): LibraryBrowserStrings {
+    val language = LocalAppDisplayLanguage.current
     val resultCountOne = pluralStringResource(Res.plurals.library_browser_result_count, 1, "__COUNT__")
     val resultCountOther = pluralStringResource(Res.plurals.library_browser_result_count, 2, "__COUNT__")
     return LibraryBrowserStrings(
@@ -961,7 +964,10 @@ private fun libraryBrowserStrings(): LibraryBrowserStrings {
         filter = stringResource(Res.string.common_filter),
         display = stringResource(Res.string.common_display),
         resultCountFormatter = { count ->
-            (if (count == 1) resultCountOne else resultCountOther).replace("__COUNT__", count.toString())
+            (if (count == 1) resultCountOne else resultCountOther).replace(
+                "__COUNT__",
+                LocaleFormatters.formatInteger(count, language),
+            )
         },
     )
 }

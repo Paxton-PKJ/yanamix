@@ -52,6 +52,7 @@ import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
@@ -60,6 +61,7 @@ import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.details_hero_ongoing
 import me.paxton.yanamix.ui.strings.details_runtime_hm
@@ -342,10 +344,11 @@ internal fun detailsTopButtonUseLightButtons(
  */
 @Composable
 private fun DetailsMetaLine(detail: MediaDetail) {
+    val language = LocalAppDisplayLanguage.current
     val yearLabel = detail.productionYearRangeLabel()
     val runtimeLabel = detail.runtime?.let { formatRuntimeCompact(it) }
     val metaParts = buildList {
-        detail.communityRating?.let { add("★ ${formatRating(it)}") }
+        detail.communityRating?.let { add("★ ${LocaleFormatters.formatRating(it, language)}") }
         yearLabel?.let { add(it) }
         runtimeLabel?.let { add(it) }
         detail.contentRating?.let { add(it) }
@@ -460,11 +463,4 @@ private fun DetailsGenreLabel(
                 onClick = onClick,
             ),
     )
-}
-
-private fun formatRating(value: Double): String {
-    // 用 round 四舍五入而非 toLong 截断：浮点下 8.7 实存为 8.6999…，截断会得 8.6；
-    // CriticRating/10 归一化后同样受影响。与 MediaPosterBadges.formatRatingOneDecimal 同步修正，见 ADR-0040 v1.3。
-    val rounded = kotlin.math.round(value * 10) / 10.0
-    return rounded.toString()
 }

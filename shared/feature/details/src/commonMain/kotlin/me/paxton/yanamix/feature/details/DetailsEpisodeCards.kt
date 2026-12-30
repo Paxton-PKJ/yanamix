@@ -146,19 +146,12 @@ internal fun EpisodeCard(
                     state.progressFraction()?.let { fraction ->
                         val position = state.position?.position
                         val duration = state.position?.duration ?: episode.runtime
+                        val (positionLabel, remainingLabel) = episodeProgressLabels(position, duration)
                         EpisodeProgressOverlay(
                             progress = fraction,
                             selected = selected,
-                            positionLabel = if (position != null && duration != null) {
-                                "${position.toMinuteSecondLabel()} / ${duration.toMinuteSecondLabel()}"
-                            } else {
-                                null
-                            },
-                            remainingLabel = if (position != null && duration != null) {
-                                (duration - position).coerceAtLeast(Duration.ZERO).toMinuteSecondLabel()
-                            } else {
-                                null
-                            },
+                            positionLabel = positionLabel,
+                            remainingLabel = remainingLabel,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
@@ -185,6 +178,16 @@ internal fun EpisodeCard(
             }
         }
     }
+}
+
+internal fun episodeProgressLabels(
+    position: Duration?,
+    duration: Duration?,
+): Pair<String?, String?> {
+    if (position == null || duration == null) return null to null
+    val positionLabel = "${position.toMinuteSecondLabel()} / ${duration.toMinuteSecondLabel()}"
+    val remainingLabel = (duration - position).coerceAtLeast(Duration.ZERO).toMinuteSecondLabel()
+    return positionLabel to remainingLabel
 }
 
 /**

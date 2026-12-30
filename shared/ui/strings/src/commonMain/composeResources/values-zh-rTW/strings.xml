@@ -641,8 +641,9 @@
     <string name="player_danmaku">彈幕</string>
     <string name="player_danmaku_add_filter">新增彈幕過濾器</string>
     <string name="player_danmaku_bold">粗體</string>
-    <string name="player_danmaku_count_badge">%1$d 則</string>
-    <string name="player_danmaku_count_status">%1$d 則彈幕</string>
+    <string name="player_creation_failed">播放器初始化失敗</string>
+    <string name="player_danmaku_count_badge">%1$s 則</string>
+    <string name="player_danmaku_count_status">%1$s 則彈幕</string>
     <string name="player_danmaku_display_area">顯示區域佔比</string>
     <string name="player_danmaku_filter_as_regex">作為正規表示式</string>
     <string name="player_danmaku_filter_delete_cd">刪除過濾器 %1$s</string>
@@ -754,6 +755,7 @@
     <string name="player_settings_local_limit_summary">本次播放緩衝檔案的最大體量；達到上限後停止寫入，已緩衝內容仍可用。</string>
     <string name="player_settings_storage_local">本機儲存</string>
     <string name="player_settings_storage_memory">記憶體</string>
+    <string name="player_session_load_failed">播放工作階段載入失敗</string>
     <string name="player_source">版本</string>
     <string name="player_stats_overlay">播放統計資料</string>
     <string name="player_stop">停止</string>
