@@ -6,7 +6,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
@@ -22,11 +24,21 @@ import kotlinx.coroutines.test.runTest
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
+import me.paxton.yanamix.data.media.CacheIdentity
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
+import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceError
@@ -1255,6 +1267,199 @@ class PendingOperationSynchronizerTest {
         syncScope.cancel()
     }
 
+    @Test
+    fun deleteServerQueueDiscardFailureNeverReplaysStaleOperationsAfterReAddingSameAddress() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val coordinator = CacheInFlightCoordinator()
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache, inFlightCoordinator = coordinator)
+        val datasource = AuthCapableMultiServerDatasource()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        var failQueueDiscard = true
+        var failRollbackOnce = true
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = { coordinator.invalidateServer(it.value) },
+            discardPendingOperations = { serverId ->
+                if (failQueueDiscard) {
+                    // Fail rollback of emby.servers on the first delete so server info remains removed while queue discard fails.
+                    if (failRollbackOnce) {
+                        failRollbackOnce = false
+                        settings.failNextStringWrite("emby.servers")
+                    }
+                    error("simulated sqlite queue discard failure")
+                }
+                synchronizer.discardServer(serverId)
+            },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+
+        val alphaLogin = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://alpha.example.test", "user-a", "secret")),
+        ).value
+        val betaLogin = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://beta.example.test", "user-b", "secret")),
+        ).value
+        val alphaId = alphaLogin.server.id
+        val betaId = betaLogin.server.id
+
+        // Queue stale operations for two users on alpha and one user on beta.
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a", "media-stale-a1", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a2", "media-stale-a2", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(betaId.value, "user-b", "media-keep-b1", PendingOperationKind.SetFavorite, "true"))
+
+        // Capture write epochs and start an in-flight coordinator operation for alpha & beta.
+        val alphaScope = CacheScope(alphaId, UserId("user-a"))
+        val betaScope = CacheScope(betaId, UserId("user-b"))
+        val alphaEpochBefore = sqlCacheLifecycle.currentWriteEpoch(alphaScope)
+        val betaEpochBefore = sqlCacheLifecycle.currentWriteEpoch(betaScope)
+        val inFlightEntered = CompletableDeferred<Unit>()
+        val releaseInFlight = CompletableDeferred<Unit>()
+        var alphaCommitAllowed: Boolean? = null
+        var alphaCommitRan = false
+        val inFlightJob = async {
+            coordinator.execute(
+                identity = CacheIdentity(alphaId.value, "user-a", "media-list", "k1"),
+                intent = CacheRefreshIntent.ForceRefresh,
+            ) { commitIfCurrent ->
+                inFlightEntered.complete(Unit)
+                releaseInFlight.await()
+                alphaCommitAllowed = commitIfCurrent {
+                    alphaCommitRan = true
+                    true
+                }
+                Unit
+            }
+        }
+        inFlightEntered.await()
+
+        val firstDelete = repository.deleteServer(alphaId)
+        assertIs<DomainResult.Failure>(firstDelete, "queue discard failure must not pretend to succeed")
+
+        // In-flight cache write for alpha must be invalidated; beta's write epoch must remain untouched.
+        releaseInFlight.complete(Unit)
+        inFlightJob.await()
+        assertEquals(false, alphaCommitAllowed, "in-flight cache commit for deleted server must be invalidated")
+        assertFalse(alphaCommitRan, "in-flight cache commit block must not execute after server deletion invalidation")
+        assertFalse(sqlCacheLifecycle.isCurrentWriteEpoch(alphaScope, alphaEpochBefore))
+        assertTrue(sqlCacheLifecycle.isCurrentWriteEpoch(betaScope, betaEpochBefore))
+
+        // Retrying deleteServer while queue discard still fails must NOT pretend to succeed.
+        val retryDelete = repository.deleteServer(alphaId)
+        assertIs<DomainResult.Failure>(retryDelete, "retry must still fail while stale queue remains uncleaned")
+
+        // Simulate app restart with fresh repository + synchronizer on the same persistent stores,
+        // and re-add the EXACT SAME address https://alpha.example.test without retrying deleteServer first.
+        syncScope.cancel()
+        failQueueDiscard = false
+        val restartedScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val restartedSynchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = restartedScope,
+            clock = { 2_000L },
+            backoffDelay = { _ -> },
+        )
+        val restartedRepository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = { coordinator.invalidateServer(it.value) },
+            discardPendingOperations = { restartedSynchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { restartedSynchronizer.onSessionUpdated(it) },
+        )
+
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            restartedRepository.login(ServerLoginRequest("https://alpha.example.test", "user-a", "secret")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id, "re-adding same address produces the same serverId")
+
+        restartedSynchronizer.drainOnce()
+
+        assertEquals(0, datasource.favoriteCalls[alphaId.value] ?: 0, "stale queued operations for re-added server must NEVER be sent")
+        assertEquals(1, datasource.favoriteCalls[betaId.value] ?: 0, "other server's queued operations must still sync normally")
+        assertTrue(store.pendingOperations().isEmpty())
+        restartedScope.cancel()
+    }
+
+    @Test
+    fun restartSynchronizerDiscardsOrphanedPendingOperationsFromInterruptedServerDeletion() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val datasource = AuthCapableMultiServerDatasource()
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = {},
+            invalidateInFlightCache = {},
+            discardPendingOperations = {
+                settings.failNextStringWrite("emby.servers")
+                error("simulated sqlite queue discard failure")
+            },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://orphan.example.test", "user-a", "secret")),
+        ).value.server.id
+        val betaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://survivor.example.test", "user-b", "secret")),
+        ).value.server.id
+
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a", "media-orphan-1", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a2", "media-orphan-2", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(betaId.value, "user-b", "media-survivor-1", PendingOperationKind.SetFavorite, "true"))
+
+        assertIs<DomainResult.Failure>(repository.deleteServer(alphaId))
+
+        // Restart: new synchronizer starts/drains without user retrying deleteServer or re-adding alpha.
+        val restartedScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val restartedSynchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = restartedScope,
+            clock = { 2_000L },
+            backoffDelay = { _ -> },
+        )
+        restartedSynchronizer.drainOnce()
+
+        assertEquals(0, datasource.favoriteCalls[alphaId.value] ?: 0, "orphaned operations must never be sent")
+        assertEquals(1, datasource.favoriteCalls[betaId.value] ?: 0, "other server must continue syncing normally")
+        assertTrue(store.pendingOperations().isEmpty(), "orphaned queue rows for deleted server must be cleaned on restart")
+        assertTrue(restartedSynchronizer.blockedServers.value.isEmpty())
+        restartedScope.cancel()
+    }
+
     private suspend fun seedSessions(
         settings: MemorySettingsStore,
         tokens: MemoryTokenStore,
@@ -1395,6 +1600,40 @@ class PendingOperationSynchronizerTest {
         override suspend fun write(key: String, value: String?) {
             if (value == null) values.remove(key) else values[key] = value
         }
+    }
+
+    private class AuthCapableMultiServerDatasource : MultiServerDatasource() {
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+            DatasourceResult.Success(
+                DatasourceAuthSession(
+                    sessionId = "session-${request.username}",
+                    serverId = request.serverId,
+                    serverUrl = request.serverUrl,
+                    user = DatasourceUser(UserId(request.username), request.username),
+                    authState = DatasourceAuthState.Authenticated,
+                    accessToken = "token-${request.username}",
+                ),
+            )
+
+        override suspend fun resolveServerInfo(
+            request: DatasourceServerNameRequest,
+        ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> =
+            DatasourceResult.Success(null)
+    }
+
+    private class FailureInjectableSettingsStore : SettingsStore {
+        private val values = mutableMapOf<String, String>()
+        private val nextWriteFailures = mutableSetOf<String>()
+        fun failNextStringWrite(key: String) {
+            nextWriteFailures += key
+        }
+        override suspend fun readString(key: String): String? = values[key]
+        override suspend fun writeString(key: String, value: String?) {
+            if (nextWriteFailures.remove(key)) error("injected settings write failure for $key")
+            if (value == null) values.remove(key) else values[key] = value
+        }
+        override suspend fun readBoolean(key: String): Boolean? = null
+        override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
     }
 
     private class MemorySettingsStore : SettingsStore {

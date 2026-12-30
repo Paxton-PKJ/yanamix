@@ -21,6 +21,8 @@ import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.ownedChildScope
 import me.paxton.yanamix.data.media.readStoredSession
+import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.server.ServerRecordStore
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.WatchStateReport
@@ -118,7 +120,13 @@ class PendingOperationSynchronizer(
         return scope.launch {
             coroutineScope {
                 store.recoverInFlight()
-                restoreBlockedServers()
+                try {
+                    restoreBlockedServers()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logDrainFailed(e)
+                }
                 rescheduleDeferredRetries()
                 launch {
                     store.enqueueEvents.collect { wakeups.send(Unit) }
@@ -199,6 +207,9 @@ class PendingOperationSynchronizer(
         // P5p.5a（ADR-0068 v1.13）：每次排空前重置上一轮遗留的 InFlight 行。单消费者下
         // （只有本循环与 drainOnce 顺序调用），InFlight 行只可能是上一轮 commit 失败或进程
         // 中断留下的，重置为 Pending 后本次排空即重发；不为此加轮询或定时器。
+        if (!blockedServersRestored) {
+            restoreBlockedServers()
+        }
         store.recoverInFlight()
         refreshBlockedServers()
         val networkState = networkMonitor.currentState
@@ -875,9 +886,25 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun restoreBlockedServers() {
+        val pendingCleanups = RealServerRepository.readPendingDeletedServerCleanups(settingsStore)
+        val orphanedServerIds = if (pendingCleanups.isEmpty()) {
+            emptyList()
+        } else {
+            val existingServerIds = ServerRecordStore(settingsStore).read().mapTo(mutableSetOf()) { it.id }
+            pendingCleanups.filter { it !in existingServerIds }
+        }
         // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存。
         blockStateMutex.withLock {
             if (blockedServersRestored) return
+            if (orphanedServerIds.isNotEmpty()) {
+                orphanedServerIds.forEach { serverId ->
+                    advanceSessionGeneration(serverId)
+                    store.deleteByServer(serverId)
+                }
+                val orphanedSet = orphanedServerIds.toSet()
+                blockedScopes.update { scopes -> scopes.filterNot { it.serverId in orphanedSet }.toSet() }
+                _blockedServers.update { it - orphanedSet }
+            }
             val persisted = store.pendingOperations()
                 .asSequence()
                 .filter { it.lastErrorKind == blockedErrorKind }
