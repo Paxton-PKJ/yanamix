@@ -1168,8 +1168,13 @@ class CachingMediaRepositoryTest {
             ),
         )
         release.complete(Unit)
-        assertSuccess(syncing.await())
+        assertIs<DomainError.ExternalFailure>(assertFailure(syncing.await()))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaSyncWatermark"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
 
+        // A fresh post-clear sync commits cleanly and re-enables derived projection reads.
+        blockSync = false
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
         val callsAfterSync = base.totalCacheableCalls
         // P5o.2 换载具：browse 恒走快照，「同步提交的投影仍可读」改经 favorites 派生读验证。
         assertEquals(
@@ -1181,6 +1186,218 @@ class CachingMediaRepositoryTest {
             fixture.repository.observeFavorites(query).first().value?.map { (it as SearchResult.Media).item.ref },
         )
         assertEquals(callsAfterSync, base.totalCacheableCalls)
+    }
+
+    @Test
+    fun concurrentMembershipSyncsForSameScopeCoalesceFetchAndCommitOnce() = runTest {
+        val item = mediaItem("coalesced-member", "Coalesced Member")
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var watchHistoryCalls = 0
+        var favoritesCalls = 0
+        val base = CountingMediaDatasource(
+            watchHistoryItems = listOf(item),
+            favoriteResults = listOf(SearchResult.Media(item)),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
+        val datasource = object : MediaDatasource by base {
+            override suspend fun watchHistory(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<MediaItem>> {
+                watchHistoryCalls++
+                entered.complete(Unit)
+                release.await()
+                return base.watchHistory(session, query)
+            }
+
+            override suspend fun favorites(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<SearchResult>> {
+                favoritesCalls++
+                return base.favorites(session, query)
+            }
+        }
+        val logger = RecordingAppLogger()
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
+        val scope = CacheScope(serverId, userId)
+        val readiness = mutableListOf<Boolean>()
+        val readyJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.sqlCacheLifecycle.observeMembershipReady(scope).collect { readiness += it }
+        }
+
+        val first = async { fixture.repository.synchronizeLibraryMembership(serverId) }
+        entered.await()
+        val second = async { fixture.repository.synchronizeLibraryMembership(serverId) }
+        testScheduler.runCurrent()
+
+        release.complete(Unit)
+        assertSuccess(first.await())
+        assertSuccess(second.await())
+        testScheduler.runCurrent()
+
+        assertEquals(1, watchHistoryCalls, "Overlapping membership syncs for the same scope must share one watchHistory fetch")
+        assertEquals(1, favoritesCalls, "Overlapping membership syncs for the same scope must share one favorites fetch")
+        assertEquals(1, commitTimingSummaries(logger).size, "Coalesced membership syncs must commit once")
+        assertEquals(listOf(false, true), readiness)
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaSyncWatermark"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
+        readyJob.cancel()
+    }
+
+    @Test
+    fun staleSlowMembershipSyncCannotOverwriteNewerCompletedSync() = runTest {
+        val staleItem = mediaItem("stale-member", "Stale Member")
+        val freshItem = mediaItem("fresh-member", "Fresh Member")
+        val staleDate = Instant.parse("2026-08-30T07:00:00Z")
+        val freshDate = Instant.parse("2026-08-30T08:00:00Z")
+        val slowEntered = CompletableDeferred<Unit>()
+        val releaseSlow = CompletableDeferred<Unit>()
+        var watchHistoryAttempt = 0
+        val coordinator = CacheInFlightCoordinator()
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun watchHistory(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<MediaItem>> {
+                val attempt = ++watchHistoryAttempt
+                return if (attempt == 1) {
+                    slowEntered.complete(Unit)
+                    releaseSlow.await()
+                    DatasourceResult.Success(
+                        PagedResult(listOf(staleItem), totalRecordCount = 1),
+                        serverDate = staleDate,
+                    )
+                } else {
+                    DatasourceResult.Success(
+                        PagedResult(listOf(freshItem), totalRecordCount = 1),
+                        serverDate = freshDate,
+                    )
+                }
+            }
+
+            override suspend fun favorites(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<SearchResult>> {
+                val item = if (watchHistoryAttempt == 1) staleItem else freshItem
+                val date = if (watchHistoryAttempt == 1) staleDate else freshDate
+                return DatasourceResult.Success(
+                    PagedResult(listOf(SearchResult.Media(item)), totalRecordCount = 1),
+                    serverDate = date,
+                )
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            inFlightCoordinator = coordinator,
+        )
+
+        val slowSync = async { fixture.repository.synchronizeLibraryMembership(serverId) }
+        slowEntered.await()
+
+        // Invalidate the slow in-flight sync so a newer sync can run and complete first.
+        coordinator.invalidateServer(serverId.value)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        releaseSlow.complete(Unit)
+        assertIs<DomainError.ExternalFailure>(assertFailure(slowSync.await()))
+
+        val memberIds = fixture.cache.cachedMediaLibraryMembershipQueries
+            .selectAllMediaIds(serverId.value, userId.value)
+            .executeAsList()
+        assertEquals(listOf(freshItem.ref.mediaId.value), memberIds)
+        val watermark = fixture.cache.cachedMediaSyncWatermarkQueries
+            .selectByScope(serverId.value, userId.value)
+            .executeAsOneOrNull()
+        assertEquals((freshDate - 1.seconds).toEpochMilliseconds(), watermark?.watermark_epoch_ms)
+    }
+
+    @Test
+    fun midFetchInvalidationsRejectMembershipCommitWithoutWritingRowsOrPublishingReady() = runTest {
+        val scenarios: List<Pair<String, suspend (Fixture, CacheInFlightCoordinator) -> Unit>> = listOf(
+            "CacheInFlightCoordinator.invalidateServer" to { _, coordinator ->
+                coordinator.invalidateServer(serverId.value)
+            },
+            "SqlCacheLifecycle.invalidateServer" to { fixture, _ ->
+                fixture.sqlCacheLifecycle.invalidateServer(serverId)
+            },
+            "SqlCacheLifecycle.invalidateUser" to { fixture, _ ->
+                fixture.sqlCacheLifecycle.invalidateUser(serverId, userId)
+            },
+            "SqlCacheLifecycle.clearAll" to { fixture, _ ->
+                fixture.sqlCacheLifecycle.clearAll()
+            },
+        )
+
+        for ((label, invalidate) in scenarios) {
+            val item = mediaItem("invalidated-$label", "Invalidated $label")
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val coordinator = CacheInFlightCoordinator()
+            val base = CountingMediaDatasource(
+                watchHistoryItems = listOf(item),
+                favoriteResults = listOf(SearchResult.Media(item)),
+                activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+            )
+            val datasource = object : MediaDatasource by base {
+                override suspend fun watchHistory(
+                    session: DatasourceAuthSession,
+                    query: MediaQuery,
+                ): DatasourceResult<PagedResult<MediaItem>> {
+                    entered.complete(Unit)
+                    release.await()
+                    return base.watchHistory(session, query)
+                }
+            }
+            val fixture = fixture(
+                datasource = datasource,
+                withSession = true,
+                inFlightCoordinator = coordinator,
+            )
+            val scope = CacheScope(serverId, userId)
+            val readiness = mutableListOf<Boolean>()
+            val readyJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                fixture.sqlCacheLifecycle.observeMembershipReady(scope).collect { readiness += it }
+            }
+
+            val syncing = async { fixture.repository.synchronizeLibraryMembership(serverId) }
+            entered.await()
+
+            invalidate(fixture, coordinator)
+            release.complete(Unit)
+
+            assertIs<DomainError.ExternalFailure>(
+                assertFailure(syncing.await()),
+                "Expected superseded failure after $label",
+            )
+            testScheduler.runCurrent()
+
+            assertEquals(
+                0L,
+                fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaSyncWatermark"),
+                "Watermark must remain absent after $label",
+            )
+            assertEquals(
+                0L,
+                fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"),
+                "Membership table must remain empty after $label",
+            )
+            assertEquals(
+                0L,
+                fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem"),
+                "Media item table must remain empty after $label",
+            )
+            assertEquals(
+                listOf(false),
+                readiness,
+                "Rejected commit after $label must never publish membership readiness",
+            )
+            readyJob.cancel()
+        }
     }
     @Test
     fun cacheOnlyMissesNeverCallDatasource() = runTest {
@@ -12694,12 +12911,11 @@ class CachingMediaRepositoryTest {
     }
 
     /**
-     * P12：membership 的回源网络发生在 `execute` **之前**，该段时间不进入参与记录。
-     *
-     * 构造：在成员清单的网络调用里推进可控时钟；记录起点 t0 在网络之后才读，故这些推进不在 total 内。
+     * P12：membership 的回源网络发生在 `execute` **内部**（produce 的 pre_commit 区间），
+     * 该段时间计入单条参与记录的 `total_ns` / `produce_ns` / `pre_commit_ns`，而不污染 `before_produce_ns` 与 `commit_ns`。
      */
     @Test
-    fun membershipNetworkTimeStaysOutsideTheParticipationRecord() = runTest {
+    fun membershipNetworkTimeIsRecordedInsideSingleParticipationPreCommit() = runTest {
         val networkNanos = 8_000_000L
         val clock = MutableNanoClock()
         val base = CountingMediaDatasource(
@@ -12729,11 +12945,14 @@ class CachingMediaRepositoryTest {
         assertEquals("membership", extras["cache.participation.site"])
         assertEquals("true", extras["cache.participation.commit_entered"])
         assertEquals(
-            0L,
+            networkNanos,
             extras.participationNs("total_ns"),
-            "推进只发生在 execute 之前（网络），因此参与记录里必须为 0: $extras",
+            "网络推进发生在 execute 内部（produce/pre_commit），必须完整计入 total_ns: $extras",
         )
+        assertEquals(networkNanos, extras.participationNs("produce_ns"), "$extras")
+        assertEquals(networkNanos, extras.participationNs("pre_commit_ns"), "$extras")
         assertEquals(0L, extras.participationNs("before_produce_ns"), "$extras")
+        assertEquals(0L, extras.participationNs("commit_ns"), "$extras")
     }
 
     /**

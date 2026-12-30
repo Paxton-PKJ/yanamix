@@ -174,6 +174,7 @@ internal class MediaCacheCommitPipeline(
     private suspend fun commitRefresh(
         context: CacheRefreshContext,
         path: CommitWritePath,
+        canCommit: () -> Boolean = { true },
         write: suspend (CacheCommitTiming) -> Unit,
     ): Boolean {
         // CT.1b（ADR-0075）：c1/c2 只包住原函数体，**不改**它内部的任何异常处理与返回路径。
@@ -188,7 +189,7 @@ internal class MediaCacheCommitPipeline(
         // 且 `cacheWriteMutex` 已释放）才发出。发出放在 c2 观测**之后**，故它不进 `commit_ns` 的区间。
         val writeLock = WriteLockObservation()
         try {
-            val committed = commitRefreshBody(context, path, write, writeLock)
+            val committed = commitRefreshBody(context, path, canCommit, write, writeLock)
             bodyCompleted = true
             return committed
         } finally {
@@ -208,6 +209,7 @@ internal class MediaCacheCommitPipeline(
     private suspend fun commitRefreshBody(
         context: CacheRefreshContext,
         path: CommitWritePath,
+        canCommit: () -> Boolean,
         write: suspend (CacheCommitTiming) -> Unit,
         writeLock: WriteLockObservation,
     ): Boolean {
@@ -267,17 +269,20 @@ internal class MediaCacheCommitPipeline(
         // 计时归属是**显式参数**，不是仓库级「当前尝试」字段：writeCachedItems 还会从
         // PendingOperationStore 的 episodeSummaryMaterializer 旁路进入（不经 cacheWriteMutex、
         // 也不经本方法），若靠共享字段推断归属，那条旁路会被误记进另一次尝试。
-        var callbackEntered = false
+        var rejectedBySession = false
         timing.open(CommitTimingPhase.CoordinatorEnter)
         val committed = try {
             context.commitIfCurrent {
-                callbackEntered = true
                 // 回调开始即收口 coordinator_enter；拒绝路径不经过这里，由下面的收口补上。
                 timing.closeIfOpen(CommitTimingPhase.CoordinatorEnter)
+                if (!canCommit()) {
+                    return@commitIfCurrent false
+                }
                 val fingerprintMatches = timing.measure(CommitTimingPhase.SessionCheck) {
                     readSession(context.snapshot.scope.serverId)?.fingerprint() == context.snapshot.fingerprint
                 }
                 if (!fingerprintMatches) {
+                    rejectedBySession = true
                     logger?.log(
                         LogLevel.Warning,
                         tag = cacheLogTag,
@@ -301,7 +306,7 @@ internal class MediaCacheCommitPipeline(
                     return@commitIfCurrent false
                 }
                 timing.open(CommitTimingPhase.BusinessLockWait)
-                try {
+                val wrote = try {
                     // CT.4：与 CT.1 的 business_lock_wait 是**两次独立观测**——本记录的 wait_start 在进入
                     // 取锁动作之前，两者互不替代，也**不移动** CT.1 的任何计时起止。
                     val attempt = beginCacheWriteLockAttempt(CacheWriteLockOperation.CommitRefresh, path)
@@ -310,6 +315,9 @@ internal class MediaCacheCommitPipeline(
                         // 进入 withLock 的 lambda 即已持有锁：Mutex.lock() 要么 tryLock 成功、
                         // 要么挂起等待，挂起中被取消时根本不会执行 lambda。
                         timing.close(CommitTimingPhase.BusinessLockWait)
+                        if (!canCommit()) {
+                            return@runObservedCacheWriteLock false
+                        }
                         timing.open(CommitTimingPhase.Write)
                         var writeCompleted = false
                         try {
@@ -318,13 +326,14 @@ internal class MediaCacheCommitPipeline(
                         } finally {
                             timing.closeIfOpen(CommitTimingPhase.Write, interrupted = !writeCompleted)
                         }
+                        true
                     }
                 } finally {
                     // 未拿到锁就退出（等锁时被取消 / 等锁时失败）时补收 business_lock_wait：
                     // 已正常关闭时这里是空操作。
                     timing.closeIfOpen(CommitTimingPhase.BusinessLockWait, interrupted = true)
                 }
-                true
+                wrote
             }
         } catch (error: Throwable) {
             timing.closeIfOpen(CommitTimingPhase.CoordinatorEnter, interrupted = true)
@@ -347,7 +356,7 @@ internal class MediaCacheCommitPipeline(
             context,
             when {
                 committed -> CommitAttemptOutcome.Completed
-                callbackEntered -> CommitAttemptOutcome.RejectedSession
+                rejectedBySession -> CommitAttemptOutcome.RejectedSession
                 else -> CommitAttemptOutcome.RejectedGeneration
             },
             errorKind = null,
@@ -547,8 +556,9 @@ internal class MediaCacheCommitPipeline(
         context: CacheRefreshContext,
         path: CommitWritePath,
         value: T,
+        canCommit: () -> Boolean = { true },
         write: suspend (CacheCommitTiming) -> Unit,
-    ): DomainResult<T> = if (commitRefresh(context, path, write)) {
+    ): DomainResult<T> = if (commitRefresh(context, path, canCommit, write)) {
         DomainResult.Success(value)
     } else {
         DomainResult.Failure(
