@@ -7558,6 +7558,322 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun detailsFlowEndsRefreshWithErrorAndRecoversWhenCacheClearedRightAfterCommit() = runTest {
+        val initial = fullDetail().copy(overview = "Cached overview", isFavorite = false)
+        val refreshed = initial.copy(overview = "Fresh server overview", isFavorite = false)
+        val recovered = initial.copy(overview = "Recovered overview", isFavorite = false)
+        var serverDetail = initial
+        var now = 1_000L
+        var armedForPostCommitClear = false
+        var commitObserved = false
+        var clearTriggered = false
+        val postCommitCleared = CompletableDeferred<Unit>()
+        val refreshEntered = CompletableDeferred<Unit>()
+        val refreshRelease = CompletableDeferred<Unit>()
+        var triggerPostCommitClear: (() -> Unit)? = null
+        val recorder = SqlStatementRecorder(
+            onExecute = { sql ->
+                if (armedForPostCommitClear && sql.contains("INSERT OR REPLACE INTO CachedMediaDetail")) {
+                    commitObserved = true
+                }
+            },
+            onQuery = { sql ->
+                if (armedForPostCommitClear && commitObserved && !clearTriggered && sql.contains("FROM CachedMediaDetail")) {
+                    clearTriggered = true
+                    triggerPostCommitClear?.invoke()
+                    postCommitCleared.complete(Unit)
+                }
+            },
+        )
+        val base = CountingMediaDatasource(detailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                if (armedForPostCommitClear && !refreshEntered.isCompleted) {
+                    refreshEntered.complete(Unit)
+                    refreshRelease.await()
+                }
+                return DatasourceResult.Success(serverDetail)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.details(initial.ref))
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+
+        triggerPostCommitClear = {
+            kotlinx.coroutines.CoroutineScope(EmptyCoroutineContext).launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { fixture.sqlCacheLifecycle.clearAll() }
+        }
+
+        armedForPostCommitClear = true
+        now = 2_000L
+        serverDetail = refreshed
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(initial.ref).collect { emissions += it }
+        }
+        refreshEntered.await()
+        refreshRelease.complete(Unit)
+        postCommitCleared.await()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(clearTriggered, "Post-commit clear signal must have fired before read-back")
+        assertTrue(emissions.none { it.origin == Resource.Origin.Server }, "Cleared read-back must not emit Server success")
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating, "Refresh must end instead of hanging when cache is cleared after commit")
+        assertEquals("Cached overview", failed.value?.overview)
+        assertEquals(true, failed.value?.isFavorite)
+        assertEquals(Resource.Origin.Cache, failed.origin)
+        assertIs<DomainError.NotFound>(failed.lastFailure)
+
+        // Subsequent valid update must recover on the same live subscription.
+        armedForPostCommitClear = false
+        now = 3_000L
+        serverDetail = recovered
+        assertSuccess(fixture.repository.details(initial.ref))
+        testScheduler.advanceUntilIdle()
+
+        val afterRecovery = emissions.last()
+        assertFalse(afterRecovery.isRevalidating)
+        assertEquals(null, afterRecovery.lastFailure)
+        assertEquals("Recovered overview", afterRecovery.value?.overview)
+        assertEquals(true, afterRecovery.value?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun detailsFlowEndsRefreshWithErrorAndRecoversWhenPostCommitReadBackIsCorrupt() = runTest {
+        val initial = fullDetail().copy(overview = "Cached overview", isFavorite = false)
+        val refreshed = initial.copy(overview = "Fresh server overview", isFavorite = false)
+        val recovered = initial.copy(overview = "Recovered overview", isFavorite = false)
+        var serverDetail = initial
+        var now = 1_000L
+        var armedForCorrupt = false
+        var commitObserved = false
+        var corruptTriggered = false
+        val postCommitCorrupted = CompletableDeferred<Unit>()
+        val refreshEntered = CompletableDeferred<Unit>()
+        val refreshRelease = CompletableDeferred<Unit>()
+        var triggerPostCommitCorrupt: (() -> Unit)? = null
+        val recorder = SqlStatementRecorder(
+            onExecute = { sql ->
+                if (armedForCorrupt && sql.contains("INSERT OR REPLACE INTO CachedMediaDetail")) {
+                    commitObserved = true
+                }
+            },
+            onQuery = { sql ->
+                if (armedForCorrupt && commitObserved && !corruptTriggered && sql.contains("FROM CachedMediaDetail")) {
+                    corruptTriggered = true
+                    triggerPostCommitCorrupt?.invoke()
+                    postCommitCorrupted.complete(Unit)
+                }
+            },
+        )
+        val base = CountingMediaDatasource(detailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                if (armedForCorrupt && !refreshEntered.isCompleted) {
+                    refreshEntered.complete(Unit)
+                    refreshRelease.await()
+                }
+                return DatasourceResult.Success(serverDetail)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.details(initial.ref))
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+
+        triggerPostCommitCorrupt = {
+            fixture.driver.execute(
+                identifier = null,
+                sql = "UPDATE CachedMediaDetail SET payload = '{corrupt' WHERE media_id = '${initial.ref.mediaId.value}'",
+                parameters = 0,
+                binders = null,
+            )
+        }
+
+        armedForCorrupt = true
+        now = 2_000L
+        serverDetail = refreshed
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(initial.ref).collect { emissions += it }
+        }
+        refreshEntered.await()
+        refreshRelease.complete(Unit)
+        postCommitCorrupted.await()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(corruptTriggered, "Post-commit corrupt signal must have fired before read-back")
+        assertTrue(emissions.none { it.origin == Resource.Origin.Server }, "Corrupt read-back must not emit Server success")
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating, "Refresh must end instead of hanging when read-back is Corrupt")
+        assertEquals("Cached overview", failed.value?.overview)
+        assertEquals(true, failed.value?.isFavorite)
+        assertEquals(Resource.Origin.Cache, failed.origin)
+        assertIs<DomainError.Validation>(failed.lastFailure)
+
+        // Subsequent valid update must recover on the same live subscription.
+        armedForCorrupt = false
+        now = 3_000L
+        serverDetail = recovered
+        assertSuccess(fixture.repository.details(initial.ref))
+        testScheduler.advanceUntilIdle()
+
+        val afterRecovery = emissions.last()
+        assertFalse(afterRecovery.isRevalidating)
+        assertEquals(null, afterRecovery.lastFailure)
+        assertEquals("Recovered overview", afterRecovery.value?.overview)
+        assertEquals(true, afterRecovery.value?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun detailsFlowReportsStorageFailureWhenEffectiveUserStateOverlayReadFailsAfterWriteFailure() = runTest {
+        val baseDetail = fullDetail()
+        val initial = baseDetail.copy(
+            overview = "Cached overview",
+            isFavorite = false,
+            episodes = baseDetail.episodes.map { episode ->
+                episode.copy(
+                    watchedState = WatchedState(serverId, userId, episode.id, WatchStatus.Unwatched),
+                    isFavorite = false,
+                )
+            },
+        )
+        val refreshed = initial.copy(overview = "Fresh un-overlaid overview", isFavorite = false)
+        var failDetailWrite = false
+        var failOverlayRead = false
+        var serverDetail = initial
+        val refreshEntered = CompletableDeferred<Unit>()
+        val refreshRelease = CompletableDeferred<Unit>()
+        val recorder = SqlStatementRecorder(
+            onExecute = { sql ->
+                if (failDetailWrite && sql.contains("INSERT OR REPLACE INTO CachedMediaDetail")) {
+                    failOverlayRead = true
+                    error("Simulated detail cache write failure")
+                }
+            },
+            onQuery = { sql ->
+                if (failOverlayRead && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                    error("Simulated effective user state read failure")
+                }
+            },
+        )
+        val base = CountingMediaDatasource(detailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> {
+                if (failDetailWrite && !refreshEntered.isCompleted) {
+                    refreshEntered.complete(Unit)
+                    refreshRelease.await()
+                }
+                return DatasourceResult.Success(serverDetail)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { 2_000L },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.details(initial.ref))
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+        val ep0Watched = fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.episodes[0].id.value,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Watched.name,
+            ),
+        )
+        fixture.pendingOperationStore.markInFlight(ep0Watched.id)
+
+        failDetailWrite = true
+        serverDetail = refreshed
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(initial.ref).collect { emissions += it }
+        }
+        refreshEntered.await()
+        refreshRelease.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server },
+            "Overlay read failure after write failure must not be reported as Origin.Server success",
+        )
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating)
+        assertEquals(Resource.Origin.Cache, failed.origin)
+        assertEquals("Cached overview", failed.value?.overview)
+        assertEquals(true, failed.value?.isFavorite)
+        assertEquals(WatchStatus.Watched, failed.value?.episodes?.get(0)?.watchedState?.status)
+        assertIs<DomainError.StorageFailure>(failed.lastFailure)
+
+        // Subsequent valid update must recover on the same live subscription.
+        failDetailWrite = false
+        failOverlayRead = false
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        val recovered = emissions.last()
+        assertFalse(recovered.isRevalidating)
+        assertEquals(null, recovered.lastFailure)
+        assertEquals(false, recovered.value?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
     fun detailRoundTripsThroughTheCacheWithEveryDetailOnlyBlockIntact() = runTest {
         // ADR-0056 的全部意义：季 / 集 / 演职人员 / 章节 / 外部链接 / 外部 id / 入库时间这几块
         // **只有 details 端点才有**，摘要里根本没有。它们能原样回来，详情页下半页才可能首帧就画出来。
@@ -8501,6 +8817,330 @@ class CachingMediaRepositoryTest {
         testScheduler.advanceUntilIdle()
 
         assertEquals(false, emissions.last().value?.movies?.first()?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun personDetailsFlowEndsRefreshWithErrorAndRecoversWhenCacheClearedRightAfterCommit() = runTest {
+        val initial = fullPersonDetail().copy(
+            overview = "Cached bio",
+            movies = fullPersonDetail().movies.map { it.copy(isFavorite = false) },
+        )
+        val refreshed = initial.copy(overview = "Fresh server bio")
+        val recovered = initial.copy(overview = "Recovered bio")
+        var serverPerson = initial
+        var now = 1_000L
+        var armedForPostCommitClear = false
+        var commitObserved = false
+        var clearTriggered = false
+        val postCommitCleared = CompletableDeferred<Unit>()
+        val refreshEntered = CompletableDeferred<Unit>()
+        val refreshRelease = CompletableDeferred<Unit>()
+        var triggerPostCommitClear: (() -> Unit)? = null
+        val recorder = SqlStatementRecorder(
+            onExecute = { sql ->
+                if (armedForPostCommitClear && sql.contains("INSERT OR REPLACE INTO CachedPersonDetail")) {
+                    commitObserved = true
+                }
+            },
+            onQuery = { sql ->
+                if (armedForPostCommitClear && commitObserved && !clearTriggered && sql.contains("FROM CachedPersonDetail")) {
+                    clearTriggered = true
+                    triggerPostCommitClear?.invoke()
+                    postCommitCleared.complete(Unit)
+                }
+            },
+        )
+        val base = CountingMediaDatasource(personDetailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                if (armedForPostCommitClear && !refreshEntered.isCompleted) {
+                    refreshEntered.complete(Unit)
+                    refreshRelease.await()
+                }
+                return DatasourceResult.Success(serverPerson)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.personDetails(initial.ref))
+        val movieId = initial.movies.first().ref.mediaId.value
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+
+        triggerPostCommitClear = {
+            kotlinx.coroutines.CoroutineScope(EmptyCoroutineContext).launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { fixture.sqlCacheLifecycle.clearAll() }
+        }
+
+        armedForPostCommitClear = true
+        now = 2_000L
+        serverPerson = refreshed
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(initial.ref).collect { emissions += it }
+        }
+        refreshEntered.await()
+        refreshRelease.complete(Unit)
+        postCommitCleared.await()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(clearTriggered, "Post-commit clear signal must have fired before read-back")
+        assertTrue(emissions.none { it.origin == Resource.Origin.Server }, "Cleared read-back must not emit Server success")
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating, "Refresh must end instead of hanging when cache is cleared after commit")
+        assertEquals("Cached bio", failed.value?.overview)
+        assertEquals(true, failed.value?.movies?.first()?.isFavorite)
+        assertEquals(Resource.Origin.Cache, failed.origin)
+        assertIs<DomainError.NotFound>(failed.lastFailure)
+
+        // Subsequent valid update must recover on the same live subscription.
+        armedForPostCommitClear = false
+        now = 3_000L
+        serverPerson = recovered
+        assertSuccess(fixture.repository.personDetails(initial.ref))
+        testScheduler.advanceUntilIdle()
+
+        val afterRecovery = emissions.last()
+        assertFalse(afterRecovery.isRevalidating)
+        assertEquals(null, afterRecovery.lastFailure)
+        assertEquals("Recovered bio", afterRecovery.value?.overview)
+        assertEquals(true, afterRecovery.value?.movies?.first()?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun personDetailsFlowEndsRefreshWithErrorAndRecoversWhenPostCommitReadBackIsCorrupt() = runTest {
+        val initial = fullPersonDetail().copy(
+            overview = "Cached bio",
+            movies = fullPersonDetail().movies.map { it.copy(isFavorite = false) },
+        )
+        val refreshed = initial.copy(overview = "Fresh server bio")
+        val recovered = initial.copy(overview = "Recovered bio")
+        var serverPerson = initial
+        var now = 1_000L
+        var armedForCorrupt = false
+        var commitObserved = false
+        var corruptTriggered = false
+        val postCommitCorrupted = CompletableDeferred<Unit>()
+        val refreshEntered = CompletableDeferred<Unit>()
+        val refreshRelease = CompletableDeferred<Unit>()
+        var triggerPostCommitCorrupt: (() -> Unit)? = null
+        val recorder = SqlStatementRecorder(
+            onExecute = { sql ->
+                if (armedForCorrupt && sql.contains("INSERT OR REPLACE INTO CachedPersonDetail")) {
+                    commitObserved = true
+                }
+            },
+            onQuery = { sql ->
+                if (armedForCorrupt && commitObserved && !corruptTriggered && sql.contains("FROM CachedPersonDetail")) {
+                    corruptTriggered = true
+                    triggerPostCommitCorrupt?.invoke()
+                    postCommitCorrupted.complete(Unit)
+                }
+            },
+        )
+        val base = CountingMediaDatasource(personDetailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                if (armedForCorrupt && !refreshEntered.isCompleted) {
+                    refreshEntered.complete(Unit)
+                    refreshRelease.await()
+                }
+                return DatasourceResult.Success(serverPerson)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.personDetails(initial.ref))
+        val movieId = initial.movies.first().ref.mediaId.value
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+
+        triggerPostCommitCorrupt = {
+            fixture.driver.execute(
+                identifier = null,
+                sql = "UPDATE CachedPersonDetail SET payload = '{corrupt' WHERE person_id = '${initial.ref.personId.value}'",
+                parameters = 0,
+                binders = null,
+            )
+        }
+
+        armedForCorrupt = true
+        now = 2_000L
+        serverPerson = refreshed
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(initial.ref).collect { emissions += it }
+        }
+        refreshEntered.await()
+        refreshRelease.complete(Unit)
+        postCommitCorrupted.await()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(corruptTriggered, "Post-commit corrupt signal must have fired before read-back")
+        assertTrue(emissions.none { it.origin == Resource.Origin.Server }, "Corrupt read-back must not emit Server success")
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating, "Refresh must end instead of hanging when read-back is Corrupt")
+        assertEquals("Cached bio", failed.value?.overview)
+        assertEquals(true, failed.value?.movies?.first()?.isFavorite)
+        assertEquals(Resource.Origin.Cache, failed.origin)
+        assertIs<DomainError.Validation>(failed.lastFailure)
+
+        // Subsequent valid update must recover on the same live subscription.
+        armedForCorrupt = false
+        now = 3_000L
+        serverPerson = recovered
+        assertSuccess(fixture.repository.personDetails(initial.ref))
+        testScheduler.advanceUntilIdle()
+
+        val afterRecovery = emissions.last()
+        assertFalse(afterRecovery.isRevalidating)
+        assertEquals(null, afterRecovery.lastFailure)
+        assertEquals("Recovered bio", afterRecovery.value?.overview)
+        assertEquals(true, afterRecovery.value?.movies?.first()?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun personDetailsFlowReportsStorageFailureWhenEffectiveUserStateOverlayReadFailsAfterWriteFailure() = runTest {
+        val basePerson = fullPersonDetail()
+        val initial = basePerson.copy(
+            overview = "Cached bio",
+            movies = basePerson.movies.map {
+                it.copy(
+                    isFavorite = false,
+                    watchedState = WatchedState(serverId, userId, it.ref.mediaId, WatchStatus.Unwatched),
+                )
+            },
+        )
+        val refreshed = initial.copy(overview = "Fresh un-overlaid bio")
+        var failPersonWrite = false
+        var failOverlayRead = false
+        var serverPerson = initial
+        val refreshEntered = CompletableDeferred<Unit>()
+        val refreshRelease = CompletableDeferred<Unit>()
+        val recorder = SqlStatementRecorder(
+            onExecute = { sql ->
+                if (failPersonWrite && sql.contains("INSERT OR REPLACE INTO CachedPersonDetail")) {
+                    failOverlayRead = true
+                    error("Simulated person detail cache write failure")
+                }
+            },
+            onQuery = { sql ->
+                if (failOverlayRead && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                    error("Simulated effective user state read failure")
+                }
+            },
+        )
+        val base = CountingMediaDatasource(personDetailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> {
+                if (failPersonWrite && !refreshEntered.isCompleted) {
+                    refreshEntered.complete(Unit)
+                    refreshRelease.await()
+                }
+                return DatasourceResult.Success(serverPerson)
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { 4_000L },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.personDetails(initial.ref))
+        val movieId = initial.movies.first().ref.mediaId.value
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+        val watchedOp = fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Watched.name,
+            ),
+        )
+        fixture.pendingOperationStore.markInFlight(watchedOp.id)
+
+        failPersonWrite = true
+        serverPerson = refreshed
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(initial.ref).collect { emissions += it }
+        }
+        refreshEntered.await()
+        refreshRelease.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            emissions.none { it.origin == Resource.Origin.Server },
+            "Overlay read failure after write failure must not be reported as Origin.Server success",
+        )
+        val failed = emissions.last()
+        assertFalse(failed.isRevalidating)
+        assertEquals(Resource.Origin.Cache, failed.origin)
+        assertEquals("Cached bio", failed.value?.overview)
+        assertEquals(true, failed.value?.movies?.first()?.isFavorite)
+        assertEquals(WatchStatus.Watched, failed.value?.movies?.first()?.watchedState?.status)
+        assertIs<DomainError.StorageFailure>(failed.lastFailure)
+
+        // Subsequent valid update must recover on the same live subscription.
+        failPersonWrite = false
+        failOverlayRead = false
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        val recovered = emissions.last()
+        assertFalse(recovered.isRevalidating)
+        assertEquals(null, recovered.lastFailure)
+        assertEquals(false, recovered.value?.movies?.first()?.isFavorite)
         job.cancel()
     }
 

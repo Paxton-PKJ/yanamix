@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlin.coroutines.CoroutineContext
@@ -423,6 +425,7 @@ class CachingMediaRepository internal constructor(
     private fun <T> observeRealtimeResource(
         serverId: ServerId,
         observeCached: (CacheScope) -> Flow<CacheRead<T>>,
+        readCached: (CacheScope) -> CacheRead<T>,
         refresh: suspend (DatasourceAuthSession, CacheScope) -> RealtimeRefresh<T>,
         applyEffectiveUserStates: (CacheScope, T) -> T = { _, value -> value },
     ): Flow<Resource<T>> {
@@ -444,18 +447,64 @@ class CachingMediaRepository internal constructor(
                 return@withNewTrace
             }
             val scope = CacheScope(serverId, session.user.id)
+            val readGeneration = sqlCacheLifecycle.observeReadGeneration(scope).first { !it.isClearing }
             val snapshots = observeCached(scope)
                 .shareIn(this@channelFlow, SharingStarted.Eagerly, replay = 1)
-            val currentSnapshot = MutableStateFlow(snapshots.first())
-            val revalidation = MutableStateFlow<RealtimeRevalidation<T>>(RealtimeRevalidation.Running)
+            val initialRead = snapshots.first()
+            val state = MutableStateFlow(
+                RealtimeState(
+                    snapshot = initialRead,
+                    retainedHit = initialRead as? CacheRead.Hit<T>,
+                    revalidation = RealtimeRevalidation.Running,
+                ),
+            )
+            val stateLock = Mutex()
+            var confirmedCommitEpochMs: Long? = null
 
             launch(start = CoroutineStart.UNDISPATCHED) {
-                snapshots.collect { read -> currentSnapshot.value = read }
+                snapshots.collect { read ->
+                    stateLock.withLock {
+                        val current = state.value
+                        val confirmed = confirmedCommitEpochMs
+                        val effectiveRead = if (
+                            confirmed != null &&
+                            (read !is CacheRead.Hit || read.lastLoadedAtEpochMs < confirmed)
+                        ) {
+                            val verified = try {
+                                readCached(scope)
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (_: Throwable) {
+                                read
+                            }
+                            if (verified is CacheRead.Hit && verified.lastLoadedAtEpochMs >= confirmed) {
+                                verified
+                            } else {
+                                confirmedCommitEpochMs = null
+                                verified
+                            }
+                        } else {
+                            read
+                        }
+                        val nextRevalidation = if (
+                            current.revalidation is RealtimeRevalidation.Failed &&
+                            effectiveRead is CacheRead.Hit &&
+                            effectiveRead != current.snapshot
+                        ) {
+                            RealtimeRevalidation.Idle
+                        } else {
+                            current.revalidation
+                        }
+                        state.value = RealtimeState(
+                            snapshot = effectiveRead,
+                            retainedHit = (effectiveRead as? CacheRead.Hit<T>) ?: current.retainedHit,
+                            revalidation = nextRevalidation,
+                        )
+                    }
+                }
             }
             launch(start = CoroutineStart.UNDISPATCHED) {
-                combine(currentSnapshot, revalidation) { read, state ->
-                    read.toRealtimeResource(state)
-                }.distinctUntilChanged().collect { send(it) }
+                state.map { it.toResource() }.distinctUntilChanged().collect { send(it) }
             }
 
             val refreshed = refresh(session, scope)
@@ -463,45 +512,160 @@ class CachingMediaRepository internal constructor(
                 is DomainResult.Success -> {
                     val committedAtEpochMs = refreshed.committedAtEpochMs
                     if (committedAtEpochMs != null) {
-                        val committed = (currentSnapshot.value as? CacheRead.Hit)
-                            ?.takeIf { read -> read.lastLoadedAtEpochMs >= committedAtEpochMs }
-                            ?: snapshots.first { read ->
-                                read is CacheRead.Hit && read.lastLoadedAtEpochMs >= committedAtEpochMs
-                            } as CacheRead.Hit<T>
-                        val current = currentSnapshot.value
-                        if (current !is CacheRead.Hit || current.lastLoadedAtEpochMs < committedAtEpochMs) {
-                            currentSnapshot.value = committed
+                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                            stateLock.withLock {
+                                state.value = state.value.copy(
+                                    snapshot = CacheRead.Miss,
+                                    revalidation = RealtimeRevalidation.Failed(
+                                        DomainError.NotFound(
+                                            "Cache refresh completed but the cached snapshot was cleared.",
+                                        ),
+                                    ),
+                                )
+                            }
+                            return@withNewTrace
                         }
-                        revalidation.value = RealtimeRevalidation.Succeeded(
-                            value = committed.value,
-                            loadedAt = Instant.fromEpochMilliseconds(committed.lastLoadedAtEpochMs),
-                        )
-                        // Give the server-origin terminal state its own observable turn before the committed
-                        // SQL snapshot takes over. This is scheduling, not a time threshold.
-                        yield()
-                        revalidation.value = RealtimeRevalidation.Idle
+                        val readBack = try {
+                            readCached(scope)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Throwable) {
+                            logger?.log(
+                                LogLevel.Warning,
+                                tag = cacheLogTag,
+                                message = "详情刷新提交后回读失败：${error.message ?: error::class.simpleName}",
+                                context = LogContext(domain = LogDomain.Library),
+                            )
+                            stateLock.withLock {
+                                state.value = state.value.copy(
+                                    revalidation = RealtimeRevalidation.Failed(
+                                        DomainError.StorageFailure(
+                                            "Detail cache read-back failed after refresh.",
+                                            error.message,
+                                        ),
+                                    ),
+                                )
+                            }
+                            return@withNewTrace
+                        }
+                        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                            stateLock.withLock {
+                                state.value = state.value.copy(
+                                    snapshot = CacheRead.Miss,
+                                    revalidation = RealtimeRevalidation.Failed(
+                                        DomainError.NotFound(
+                                            "Cache refresh completed but the cached snapshot was cleared.",
+                                        ),
+                                    ),
+                                )
+                            }
+                            return@withNewTrace
+                        }
+                        when (readBack) {
+                            is CacheRead.Hit -> if (readBack.lastLoadedAtEpochMs >= committedAtEpochMs) {
+                                stateLock.withLock {
+                                    confirmedCommitEpochMs = readBack.lastLoadedAtEpochMs
+                                    state.value = RealtimeState(
+                                        snapshot = readBack,
+                                        retainedHit = readBack,
+                                        revalidation = RealtimeRevalidation.Succeeded(
+                                            value = readBack.value,
+                                            loadedAt = Instant.fromEpochMilliseconds(readBack.lastLoadedAtEpochMs),
+                                        ),
+                                    )
+                                }
+                                // Give the server-origin terminal state its own observable turn before the committed
+                                // SQL snapshot takes over. This is scheduling, not a time threshold.
+                                yield()
+                                stateLock.withLock {
+                                    val current = state.value
+                                    if (current.revalidation is RealtimeRevalidation.Succeeded) {
+                                        state.value = current.copy(revalidation = RealtimeRevalidation.Idle)
+                                    }
+                                }
+                            } else {
+                                stateLock.withLock {
+                                    state.value = state.value.copy(
+                                        revalidation = RealtimeRevalidation.Failed(
+                                            DomainError.NotFound(
+                                                "Cache refresh completed but the committed snapshot was not found.",
+                                            ),
+                                        ),
+                                    )
+                                }
+                            }
+                            CacheRead.Miss -> stateLock.withLock {
+                                state.value = state.value.copy(
+                                    snapshot = CacheRead.Miss,
+                                    revalidation = RealtimeRevalidation.Failed(
+                                        DomainError.NotFound(
+                                            "Cache refresh completed but the cached snapshot was not found.",
+                                        ),
+                                    ),
+                                )
+                            }
+                            is CacheRead.Corrupt -> stateLock.withLock {
+                                state.value = state.value.copy(
+                                    snapshot = readBack,
+                                    revalidation = RealtimeRevalidation.Failed(
+                                        DomainError.Validation(readBack.reason),
+                                    ),
+                                )
+                            }
+                        }
                     } else {
-                        val loadedAtEpochMs = clock()
                         val overlaid = try {
                             applyEffectiveUserStates(scope, result.value)
                         } catch (error: CancellationException) {
                             throw error
-                        } catch (_: Throwable) {
-                            (currentSnapshot.value as? CacheRead.Hit)?.value ?: result.value
+                        } catch (error: Throwable) {
+                            logger?.log(
+                                LogLevel.Warning,
+                                tag = cacheLogTag,
+                                message = "详情缓存写失败后的有效用户态叠加读取失败：${error.message ?: error::class.simpleName}",
+                                context = LogContext(domain = LogDomain.Library),
+                            )
+                            stateLock.withLock {
+                                state.value = state.value.copy(
+                                    revalidation = RealtimeRevalidation.Failed(
+                                        DomainError.StorageFailure(
+                                            "Failed to read effective user states after detail cache write failure.",
+                                            error.message,
+                                        ),
+                                    ),
+                                )
+                            }
+                            return@withNewTrace
                         }
-                        currentSnapshot.value = CacheRead.Hit(overlaid, loadedAtEpochMs)
-                        revalidation.value = RealtimeRevalidation.Succeeded(
-                            value = overlaid,
-                            loadedAt = Instant.fromEpochMilliseconds(loadedAtEpochMs),
-                        )
+                        val loadedAtEpochMs = clock()
+                        val syntheticHit = CacheRead.Hit(overlaid, loadedAtEpochMs)
+                        stateLock.withLock {
+                            state.value = RealtimeState(
+                                snapshot = syntheticHit,
+                                retainedHit = syntheticHit,
+                                revalidation = RealtimeRevalidation.Succeeded(
+                                    value = overlaid,
+                                    loadedAt = Instant.fromEpochMilliseconds(loadedAtEpochMs),
+                                ),
+                            )
+                        }
                         // Give the server-origin terminal state its own observable turn before returning
                         // to Idle so subsequent SQLite snapshot emissions are never blocked.
                         yield()
-                        revalidation.value = RealtimeRevalidation.Idle
+                        stateLock.withLock {
+                            val current = state.value
+                            if (current.revalidation is RealtimeRevalidation.Succeeded) {
+                                state.value = current.copy(revalidation = RealtimeRevalidation.Idle)
+                            }
+                        }
                     }
                 }
                 is DomainResult.Failure -> {
-                    revalidation.value = RealtimeRevalidation.Failed(result.error)
+                    stateLock.withLock {
+                        state.value = state.value.copy(
+                            revalidation = RealtimeRevalidation.Failed(result.error),
+                        )
+                    }
                 }
             }
         }
@@ -786,6 +950,7 @@ class CachingMediaRepository internal constructor(
     override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = observeRealtimeResource(
         serverId = ref.serverId,
         observeCached = { scope -> cacheSnapshots.observeCachedDetail(scope, ref) },
+        readCached = { scope -> cacheSnapshots.readCachedDetail(scope, ref) },
         refresh = { session, scope -> refreshDetail(session, scope, ref) },
         applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
     )
@@ -925,6 +1090,7 @@ class CachingMediaRepository internal constructor(
     override fun observePersonDetails(ref: PersonRef): Flow<Resource<PersonDetail>> = observeRealtimeResource(
         serverId = ref.serverId,
         observeCached = { scope -> cacheSnapshots.observeCachedPersonDetail(scope, ref) },
+        readCached = { scope -> cacheSnapshots.readCachedPersonDetail(scope, ref) },
         refresh = { session, scope -> refreshPersonDetail(session, scope, ref) },
         applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
     )
@@ -1522,33 +1688,75 @@ class CachingMediaRepository internal constructor(
     }
 
 
-    private fun <T> CacheRead<T>.toRealtimeResource(
-        revalidation: RealtimeRevalidation<T>,
-    ): Resource<T> = when (revalidation) {
+    private fun <T> RealtimeState<T>.toResource(): Resource<T> = when (val state = revalidation) {
         is RealtimeRevalidation.Succeeded -> Resource(
-            value = revalidation.value,
+            value = state.value,
             origin = Resource.Origin.Server,
-            lastLoadedAt = revalidation.loadedAt,
+            lastLoadedAt = state.loadedAt,
             isRevalidating = false,
             lastFailure = null,
         )
-        RealtimeRevalidation.Idle,
-        RealtimeRevalidation.Running,
-        is RealtimeRevalidation.Failed,
-        -> when (this) {
+        RealtimeRevalidation.Running -> {
+            val hit = (snapshot as? CacheRead.Hit<T>) ?: retainedHit
+            if (hit != null) {
+                Resource(
+                    value = hit.value,
+                    origin = Resource.Origin.Cache,
+                    lastLoadedAt = Instant.fromEpochMilliseconds(hit.lastLoadedAtEpochMs),
+                    isRevalidating = true,
+                    lastFailure = null,
+                )
+            } else {
+                Resource(
+                    value = null,
+                    origin = Resource.Origin.None,
+                    lastLoadedAt = null,
+                    isRevalidating = true,
+                    lastFailure = null,
+                )
+            }
+        }
+        is RealtimeRevalidation.Failed -> {
+            val hit = (snapshot as? CacheRead.Hit<T>) ?: retainedHit
+            if (hit != null) {
+                Resource(
+                    value = hit.value,
+                    origin = Resource.Origin.Cache,
+                    lastLoadedAt = Instant.fromEpochMilliseconds(hit.lastLoadedAtEpochMs),
+                    isRevalidating = false,
+                    lastFailure = state.error,
+                )
+            } else {
+                Resource(
+                    value = null,
+                    origin = Resource.Origin.None,
+                    lastLoadedAt = null,
+                    isRevalidating = false,
+                    lastFailure = state.error,
+                )
+            }
+        }
+        RealtimeRevalidation.Idle -> when (val read = snapshot) {
             is CacheRead.Hit -> Resource(
-                value = value,
+                value = read.value,
                 origin = Resource.Origin.Cache,
-                lastLoadedAt = Instant.fromEpochMilliseconds(lastLoadedAtEpochMs),
-                isRevalidating = revalidation is RealtimeRevalidation.Running,
-                lastFailure = (revalidation as? RealtimeRevalidation.Failed)?.error,
+                lastLoadedAt = Instant.fromEpochMilliseconds(read.lastLoadedAtEpochMs),
+                isRevalidating = false,
+                lastFailure = null,
             )
-            CacheRead.Miss, is CacheRead.Corrupt -> Resource(
+            CacheRead.Miss -> Resource(
                 value = null,
                 origin = Resource.Origin.None,
                 lastLoadedAt = null,
-                isRevalidating = revalidation is RealtimeRevalidation.Running,
-                lastFailure = (revalidation as? RealtimeRevalidation.Failed)?.error,
+                isRevalidating = false,
+                lastFailure = null,
+            )
+            is CacheRead.Corrupt -> Resource(
+                value = null,
+                origin = Resource.Origin.None,
+                lastLoadedAt = null,
+                isRevalidating = false,
+                lastFailure = DomainError.Validation(read.reason),
             )
         }
     }
@@ -1728,6 +1936,12 @@ class CachingMediaRepository internal constructor(
         val cache: CacheIdentity,
         val session: SessionFingerprint,
         val generation: SqlCacheLifecycle.ReadGeneration,
+    )
+
+    private data class RealtimeState<T>(
+        val snapshot: CacheRead<T>,
+        val retainedHit: CacheRead.Hit<T>?,
+        val revalidation: RealtimeRevalidation<T>,
     )
 
     private sealed interface RealtimeRevalidation<out T> {
