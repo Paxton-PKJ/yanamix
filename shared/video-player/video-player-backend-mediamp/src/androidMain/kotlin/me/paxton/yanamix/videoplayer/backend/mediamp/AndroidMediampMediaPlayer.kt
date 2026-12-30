@@ -1164,6 +1164,9 @@ internal class AndroidMediampEventDispatcher(
                                     if (!playingIntervalActive || event.from != PlayerState.Buffering) {
                                         playingIntervalActive = true
                                         keep[i] = true
+                                        if (lastPositionSinceAnchor >= 0) {
+                                            keep[lastPositionSinceAnchor] = true
+                                        }
                                     }
                                 }
                                 // Pure Playing <-> Buffering oscillation within the same playing interval

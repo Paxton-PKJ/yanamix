@@ -1756,4 +1756,132 @@ class AndroidMediampMediaPlayerStateTest {
             )
         }
     }
+
+    @Test
+    fun pausedToBufferingToPlayingResumePreservesEveryConsumedResumePositionAcrossCompaction() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        dispatcher.beginSession(1L)
+
+        val gate = CompletableDeferred<Unit>()
+        val firstReceived = CompletableDeferred<Unit>()
+        val collected = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                collected += event
+                if (collected.size == 1) {
+                    firstReceived.complete(Unit)
+                    gate.await()
+                }
+            }
+        }
+
+        assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        firstReceived.await()
+
+        val expectedPausePositions = mutableListOf<PlayerPosition>()
+        val expectedResumePositions = mutableListOf<PlayerPosition>()
+        val expectedPauseResumeSequence = mutableListOf<PlayerState>()
+        for (i in 1..40) {
+            val pausePos = PlayerPosition(i.seconds)
+            val resumePos = PlayerPosition(i.seconds + 500.milliseconds)
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.PositionChanged(pausePos)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Buffering)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.PositionChanged(resumePos)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
+            expectedPausePositions += pausePos
+            expectedResumePositions += resumePos
+            expectedPauseResumeSequence += PlayerState.Paused
+            expectedPauseResumeSequence += PlayerState.Playing
+        }
+
+        assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected compaction to trigger")
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        var currentPosition: PlayerPosition? = null
+        val consumedPausePositions = mutableListOf<PlayerPosition?>()
+        val consumedResumePositions = mutableListOf<PlayerPosition?>()
+        val consumedPauseResumeSequence = mutableListOf<PlayerState>()
+        for (event in collected.drop(1)) {
+            when (event) {
+                is PlayerEvent.PositionChanged -> currentPosition = event.position
+                is PlayerEvent.StateChanged -> when (event.to) {
+                    PlayerState.Paused -> {
+                        consumedPausePositions += currentPosition
+                        consumedPauseResumeSequence += PlayerState.Paused
+                    }
+                    PlayerState.Playing -> {
+                        consumedResumePositions += currentPosition
+                        consumedPauseResumeSequence += PlayerState.Playing
+                    }
+                    else -> Unit
+                }
+                else -> Unit
+            }
+        }
+
+        assertEquals(40, consumedPauseResumeSequence.count { it == PlayerState.Paused })
+        assertEquals(40, consumedPauseResumeSequence.count { it == PlayerState.Playing })
+        assertEquals(expectedPauseResumeSequence, consumedPauseResumeSequence)
+        assertEquals<List<PlayerPosition?>>(expectedPausePositions, consumedPausePositions)
+        val matchedResumeCount = expectedResumePositions.indices.count { idx ->
+            consumedResumePositions.getOrNull(idx) == expectedResumePositions[idx]
+        }
+        assertEquals<List<PlayerPosition?>>(
+            expectedResumePositions,
+            consumedResumePositions,
+            "Expected all 40/40 resume positions to match, got $matchedResumeCount/40",
+        )
+    }
+
+    @Test
+    fun purePlayingBufferingJitterWithPositionTicksStillCompactsWithinSinglePlaybackInterval() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        dispatcher.beginSession(1L)
+
+        val gate = CompletableDeferred<Unit>()
+        val firstReceived = CompletableDeferred<Unit>()
+        val collected = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                collected += event
+                if (collected.size == 1) {
+                    firstReceived.complete(Unit)
+                    gate.await()
+                }
+            }
+        }
+
+        assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        firstReceived.await()
+
+        for (i in 1..200) {
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.PositionChanged(PlayerPosition((i * 100).milliseconds))))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Buffering)))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.PositionChanged(PlayerPosition((i * 100 + 50).milliseconds))))
+            assertTrue(dispatcher.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
+        }
+
+        assertTrue(dispatcher.totalSubscriberCompactionCount() > 0, "Expected jitter compaction to trigger")
+        assertTrue(
+            dispatcher.maxSubscriberQueueSize() <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            "Pure Playing <-> Buffering jitter with position ticks exceeded watermark: size=${dispatcher.maxSubscriberQueueSize()}",
+        )
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        collector.cancel()
+
+        val positionEvents = collected.drop(1).filterIsInstance<PlayerEvent.PositionChanged>()
+        assertEquals(PlayerPosition(20_050.milliseconds), positionEvents.last().position)
+        assertTrue(
+            positionEvents.size <= AndroidMediampEventDispatcher.DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+            "Expected intermediate jitter positions to be compacted, got ${positionEvents.size}",
+        )
+    }
 }
