@@ -27,21 +27,37 @@ private val pendingProgressJson = DataJson.strictQueuePayload
 suspend fun PendingOperationStore.enqueueProgress(
     report: PlaybackProgressReport,
     lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
-): PendingOperationRecord = enqueue(
-    PendingOperationInput(
-        serverId = report.serverId.value,
-        userId = report.userId.value,
-        entityId = report.mediaId.value,
-        kind = PendingOperationKind.SetProgress,
-        payload = pendingProgressJson.encodeToString(
-            PendingProgressPayload(
-                positionMs = report.position.inWholeMilliseconds,
-                durationMs = report.duration?.inWholeMilliseconds,
-                lastPlayedEpochMs = lastPlayedEpochMs,
-                isPaused = report.isPaused,
-                playSessionId = report.playSessionId,
-                mediaSourceId = report.mediaSourceId,
-            ),
+): PendingOperationRecord = enqueue(progressInput(report, lastPlayedEpochMs))
+
+suspend fun PendingOperationStore.enqueueProgressIfCurrent(
+    report: PlaybackProgressReport,
+    lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
+): PendingOperationRecord? {
+    val input = progressInput(report, lastPlayedEpochMs)
+    val expectedDeletionEpoch = report.serverDeletionEpoch
+    return if (expectedDeletionEpoch != null) {
+        enqueueIfCurrent(input, expectedDeletionEpoch = expectedDeletionEpoch)
+    } else {
+        enqueue(input)
+    }
+}
+
+private fun progressInput(
+    report: PlaybackProgressReport,
+    lastPlayedEpochMs: Long,
+): PendingOperationInput = PendingOperationInput(
+    serverId = report.serverId.value,
+    userId = report.userId.value,
+    entityId = report.mediaId.value,
+    kind = PendingOperationKind.SetProgress,
+    payload = pendingProgressJson.encodeToString(
+        PendingProgressPayload(
+            positionMs = report.position.inWholeMilliseconds,
+            durationMs = report.duration?.inWholeMilliseconds,
+            lastPlayedEpochMs = lastPlayedEpochMs,
+            isPaused = report.isPaused,
+            playSessionId = report.playSessionId,
+            mediaSourceId = report.mediaSourceId,
         ),
     ),
 )
@@ -55,25 +71,53 @@ suspend fun PendingOperationStore.enqueueProgressForSession(
     report: PlaybackProgressReport,
     clientPlaybackSessionId: String?,
     lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
-): PendingOperationRecord? = enqueueProgressForSessionInternal(
-    input = PendingOperationInput(
-        serverId = report.serverId.value,
-        userId = report.userId.value,
-        entityId = report.mediaId.value,
-        kind = PendingOperationKind.SetProgress,
-        payload = pendingProgressJson.encodeToString(
-            PendingProgressPayload(
-                positionMs = report.position.inWholeMilliseconds,
-                durationMs = report.duration?.inWholeMilliseconds,
-                lastPlayedEpochMs = lastPlayedEpochMs,
-                isPaused = report.isPaused,
-                playSessionId = report.playSessionId,
-                mediaSourceId = report.mediaSourceId,
-                clientPlaybackSessionId = clientPlaybackSessionId,
-            ),
+): PendingOperationRecord? = when (
+    val outcome = enqueueProgressForSessionInternal(
+        input = progressInputForSession(report, clientPlaybackSessionId, lastPlayedEpochMs),
+        clientPlaybackSessionId = clientPlaybackSessionId,
+        expectedDeletionEpoch = null,
+    )
+) {
+    is SessionProgressEnqueueOutcome.Enqueued -> outcome.record
+    SessionProgressEnqueueOutcome.Suppressed,
+    SessionProgressEnqueueOutcome.ServerDeleted,
+    -> null
+}
+
+/**
+ * Session-aware and server-deletion-epoch-fenced progress enqueue for production playback sinks.
+ * Distinguishes late same-session suppression (non-error) from server-deletion rejection.
+ */
+internal suspend fun PendingOperationStore.enqueueProgressForSessionIfCurrent(
+    report: PlaybackProgressReport,
+    clientPlaybackSessionId: String?,
+    lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
+): SessionProgressEnqueueOutcome = enqueueProgressForSessionInternal(
+    input = progressInputForSession(report, clientPlaybackSessionId, lastPlayedEpochMs),
+    clientPlaybackSessionId = clientPlaybackSessionId,
+    expectedDeletionEpoch = report.serverDeletionEpoch,
+)
+
+private fun progressInputForSession(
+    report: PlaybackProgressReport,
+    clientPlaybackSessionId: String?,
+    lastPlayedEpochMs: Long,
+): PendingOperationInput = PendingOperationInput(
+    serverId = report.serverId.value,
+    userId = report.userId.value,
+    entityId = report.mediaId.value,
+    kind = PendingOperationKind.SetProgress,
+    payload = pendingProgressJson.encodeToString(
+        PendingProgressPayload(
+            positionMs = report.position.inWholeMilliseconds,
+            durationMs = report.duration?.inWholeMilliseconds,
+            lastPlayedEpochMs = lastPlayedEpochMs,
+            isPaused = report.isPaused,
+            playSessionId = report.playSessionId,
+            mediaSourceId = report.mediaSourceId,
+            clientPlaybackSessionId = clientPlaybackSessionId,
         ),
     ),
-    clientPlaybackSessionId = clientPlaybackSessionId,
 )
 
 internal fun decodePendingProgressPayload(payload: String): PendingProgressPayload =

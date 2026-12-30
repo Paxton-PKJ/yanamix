@@ -8,7 +8,9 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
@@ -26,11 +28,32 @@ import kotlinx.coroutines.test.runTest
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
+import me.paxton.yanamix.data.media.CacheIdentity
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
+import me.paxton.yanamix.data.media.CacheRefreshIntent
+import me.paxton.yanamix.data.media.CachingMediaRepository
+import me.paxton.yanamix.data.media.RealDataChangeBus
+import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
+import me.paxton.yanamix.data.media.SharedScopeMediaGc
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.repository.DataChangeEvent
+import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
+import me.paxton.yanamix.playback.session.PlaybackProgressReportReason
+import me.paxton.yanamix.playback.session.PlaybackProgressSink
+import me.paxton.yanamix.playback.session.PlaybackSessionPrepareRequest
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceError
@@ -2816,6 +2839,1047 @@ class PendingOperationSynchronizerTest {
     }
 
     @Test
+    fun deleteServerQueueDiscardFailureNeverReplaysStaleOperationsAfterReAddingSameAddress() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val coordinator = CacheInFlightCoordinator()
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache, inFlightCoordinator = coordinator)
+        val datasource = AuthCapableMultiServerDatasource()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        var failQueueDiscard = true
+        var failRollbackOnce = true
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = { coordinator.invalidateServer(it.value) },
+            discardPendingOperations = { serverId ->
+                if (failQueueDiscard) {
+                    // Fail rollback of emby.servers on the first delete so server info remains removed while queue discard fails.
+                    if (failRollbackOnce) {
+                        failRollbackOnce = false
+                        settings.failNextStringWrite("emby.servers")
+                    }
+                    error("simulated sqlite queue discard failure")
+                }
+                synchronizer.discardServer(serverId)
+            },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+
+        val alphaLogin = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://alpha.example.test", "user-a", "secret")),
+        ).value
+        val betaLogin = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://beta.example.test", "user-b", "secret")),
+        ).value
+        val alphaId = alphaLogin.server.id
+        val betaId = betaLogin.server.id
+
+        // Queue stale operations for two users on alpha and one user on beta.
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a", "media-stale-a1", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a2", "media-stale-a2", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(betaId.value, "user-b", "media-keep-b1", PendingOperationKind.SetFavorite, "true"))
+
+        // Capture write epochs and start an in-flight coordinator operation for alpha & beta.
+        val alphaScope = CacheScope(alphaId, UserId("user-a"))
+        val betaScope = CacheScope(betaId, UserId("user-b"))
+        val alphaEpochBefore = sqlCacheLifecycle.currentWriteEpoch(alphaScope)
+        val betaEpochBefore = sqlCacheLifecycle.currentWriteEpoch(betaScope)
+        val inFlightEntered = CompletableDeferred<Unit>()
+        val releaseInFlight = CompletableDeferred<Unit>()
+        var alphaCommitAllowed: Boolean? = null
+        var alphaCommitRan = false
+        val inFlightJob = async {
+            coordinator.execute(
+                identity = CacheIdentity(alphaId.value, "user-a", "media-list", "k1"),
+                intent = CacheRefreshIntent.ForceRefresh,
+            ) { commitIfCurrent ->
+                inFlightEntered.complete(Unit)
+                releaseInFlight.await()
+                alphaCommitAllowed = commitIfCurrent {
+                    alphaCommitRan = true
+                    true
+                }
+                Unit
+            }
+        }
+        inFlightEntered.await()
+
+        val firstDelete = repository.deleteServer(alphaId)
+        assertIs<DomainResult.Failure>(firstDelete, "queue discard failure must not pretend to succeed")
+
+        // In-flight cache write for alpha must be invalidated; beta's write epoch must remain untouched.
+        releaseInFlight.complete(Unit)
+        inFlightJob.await()
+        assertEquals(false, alphaCommitAllowed, "in-flight cache commit for deleted server must be invalidated")
+        assertFalse(alphaCommitRan, "in-flight cache commit block must not execute after server deletion invalidation")
+        assertFalse(sqlCacheLifecycle.isCurrentWriteEpoch(alphaScope, alphaEpochBefore))
+        assertTrue(sqlCacheLifecycle.isCurrentWriteEpoch(betaScope, betaEpochBefore))
+
+        // Retrying deleteServer while queue discard still fails must NOT pretend to succeed.
+        val retryDelete = repository.deleteServer(alphaId)
+        assertIs<DomainResult.Failure>(retryDelete, "retry must still fail while stale queue remains uncleaned")
+
+        // Simulate app restart with fresh repository + synchronizer on the same persistent stores,
+        // and re-add the EXACT SAME address https://alpha.example.test without retrying deleteServer first.
+        syncScope.cancel()
+        failQueueDiscard = false
+        val restartedScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val restartedSynchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = restartedScope,
+            clock = { 2_000L },
+            backoffDelay = { _ -> },
+        )
+        val restartedRepository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = { coordinator.invalidateServer(it.value) },
+            discardPendingOperations = { restartedSynchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { restartedSynchronizer.onSessionUpdated(it) },
+        )
+
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            restartedRepository.login(ServerLoginRequest("https://alpha.example.test", "user-a", "secret")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id, "re-adding same address produces the same serverId")
+
+        restartedSynchronizer.drainOnce()
+
+        assertEquals(0, datasource.favoriteCalls[alphaId.value] ?: 0, "stale queued operations for re-added server must NEVER be sent")
+        assertEquals(1, datasource.favoriteCalls[betaId.value] ?: 0, "other server's queued operations must still sync normally")
+        assertTrue(store.pendingOperations().isEmpty())
+        restartedScope.cancel()
+    }
+
+    @Test
+    fun restartSynchronizerDiscardsOrphanedPendingOperationsFromInterruptedServerDeletion() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val datasource = AuthCapableMultiServerDatasource()
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = {},
+            invalidateInFlightCache = {},
+            discardPendingOperations = {
+                settings.failNextStringWrite("emby.servers")
+                error("simulated sqlite queue discard failure")
+            },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://orphan.example.test", "user-a", "secret")),
+        ).value.server.id
+        val betaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://survivor.example.test", "user-b", "secret")),
+        ).value.server.id
+
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a", "media-orphan-1", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a2", "media-orphan-2", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(betaId.value, "user-b", "media-survivor-1", PendingOperationKind.SetFavorite, "true"))
+
+        assertIs<DomainResult.Failure>(repository.deleteServer(alphaId))
+
+        // Restart: new synchronizer starts/drains without user retrying deleteServer or re-adding alpha.
+        val restartedScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val restartedSynchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = restartedScope,
+            clock = { 2_000L },
+            backoffDelay = { _ -> },
+        )
+        restartedSynchronizer.drainOnce()
+
+        assertEquals(0, datasource.favoriteCalls[alphaId.value] ?: 0, "orphaned operations must never be sent")
+        assertEquals(1, datasource.favoriteCalls[betaId.value] ?: 0, "other server must continue syncing normally")
+        assertTrue(store.pendingOperations().isEmpty(), "orphaned queue rows for deleted server must be cleaned on restart")
+        assertTrue(restartedSynchronizer.blockedServers.value.isEmpty())
+        restartedScope.cancel()
+    }
+
+    @Test
+    fun restoreBlockedServersPausedAfterReadingOrphanDoesNotDeleteNewSessionOperationAfterLogin() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val datasource = AuthCapableMultiServerDatasource()
+        val initialRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = {},
+            invalidateInFlightCache = {},
+            discardPendingOperations = {
+                settings.failNextStringWrite("emby.servers")
+                error("simulated sqlite queue discard failure")
+            },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            initialRepo.login(ServerLoginRequest("https://alpha.example.test", "user-old", "secret")),
+        ).value.server.id
+        val betaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            initialRepo.login(ServerLoginRequest("https://beta.example.test", "user-b", "secret")),
+        ).value.server.id
+
+        store.enqueue(PendingOperationInput(alphaId.value, "user-old", "media-old-fav", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(betaId.value, "user-b", "media-beta-fav", PendingOperationKind.SetFavorite, "true"))
+
+        // First delete fails queue discard + emby.servers rollback -> S has cleanup marker & missing server record.
+        assertIs<DomainResult.Failure>(initialRepo.deleteServer(alphaId))
+
+        // Restart: pause restoreBlockedServers right after reading emby.servers (after seeing S marked & missing).
+        val restoreReadEntered = CompletableDeferred<Unit>()
+        val releaseRestoreRead = CompletableDeferred<Unit>()
+        settings.armNextReadGate("emby.servers", restoreReadEntered, releaseRestoreRead)
+
+        val restartedScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val restartedSynchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = restartedScope,
+            clock = { 2_000L },
+            backoffDelay = { _ -> },
+        )
+        val restartedRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = {},
+            invalidateInFlightCache = {},
+            discardPendingOperations = { restartedSynchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { restartedSynchronizer.onSessionUpdated(it) },
+        )
+
+        val restoreJob = async { restartedSynchronizer.drainOnce() }
+        restoreReadEntered.await()
+
+        // While restoreBlockedServers is paused with stale orphanedServerIds = [alphaId],
+        // real login completes residual cleanup for alpha, clears marker, logs in user-new, and enqueues new favorite.
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            restartedRepo.login(ServerLoginRequest("https://alpha.example.test", "user-new", "secret")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id)
+        store.enqueue(PendingOperationInput(alphaId.value, "user-new", "media-new-fav", PendingOperationKind.SetFavorite, "true"))
+
+        // Release paused restoreBlockedServers; it must NOT delete the new session's queued favorite.
+        releaseRestoreRead.complete(Unit)
+        restoreJob.await()
+
+        assertEquals(
+            listOf("media-new-fav"),
+            datasource.favoriteMediaIds[alphaId.value].orEmpty(),
+            "old row must be cleaned and new session's favorite must be preserved and sent exactly once",
+        )
+        assertEquals(
+            listOf("media-beta-fav"),
+            datasource.favoriteMediaIds[betaId.value].orEmpty(),
+            "other server must be unaffected and sync exactly once",
+        )
+        assertTrue(store.pendingOperations().isEmpty())
+        restartedScope.cancel()
+    }
+
+    @Test
+    fun restoreBlockedServersDoesNotDeleteQueueWhileDeleteServerIsInRollbackableIntermediateState() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val datasource = AuthCapableMultiServerDatasource()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = false),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        val invalidateEntered = CompletableDeferred<Unit>()
+        val releaseInvalidate = CompletableDeferred<Unit>()
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = {
+                invalidateEntered.complete(Unit)
+                releaseInvalidate.await()
+                error("simulated cache invalidation failure triggering rollback")
+            },
+            invalidateInFlightCache = {},
+            discardPendingOperations = { synchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://rollbackable.example.test", "user-a", "secret")),
+        ).value.server.id
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a", "media-keep-on-rollback", PendingOperationKind.SetFavorite, "true"))
+
+        // Start deleteServer; it writes cleanup marker and removes emby.servers, then pauses in invalidateServerCache.
+        val deleteJob = async { repository.deleteServer(alphaId) }
+        invalidateEntered.await()
+
+        // While deleteServer is in rollback-able intermediate state, restoreBlockedServers runs.
+        synchronizer.drainOnce()
+
+        // Fail invalidateServerCache -> deleteServer rolls back alpha cleanly.
+        releaseInvalidate.complete(Unit)
+        assertIs<DomainResult.Failure>(deleteJob.await())
+
+        assertEquals(
+            1,
+            store.pendingOperations().count { it.serverId == alphaId.value && it.entityId == "media-keep-on-rollback" },
+            "rollback-able intermediate deleteServer state must not be mistaken for an orphan",
+        )
+        syncScope.cancel()
+    }
+
+    @Test
+    fun lateFavoriteAndWatchedEnqueuesAfterServerDeleteAndReAddAreRejectedWithoutChangeEvents() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = GatedTokenStore()
+        val datasource = AuthCapableMultiServerDatasource()
+        val dataChangeBus = RealDataChangeBus()
+        val changeEvents = mutableListOf<DataChangeEvent>()
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            dataChangeBus.events.collect { changeEvents += it }
+        }
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        val serverRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = {},
+            discardPendingOperations = { synchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+        val mediaRepo = CachingMediaRepository(
+            datasource = datasource,
+            sqlCacheLifecycle = sqlCacheLifecycle,
+            sharedScopeMediaGc = SharedScopeMediaGc(database),
+            settingsStore = settings,
+            tokenStore = tokens,
+            refreshScope = syncScope,
+            dataChangeBus = dataChangeBus,
+            pendingOperationStore = store,
+        )
+        val userDataUseCase = RealMediaUserDataUseCase(
+            settingsStore = settings,
+            tokenStore = tokens,
+            dataChangeBus = dataChangeBus,
+            pendingOperationStore = store,
+        )
+
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://readd.example.test", "user-same", "secret")),
+        ).value.server.id
+
+        // Pause both setFavorite and markWatched right after reading the old session (before store.enqueue).
+        val favEntered = CompletableDeferred<Unit>()
+        val favRelease = CompletableDeferred<Unit>()
+        val watchedEntered = CompletableDeferred<Unit>()
+        val watchedRelease = CompletableDeferred<Unit>()
+        tokens.armReadGates(
+            RealServerRepository.tokenKey(alphaId),
+            listOf(favEntered to favRelease, watchedEntered to watchedRelease),
+        )
+
+        val staleFavoriteJob = async { mediaRepo.setFavorite(MediaRef(alphaId, MediaId("media-stale-fav")), true) }
+        favEntered.await()
+        val staleWatchedJob = async { userDataUseCase.markWatched(MediaRef(alphaId, MediaId("media-stale-watched"))) }
+        watchedEntered.await()
+
+        // Complete server deletion and re-add the EXACT SAME URL and SAME USER.
+        assertIs<DomainResult.Success<Unit>>(serverRepo.deleteServer(alphaId))
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://readd.example.test", "user-same", "secret")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id)
+
+        // Release stale writers.
+        favRelease.complete(Unit)
+        watchedRelease.complete(Unit)
+        val favResult = staleFavoriteJob.await()
+        val watchedResult = staleWatchedJob.await()
+
+        assertIs<DomainError.Unauthorized>(assertIs<DomainResult.Failure>(favResult).error)
+        assertIs<DomainError.Unauthorized>(assertIs<DomainResult.Failure>(watchedResult).error)
+        assertTrue(changeEvents.isEmpty(), "rejected stale writes must not emit DataChangeBus notifications: $changeEvents")
+        assertTrue(store.pendingOperations().isEmpty(), "rejected stale writes must not enqueue rows into new session bucket")
+
+        synchronizer.drainOnce()
+        assertEquals(0, datasource.favoriteCalls[alphaId.value] ?: 0, "stale favorite must never be replayed")
+        assertEquals(0, datasource.reporter(alphaId.value).watchStates.size, "stale watched state must never be replayed")
+
+        // Clearing media cache must NOT be treated as server deletion; writes remain accepted.
+        sqlCacheLifecycle.clearAll()
+        assertIs<DomainResult.Success<Unit>>(mediaRepo.setFavorite(MediaRef(alphaId, MediaId("media-fresh-fav")), true))
+        assertEquals(1, store.pendingOperations().size)
+
+        // Normal logout must keep the pending queue intact.
+        assertIs<DomainResult.Success<Unit>>(serverRepo.logout(alphaId))
+        assertEquals(1, store.pendingOperations().size, "normal logout must retain queued operations")
+
+        collectJob.cancel()
+        syncScope.cancel()
+    }
+
+    @Test
+    fun latePlaybackProgressFromDeletedSessionIsRejectedAfterSameUserReAdd() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val datasource = AuthCapableMultiServerDatasource()
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        val serverRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = {},
+            discardPendingOperations = { synchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+        val sessionManager = DefaultPlaybackSessionManager(
+            progressSink = PlaybackProgressSink { report ->
+                val enqueued = store.enqueueProgressIfCurrent(report)
+                if (enqueued == null) {
+                    DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${report.serverId.value}"))
+                } else {
+                    DomainResult.Success(Unit)
+                }
+            },
+        )
+
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://progress.example.test", "user-same", "secret")),
+        ).value.server.id
+        val mediaRef = MediaRef(alphaId, MediaId("media-prog-1"))
+        val media = PlayerMedia(
+            id = "media-prog-1",
+            sources = emptyList(),
+            title = "Episode 1",
+            duration = 600.seconds,
+        )
+
+        // Prepare playback session before server deletion (capturing deletion epoch 0).
+        val oldEpoch = store.currentDeletionEpoch(alphaId.value)
+        val oldSession = assertIs<DomainResult.Success<me.paxton.yanamix.playback.session.PreparedPlaybackSession>>(
+            sessionManager.prepare(
+                PlaybackSessionPrepareRequest(
+                    ref = mediaRef,
+                    userId = UserId("user-same"),
+                    media = media,
+                    reporter = null,
+                    serverDeletionEpoch = oldEpoch,
+                ),
+            ),
+        ).value.ref
+
+        // Delete server and re-add the EXACT SAME URL and SAME USER.
+        assertIs<DomainResult.Success<Unit>>(serverRepo.deleteServer(alphaId))
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://progress.example.test", "user-same", "secret")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id)
+
+        // Stale progress report from old playback session must be rejected and never enqueued/replayed.
+        val staleResult = sessionManager.reportProgress(
+            session = oldSession,
+            position = 120.seconds,
+            reason = PlaybackProgressReportReason.Checkpoint,
+            isPaused = true,
+        )
+        assertIs<DomainError.Unauthorized>(assertIs<DomainResult.Failure>(staleResult).error)
+        assertTrue(store.pendingOperations().isEmpty(), "stale progress must not enter new session's bucket")
+        synchronizer.drainOnce()
+        assertTrue(datasource.reporter(alphaId.value).progresses.isEmpty(), "stale progress must never be replayed")
+
+        // A new playback session on the re-added server captures the new deletion epoch and succeeds.
+        val newEpoch = store.currentDeletionEpoch(alphaId.value)
+        val newSession = assertIs<DomainResult.Success<me.paxton.yanamix.playback.session.PreparedPlaybackSession>>(
+            sessionManager.prepare(
+                PlaybackSessionPrepareRequest(
+                    ref = mediaRef,
+                    userId = UserId("user-same"),
+                    media = media,
+                    reporter = null,
+                    serverDeletionEpoch = newEpoch,
+                ),
+            ),
+        ).value.ref
+        assertIs<DomainResult.Success<Unit>>(
+            sessionManager.reportProgress(
+                session = newSession,
+                position = 240.seconds,
+                reason = PlaybackProgressReportReason.Checkpoint,
+                isPaused = false,
+            ),
+        )
+        assertEquals(1, store.pendingOperations().size)
+        synchronizer.drainOnce()
+        assertEquals(1, datasource.reporter(alphaId.value).progresses.size)
+        assertEquals(240.seconds, datasource.reporter(alphaId.value).progresses.single().position)
+
+        syncScope.cancel()
+    }
+
+    @Test
+    fun staleHttpSuccessReceiptBetweenInvalidateServerAndDiscardDoesNotLeaveUserState() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val store = PendingOperationStore(cache, clock = { 2_000L }, sqlCacheLifecycle = sqlCacheLifecycle)
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val alphaFavEntered = CompletableDeferred<Unit>()
+        val alphaWatchedEntered = CompletableDeferred<Unit>()
+        val alphaProgressEntered = CompletableDeferred<Unit>()
+        val releaseAlphaReceipts = CompletableDeferred<Unit>()
+        val gatedServerId = RealServerRepository.serverIdFromUrl("https://receipt.example.test").value
+        val datasource = object : BaseDatasource() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+                DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "session-${request.username}",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(request.username), request.username),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = "token-${request.username}",
+                    ),
+                )
+
+            override suspend fun resolveServerInfo(
+                request: DatasourceServerNameRequest,
+            ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> =
+                DatasourceResult.Success(null)
+
+            override suspend fun setFavorite(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+                favorite: Boolean,
+            ): DatasourceResult<Unit> {
+                if (session.serverId.value == gatedServerId) {
+                    alphaFavEntered.complete(Unit)
+                    releaseAlphaReceipts.await()
+                }
+                return DatasourceResult.Success(Unit)
+            }
+
+            override fun playbackReporter(session: DatasourceAuthSession): me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter =
+                object : me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter {
+                    override suspend fun reportStart(report: me.paxton.yanamix.datasource.api.PlaybackStartReport) =
+                        DatasourceResult.Success(Unit)
+
+                    override suspend fun reportStop(report: me.paxton.yanamix.datasource.api.PlaybackStopReport) =
+                        DatasourceResult.Success(Unit)
+
+                    override suspend fun reportWatchState(report: me.paxton.yanamix.datasource.api.WatchStateReport): DatasourceResult<Unit> {
+                        if (session.serverId.value == gatedServerId) {
+                            alphaWatchedEntered.complete(Unit)
+                            releaseAlphaReceipts.await()
+                        }
+                        return DatasourceResult.Success(Unit)
+                    }
+
+                    override suspend fun reportProgress(report: me.paxton.yanamix.datasource.api.PlaybackProgressReport): DatasourceResult<Unit> {
+                        if (session.serverId.value == gatedServerId) {
+                            alphaProgressEntered.complete(Unit)
+                            releaseAlphaReceipts.await()
+                        }
+                        return DatasourceResult.Success(Unit)
+                    }
+                }
+        }
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 2_000L },
+            backoffDelay = { _ -> },
+        )
+        val beforeDiscardEntered = CompletableDeferred<Unit>()
+        val releaseDiscard = CompletableDeferred<Unit>()
+        var gateDiscardForAlpha = false
+        val alphaIdExpected = RealServerRepository.serverIdFromUrl("https://receipt.example.test")
+        val serverRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = {},
+            discardPendingOperations = { serverId ->
+                if (gateDiscardForAlpha && serverId == alphaIdExpected) {
+                    beforeDiscardEntered.complete(Unit)
+                    releaseDiscard.await()
+                }
+                synchronizer.discardServer(serverId)
+            },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://receipt.example.test", "user-same", "secret")),
+        ).value.server.id
+        val betaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://other-receipt.example.test", "user-b", "secret")),
+        ).value.server.id
+
+        // Enqueue all three operation kinds on alpha (distinct entities so all three are InFlight concurrently)
+        // plus one favorite on beta to verify the other server stays intact.
+        store.enqueue(PendingOperationInput(alphaId.value, "user-same", "media-fav", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(alphaId.value, "user-same", "media-watched", PendingOperationKind.SetWatched, WatchStatus.Watched.name))
+        store.enqueue(PendingOperationInput(alphaId.value, "user-same", "media-progress", PendingOperationKind.SetProgress, progressPayload(45_000L, 120_000L, 2_000L)))
+        store.enqueue(PendingOperationInput(betaId.value, "user-b", "media-beta", PendingOperationKind.SetFavorite, "true"))
+
+        val drainJob = async { synchronizer.drainOnce() }
+        alphaFavEntered.await()
+        alphaWatchedEntered.await()
+        alphaProgressEntered.await()
+
+        // Start real deleteServer(alphaId): real invalidateServer runs first, then pauses before discardPendingOperations.
+        gateDiscardForAlpha = true
+        val deleteJob = async { serverRepo.deleteServer(alphaId) }
+        beforeDiscardEntered.await()
+
+        // Release the three in-flight HTTP success receipts AFTER invalidateServer returned and BEFORE discard runs.
+        releaseAlphaReceipts.complete(Unit)
+        drainJob.await()
+
+        // Now allow discardPendingOperations to finish deleteServer.
+        releaseDiscard.complete(Unit)
+        assertIs<DomainResult.Success<Unit>>(deleteJob.await())
+
+        // Verify deleted server has 0 user state rows and 0 pending operations, while beta remains intact.
+        val alphaUserStates = cache.cachedMediaUserStateQueries
+            .selectByMediaIds(alphaId.value, "user-same", listOf("media-fav", "media-watched", "media-progress"))
+            .executeAsList()
+        assertTrue(alphaUserStates.isEmpty(), "deleted server must not retain CachedMediaUserState rows: $alphaUserStates")
+        assertTrue(
+            store.pendingOperations().none { it.serverId == alphaId.value },
+            "deleted server must not retain pending operations",
+        )
+        val betaUserStates = cache.cachedMediaUserStateQueries
+            .selectByMediaIds(betaId.value, "user-b", listOf("media-beta"))
+            .executeAsList()
+        assertEquals(1, betaUserStates.size, "other server's user state must remain intact")
+        assertEquals(1L, betaUserStates.single().is_favorite)
+
+        // Re-add the EXACT SAME URL and SAME USER and verify effective user state reads clean.
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://receipt.example.test", "user-same", "secret-2")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id)
+        val reAddedEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveByMediaIds(alphaId.value, "user-same", listOf("media-fav", "media-watched", "media-progress"))
+            .executeAsList()
+        assertTrue(reAddedEffective.isEmpty(), "re-added server must not read stale user state: $reAddedEffective")
+
+        // Normal media cache clear and normal logout must still preserve pending operations.
+        store.enqueue(PendingOperationInput(alphaId.value, "user-same", "media-keep", PendingOperationKind.SetFavorite, "true"))
+        sqlCacheLifecycle.clearAll()
+        assertEquals(1, store.pendingOperations().count { it.serverId == alphaId.value && it.entityId == "media-keep" })
+        assertIs<DomainResult.Success<Unit>>(serverRepo.logout(alphaId))
+        assertEquals(1, store.pendingOperations().count { it.serverId == alphaId.value && it.entityId == "media-keep" })
+
+        syncScope.cancel()
+    }
+
+    @Test
+    fun claimedOperationPausedBeforeReadStoredSessionIsNotSentWithReAddedCredentials() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = GatedSettingsStore()
+        val tokens = MemoryTokenStore()
+        val sentFavoriteRecords = mutableListOf<Pair<String, String?>>() // (mediaId, accessToken)
+        var authCounter = 0
+        val datasource = object : MultiServerDatasource() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                authCounter++
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "session-$authCounter",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(request.username), request.username),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = "synthetic-token-$authCounter",
+                    ),
+                )
+            }
+
+            override suspend fun resolveServerInfo(
+                request: DatasourceServerNameRequest,
+            ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> =
+                DatasourceResult.Success(null)
+
+            override suspend fun setFavorite(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+                favorite: Boolean,
+            ): DatasourceResult<Unit> {
+                sentFavoriteRecords += ref.mediaId.value to session.accessToken
+                return super.setFavorite(session, ref, favorite)
+            }
+        }
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        val serverRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = {},
+            discardPendingOperations = { synchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://recred-pre.example.test", "user-same", "pw-1")),
+        ).value.server.id
+        store.enqueue(PendingOperationInput(alphaId.value, "user-same", "media-old-claimed", PendingOperationKind.SetFavorite, "true"))
+
+        // Pause inside readStoredSession BEFORE its first read of emby.servers (after drainBucket claimed the row).
+        settings.armServersGate()
+        val drainJob = async { synchronizer.drainOnce() }
+        settings.entered.await()
+
+        // Complete real deleteServer and re-login with the SAME URL, SAME userId, DIFFERENT synthetic credentials.
+        assertIs<DomainResult.Success<Unit>>(serverRepo.deleteServer(alphaId))
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://recred-pre.example.test", "user-same", "pw-2")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id)
+        store.enqueue(PendingOperationInput(alphaId.value, "user-same", "media-new-after-readd", PendingOperationKind.SetFavorite, "true"))
+
+        // Release paused readStoredSession: it now reads the NEW session with synthetic-token-2.
+        settings.release.complete(Unit)
+        drainJob.await()
+        synchronizer.drainOnce()
+
+        assertEquals(
+            0,
+            sentFavoriteRecords.count { it.first == "media-old-claimed" },
+            "claimed old operation must never be sent with re-added credentials: $sentFavoriteRecords",
+        )
+        assertEquals(
+            listOf<Pair<String, String?>>("media-new-after-readd" to "synthetic-token-2"),
+            sentFavoriteRecords,
+            "new operation must be sent exactly once with the new synthetic credentials",
+        )
+        syncScope.cancel()
+    }
+
+    @Test
+    fun claimedOperationPausedMidReadStoredSessionIsNotSentWithReAddedCredentials() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokenReadEntered = CompletableDeferred<Unit>()
+        val releaseTokenRead = CompletableDeferred<Unit>()
+        var armTokenRead = false
+        val tokenValues = mutableMapOf<String, String>()
+        val tokens = object : TokenStore {
+            override suspend fun read(key: String): String? {
+                if (armTokenRead) {
+                    armTokenRead = false
+                    tokenReadEntered.complete(Unit)
+                    releaseTokenRead.await()
+                }
+                return tokenValues[key]
+            }
+
+            override suspend fun write(key: String, value: String?) {
+                if (value == null) tokenValues.remove(key) else tokenValues[key] = value
+            }
+        }
+        val sentFavoriteRecords = mutableListOf<Pair<String, String?>>()
+        var authCounter = 0
+        val datasource = object : MultiServerDatasource() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                authCounter++
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "session-$authCounter",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(request.username), request.username),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = "synthetic-token-$authCounter",
+                    ),
+                )
+            }
+
+            override suspend fun resolveServerInfo(
+                request: DatasourceServerNameRequest,
+            ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> =
+                DatasourceResult.Success(null)
+
+            override suspend fun setFavorite(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+                favorite: Boolean,
+            ): DatasourceResult<Unit> {
+                sentFavoriteRecords += ref.mediaId.value to session.accessToken
+                return super.setFavorite(session, ref, favorite)
+            }
+        }
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        val serverRepo = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = sqlCacheLifecycle::invalidateServer,
+            invalidateInFlightCache = {},
+            discardPendingOperations = { synchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://recred-mid.example.test", "user-same", "pw-1")),
+        ).value.server.id
+        store.enqueue(PendingOperationInput(alphaId.value, "user-same", "media-old-mid", PendingOperationKind.SetFavorite, "true"))
+
+        // Pause MID readStoredSession: after reading emby.servers, right before reading tokenStore.
+        armTokenRead = true
+        val drainJob = async { synchronizer.drainOnce() }
+        tokenReadEntered.await()
+
+        // Complete real deleteServer and re-login with SAME URL, SAME userId, DIFFERENT synthetic credentials.
+        assertIs<DomainResult.Success<Unit>>(serverRepo.deleteServer(alphaId))
+        val reAdded = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            serverRepo.login(ServerLoginRequest("https://recred-mid.example.test", "user-same", "pw-2")),
+        ).value
+        assertEquals(alphaId, reAdded.server.id)
+        store.enqueue(PendingOperationInput(alphaId.value, "user-same", "media-new-mid", PendingOperationKind.SetFavorite, "true"))
+
+        // Release mid-read token lookup: readStoredSession now returns the new synthetic-token-2.
+        releaseTokenRead.complete(Unit)
+        drainJob.await()
+        synchronizer.drainOnce()
+
+        assertEquals(
+            0,
+            sentFavoriteRecords.count { it.first == "media-old-mid" },
+            "claimed old operation paused mid-readStoredSession must never be sent: $sentFavoriteRecords",
+        )
+        assertEquals(
+            listOf<Pair<String, String?>>("media-new-mid" to "synthetic-token-2"),
+            sentFavoriteRecords,
+            "new operation must be sent exactly once with new synthetic credentials",
+        )
+        syncScope.cancel()
+    }
+
+    @Test
+    fun onlineDrainDuringRollbackableDeleteDoesNotPersistBlockedAndPreservesLegitimate401() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val settings = FailureInjectableSettingsStore()
+        val tokens = MemoryTokenStore()
+        val datasource = AuthCapableMultiServerDatasource()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        val invalidateEntered = CompletableDeferred<Unit>()
+        val releaseInvalidate = CompletableDeferred<Unit>()
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            invalidateServerCache = {
+                invalidateEntered.complete(Unit)
+                releaseInvalidate.await()
+                error("simulated cache invalidation failure triggering rollback")
+            },
+            invalidateInFlightCache = {},
+            discardPendingOperations = { synchronizer.discardServer(it) },
+            cpuDispatcher = UnconfinedTestDispatcher(testScheduler),
+            onSessionUpdated = { synchronizer.onSessionUpdated(it) },
+        )
+
+        val alphaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://online-rollback.example.test", "user-a", "secret")),
+        ).value.server.id
+        val betaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://online-beta.example.test", "user-b", "secret")),
+        ).value.server.id
+        val gammaId = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://online-gamma.example.test", "user-g", "secret")),
+        ).value.server.id
+
+        // Establish a legitimate 401 block on gamma before alpha's rollback-able delete.
+        datasource.favoriteFailures[gammaId.value] = DatasourceError.AuthenticationFailed("expired-401")
+        store.enqueue(PendingOperationInput(gammaId.value, "user-g", "media-gamma-401", PendingOperationKind.SetFavorite, "true"))
+        synchronizer.drainOnce()
+        assertTrue(synchronizer.isBlocked(gammaId), "gamma must be legitimately blocked after 401")
+        assertEquals(1, datasource.favoriteCalls[gammaId.value])
+
+        // Enqueue normal operations on alpha and beta.
+        store.enqueue(PendingOperationInput(alphaId.value, "user-a", "media-alpha-keep", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput(betaId.value, "user-b", "media-beta-ok", PendingOperationKind.SetFavorite, "true"))
+
+        // Start deleteServer(alpha): records and token are temporarily removed, then paused before cache invalidation fails.
+        val deleteJob = async { repository.deleteServer(alphaId) }
+        invalidateEntered.await()
+
+        // Online drain while alpha's records & token are temporarily absent.
+        synchronizer.drainOnce()
+
+        // Beta must still sync concurrently while alpha is paused in deleteServer.
+        assertEquals(listOf("media-beta-ok"), datasource.favoriteMediaIds[betaId.value].orEmpty())
+
+        // Fail invalidateServerCache -> deleteServer rolls back alpha's records, token, pins, active, and cleanup marker.
+        releaseInvalidate.complete(Unit)
+        assertIs<DomainResult.Failure>(deleteJob.await())
+
+        assertFalse(synchronizer.isBlocked(alphaId), "rollback-able delete must not mark alpha as Blocked")
+        val alphaRow = store.pendingOperations().single { it.serverId == alphaId.value && it.entityId == "media-alpha-keep" }
+        assertTrue(alphaRow.lastErrorKind != "Blocked", "alpha row must not persist Blocked marker in SQL: $alphaRow")
+        assertTrue(synchronizer.isBlocked(gammaId), "existing legitimate 401 block on gamma must not be cleared")
+
+        // Without manual re-login, next drainOnce must sync alpha's operation exactly once.
+        synchronizer.drainOnce()
+        assertEquals(
+            listOf("media-alpha-keep"),
+            datasource.favoriteMediaIds[alphaId.value].orEmpty(),
+            "alpha's original operation must be sent exactly once after rollback without manual re-login",
+        )
+        assertEquals(
+            listOf("media-beta-ok"),
+            datasource.favoriteMediaIds[betaId.value].orEmpty(),
+            "beta must still have been sent exactly once",
+        )
+        assertTrue(synchronizer.isBlocked(gammaId), "gamma must remain blocked by its legitimate 401")
+        assertEquals(1, datasource.favoriteCalls[gammaId.value], "blocked gamma operation must not be resent")
+
+        syncScope.cancel()
+    }
+
+    @Test
     fun cancellingLastBlockedPendingRowClearsBlockedScopeWhileKeepingOtherBlockedServers() = runTest {
         val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(database)
@@ -3057,6 +4121,7 @@ class PendingOperationSynchronizerTest {
     private open class MultiServerDatasource : BaseDatasource() {
         val favoriteFailures = mutableMapOf<String, DatasourceError?>()
         val favoriteCalls = mutableMapOf<String, Int>()
+        val favoriteMediaIds = mutableMapOf<String, MutableList<String>>()
 
         /**
          * 每次 `setFavorite` 调用时协程上下文的 traceId。fake 数据源不写业务日志，故「数据源调用是否
@@ -3074,6 +4139,7 @@ class PendingOperationSynchronizerTest {
             favorite: Boolean,
         ): DatasourceResult<Unit> {
             favoriteCalls[session.serverId.value] = (favoriteCalls[session.serverId.value] ?: 0) + 1
+            favoriteMediaIds.getOrPut(session.serverId.value) { mutableListOf() }.add(ref.mediaId.value)
             favoriteTraceIds[session.serverId.value] = currentTraceId()
             return favoriteFailures[session.serverId.value]?.let { DatasourceResult.Failure(it) }
                 ?: DatasourceResult.Success(Unit)
@@ -3117,6 +4183,91 @@ class PendingOperationSynchronizerTest {
     private class MemoryTokenStore : TokenStore {
         private val values = mutableMapOf<String, String>()
         override suspend fun read(key: String): String? = values[key]
+        override suspend fun write(key: String, value: String?) {
+            if (value == null) values.remove(key) else values[key] = value
+        }
+    }
+
+    private class AuthCapableMultiServerDatasource : MultiServerDatasource() {
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+            DatasourceResult.Success(
+                DatasourceAuthSession(
+                    sessionId = "session-${request.username}",
+                    serverId = request.serverId,
+                    serverUrl = request.serverUrl,
+                    user = DatasourceUser(UserId(request.username), request.username),
+                    authState = DatasourceAuthState.Authenticated,
+                    accessToken = "token-${request.username}",
+                ),
+            )
+
+        override suspend fun resolveServerInfo(
+            request: DatasourceServerNameRequest,
+        ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> =
+            DatasourceResult.Success(null)
+    }
+
+    private class FailureInjectableSettingsStore : SettingsStore {
+        private val values = mutableMapOf<String, String>()
+        private val nextWriteFailures = mutableSetOf<String>()
+        private var readGateKey: String? = null
+        private var readGateEntered: CompletableDeferred<Unit>? = null
+        private var readGateRelease: CompletableDeferred<Unit>? = null
+
+        fun failNextStringWrite(key: String) {
+            nextWriteFailures += key
+        }
+
+        /** Captures the current value first, then pauses before returning so callers hold the stale snapshot. */
+        fun armNextReadGate(key: String, entered: CompletableDeferred<Unit>, release: CompletableDeferred<Unit>) {
+            readGateKey = key
+            readGateEntered = entered
+            readGateRelease = release
+        }
+
+        override suspend fun readString(key: String): String? {
+            val snapshot = values[key]
+            if (readGateKey == key) {
+                val entered = readGateEntered
+                val release = readGateRelease
+                readGateKey = null
+                readGateEntered = null
+                readGateRelease = null
+                entered?.complete(Unit)
+                release?.await()
+            }
+            return snapshot
+        }
+
+        override suspend fun writeString(key: String, value: String?) {
+            if (nextWriteFailures.remove(key)) error("injected settings write failure for $key")
+            if (value == null) values.remove(key) else values[key] = value
+        }
+        override suspend fun readBoolean(key: String): Boolean? = null
+        override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+    }
+
+    private class GatedTokenStore : TokenStore {
+        private val values = mutableMapOf<String, String>()
+        private var gateKey: String? = null
+        private val gates = ArrayDeque<Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>>()
+
+        fun armReadGates(key: String, pairs: List<Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>>) {
+            gateKey = key
+            gates.clear()
+            gates.addAll(pairs)
+        }
+
+        override suspend fun read(key: String): String? {
+            val snapshot = values[key]
+            if (gateKey == key && gates.isNotEmpty()) {
+                val (entered, release) = gates.removeFirst()
+                entered.complete(Unit)
+                release.await()
+            }
+            return snapshot
+        }
+
         override suspend fun write(key: String, value: String?) {
             if (value == null) values.remove(key) else values[key] = value
         }

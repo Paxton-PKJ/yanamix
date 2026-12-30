@@ -19,14 +19,19 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.media.CacheIdentity
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
+import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 
@@ -174,6 +179,103 @@ class CacheLifecycleTest {
 
         assertEquals(before, after)
         assertEquals(110L, after.totalBytes)
+    }
+
+    @Test
+    fun writeEpochInvalidationIsScopeAwareAndInvalidatesCoordinator() = runTest {
+        val driver = newDriver()
+        val cache = YanamixCache(driver)
+        val coordinator = CacheInFlightCoordinator()
+        val lifecycle = SqlCacheLifecycle(cache, inFlightCoordinator = coordinator)
+        val scopeS1U1 = CacheScope(ServerId("server-1"), UserId("user-1"))
+        val scopeS1U2 = CacheScope(ServerId("server-1"), UserId("user-2"))
+        val scopeS2U1 = CacheScope(ServerId("server-2"), UserId("user-1"))
+
+        val epochS1U1 = lifecycle.currentWriteEpoch(scopeS1U1)
+        val epochS1U2 = lifecycle.currentWriteEpoch(scopeS1U2)
+        val epochS2U1 = lifecycle.currentWriteEpoch(scopeS2U1)
+
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val inFlightUser = async {
+            coordinator.execute(
+                identity = CacheIdentity("server-1", "user-1", "browse", "k1"),
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    entered.complete(Unit)
+                    release.await()
+                    commitIfCurrent { true }
+                },
+            )
+        }
+        entered.await()
+
+        lifecycle.invalidateUser(ServerId("server-1"), UserId("user-1"))
+        release.complete(Unit)
+        assertFalse(inFlightUser.await(), "invalidateUser must revoke matching coordinator entry")
+        assertFalse(lifecycle.isCurrentWriteEpoch(scopeS1U1, epochS1U1))
+        assertTrue(lifecycle.isCurrentWriteEpoch(scopeS1U2, epochS1U2))
+        assertTrue(lifecycle.isCurrentWriteEpoch(scopeS2U1, epochS2U1))
+
+        val freshS1U1 = lifecycle.currentWriteEpoch(scopeS1U1)
+        lifecycle.invalidateServer(ServerId("server-1"))
+        assertFalse(lifecycle.isCurrentWriteEpoch(scopeS1U1, freshS1U1))
+        assertFalse(lifecycle.isCurrentWriteEpoch(scopeS1U2, epochS1U2))
+        assertTrue(lifecycle.isCurrentWriteEpoch(scopeS2U1, epochS2U1))
+
+        val enteredAll = CompletableDeferred<Unit>()
+        val releaseAll = CompletableDeferred<Unit>()
+        val inFlightAll = async {
+            coordinator.execute(
+                identity = CacheIdentity("server-2", "user-1", "browse", "k2"),
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    enteredAll.complete(Unit)
+                    releaseAll.await()
+                    commitIfCurrent { true }
+                },
+            )
+        }
+        enteredAll.await()
+        lifecycle.clearAll()
+        releaseAll.complete(Unit)
+        assertFalse(inFlightAll.await(), "clearAll must revoke all coordinator entries")
+        assertFalse(lifecycle.isCurrentWriteEpoch(scopeS2U1, epochS2U1))
+        driver.close()
+    }
+
+    @Test
+    fun clearAllSerializesAgainstWriteMutex() = runTest {
+        val driver = newDriver()
+        val cache = YanamixCache(driver)
+        seedEveryTable(cache, "server-1", "user-1")
+        val lifecycle = SqlCacheLifecycle(cache)
+        val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+        val epochBefore = lifecycle.currentWriteEpoch(scope)
+
+        val lockAcquired = CompletableDeferred<Unit>()
+        val releaseLock = CompletableDeferred<Unit>()
+        val holder = async {
+            lifecycle.writeMutex.withLock {
+                lockAcquired.complete(Unit)
+                releaseLock.await()
+            }
+        }
+        lockAcquired.await()
+
+        val clearing = async { lifecycle.clearAll() }
+        testScheduler.runCurrent()
+
+        assertFalse(clearing.isCompleted, "clearAll must wait while writeMutex is held")
+        assertEquals(1L, driver.rowCount("CachedLibrary", "server-1"))
+
+        releaseLock.complete(Unit)
+        holder.await()
+        clearing.await()
+
+        assertEquals(0L, driver.rowCount("CachedLibrary", "server-1"))
+        assertFalse(lifecycle.isCurrentWriteEpoch(scope, epochBefore))
+        driver.close()
     }
 
     /**

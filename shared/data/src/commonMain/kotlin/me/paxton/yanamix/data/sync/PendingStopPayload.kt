@@ -29,24 +29,43 @@ suspend fun PendingOperationStore.enqueueStop(
     clientPlaybackSessionId: String? = null,
     onCommitted: (PendingOperationRecord) -> Unit = {},
 ): PendingOperationRecord = enqueueStopForSessionInternal(
-    input = PendingOperationInput(
-        serverId = report.serverId.value,
-        userId = report.userId.value,
-        entityId = report.mediaId.value,
-        kind = PendingOperationKind.ReportStop,
-        payload = pendingStopJson.encodeToString(
-            PendingStopPayload(
-                positionMs = report.position.inWholeMilliseconds,
-                durationMs = report.duration?.inWholeMilliseconds,
-                lastPlayedEpochMs = lastPlayedEpochMs,
-                playSessionId = report.playSessionId,
-                mediaSourceId = report.mediaSourceId,
-                clientPlaybackSessionId = clientPlaybackSessionId,
-            ),
+    input = stopInputForSession(report, clientPlaybackSessionId, lastPlayedEpochMs),
+    clientPlaybackSessionId = clientPlaybackSessionId,
+    expectedDeletionEpoch = null,
+    onCommitted = onCommitted,
+) ?: error("Unfenced enqueueStop did not return a row")
+
+suspend fun PendingOperationStore.enqueueStopIfCurrent(
+    report: PlaybackStopReport,
+    lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
+    clientPlaybackSessionId: String? = null,
+    onCommitted: (PendingOperationRecord) -> Unit = {},
+): PendingOperationRecord? = enqueueStopForSessionInternal(
+    input = stopInputForSession(report, clientPlaybackSessionId, lastPlayedEpochMs),
+    clientPlaybackSessionId = clientPlaybackSessionId,
+    expectedDeletionEpoch = report.serverDeletionEpoch,
+    onCommitted = onCommitted,
+)
+
+private fun stopInputForSession(
+    report: PlaybackStopReport,
+    clientPlaybackSessionId: String?,
+    lastPlayedEpochMs: Long,
+): PendingOperationInput = PendingOperationInput(
+    serverId = report.serverId.value,
+    userId = report.userId.value,
+    entityId = report.mediaId.value,
+    kind = PendingOperationKind.ReportStop,
+    payload = pendingStopJson.encodeToString(
+        PendingStopPayload(
+            positionMs = report.position.inWholeMilliseconds,
+            durationMs = report.duration?.inWholeMilliseconds,
+            lastPlayedEpochMs = lastPlayedEpochMs,
+            playSessionId = report.playSessionId,
+            mediaSourceId = report.mediaSourceId,
+            clientPlaybackSessionId = clientPlaybackSessionId,
         ),
     ),
-    clientPlaybackSessionId = clientPlaybackSessionId,
-    onCommitted = onCommitted,
 )
 
 internal fun decodePendingStopPayload(payload: String): PendingStopPayload =
