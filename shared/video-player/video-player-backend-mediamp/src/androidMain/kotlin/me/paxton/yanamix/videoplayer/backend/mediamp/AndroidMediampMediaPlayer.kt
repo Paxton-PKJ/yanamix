@@ -174,7 +174,7 @@ internal class AndroidMediampMediaPlayer(
                         try {
                             delegate.stopPlayback()
                             tracks.clear()
-                            transition(PlayerState.Stopped)
+                            transition(PlayerState.Stopped, next.epoch, allowEndedSession = true)
                         } catch (cleanupError: Exception) {
                             fail(PlayerError.BackendFailure("MediaMP could not abort the cancelled load.", cleanupError.message))
                         }
@@ -214,12 +214,13 @@ internal class AndroidMediampMediaPlayer(
     override suspend fun stop(): PlayerResult<Unit> = command(fatal = true) {
         // Capture and publish the final playback position before detaching and stopping ExoPlayer
         // so episode switches and explicit stops report the accurate outgoing position before Stopped.
+        val endingEpoch = session?.epoch
         emitFinalPositionIfActive()
         detach()
         delegate.stopPlayback()
         tracks.clear()
-        transition(PlayerState.Stopped)
-        emitBuffering()
+        transition(PlayerState.Stopped, endingEpoch, allowEndedSession = true)
+        emitBuffering(endingEpoch, allowEndedSession = true)
         PlayerResult.Success(Unit)
     }
 
@@ -448,7 +449,7 @@ internal class AndroidMediampMediaPlayer(
     private fun emitPosition(sessionEpoch: Long) =
         emitForSession(sessionEpoch, PlayerEvent.PositionChanged(position(delegate.currentPositionMillis.value)))
 
-    private fun emitBuffering(sessionEpoch: Long? = null) {
+    private fun emitBuffering(sessionEpoch: Long? = null, allowEndedSession: Boolean = false) {
         val event = PlayerEvent.BufferingChanged(
             PlayerBufferingState(
                 isBuffering = epoch.loading || (epoch.current != null && delegate.state.value.isBuffering),
@@ -458,18 +459,26 @@ internal class AndroidMediampMediaPlayer(
                 downloadRateBytesPerSec = downloadRate,
             ),
         )
-        if (sessionEpoch != null) emitForSession(sessionEpoch, event) else emitLifecycle(event)
+        when {
+            sessionEpoch != null && allowEndedSession -> eventDispatcher.emitTerminalForSession(sessionEpoch, event)
+            sessionEpoch != null -> emitForSession(sessionEpoch, event)
+            else -> emitLifecycle(event)
+        }
     }
 
     private fun emitTracks(active: Session, origin: TrackChangeOrigin) =
         emitForSession(active.epoch, PlayerEvent.TracksChanged(active.tracks, active.selected, origin))
 
-    private fun transition(next: PlayerState, sessionEpoch: Long? = null) {
+    private fun transition(next: PlayerState, sessionEpoch: Long? = null, allowEndedSession: Boolean = false) {
         val previous = mutableState.value
         if (previous == next) return
         mutableState.value = next
         val event = PlayerEvent.StateChanged(previous, next)
-        if (sessionEpoch != null) emitForSession(sessionEpoch, event) else emitLifecycle(event)
+        when {
+            sessionEpoch != null && allowEndedSession -> eventDispatcher.emitTerminalForSession(sessionEpoch, event)
+            sessionEpoch != null -> emitForSession(sessionEpoch, event)
+            else -> emitLifecycle(event)
+        }
     }
 
     private fun emitForSession(sessionEpoch: Long, event: PlayerEvent) {
@@ -481,6 +490,7 @@ internal class AndroidMediampMediaPlayer(
     }
 
     private fun fail(error: PlayerError): PlayerResult.Failure {
+        val failingEpoch = session?.epoch
         epoch.invalidate()
         eventDispatcher.endSession()
         session = null
@@ -490,9 +500,13 @@ internal class AndroidMediampMediaPlayer(
             removeListener = { native.removeAnalyticsListener(it) },
             clearTracks = { tracks.clear() },
             onErrorReady = { reported ->
-                transition(PlayerState.Error)
-                emitLifecycle(PlayerEvent.ErrorOccurred(reported))
-                emitBuffering()
+                transition(PlayerState.Error, failingEpoch, allowEndedSession = true)
+                if (failingEpoch != null) {
+                    eventDispatcher.emitTerminalForSession(failingEpoch, PlayerEvent.ErrorOccurred(reported))
+                } else {
+                    emitLifecycle(PlayerEvent.ErrorOccurred(reported))
+                }
+                emitBuffering(failingEpoch, allowEndedSession = true)
             },
         )
     }
@@ -522,22 +536,56 @@ internal class AndroidMediampMediaPlayer(
 /**
  * Ordered, non-blocking, session-isolated event hub for [AndroidMediampMediaPlayer].
  *
- * - High-frequency snapshots ([PlayerEvent.PositionChanged] and [PlayerEvent.BufferingChanged])
- *   are coalesced in place within the trailing segment after the latest critical event, preventing
- *   unbounded backlog growth while a collector is stalled on slow I/O.
- * - Critical events (all other [PlayerEvent] variants) are never dropped and close the preceding
- *   coalescing segment, preserving exact causal order (e.g., final [PlayerEvent.PositionChanged]
- *   is delivered strictly before [PlayerEvent.StateChanged] to Paused/Stopped/Completed).
- * - Session-scoped emissions ([emitForSession]) are atomically gated by [activeSessionEpoch] so
- *   late callbacks from a superseded or ended session never pollute a new session. Starting a new
- *   session ([beginSession]) resets the replay buffer so late subscribers only observe the current
- *   session.
+ * - **High-frequency coalescing**: [PlayerEvent.PositionChanged] and [PlayerEvent.BufferingChanged]
+ *   are coalesced in place within the trailing segment after the latest critical event, capping
+ *   normal playback ticks at O(1) while a collector is stalled on slow I/O.
+ * - **Explicit queue & replay lifecycle with semantic overload compaction**: Because interleaved
+ *   position/buffering snapshots and critical events (e.g. rapid seeks, buffering oscillations,
+ *   speed changes) would otherwise grow both [replay] and slow-subscriber queues without bound
+ *   (verified by regression tests), each queue triggers lossless semantic compaction once its size
+ *   exceeds [replayCompactionWatermark] / [subscriberCompactionWatermark]. Compaction collapses only
+ *   superseded intermediate snapshots while strictly preserving irreplaceable critical/terminal
+ *   facts (first `Playing`, latest non-terminal state, terminal `StateChanged` with its immediately
+ *   preceding final `PositionChanged`, `PlaybackCompleted`, `ErrorOccurred`, `ActionFailed`, latest
+ *   user `TracksChanged`, latest `SeekCompleted`/`PauseCheckpoint`/`SpeedChanged`/`BufferingChanged`).
+ *   It never uses `DROP_OLDEST` to discard critical events and never suspends waiting for consumers.
+ * - **Session ownership & terminal preservation**: Session-scoped emissions ([emitForSession]) and
+ *   ending-session terminal emissions ([emitTerminalForSession]) are atomically gated by session
+ *   epoch and update each session's [SessionTerminalState]. [endSession] seals the active session
+ *   without discarding queued terminal events for consumers that resume before a switch.
+ *   [beginSession] seals any prior session's [SessionTerminalState] and clears both [replay] and
+ *   every existing subscriber's queue so a paused consumer resuming after an episode switch never
+ *   delivers superseded-session events to the new session bridge.
  */
-internal class AndroidMediampEventDispatcher {
+internal class AndroidMediampEventDispatcher(
+    private val replayCompactionWatermark: Int = DEFAULT_REPLAY_COMPACTION_WATERMARK,
+    private val subscriberCompactionWatermark: Int = DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK,
+) {
+    init {
+        require(replayCompactionWatermark >= MIN_COMPACTION_WATERMARK) {
+            "replayCompactionWatermark must be >= $MIN_COMPACTION_WATERMARK: $replayCompactionWatermark"
+        }
+        require(subscriberCompactionWatermark >= MIN_COMPACTION_WATERMARK) {
+            "subscriberCompactionWatermark must be >= $MIN_COMPACTION_WATERMARK: $subscriberCompactionWatermark"
+        }
+    }
+
+    internal data class SessionTerminalState(
+        val sessionEpoch: Long,
+        val finalPosition: PlayerPosition? = null,
+        val terminalState: PlayerState? = null,
+        val playbackCompleted: Boolean = false,
+        val error: PlayerError? = null,
+    )
+
     private val lock = Any()
-    private val replay = CoalescingEventQueue()
+    private val replay = CoalescingEventQueue(compactionWatermark = replayCompactionWatermark)
     private val subscribers = LinkedHashSet<Subscriber>()
     private var activeSessionEpoch: Long? = null
+    private var lastEndedSessionEpoch: Long? = null
+    private var activeTerminalState: SessionTerminalState? = null
+    private var lastEndedTerminalState: SessionTerminalState? = null
+    private val preservedTerminals = LinkedHashMap<Long, SessionTerminalState>()
 
     val events: Flow<PlayerEvent> = flow {
         val subscriber = subscribe()
@@ -554,39 +602,101 @@ internal class AndroidMediampEventDispatcher {
         }
     }
 
-    fun beginSession(sessionEpoch: Long) {
-        synchronized(lock) {
-            activeSessionEpoch = sessionEpoch
-            replay.clear()
+    /**
+     * Starts a new playback session [sessionEpoch]. Seals the previous session's terminal snapshot
+     * (returned and retained in [terminalState]) and clears both [replay] and all existing
+     * subscriber queues so paused consumers resuming after an episode switch cannot deliver stale
+     * events from a superseded session to the new bridge.
+     */
+    fun beginSession(sessionEpoch: Long): SessionTerminalState? = synchronized(lock) {
+        val superseded = sealActiveSessionLocked() ?: lastEndedTerminalState
+        activeSessionEpoch = sessionEpoch
+        lastEndedSessionEpoch = null
+        activeTerminalState = SessionTerminalState(sessionEpoch)
+        replay.clear()
+        for (subscriber in subscribers) {
+            subscriber.queue.clear()
         }
+        superseded
     }
 
-    fun endSession() {
-        synchronized(lock) {
-            activeSessionEpoch = null
-        }
+    /**
+     * Ends the active playback session without clearing queued terminal events from [replay] or
+     * existing subscriber queues, allowing consumers that resume before the next [beginSession] to
+     * still observe the ended session's terminal state.
+     */
+    fun endSession(): SessionTerminalState? = synchronized(lock) {
+        sealActiveSessionLocked()
     }
 
     /**
      * Publishes a session-scoped event only if [sessionEpoch] still matches the active session.
      * Returns `true` if accepted, or `false` if dropped because the session was superseded/ended.
      */
-    fun emitForSession(sessionEpoch: Long, event: PlayerEvent): Boolean {
-        synchronized(lock) {
-            if (activeSessionEpoch != sessionEpoch) return false
-            dispatchLocked(event)
-            return true
-        }
+    fun emitForSession(sessionEpoch: Long, event: PlayerEvent): Boolean = synchronized(lock) {
+        if (activeSessionEpoch != sessionEpoch) return false
+        activeTerminalState = updateTerminalState(
+            activeTerminalState ?: SessionTerminalState(sessionEpoch),
+            event,
+        )
+        dispatchLocked(event)
+        true
     }
 
     /**
-     * Publishes a player-level lifecycle event (e.g. Stopped, Error, Released) outside an active
-     * session. Never suspends and never drops critical events.
+     * Publishes a terminal/teardown event belonging to [sessionEpoch] (such as `Stopped`, `Error`,
+     * `ErrorOccurred`, or post-detach `BufferingChanged`). Accepted only while [sessionEpoch] is
+     * still active or is the most recently ended session before a newer [beginSession] starts.
+     */
+    fun emitTerminalForSession(sessionEpoch: Long, event: PlayerEvent): Boolean = synchronized(lock) {
+        val isActive = activeSessionEpoch == sessionEpoch
+        val isJustEnded = activeSessionEpoch == null && lastEndedSessionEpoch == sessionEpoch
+        if (!isActive && !isJustEnded) return false
+        if (isActive) {
+            activeTerminalState = updateTerminalState(
+                activeTerminalState ?: SessionTerminalState(sessionEpoch),
+                event,
+            )
+        } else {
+            val updated = updateTerminalState(
+                lastEndedTerminalState ?: SessionTerminalState(sessionEpoch),
+                event,
+            )
+            lastEndedTerminalState = updated
+            recordPreservedTerminalLocked(updated)
+        }
+        dispatchLocked(event)
+        true
+    }
+
+    /**
+     * Publishes a player-level lifecycle event (e.g. Released, or pre-session Error) outside an
+     * active session. Never suspends and never drops critical events.
      */
     fun emitLifecycle(event: PlayerEvent) {
         synchronized(lock) {
+            if (activeSessionEpoch == null && lastEndedSessionEpoch != null) {
+                val updated = updateTerminalState(
+                    lastEndedTerminalState ?: SessionTerminalState(lastEndedSessionEpoch!!),
+                    event,
+                )
+                lastEndedTerminalState = updated
+                recordPreservedTerminalLocked(updated)
+            }
             dispatchLocked(event)
         }
+    }
+
+    internal fun terminalState(sessionEpoch: Long): SessionTerminalState? = synchronized(lock) {
+        if (activeSessionEpoch == sessionEpoch) {
+            activeTerminalState
+        } else {
+            preservedTerminals[sessionEpoch]
+        }
+    }
+
+    internal fun lastEndedTerminalState(): SessionTerminalState? = synchronized(lock) {
+        lastEndedTerminalState
     }
 
     internal fun replaySnapshot(): List<PlayerEvent> = synchronized(lock) {
@@ -595,6 +705,57 @@ internal class AndroidMediampEventDispatcher {
 
     internal fun maxSubscriberQueueSize(): Int = synchronized(lock) {
         subscribers.maxOfOrNull { it.queue.size } ?: 0
+    }
+
+    internal fun replayCompactionCount(): Int = synchronized(lock) {
+        replay.compactionCount
+    }
+
+    internal fun totalSubscriberCompactionCount(): Int = synchronized(lock) {
+        subscribers.sumOf { it.queue.compactionCount }
+    }
+
+    private fun sealActiveSessionLocked(): SessionTerminalState? {
+        val currentEpoch = activeSessionEpoch ?: return lastEndedTerminalState
+        val terminal = activeTerminalState ?: SessionTerminalState(currentEpoch)
+        activeSessionEpoch = null
+        activeTerminalState = null
+        lastEndedSessionEpoch = currentEpoch
+        lastEndedTerminalState = terminal
+        recordPreservedTerminalLocked(terminal)
+        return terminal
+    }
+
+    private fun recordPreservedTerminalLocked(terminal: SessionTerminalState) {
+        preservedTerminals[terminal.sessionEpoch] = terminal
+        // Keep a bounded ring of recent ended sessions so long multi-episode playback never leaks.
+        while (preservedTerminals.size > MAX_PRESERVED_TERMINAL_SESSIONS) {
+            val oldestKey = preservedTerminals.entries.first().key
+            preservedTerminals.remove(oldestKey)
+        }
+    }
+
+    private fun updateTerminalState(
+        current: SessionTerminalState,
+        event: PlayerEvent,
+    ): SessionTerminalState = when (event) {
+        is PlayerEvent.PositionChanged -> current.copy(finalPosition = event.position)
+        is PlayerEvent.SeekCompleted -> current.copy(finalPosition = event.position)
+        is PlayerEvent.PauseCheckpoint -> current.copy(finalPosition = event.position)
+        is PlayerEvent.StateChanged -> if (event.to.isTerminalState()) {
+            current.copy(terminalState = event.to)
+        } else {
+            current
+        }
+        PlayerEvent.PlaybackCompleted -> current.copy(
+            playbackCompleted = true,
+            terminalState = current.terminalState ?: PlayerState.Completed,
+        )
+        is PlayerEvent.ErrorOccurred -> current.copy(
+            error = event.error,
+            terminalState = PlayerState.Error,
+        )
+        else -> current
     }
 
     private fun dispatchLocked(event: PlayerEvent) {
@@ -606,7 +767,7 @@ internal class AndroidMediampEventDispatcher {
     }
 
     private fun subscribe(): Subscriber = synchronized(lock) {
-        val subscriber = Subscriber(replay.copy())
+        val subscriber = Subscriber(replay.copy(compactionWatermark = subscriberCompactionWatermark))
         subscribers.add(subscriber)
         subscriber
     }
@@ -630,11 +791,14 @@ internal class AndroidMediampEventDispatcher {
     }
 
     private class CoalescingEventQueue(
+        private val compactionWatermark: Int,
         private val items: ArrayDeque<PlayerEvent> = ArrayDeque(),
         private var trailingPositionIndex: Int = -1,
         private var trailingBufferingIndex: Int = -1,
     ) {
         val size: Int get() = items.size
+        var compactionCount: Int = 0
+            private set
 
         fun enqueue(event: PlayerEvent) {
             when (event) {
@@ -660,6 +824,9 @@ internal class AndroidMediampEventDispatcher {
                     trailingBufferingIndex = -1
                 }
             }
+            if (items.size > compactionWatermark) {
+                compact()
+            }
         }
 
         fun poll(): PlayerEvent? {
@@ -678,11 +845,136 @@ internal class AndroidMediampEventDispatcher {
 
         fun snapshot(): List<PlayerEvent> = items.toList()
 
-        fun copy(): CoalescingEventQueue = CoalescingEventQueue(
+        fun copy(compactionWatermark: Int = this.compactionWatermark): CoalescingEventQueue = CoalescingEventQueue(
+            compactionWatermark = compactionWatermark,
             items = ArrayDeque(items),
             trailingPositionIndex = trailingPositionIndex,
             trailingBufferingIndex = trailingBufferingIndex,
         )
+
+        /**
+         * Lossless semantic state compaction triggered only on overload ([size] > [compactionWatermark]).
+         * Collapses superseded intermediate snapshots while preserving exact causal order and every
+         * irreplaceable critical/terminal fact without ever applying `DROP_OLDEST` to critical events.
+         */
+        private fun compact() {
+            val keep = BooleanArray(items.size)
+            var firstPlayingIndex = -1
+            var lastNonTerminalStateIndex = -1
+            var lastPositionIndex = -1
+            var lastBufferingIndex = -1
+            var lastSpeedIndex = -1
+            var lastSourceIndex = -1
+            var lastSurfaceIndex = -1
+            var lastSeekIndex = -1
+            var lastPauseCheckpointIndex = -1
+            var lastSystemTracksIndex = -1
+            var lastUserTracksIndex = -1
+            var firstFrameIndex = -1
+            var playbackCompletedIndex = -1
+            val lastTerminalStateByTarget = HashMap<PlayerState, Int>(4)
+            val lastErrorByValue = LinkedHashMap<PlayerError, Int>()
+            val lastActionFailedByValue = LinkedHashMap<PlayerError, Int>()
+
+            for (i in 0 until items.size) {
+                when (val event = items[i]) {
+                    is PlayerEvent.PositionChanged -> lastPositionIndex = i
+                    is PlayerEvent.BufferingChanged -> lastBufferingIndex = i
+                    is PlayerEvent.SpeedChanged -> lastSpeedIndex = i
+                    is PlayerEvent.SourceChanged -> lastSourceIndex = i
+                    is PlayerEvent.SurfaceChanged -> lastSurfaceIndex = i
+                    is PlayerEvent.SeekCompleted -> lastSeekIndex = i
+                    is PlayerEvent.PauseCheckpoint -> lastPauseCheckpointIndex = i
+                    is PlayerEvent.TracksChanged -> {
+                        if (event.origin == TrackChangeOrigin.User) {
+                            lastUserTracksIndex = i
+                        } else {
+                            lastSystemTracksIndex = i
+                        }
+                    }
+                    PlayerEvent.FirstFrameRendered -> if (firstFrameIndex < 0) firstFrameIndex = i
+                    PlayerEvent.PlaybackCompleted -> playbackCompletedIndex = i
+                    is PlayerEvent.ErrorOccurred -> lastErrorByValue[event.error] = i
+                    is PlayerEvent.ActionFailed -> lastActionFailedByValue[event.error] = i
+                    is PlayerEvent.StateChanged -> {
+                        if (event.to == PlayerState.Playing && firstPlayingIndex < 0) {
+                            firstPlayingIndex = i
+                        }
+                        if (event.to.isTerminalState()) {
+                            lastTerminalStateByTarget[event.to] = i
+                        } else {
+                            lastNonTerminalStateIndex = i
+                        }
+                    }
+                }
+            }
+
+            fun mark(index: Int) {
+                if (index >= 0) keep[index] = true
+            }
+
+            mark(firstPlayingIndex)
+            mark(lastNonTerminalStateIndex)
+            if (lastNonTerminalStateIndex > 0) {
+                val stateEvent = items[lastNonTerminalStateIndex] as PlayerEvent.StateChanged
+                if (stateEvent.to == PlayerState.Paused && items[lastNonTerminalStateIndex - 1] is PlayerEvent.PositionChanged) {
+                    keep[lastNonTerminalStateIndex - 1] = true
+                }
+            }
+            for (terminalIndex in lastTerminalStateByTarget.values) {
+                keep[terminalIndex] = true
+                if (terminalIndex > 0 && items[terminalIndex - 1] is PlayerEvent.PositionChanged) {
+                    keep[terminalIndex - 1] = true
+                }
+            }
+            mark(lastPositionIndex)
+            mark(lastBufferingIndex)
+            mark(lastSpeedIndex)
+            mark(lastSourceIndex)
+            mark(lastSurfaceIndex)
+            mark(lastSeekIndex)
+            mark(lastPauseCheckpointIndex)
+            mark(lastSystemTracksIndex)
+            mark(lastUserTracksIndex)
+            mark(firstFrameIndex)
+            mark(playbackCompletedIndex)
+            for (idx in lastErrorByValue.values) keep[idx] = true
+            for (idx in lastActionFailedByValue.values) keep[idx] = true
+
+            val compacted = ArrayDeque<PlayerEvent>(keep.count { it })
+            for (i in 0 until items.size) {
+                if (keep[i]) compacted.addLast(items[i])
+            }
+            items.clear()
+            items.addAll(compacted)
+
+            trailingPositionIndex = -1
+            trailingBufferingIndex = -1
+            for (i in items.size - 1 downTo 0) {
+                when (items[i]) {
+                    is PlayerEvent.PositionChanged -> if (trailingPositionIndex < 0) trailingPositionIndex = i
+                    is PlayerEvent.BufferingChanged -> if (trailingBufferingIndex < 0) trailingBufferingIndex = i
+                    else -> break
+                }
+            }
+            compactionCount++
+        }
+    }
+
+    companion object {
+        const val DEFAULT_REPLAY_COMPACTION_WATERMARK = 32
+        const val DEFAULT_SUBSCRIBER_COMPACTION_WATERMARK = 64
+        private const val MIN_COMPACTION_WATERMARK = 16
+        private const val MAX_PRESERVED_TERMINAL_SESSIONS = 16
+
+        private fun PlayerState.isTerminalState(): Boolean = when (this) {
+            PlayerState.Stopped,
+            PlayerState.Completed,
+            PlayerState.Error,
+            PlayerState.Released,
+            -> true
+            else -> false
+        }
     }
 }
 
