@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
@@ -33,7 +34,7 @@ class AggregationDetailedOrderDragDesktopTest {
     val composeRule = createComposeRule()
 
     private var stealPointer = false
-    private val strings = aggregationSettingsStrings()
+    private val strings = runBlocking { resolveAggregationSettingsStrings() }
     private val order = CrossServerComparisonCriterion.entries.toList()
 
     @Test

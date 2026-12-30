@@ -28,9 +28,26 @@ import kotlin.time.Instant
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.applyPlatformLocale
+import me.paxton.yanamix.ui.strings.common_signed_out
+import me.paxton.yanamix.ui.strings.server_card_aggregation
+import me.paxton.yanamix.ui.strings.server_card_alternate_lines
+import me.paxton.yanamix.ui.strings.server_card_last_played_days
+import me.paxton.yanamix.ui.strings.server_card_login_expired
+import me.paxton.yanamix.ui.strings.server_card_movies
+import me.paxton.yanamix.ui.strings.server_card_pinned
+import me.paxton.yanamix.ui.strings.server_card_series
+import me.paxton.yanamix.ui.strings.server_card_show_last_played
+import me.paxton.yanamix.ui.strings.server_card_show_username
+import me.paxton.yanamix.ui.strings.server_type_local
+import me.paxton.yanamix.ui.strings.server_type_unknown
+import org.jetbrains.compose.resources.getPluralString
+import org.jetbrains.compose.resources.getString
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 
 // Product requirement: List cards share one information-column slot so every tag column aligns.
 // The existing 65% responsive cap below only compresses this preferred width on narrow layouts.
@@ -386,51 +403,73 @@ internal data class ServerCardStatusStrings(
     val alternateLines: (Int) -> String,
 )
 
-internal fun serverCardStatusStrings(): ServerCardStatusStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> ServerCardStatusStrings(
-            aggregation = "聚合",
-            pinned = "钉住",
-            showUsername = "显示用户名",
-            showLastPlayed = "显示上次观看时间",
-            signedOut = "未登录",
-            loginExpired = "登录失效",
-            lastPlayedDays = { days -> "${days}天前" },
-            movies = "电影数量",
-            series = "剧集数量",
-            type = { type ->
-                when (type) {
-                    ServerType.Emby -> "Emby"
-                    ServerType.Jellyfin -> "Jellyfin"
-                    ServerType.WebDav -> "WebDAV"
-                    ServerType.Local -> "本地媒体"
-                    ServerType.Unknown -> "未知"
-                }
-            },
-            alternateLines = { "另有 ${it} 条备选线路" },
-        )
-        else -> ServerCardStatusStrings(
-            aggregation = "Aggregate",
-            pinned = "Pinned",
-            showUsername = "Show username",
-            showLastPlayed = "Show last watched",
-            signedOut = "Signed out",
-            loginExpired = "Login expired",
-            lastPlayedDays = { days -> "${days}d ago" },
-            movies = "Movie count",
-            series = "Series count",
-            type = { type ->
-                when (type) {
-                    ServerType.Emby -> "Emby"
-                    ServerType.Jellyfin -> "Jellyfin"
-                    ServerType.WebDav -> "WebDAV"
-                    ServerType.Local -> "Local media"
-                    ServerType.Unknown -> "Unknown"
-                }
-            },
-            alternateLines = { "$it alternate ${if (it == 1) "line" else "lines"}" },
-        )
+@Composable
+internal fun serverCardStatusStrings(): ServerCardStatusStrings {
+    val lastPlayedDaysTemplate = stringResource(Res.string.server_card_last_played_days, "__DAYS__")
+    val localLabel = stringResource(Res.string.server_type_local)
+    val unknownLabel = stringResource(Res.string.server_type_unknown)
+    val alternateLineOne = pluralStringResource(Res.plurals.server_card_alternate_lines, 1, "__COUNT__")
+    val alternateLineOther = pluralStringResource(Res.plurals.server_card_alternate_lines, 2, "__COUNT__")
+    return ServerCardStatusStrings(
+        aggregation = stringResource(Res.string.server_card_aggregation),
+        pinned = stringResource(Res.string.server_card_pinned),
+        showUsername = stringResource(Res.string.server_card_show_username),
+        showLastPlayed = stringResource(Res.string.server_card_show_last_played),
+        signedOut = stringResource(Res.string.common_signed_out),
+        loginExpired = stringResource(Res.string.server_card_login_expired),
+        lastPlayedDays = { days -> lastPlayedDaysTemplate.replace("__DAYS__", days.toString()) },
+        movies = stringResource(Res.string.server_card_movies),
+        series = stringResource(Res.string.server_card_series),
+        type = { type ->
+            when (type) {
+                ServerType.Emby -> "Emby"
+                ServerType.Jellyfin -> "Jellyfin"
+                ServerType.WebDav -> "WebDAV"
+                ServerType.Local -> localLabel
+                ServerType.Unknown -> unknownLabel
+            }
+        },
+        alternateLines = { count ->
+            (if (count == 1) alternateLineOne else alternateLineOther).replace("__COUNT__", count.toString())
+        },
+    )
+}
+
+internal suspend fun resolveServerCardStatusStrings(
+    language: AppDisplayLanguage? = null,
+): ServerCardStatusStrings {
+    if (language != null) {
+        applyPlatformLocale(language)
     }
+    val lastPlayedDaysTemplate = getString(Res.string.server_card_last_played_days, "__DAYS__")
+    val localLabel = getString(Res.string.server_type_local)
+    val unknownLabel = getString(Res.string.server_type_unknown)
+    val alternateLineOne = getPluralString(Res.plurals.server_card_alternate_lines, 1, "__COUNT__")
+    val alternateLineOther = getPluralString(Res.plurals.server_card_alternate_lines, 2, "__COUNT__")
+    return ServerCardStatusStrings(
+        aggregation = getString(Res.string.server_card_aggregation),
+        pinned = getString(Res.string.server_card_pinned),
+        showUsername = getString(Res.string.server_card_show_username),
+        showLastPlayed = getString(Res.string.server_card_show_last_played),
+        signedOut = getString(Res.string.common_signed_out),
+        loginExpired = getString(Res.string.server_card_login_expired),
+        lastPlayedDays = { days -> lastPlayedDaysTemplate.replace("__DAYS__", days.toString()) },
+        movies = getString(Res.string.server_card_movies),
+        series = getString(Res.string.server_card_series),
+        type = { type ->
+            when (type) {
+                ServerType.Emby -> "Emby"
+                ServerType.Jellyfin -> "Jellyfin"
+                ServerType.WebDav -> "WebDAV"
+                ServerType.Local -> localLabel
+                ServerType.Unknown -> unknownLabel
+            }
+        },
+        alternateLines = { count ->
+            (if (count == 1) alternateLineOne else alternateLineOther).replace("__COUNT__", count.toString())
+        },
+    )
+}
 
 internal fun serverCardLabels(
     server: ServerProfile,

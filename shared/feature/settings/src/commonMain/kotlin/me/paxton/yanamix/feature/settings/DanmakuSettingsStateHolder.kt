@@ -22,9 +22,12 @@ import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.TokenStore
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.currentAppDisplayLanguage
+import me.paxton.yanamix.ui.strings.danmaku_font_unsupported_format
+import me.paxton.yanamix.ui.strings.danmaku_font_write_failed
 
 /**
  * 「弹幕」设置子页状态持有者（ADR-0039）。从 [SettingsStateHolder] 拆出弹幕域的全部职责：
@@ -72,15 +75,15 @@ class DanmakuSettingsStateHolder(
             val matchingIndices = sources.indices.filter { matches(sources[it]) }
             // 无持久化行 ID 时，外部增删相同键会让出现次序失效；显式报错，不能把编辑转给另一个重复源。
             check(matchingIndices.size == expectedCount) {
-                localizedAppText("弹幕源目标已变化，无法保存本次修改", "The danmaku source has changed; this edit could not be saved.")
+                "The danmaku source has changed; this edit could not be saved."
             }
             return checkNotNull(matchingIndices.getOrNull(ordinal)) {
-                localizedAppText("弹幕源目标已变化，无法保存本次修改", "The danmaku source has changed; this edit could not be saved.")
+                "The danmaku source has changed; this edit could not be saved."
             }
         }
 
         fun storedOccurrence(): Int = checkNotNull(occurrence) {
-            localizedAppText("弹幕源尚未保存或已被删除", "The danmaku source has not been saved or has been deleted.")
+            "The danmaku source has not been saved or has been deleted."
         }
     }
 
@@ -273,10 +276,7 @@ class DanmakuSettingsStateHolder(
         if (ext == null) {
             edit { state ->
                 state.copy(
-                    fontError = localizedAppText(
-                        simplifiedChinese = "仅支持 .ttf / .otf 字体文件",
-                        english = "Only .ttf / .otf font files are supported.",
-                    ),
+                    fontError = UiText.Resource(Res.string.danmaku_font_unsupported_format),
                 )
             }
             return
@@ -284,7 +284,7 @@ class DanmakuSettingsStateHolder(
         // 解析 family name；解析失败（非合法字体/结构异常）回退到去扩展名的文件名，不阻塞导入。
         val displayName = FontNameTableParser.parseFamilyName(
             bytes,
-            preferredWindowsLanguageId = AppLanguageSettings.lockedDisplayLanguage.preferredFontLanguageId(),
+            preferredWindowsLanguageId = currentAppDisplayLanguage().preferredFontLanguageId(),
         ) ?: fileName.substringBeforeLast('.', fileName)
         // id 用 8 字节随机 hex；与既有条目碰撞的概率可忽略，命中再导入一次即可。
         val id = kotlin.random.Random.nextBytes(8).joinToString("") { "%02x".format(it) }
@@ -303,10 +303,7 @@ class DanmakuSettingsStateHolder(
                 // 文件未落盘时只移除本次乐观条目，不能把旧字体列表写回覆盖后续导入。
                 _state.value = _state.value.copy(
                     fonts = _state.value.fonts.filterNot { it.id == id },
-                    fontError = localizedAppText(
-                        simplifiedChinese = "字体文件写入失败",
-                        english = "Failed to write the font file.",
-                    ),
+                    fontError = UiText.Resource(Res.string.danmaku_font_write_failed),
                 )
                 throw error
             }

@@ -45,9 +45,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_move_down
+import me.paxton.yanamix.ui.strings.common_move_up
+import me.paxton.yanamix.ui.strings.common_retry
+import me.paxton.yanamix.ui.strings.common_signed_out
+import me.paxton.yanamix.ui.strings.sidebar_remove_from_sidebar
+import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -372,10 +378,11 @@ private data class SidebarServerStrings(
     val removeFromSidebar: String,
 )
 
+@Composable
 private fun sidebarServerStrings(): SidebarServerStrings = SidebarServerStrings(
-    loggedOut = localizedAppText("未登录", "Signed out"),
-    retry = localizedAppText("重试", "Retry"),
-    moveUp = localizedAppText("上移", "Move up"),
-    moveDown = localizedAppText("下移", "Move down"),
-    removeFromSidebar = localizedAppText("从侧边栏移除", "Remove from sidebar"),
+    loggedOut = stringResource(Res.string.common_signed_out),
+    retry = stringResource(Res.string.common_retry),
+    moveUp = stringResource(Res.string.common_move_up),
+    moveDown = stringResource(Res.string.common_move_down),
+    removeFromSidebar = stringResource(Res.string.sidebar_remove_from_sidebar),
 )

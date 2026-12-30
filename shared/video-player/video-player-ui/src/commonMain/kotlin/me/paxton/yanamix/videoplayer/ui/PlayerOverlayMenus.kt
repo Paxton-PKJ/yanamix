@@ -50,8 +50,10 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_danmaku
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -314,7 +316,7 @@ internal fun DanmakuPanelButton(
     Box {
         PlayerIconButton(
             icon = playerDanmakuIcon(iconState),
-            label = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+            label = stringResource(Res.string.player_danmaku),
             contentColor = contentColor,
             onClick = { onExpandedChange(!expanded) },
         )

@@ -5,6 +5,20 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.details_no_playable_episodes
+import me.paxton.yanamix.ui.strings.details_not_playable
+import me.paxton.yanamix.ui.strings.details_play
+import me.paxton.yanamix.ui.strings.details_play_episode
+import me.paxton.yanamix.ui.strings.details_play_episode_only
+import me.paxton.yanamix.ui.strings.details_play_season_episode
+import me.paxton.yanamix.ui.strings.details_play_season_only
+import me.paxton.yanamix.ui.strings.details_resume
+import me.paxton.yanamix.ui.strings.details_resume_episode
+import me.paxton.yanamix.ui.strings.details_resume_episode_only
+import me.paxton.yanamix.ui.strings.details_resume_season_episode
+import me.paxton.yanamix.ui.strings.details_resume_season_only
 
 /**
  * Pure layout/selection helpers for the details page. The cross-feature resume-target rule lives in
@@ -55,30 +69,47 @@ internal fun MediaDetail.playbackButtonState(targetRef: MediaRef?): PlaybackButt
         val state = watchedState
         val resuming = state?.status == WatchStatus.InProgress && state.position != null
         return PlaybackButtonState(
-            text = if (resuming) "继续" else "播放",
+            text = UiText.Resource(if (resuming) Res.string.details_resume else Res.string.details_play),
             progressFraction = state?.progressFraction(),
             enabled = true,
         )
     }
     if (type != MediaType.Series) {
-        return PlaybackButtonState(text = "暂不可播放", enabled = false)
+        return PlaybackButtonState(text = UiText.Resource(Res.string.details_not_playable), enabled = false)
     }
     val targetEpisode = targetRef?.let { ref -> episodes.firstOrNull { it.id == ref.mediaId } }
-        ?: return PlaybackButtonState(text = "暂无可播放剧集", enabled = false)
-    val label = targetEpisode.episodeLabel()
+        ?: return PlaybackButtonState(text = UiText.Resource(Res.string.details_no_playable_episodes), enabled = false)
     val state = targetEpisode.watchedState
     val resuming = state?.status == WatchStatus.InProgress && state.position != null
     return PlaybackButtonState(
-        text = if (resuming) "继续 $label" else "播放 $label",
+        text = targetEpisode.playbackButtonLabel(resuming = resuming),
         progressFraction = state?.progressFraction(),
         enabled = true,
     )
 }
 
-private fun EpisodeSummary.episodeLabel(): String {
-    val season = seasonNumber?.let { "季$it" }
-    val episode = episodeNumber?.let { "集$it" }
-    return listOfNotNull(season, episode).joinToString(" - ").ifBlank { title }
+private fun EpisodeSummary.playbackButtonLabel(resuming: Boolean): UiText {
+    val s = seasonNumber
+    val e = episodeNumber
+    return when {
+        s != null && e != null -> UiText.Resource(
+            if (resuming) Res.string.details_resume_season_episode else Res.string.details_play_season_episode,
+            s,
+            e,
+        )
+        s != null -> UiText.Resource(
+            if (resuming) Res.string.details_resume_season_only else Res.string.details_play_season_only,
+            s,
+        )
+        e != null -> UiText.Resource(
+            if (resuming) Res.string.details_resume_episode_only else Res.string.details_play_episode_only,
+            e,
+        )
+        else -> UiText.Resource(
+            if (resuming) Res.string.details_resume_episode else Res.string.details_play_episode,
+            title,
+        )
+    }
 }
 
 private fun me.paxton.yanamix.domain.playback.WatchedState.progressFraction(): Float? {

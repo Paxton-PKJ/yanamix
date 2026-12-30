@@ -43,7 +43,6 @@ import kotlin.time.Duration
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.playback.WatchStatus
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
@@ -54,6 +53,12 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.details_episode_favorite
+import me.paxton.yanamix.ui.strings.details_episode_favorited
+import me.paxton.yanamix.ui.strings.details_episode_mark_watched
+import me.paxton.yanamix.ui.strings.details_episode_watched
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 internal fun EpisodeCard(
@@ -63,7 +68,6 @@ internal fun EpisodeCard(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleWatched: () -> Unit,
-    appDisplayLanguage: AppDisplayLanguage,
 ) {
     val thumbUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
     val cardFocusRequester = remember { FocusRequester() }
@@ -118,11 +122,9 @@ internal fun EpisodeCard(
                 DetailsCardCornerButton(
                     onClick = onToggleFavorite,
                     focusReturnRequester = cardFocusRequester,
-                    contentDescription = if (episode.isFavorite) {
-                        episodeCardLabel(appDisplayLanguage, EpisodeCardKey.Favorited)
-                    } else {
-                        episodeCardLabel(appDisplayLanguage, EpisodeCardKey.Favorite)
-                    },
+                    contentDescription = stringResource(
+                        if (episode.isFavorite) Res.string.details_episode_favorited else Res.string.details_episode_favorite,
+                    ),
                     icon = if (episode.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     tint = if (episode.isFavorite) Color(0xFFE53935) else Color.White,
                     modifier = Modifier.align(Alignment.TopStart),
@@ -130,11 +132,9 @@ internal fun EpisodeCard(
                 DetailsCardCornerButton(
                     onClick = onToggleWatched,
                     focusReturnRequester = cardFocusRequester,
-                    contentDescription = if (watched) {
-                        episodeCardLabel(appDisplayLanguage, EpisodeCardKey.Watched)
-                    } else {
-                        episodeCardLabel(appDisplayLanguage, EpisodeCardKey.MarkWatched)
-                    },
+                    contentDescription = stringResource(
+                        if (watched) Res.string.details_episode_watched else Res.string.details_episode_mark_watched,
+                    ),
                     icon = if (watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
                     tint = if (watched) MaterialTheme.colorScheme.primary else Color.White,
                     modifier = Modifier.align(Alignment.TopEnd),
@@ -246,26 +246,6 @@ private const val SelectedEpisodeProgressAmplitude = 0.75f
 // 与 M3 WavyProgressIndicatorDefaults.LinearContainerHeight(WaveHeight=10dp) 对齐，
 // 波形绕容器垂直中心摆动，0.75 振幅峰值约 2.25dp，加圆头半宽仍落在 10dp 内不裁切。
 private val WavyProgressContainerHeight = 10.dp
-
-private enum class EpisodeCardKey { Favorite, Favorited, MarkWatched, Watched }
-
-// 集卡片角标按钮的无障碍文案：走 AppDisplayLanguage 分支（当前锁定简中，其余回退英文），
-// 为后续多语言解锁预留唯一入口——与 externalLinksLabel / watchedToggleContentDescription 同构。
-private fun episodeCardLabel(appDisplayLanguage: AppDisplayLanguage, key: EpisodeCardKey): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> when (key) {
-            EpisodeCardKey.Favorite -> "收藏本集"
-            EpisodeCardKey.Favorited -> "已收藏本集，点击取消"
-            EpisodeCardKey.MarkWatched -> "标记本集已看"
-            EpisodeCardKey.Watched -> "本集已看，点击取消"
-        }
-        else -> when (key) {
-            EpisodeCardKey.Favorite -> "Favorite this episode"
-            EpisodeCardKey.Favorited -> "Favorited — tap to clear"
-            EpisodeCardKey.MarkWatched -> "Mark episode as watched"
-            EpisodeCardKey.Watched -> "Watched — tap to clear"
-        }
-    }
 
 internal fun EpisodeSummary.episodeTitle(): String {
     val s = seasonNumber?.let { "S$it" }.orEmpty()

@@ -50,8 +50,19 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.Resource
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.aggregate_error_external_failure
+import me.paxton.yanamix.ui.strings.aggregate_error_not_found
+import me.paxton.yanamix.ui.strings.aggregate_error_permission_denied
+import me.paxton.yanamix.ui.strings.aggregate_error_unauthorized
+import me.paxton.yanamix.ui.strings.aggregate_error_unsupported
+import me.paxton.yanamix.ui.strings.aggregate_error_validation
+import me.paxton.yanamix.ui.strings.aggregate_favorites_partition_empty
+import me.paxton.yanamix.ui.strings.aggregate_history_no_participating_servers
+import me.paxton.yanamix.ui.strings.aggregate_history_single_server_fallback
+import me.paxton.yanamix.ui.strings.aggregate_partition_degraded
+import me.paxton.yanamix.ui.strings.common_retry
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
@@ -856,7 +867,7 @@ private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
     if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
 
 private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (this) {
-    is SearchResult.Media -> item.yearRangeLabel(strings.language)
+    is SearchResult.Media -> item.yearRangeLabel(strings.ongoingPresent)
     is SearchResult.Person -> null
 }
 
@@ -873,20 +884,17 @@ private fun SearchResult.open(
 // 与单服务器收藏页的展示辅助保持一致的本地副本（FavoritesRoute.kt 中同名 private 函数），
 // 避免为跨文件复用而扩大私有 API 面。
 
-private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
+private fun MediaItem.yearRangeLabel(ongoingPresent: String): String? {
     val startYear = productionYear
     val endYear = productionEndYear
     return when {
         startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
+        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-$ongoingPresent"
         startYear != null -> startYear.toString()
         endYear != null -> endYear.toString()
         else -> null
     }
 }
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String =
-    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
 
 // 「集」主标题=剧名（无剧名时回退到集自身标题，避免空标题）。
 private fun MediaItem.episodeMainTitle(): String = seriesTitle ?: title
@@ -911,47 +919,48 @@ private fun MediaItem.seasonEpisodeMarker(): String? {
 
 // endregion
 
-// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
+// region 文案（Compose Multiplatform string resources）
 
+@Composable
 private fun aggregateFavoritesStrings(): AggregateFavoritesStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> AggregateFavoritesStrings(
-            language = AppDisplayLanguage.SimplifiedChinese,
-            noParticipatingServers = "尚无服务器参与聚合。请在服务器管理页的「聚合服务器管理」中标记要参与聚合的服务器。",
-            singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器聚合。",
-            partitionEmpty = "该服务器无此类收藏",
-            retry = "重试",
-        )
-        else -> AggregateFavoritesStrings(
-            language = AppLanguageSettings.lockedDisplayLanguage,
-            noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
-            singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
-            partitionEmpty = "No favorites of this type on this server",
-            retry = "Retry",
-        )
-    }
+    AggregateFavoritesStrings(
+        noParticipatingServers = stringResource(Res.string.aggregate_history_no_participating_servers),
+        singleServerFallback = stringResource(Res.string.aggregate_history_single_server_fallback),
+        partitionEmpty = stringResource(Res.string.aggregate_favorites_partition_empty),
+        retry = stringResource(Res.string.common_retry),
+        errorNotFound = stringResource(Res.string.aggregate_error_not_found),
+        errorUnauthorized = stringResource(Res.string.aggregate_error_unauthorized),
+        errorPermissionDenied = stringResource(Res.string.aggregate_error_permission_denied),
+        errorUnsupported = stringResource(Res.string.aggregate_error_unsupported),
+        errorValidation = stringResource(Res.string.aggregate_error_validation),
+        errorExternalFailure = stringResource(Res.string.aggregate_error_external_failure),
+        partitionDegradedTemplate = stringResource(Res.string.aggregate_partition_degraded, "__REASON__"),
+    )
 
 private data class AggregateFavoritesStrings(
-    val language: AppDisplayLanguage,
     val noParticipatingServers: String,
     val singleServerFallback: String,
     val partitionEmpty: String,
     val retry: String,
+    val errorNotFound: String,
+    val errorUnauthorized: String,
+    val errorPermissionDenied: String,
+    val errorUnsupported: String,
+    val errorValidation: String,
+    val errorExternalFailure: String,
+    val partitionDegradedTemplate: String,
 ) {
-    private val isChinese: Boolean get() = language == AppDisplayLanguage.SimplifiedChinese
-
     fun partitionDegraded(error: DomainError): String {
         val reason = when (error) {
-            is DomainError.NotFound -> if (isChinese) "未找到内容" else "Not found"
-            is DomainError.Unauthorized -> if (isChinese) "未授权，请重新登录" else "Unauthorized"
-            is DomainError.PermissionDenied -> if (isChinese) "没有访问权限" else "Permission denied"
-            is DomainError.Unsupported -> if (isChinese) "该服务器不支持此操作" else "Unsupported"
-            is DomainError.Validation -> if (isChinese) "请求参数有误" else "Invalid request"
-            is DomainError.ExternalFailure -> if (isChinese) "网络或服务端异常" else "Network or server error"
-            // DomainError 是开放 sealed 层级；其余类型直接暴露领域层 message，不伪造、不吞没（AGENTS.md 错误处理原则）。
+            is DomainError.NotFound -> errorNotFound
+            is DomainError.Unauthorized -> errorUnauthorized
+            is DomainError.PermissionDenied -> errorPermissionDenied
+            is DomainError.Unsupported -> errorUnsupported
+            is DomainError.Validation -> errorValidation
+            is DomainError.ExternalFailure -> errorExternalFailure
             else -> error.message
         }
-        return if (isChinese) "此服务器加载失败：$reason" else "Failed to load this server: $reason"
+        return partitionDegradedTemplate.replace("__REASON__", reason)
     }
 }
 

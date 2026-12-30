@@ -59,6 +59,14 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.person_details_external_links
+import me.paxton.yanamix.ui.strings.person_details_loading
+import me.paxton.yanamix.ui.strings.person_details_movies
+import me.paxton.yanamix.ui.strings.person_details_no_works
+import me.paxton.yanamix.ui.strings.person_details_open_link_failed
+import me.paxton.yanamix.ui.strings.person_details_series
+import org.jetbrains.compose.resources.stringResource
 
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -92,7 +100,7 @@ fun PersonDetailsScreen(
     }
     when (state) {
         is PersonDetailsUiState.Loading -> LoadingState(
-            message = "正在加载人物详情…",
+            message = stringResource(Res.string.person_details_loading),
             visibilityDelay = PageEntryLoadingIndicatorDelay,
         )
         is PersonDetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
@@ -182,14 +190,14 @@ private fun PersonDetailsContent(
 
             if (detail.movies.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionHeader(title = "参与电影", modifier = horizontal)
+                SectionHeader(title = stringResource(Res.string.person_details_movies), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 WorkRail(items = detail.movies, onMediaClick = onMediaClick, contentPadding = railPadding)
             }
 
             if (detail.series.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionHeader(title = "参与剧集", modifier = horizontal)
+                SectionHeader(title = stringResource(Res.string.person_details_series), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 WorkRail(items = detail.series, onMediaClick = onMediaClick, contentPadding = railPadding)
             }
@@ -198,7 +206,7 @@ private fun PersonDetailsContent(
             if (detail.movies.isEmpty() && detail.series.isEmpty()) {
                 Spacer(Modifier.height(spacingL))
                 Text(
-                    text = "暂无参与作品",
+                    text = stringResource(Res.string.person_details_no_works),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = horizontal,
@@ -311,9 +319,10 @@ private fun ExternalLinks(
     if (tmdbUrl == null && imdbUrl == null) return
 
     var linkError by remember { mutableStateOf<String?>(null) }
+    val openLinkFailedTemplate = stringResource(Res.string.person_details_open_link_failed, "__DETAIL__")
 
     Spacer(Modifier.height(spacingL))
-    SectionHeader(title = "外部链接", modifier = modifier)
+    SectionHeader(title = stringResource(Res.string.person_details_external_links), modifier = modifier)
     Spacer(Modifier.height(spacingS))
     Column(modifier = modifier) {
         Row(
@@ -322,13 +331,13 @@ private fun ExternalLinks(
             tmdbUrl?.let { url ->
                 YanamixButton(
                     text = "TMDB",
-                    onClick = { linkError = openUri(uriHandler, url) },
+                    onClick = { linkError = openUri(uriHandler, url, openLinkFailedTemplate) },
                 )
             }
             imdbUrl?.let { url ->
                 YanamixButton(
                     text = "IMDb",
-                    onClick = { linkError = openUri(uriHandler, url) },
+                    onClick = { linkError = openUri(uriHandler, url, openLinkFailedTemplate) },
                 )
             }
         }
@@ -344,9 +353,9 @@ private fun ExternalLinks(
     }
 }
 
-private fun openUri(uriHandler: UriHandler, url: String): String? = try {
+private fun openUri(uriHandler: UriHandler, url: String, errorTemplate: String): String? = try {
     uriHandler.openUri(url)
     null
 } catch (error: Throwable) {
-    "无法打开链接：${error.message ?: url}"
+    errorTemplate.replace("__DETAIL__", error.message ?: url)
 }

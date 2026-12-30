@@ -46,7 +46,14 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.app_shell_custom_mpv_title
+import me.paxton.yanamix.ui.strings.app_shell_discard_changes_title
+import me.paxton.yanamix.ui.strings.app_shell_keep_editing
+import me.paxton.yanamix.ui.strings.common_discard
+import me.paxton.yanamix.ui.strings.common_save
+import me.paxton.yanamix.ui.strings.mpv_options_editor_hint
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 
 @Composable
@@ -145,7 +152,7 @@ internal fun MpvOptionsSettingsEntryContent(
         layout = navigationLayout,
         contentPadding = padding,
         contentTopInset = windowContentTopPadding,
-        title = localizedAppText("自定义 mpv 参数", "Custom mpv options"),
+        title = stringResource(Res.string.app_shell_custom_mpv_title),
         trailingAction = { tint ->
             Button(
                 onClick = {
@@ -164,9 +171,9 @@ internal fun MpvOptionsSettingsEntryContent(
                     disabledContentColor = Color.DarkGray,
                 ),
             ) {
-                androidx.compose.material3.Icon(Icons.Filled.Save, contentDescription = localizedAppText("保存", "Save"))
+                androidx.compose.material3.Icon(Icons.Filled.Save, contentDescription = stringResource(Res.string.common_save))
                 Spacer(Modifier.width(6.dp))
-                Text(localizedAppText("保存", "Save"))
+                Text(stringResource(Res.string.common_save))
             }
         },
     ) { backAwarePadding ->
@@ -180,20 +187,17 @@ internal fun MpvOptionsSettingsEntryContent(
     if (showDiscardDialog) {
         YanamixDialog(
             onDismissRequest = { showDiscardDialog = false },
-            title = localizedAppText("放弃未保存的修改？", "Discard unsaved changes?"),
+            title = stringResource(Res.string.app_shell_discard_changes_title),
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = localizedAppText("放弃", "Discard"),
+                    primaryText = stringResource(Res.string.common_discard),
                     onPrimaryClick = { showDiscardDialog = false; nav.goBack() },
-                    dismissText = localizedAppText("继续编辑", "Keep editing"),
+                    dismissText = stringResource(Res.string.app_shell_keep_editing),
                     onDismissClick = { showDiscardDialog = false },
                 )
             },
         ) {
-            Text(localizedAppText(
-                "编辑器按纯文本保存，不校验参数格式；参数是否存在、值是否有效以及是否能在当前阶段设置，由播放器 backend 调用 mpv 时决定。",
-                "The editor saves plain text without validating it. Whether an option exists, its value is valid, or it can be set at the current stage is decided when the backend calls mpv.",
-            ))
+            Text(stringResource(Res.string.mpv_options_editor_hint))
         }
     }
 }

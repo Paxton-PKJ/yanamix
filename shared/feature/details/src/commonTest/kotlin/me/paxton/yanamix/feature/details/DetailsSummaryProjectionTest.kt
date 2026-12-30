@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -15,6 +16,8 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.resolve
 
 /**
  * 摘要投影（ADR-0053）：钉住「首屏能画什么」与「不许猜什么」两件事。
@@ -100,7 +103,7 @@ class DetailsSummaryProjectionTest {
     }
 
     @Test
-    fun seriesSummaryPlaybackButtonIsResolvingRatherThanClaimingNoEpisodes() {
+    fun seriesSummaryPlaybackButtonIsResolvingRatherThanClaimingNoEpisodes() = runTest {
         val summary = MediaItem(
             ref = MediaRef(serverId, MediaId("series-1")),
             title = "Series",
@@ -113,11 +116,11 @@ class DetailsSummaryProjectionTest {
         assertEquals(false, button.enabled)
         // 对照：同一份摘要走既有的 playbackButtonState(null) 会说「暂无可播放剧集」——
         // 那是本投影必须避开的假话，也是本测试存在的全部理由。
-        assertEquals("暂无可播放剧集", summary.playbackButtonState(null).text)
+        assertEquals("暂无可播放剧集", summary.playbackButtonState(null).text.resolve(AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
-    fun movieSummaryPlaybackButtonUsesTheCachedWatchedStateForRealLabelAndProgress() {
+    fun movieSummaryPlaybackButtonUsesTheCachedWatchedStateForRealLabelAndProgress() = runTest {
         val summary = MediaItem(
             ref = movieRef,
             title = "Movie",
@@ -135,7 +138,7 @@ class DetailsSummaryProjectionTest {
 
         assertEquals(false, button.resolving)
         assertEquals(true, button.enabled)
-        assertEquals("继续", button.text)
+        assertEquals("继续", button.text.resolve(AppDisplayLanguage.SimplifiedChinese))
         assertEquals(0.25f, button.progressFraction)
     }
 }

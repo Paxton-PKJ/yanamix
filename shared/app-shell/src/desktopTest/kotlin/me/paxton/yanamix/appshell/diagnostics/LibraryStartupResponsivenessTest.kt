@@ -350,7 +350,7 @@ class LibraryStartupResponsivenessTest {
     }
 
     private fun clickLabel(label: String) = SemanticsMatcher("click label $label") {
-        val languageLabel = if (AppLanguageSettings.lockedDisplayLanguage == AppDisplayLanguage.SimplifiedChinese) label
+        val languageLabel = if (AppLanguageSettings.defaultDisplayLanguage == AppDisplayLanguage.SimplifiedChinese) label
             else when (label) { "跳到第1页" -> "Go to page 1"; "跳到第2页" -> "Go to page 2"; else -> error("Unknown test page label") }
         it.config.getOrNull(SemanticsActions.OnClick)?.label == languageLabel
     }

@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockOverlay
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 
@@ -46,7 +45,7 @@ import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 @OptIn(ExperimentalTestApi::class)
 class PlayerPageLockKeyGateTest {
 
-    private val unlockLabel = localizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
+    private val unlockLabel = "解除锁定"
 
     @Test
     fun unlockButtonHoldsFocusWhileLocked() = runComposeUiTest {

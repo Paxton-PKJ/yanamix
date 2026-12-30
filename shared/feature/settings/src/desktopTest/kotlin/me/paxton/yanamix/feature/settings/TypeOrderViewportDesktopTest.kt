@@ -22,10 +22,14 @@ import kotlin.math.roundToInt
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
 
 class TypeOrderViewportDesktopTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    private fun aggregationSettingsStrings(): AggregationSettingsStrings =
+        runBlocking { resolveAggregationSettingsStrings() }
 
     @Test
     fun movingTheAbsoluteFirstStableKeyDownKeepsTheViewportAtSlotZero() {

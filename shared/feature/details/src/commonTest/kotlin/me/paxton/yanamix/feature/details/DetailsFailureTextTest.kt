@@ -3,14 +3,20 @@ package me.paxton.yanamix.feature.details
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationRecord
 import me.paxton.yanamix.data.sync.PendingOperationState
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.common_discard
+import me.paxton.yanamix.ui.strings.common_retry
+import me.paxton.yanamix.ui.strings.resolve
 
 class DetailsFailureTextTest {
     @Test
-    fun failedOperationTextUsesDisplayLanguageBranch() {
+    fun failedOperationTextUsesDisplayLanguageBranch() = runTest {
         val operation = PendingOperationRecord(
             id = 1L,
             serverId = "server-1",
@@ -29,19 +35,27 @@ class DetailsFailureTextTest {
             lastErrorDetail = "404",
         )
 
-        assertEquals("收藏同步失败: 404", failedOperationLabel(AppDisplayLanguage.SimplifiedChinese, operation))
-        assertEquals("Favorite sync failed: 404", failedOperationLabel(AppDisplayLanguage.English, operation))
-        assertNotEquals(
-            failedRetryLabel(AppDisplayLanguage.SimplifiedChinese),
-            failedRetryLabel(AppDisplayLanguage.English),
-        )
-        assertNotEquals(
-            failedDiscardLabel(AppDisplayLanguage.SimplifiedChinese),
-            failedDiscardLabel(AppDisplayLanguage.English),
-        )
-        assertEquals("重试", failedRetryLabel(AppDisplayLanguage.SimplifiedChinese))
-        assertEquals("Retry", failedRetryLabel(AppDisplayLanguage.English))
-        assertEquals("丢弃", failedDiscardLabel(AppDisplayLanguage.SimplifiedChinese))
-        assertEquals("Discard", failedDiscardLabel(AppDisplayLanguage.English))
+        try {
+            assertEquals(
+                "收藏同步失败: 404",
+                resolveFailedOperationLabel(operation, AppDisplayLanguage.SimplifiedChinese),
+            )
+            assertEquals(
+                "Favorite sync failed: 404",
+                resolveFailedOperationLabel(operation, AppDisplayLanguage.English),
+            )
+            val retryZh = UiText.Resource(Res.string.common_retry).resolve(AppDisplayLanguage.SimplifiedChinese)
+            val retryEn = UiText.Resource(Res.string.common_retry).resolve(AppDisplayLanguage.English)
+            val discardZh = UiText.Resource(Res.string.common_discard).resolve(AppDisplayLanguage.SimplifiedChinese)
+            val discardEn = UiText.Resource(Res.string.common_discard).resolve(AppDisplayLanguage.English)
+            assertNotEquals(retryZh, retryEn)
+            assertNotEquals(discardZh, discardEn)
+            assertEquals("重试", retryZh)
+            assertEquals("Retry", retryEn)
+            assertEquals("丢弃", discardZh)
+            assertEquals("Discard", discardEn)
+        } finally {
+            me.paxton.yanamix.ui.strings.applyPlatformLocale(AppDisplayLanguage.SimplifiedChinese)
+        }
     }
 }

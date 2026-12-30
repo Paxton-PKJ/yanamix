@@ -51,10 +51,12 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_seek_preview_frame
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 
@@ -337,10 +339,7 @@ private fun BoxScope.SeekPreviewHoverCard(
         ) {
             AsyncMediaImage(
                 url = imageUrl,
-                contentDescription = localizedAppText(
-                    simplifiedChinese = "进度预览画面",
-                    english = "Seek preview frame",
-                ),
+                contentDescription = stringResource(Res.string.player_seek_preview_frame),
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(SeekPreviewAspectRatio)

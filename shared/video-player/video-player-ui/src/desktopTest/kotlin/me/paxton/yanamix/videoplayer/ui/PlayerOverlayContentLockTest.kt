@@ -14,7 +14,6 @@ import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.seconds
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
@@ -32,11 +31,11 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  */
 @OptIn(ExperimentalTestApi::class)
 class PlayerOverlayContentLockTest {
-    private val playLabel = localizedAppText(simplifiedChinese = "播放", english = "Play")
-    private val screenshotLabel = localizedAppText(simplifiedChinese = "截图", english = "Screenshot")
-    private val statsLabel = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats")
-    private val fullscreenLabel = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen")
-    private val lockLabel = localizedAppText(simplifiedChinese = "锁定页面", english = "Lock page")
+    private val playLabel = "播放"
+    private val screenshotLabel = "截图"
+    private val statsLabel = "播放统计数据"
+    private val fullscreenLabel = "全屏"
+    private val lockLabel = "锁定页面"
 
     @Test
     fun lockEntryExistsAndRequestsTheHostLockWhenOffered() {

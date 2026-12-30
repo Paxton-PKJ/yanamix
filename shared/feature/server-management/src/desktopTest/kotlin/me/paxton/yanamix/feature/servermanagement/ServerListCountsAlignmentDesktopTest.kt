@@ -30,6 +30,7 @@ import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
@@ -42,7 +43,7 @@ class ServerListCountsAlignmentDesktopTest {
 
     @Test
     fun listMovieAndSeriesColumnsStayAlignedAcrossDifferentCountLengths() {
-        val strings = serverCardStatusStrings()
+        val strings = runBlocking { resolveServerCardStatusStrings() }
         composeRule.setContent {
             MaterialTheme {
                 Column(Modifier.width(ServerListInformationColumnWidth)) {
@@ -504,7 +505,7 @@ class ServerListCountsAlignmentDesktopTest {
             hasClickAction() and hasAnyDescendant(hasText(server.name)),
             useUnmergedTree = true,
         ).getUnclippedBoundsInRoot()
-        val strings = serverCardStatusStrings()
+        val strings = runBlocking { resolveServerCardStatusStrings() }
         val movieBottom = composeRule.onAllNodesWithContentDescription(strings.movies)[0]
             .getUnclippedBoundsInRoot()
             .bottom

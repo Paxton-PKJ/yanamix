@@ -30,6 +30,12 @@ import kotlin.test.assertTrue
  * 目标）；**不**渲染 composition，也不直接证明 effect 接线与 remember 生命周期（见交付说明的静态接线证据）。
  */
 class PlayerDanmakuLoadIdentityTest {
+    private fun runTest(
+        testBody: suspend kotlinx.coroutines.test.TestScope.() -> Unit,
+    ) = kotlinx.coroutines.test.runTest {
+        warmPlayerDanmakuLoaderStrings()
+        testBody()
+    }
 
     @Test
     fun lateNonCooperativeResultFromThePreviousMedia_isDiscarded() = runTest {

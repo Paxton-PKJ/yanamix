@@ -140,7 +140,9 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import me.paxton.yanamix.ui.foundation.component.PageBackButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.app_shell_log_viewer_window_title
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
@@ -156,6 +158,7 @@ import me.paxton.yanamix.ui.foundation.image.LocalImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.image.nextImagePageVisitToken
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
+import me.paxton.yanamix.ui.strings.ProvideAppLocale
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
@@ -219,28 +222,32 @@ fun YanamixApp(
             uiFormFactor = uiFormFactor,
         )
     }) {
-        ResolvedYanamixTheme { globalTheme ->
-            AdaptiveScaffold(
-                inputMode = inputMode,
-                uiFormFactor = uiFormFactor,
-            ) {
-                AppShell(
-                    globalTheme = globalTheme,
-                    platformDiagnosticsConfig = platformDiagnosticsConfig,
-                    dataDiagnosticsConfig = dataDiagnosticsConfig,
-                    windowOverlay = windowOverlay,
-                    windowContentTopPadding = windowContentTopPadding,
-                    onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
-                    systemBackHandler = systemBackHandler,
-                    onPlayerFullscreenChanged = onPlayerFullscreenChanged,
-                    playerVideoSurface = playerVideoSurface,
-                    retainPlayerContentOnExit = retainPlayerContentOnExit,
-                    detachedWindowRenderer = detachedWindowRenderer,
-                    mpvLogStore = mpvLogStore,
-                    playerDiskCacheDirectoryPath = playerDiskCacheDirectoryPath,
-                    hasRealDataSource = datasourceModule != null,
-                    startupProbe = startupProbe,
-                )
+        val settingsRepository = koinInject<SettingsRepository>()
+        val appDisplayLanguage by settingsRepository.appDisplayLanguage.collectAsState()
+        ProvideAppLocale(appDisplayLanguage) {
+            ResolvedYanamixTheme { globalTheme ->
+                AdaptiveScaffold(
+                    inputMode = inputMode,
+                    uiFormFactor = uiFormFactor,
+                ) {
+                    AppShell(
+                        globalTheme = globalTheme,
+                        platformDiagnosticsConfig = platformDiagnosticsConfig,
+                        dataDiagnosticsConfig = dataDiagnosticsConfig,
+                        windowOverlay = windowOverlay,
+                        windowContentTopPadding = windowContentTopPadding,
+                        onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
+                        systemBackHandler = systemBackHandler,
+                        onPlayerFullscreenChanged = onPlayerFullscreenChanged,
+                        playerVideoSurface = playerVideoSurface,
+                        retainPlayerContentOnExit = retainPlayerContentOnExit,
+                        detachedWindowRenderer = detachedWindowRenderer,
+                        mpvLogStore = mpvLogStore,
+                        playerDiskCacheDirectoryPath = playerDiskCacheDirectoryPath,
+                        hasRealDataSource = datasourceModule != null,
+                        startupProbe = startupProbe,
+                    )
+                }
             }
         }
     }
@@ -277,9 +284,10 @@ private fun AppShell(
                 cause = failure,
             )
             compositionScope.launch {
+                val shellStrings = resolveAppShellStrings()
                 snackbarManager.show(
                     AppSnackbarMessage(
-                        text = appShellStrings().pageFailed(failure.message ?: failure.toString()),
+                        text = shellStrings.pageFailed(failure.message ?: failure.toString()),
                         severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     ),
                 )
@@ -374,9 +382,10 @@ private fun AppShell(
     val settingsWriteErrors = remember(snackbarManager, appLogger) {
         SettingsWriteErrors(logger = appLogger) { error ->
             appScope.launch {
+                val shellStrings = resolveAppShellStrings()
                 snackbarManager.show(
                     AppSnackbarMessage(
-                        text = appShellStrings().settingsSaveFailed(error.message ?: error.toString()),
+                        text = shellStrings.settingsSaveFailed(error.message ?: error.toString()),
                         severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     ),
                 )
@@ -737,8 +746,9 @@ private fun AppShell(
         hasActiveTab = activeTab != null,
         windowContentTopPadding = windowContentTopPadding,
     )
+    val strings = appShellStrings()
     val showNavigation = shellChrome.navigation
-    val navigationItems = appNavigationItemsWithSyncBadge(activeTab, aggregationEnabled, syncShellUiState?.badge)
+    val navigationItems = appNavigationItemsWithSyncBadge(activeTab, aggregationEnabled, syncShellUiState?.badge, strings)
     val compactItems = compactNavigationItems(navigationItems)
     // side sheet 的**单一**开合状态（ADR-0072 决策 E：横竖屏共用一份，不做两份）。rememberSaveable：
     // Android 旋转屏幕后 sheet 不应自己关掉。
@@ -772,7 +782,6 @@ private fun AppShell(
     } else {
         0.dp
     }
-    val strings = appShellStrings()
     val backLabel = currentRoute.backLabel(strings)
 
     // 侧边栏服务器由仓库中的显式有序钉选列表驱动。首次失败保留 Error；已有成功快照后的失败
@@ -1576,7 +1585,7 @@ private fun AppShell(
     // 后者按承载窗口宽度算出，沿用主窗口的值会得到错误尺寸类。
     if (logViewerDetached && detachedWindowRenderer != null && detachedLogViewerHolder != null) {
         val detachedHolder = detachedLogViewerHolder.value
-        val detachedTitle = localizedAppText(simplifiedChinese = "日志查看器", english = "Log viewer")
+        val detachedTitle = stringResource(Res.string.app_shell_log_viewer_window_title)
         // remember 住 spec：DetachedWindowSpec 是 data class，同一份状态下重组产生相等实例即可让平台渲染器
         // 跳过重组。主题过渡期间 AppShell 会按帧重组，若不跳过，第二个窗口整棵内容树跟着每帧重建。
         //

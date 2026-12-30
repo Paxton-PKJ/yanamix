@@ -13,8 +13,6 @@ import java.sql.PreparedStatement
 import java.util.Properties
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.getOrSet
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -511,14 +509,8 @@ internal class SerializedWriteSqliteDriver(
             level = LogLevel.Verbose,
             tag = LOG_TAG,
             // message 原文一字不改（ADR-0073 §8 已发布的口径与用户已读过的形态）。
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese ->
-                    "数据库写入排队：wait=${waitMs}ms; queued=${observation.queuedOnArrival}; " +
-                        "hold=${holdMs}ms; waiting=$waitersOnRelease"
-                else ->
-                    "Database write queued: wait=${waitMs}ms; queued=${observation.queuedOnArrival}; " +
-                        "hold=${holdMs}ms; waiting=$waitersOnRelease"
-            },
+            message = "数据库写入排队：wait=${waitMs}ms; queued=${observation.queuedOnArrival}; " +
+                "hold=${holdMs}ms; waiting=$waitersOnRelease",
             context = LogContext(
                 // domain 留空：驱动层无从知道自己服务于哪个业务域（同 LogContext.domain 对传输层的理由）。
                 domain = null,
@@ -551,13 +543,7 @@ internal class SerializedWriteSqliteDriver(
         logger.log(
             level = LogLevel.Verbose,
             tag = LOG_TAG,
-            // 新文案：走当前应用展示语言分支，不硬编码单一语言（AGENTS 全局 i18n 前提）。
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese ->
-                    "数据库写入持锁：hold=${holdMs}ms; waiting=$waitersOnRelease"
-                else ->
-                    "Database write held the lock: hold=${holdMs}ms; waiting=$waitersOnRelease"
-            },
+            message = "数据库写入持锁：hold=${holdMs}ms; waiting=$waitersOnRelease",
             context = LogContext(
                 domain = null,
                 operation = writeOperation(),
@@ -602,18 +588,10 @@ internal class SerializedWriteSqliteDriver(
                 else -> LogLevel.Error
             },
             tag = LOG_TAG,
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> buildString {
-                    append("数据库写入 ").append(phase).append(" 失败：outcome=").append(outcome)
-                    if (resourcesUnconfirmed) append("（回滚及资源释放未确认）")
-                    append("; ").append(description)
-                }
-
-                else -> buildString {
-                    append("Database write ").append(phase).append(" failed: outcome=").append(outcome)
-                    if (resourcesUnconfirmed) append(" (rollback and resource release unconfirmed)")
-                    append("; ").append(description)
-                }
+            message = buildString {
+                append("数据库写入 ").append(phase).append(" 失败：outcome=").append(outcome)
+                if (resourcesUnconfirmed) append("（回滚及资源释放未确认）")
+                append("; ").append(description)
             },
             cause = error,
             context = LogContext(
@@ -627,10 +605,7 @@ internal class SerializedWriteSqliteDriver(
         )
     }
 
-    private fun writeOperation(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "数据库写入"
-        else -> "Database write"
-    }
+    private fun writeOperation(): String = "数据库写入"
 
     // ---------- 日志：日志模式 ----------
 
@@ -645,16 +620,9 @@ internal class SerializedWriteSqliteDriver(
         logger.log(
             level = LogLevel.Info,
             tag = LOG_TAG,
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> buildString {
-                    append("数据库日志模式：锚连接已就绪；journal_mode=").append(actualJournalMode)
-                    if (journalSizeLimit != null) append("；journal_size_limit=").append(journalSizeLimit)
-                }
-
-                else -> buildString {
-                    append("Database journal mode: anchor connection ready; journal_mode=").append(actualJournalMode)
-                    if (journalSizeLimit != null) append("; journal_size_limit=").append(journalSizeLimit)
-                }
+            message = buildString {
+                append("数据库日志模式：锚连接已就绪；journal_mode=").append(actualJournalMode)
+                if (journalSizeLimit != null) append("；journal_size_limit=").append(journalSizeLimit)
             },
             context = LogContext(
                 domain = null,
@@ -672,16 +640,8 @@ internal class SerializedWriteSqliteDriver(
         logger.log(
             level = LogLevel.Error,
             tag = LOG_TAG,
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese ->
-                    "数据库日志模式回退：请求 journal_mode=$JOURNAL_MODE_WAL，实际 $actualJournalMode；" +
-                        "继续以回滚日志运行——写入协调仍有效，但读者阻挡提交的风险仍在"
-
-                else ->
-                    "Database journal mode fallback: requested journal_mode=$JOURNAL_MODE_WAL, " +
-                        "actual $actualJournalMode; continuing with a rollback journal — write coordination " +
-                        "still applies, but readers can still block commits"
-            },
+            message = "数据库日志模式回退：请求 journal_mode=$JOURNAL_MODE_WAL，实际 $actualJournalMode；" +
+                "继续以回滚日志运行——写入协调仍有效，但读者阻挡提交的风险仍在",
             context = LogContext(
                 domain = null,
                 operation = journalModeOperation(),
@@ -705,18 +665,10 @@ internal class SerializedWriteSqliteDriver(
         logger.log(
             level = LogLevel.Error,
             tag = LOG_TAG,
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> buildString {
-                    append("数据库日志模式初始化失败")
-                    if (releaseUnconfirmed) append("（锚连接释放未确认）")
-                    append("：").append(description)
-                }
-
-                else -> buildString {
-                    append("Database journal mode initialization failed")
-                    if (releaseUnconfirmed) append(" (anchor connection release unconfirmed)")
-                    append(": ").append(description)
-                }
+            message = buildString {
+                append("数据库日志模式初始化失败")
+                if (releaseUnconfirmed) append("（锚连接释放未确认）")
+                append("：").append(description)
             },
             cause = failure,
             context = LogContext(
@@ -733,22 +685,11 @@ internal class SerializedWriteSqliteDriver(
      */
     private fun unsupportedJournalModeMessage(actualJournalMode: String?): String {
         val supportedModes = (PERSISTENT_ROLLBACK_JOURNAL_MODES + JOURNAL_MODE_WAL).sorted().joinToString("/")
-        return when (AppLanguageSettings.lockedDisplayLanguage) {
-            AppDisplayLanguage.SimplifiedChinese ->
-                "数据库日志模式不受支持：实际 journal_mode=${actualJournalMode ?: "无有效返回"}；" +
-                    "本库要求持久且可恢复的日志模式（$supportedModes），不自动改成另一种模式重试"
-
-            else ->
-                "Unsupported database journal mode: actual journal_mode=" +
-                    "${actualJournalMode ?: "no valid result"}; this database requires a persistent, " +
-                    "recoverable journal mode ($supportedModes)"
-        }
+        return "数据库日志模式不受支持：实际 journal_mode=${actualJournalMode ?: "无有效返回"}；" +
+            "本库要求持久且可恢复的日志模式（$supportedModes），不自动改成另一种模式重试"
     }
 
-    private fun journalModeOperation(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "数据库日志模式"
-        else -> "Database journal mode"
-    }
+    private fun journalModeOperation(): String = "数据库日志模式"
 
     private class WriteLockObservation(
         val contendedOnArrival: Boolean,

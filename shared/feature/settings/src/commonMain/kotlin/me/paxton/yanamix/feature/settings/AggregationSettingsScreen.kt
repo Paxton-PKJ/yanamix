@@ -39,7 +39,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerHdrType
@@ -56,6 +55,54 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.applyPlatformLocale
+import me.paxton.yanamix.ui.strings.aggregation_all_types_ordered
+import me.paxton.yanamix.ui.strings.aggregation_auto_recommendation
+import me.paxton.yanamix.ui.strings.aggregation_auto_recommendation_summary
+import me.paxton.yanamix.ui.strings.aggregation_available_types
+import me.paxton.yanamix.ui.strings.aggregation_basic_preset
+import me.paxton.yanamix.ui.strings.aggregation_criterion_audio_bitrate
+import me.paxton.yanamix.ui.strings.aggregation_criterion_audio_channels
+import me.paxton.yanamix.ui.strings.aggregation_criterion_audio_codec
+import me.paxton.yanamix.ui.strings.aggregation_criterion_delivery
+import me.paxton.yanamix.ui.strings.aggregation_criterion_frame_rate
+import me.paxton.yanamix.ui.strings.aggregation_criterion_hdr
+import me.paxton.yanamix.ui.strings.aggregation_criterion_resolution
+import me.paxton.yanamix.ui.strings.aggregation_criterion_video_bitrate
+import me.paxton.yanamix.ui.strings.aggregation_detailed_order
+import me.paxton.yanamix.ui.strings.aggregation_detailed_order_summary
+import me.paxton.yanamix.ui.strings.aggregation_drag_handle
+import me.paxton.yanamix.ui.strings.aggregation_drag_type
+import me.paxton.yanamix.ui.strings.aggregation_drop_hint
+import me.paxton.yanamix.ui.strings.aggregation_edit_audio_codec_order
+import me.paxton.yanamix.ui.strings.aggregation_edit_hdr_order
+import me.paxton.yanamix.ui.strings.aggregation_edit_order
+import me.paxton.yanamix.ui.strings.aggregation_incomplete_order
+import me.paxton.yanamix.ui.strings.aggregation_mode
+import me.paxton.yanamix.ui.strings.aggregation_mode_basic
+import me.paxton.yanamix.ui.strings.aggregation_mode_detailed
+import me.paxton.yanamix.ui.strings.aggregation_move_down
+import me.paxton.yanamix.ui.strings.aggregation_move_up
+import me.paxton.yanamix.ui.strings.aggregation_ordered_types
+import me.paxton.yanamix.ui.strings.aggregation_preset_audio_quality
+import me.paxton.yanamix.ui.strings.aggregation_preset_audio_quality_summary
+import me.paxton.yanamix.ui.strings.aggregation_preset_direct_playback
+import me.paxton.yanamix.ui.strings.aggregation_preset_direct_playback_summary
+import me.paxton.yanamix.ui.strings.aggregation_preset_video_quality
+import me.paxton.yanamix.ui.strings.aggregation_preset_video_quality_summary
+import me.paxton.yanamix.ui.strings.aggregation_remove_type
+import me.paxton.yanamix.ui.strings.aggregation_reset
+import me.paxton.yanamix.ui.strings.aggregation_strategy
+import me.paxton.yanamix.ui.strings.aggregation_summary
+import me.paxton.yanamix.ui.strings.aggregation_type_order_description
+import me.paxton.yanamix.ui.strings.aggregation_use_default
+import me.paxton.yanamix.ui.strings.common_cancel
+import me.paxton.yanamix.ui.strings.common_dismiss
+import me.paxton.yanamix.ui.strings.common_save
+import me.paxton.yanamix.ui.strings.settings_aggregation_title
+import me.paxton.yanamix.ui.strings.settings_save_failed
+import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -74,7 +121,7 @@ fun AggregationSettingsScreen(
     onAudioCodecOrderChanged: (List<CrossServerAudioCodec>?) -> Unit,
     onDismissError: () -> Unit,
 ) {
-    val strings = remember { aggregationSettingsStrings() }
+    val strings = aggregationSettingsStrings()
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     // 拖拽草稿：正常结束且顺序变化才提交，取消恢复（见 ReorderableDraft）。writeError 变化也重新对齐，
@@ -511,154 +558,161 @@ internal data class AggregationSettingsStrings(
     fun audioCodec(codec: CrossServerAudioCodec): String = audioCodecs.getValue(codec)
 }
 
+@Composable
 internal fun aggregationSettingsStrings(): AggregationSettingsStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> AggregationSettingsStrings(
-            title = "聚合与优选",
-            aggregationMode = "聚合模式",
-            aggregationSummary = "跨已标记服务器聚合搜索、收藏、继续观看与详情来源",
-            automaticRecommendation = "自动优选服务器",
-            automaticRecommendationSummary = "在每台服务器内部选出最佳版本后，推荐综合质量最优的服务器",
-            strategy = "服务器间优选策略",
-            basic = "基础模式",
-            detailed = "详细模式",
-            basicPreset = "基础预设",
-            videoQuality = "画质优先",
-            directPlayback = "直放优先",
-            audioQuality = "音频优先",
-            videoQualitySummary = "分辨率、HDR、帧率与视频码率优先",
-            directPlaybackSummary = "优先无需转码，再比较画面与音频质量",
-            audioQualitySummary = "音频编码、声道与码率优先",
-            detailedOrder = "详细比较顺序",
-            detailedOrderSummary = "拖动或使用上下按钮调整服务器间比较优先级",
-            reset = "恢复默认",
-            moveUp = "上移",
-            moveDown = "下移",
-            dragHandle = "拖动手柄调整顺序",
-            editOrder = "编辑类型顺序",
-            editHdrOrder = "编辑 HDR 类型顺序",
-            editAudioCodecOrder = "编辑音频编码顺序",
-            save = "保存",
-            cancel = "取消",
-            typeOrderDescription = "空列表使用默认等级；开始自定义后，必须将下方全部标签加入并排列完成。",
-            orderedTypes = "自定义顺序",
-            useDefault = "使用默认",
-            dropHint = "将下方标签拖到此处，或点击标签加入",
-            availableTypes = "待排列标签",
-            allTypesOrdered = "全部类型已加入列表",
-            incompleteOrder = "必须排列全部类型后才能保存",
-            removeType = "移回待排列标签",
-            dragType = "拖动标签到自定义顺序列表",
-            saveFailed = "设置保存失败",
-            dismiss = "关闭",
-            criteria = mapOf(
-                CrossServerComparisonCriterion.Delivery to "播放方式",
-                CrossServerComparisonCriterion.Resolution to "分辨率",
-                CrossServerComparisonCriterion.Hdr to "HDR",
-                CrossServerComparisonCriterion.FrameRate to "帧率",
-                CrossServerComparisonCriterion.VideoBitrate to "视频码率",
-                CrossServerComparisonCriterion.AudioCodec to "音频编码",
-                CrossServerComparisonCriterion.AudioChannels to "音频声道",
-                CrossServerComparisonCriterion.AudioBitrate to "音频码率",
-            ),
-            hdrTypes = mapOf(
-                CrossServerHdrType.DolbyVision to "Dolby Vision",
-                CrossServerHdrType.Hdr10Plus to "HDR10+",
-                CrossServerHdrType.Hdr10 to "HDR10",
-                CrossServerHdrType.Hlg to "HLG",
-                CrossServerHdrType.Hdr to "HDR",
-                CrossServerHdrType.Sdr to "SDR",
-            ),
-            audioCodecs = mapOf(
-                CrossServerAudioCodec.TrueHd to "TrueHD",
-                CrossServerAudioCodec.Flac to "FLAC",
-                CrossServerAudioCodec.Alac to "ALAC",
-                CrossServerAudioCodec.Pcm to "PCM",
-                CrossServerAudioCodec.Mlp to "MLP",
-                CrossServerAudioCodec.DtsHdMaster to "DTS-HD MA",
-                CrossServerAudioCodec.EAc3 to "E-AC-3",
-                CrossServerAudioCodec.Aac to "AAC",
-                CrossServerAudioCodec.Opus to "Opus",
-                CrossServerAudioCodec.DtsHdHra to "DTS-HD HRA",
-                CrossServerAudioCodec.DtsCore to "DTS Core",
-                CrossServerAudioCodec.Vorbis to "Vorbis",
-                CrossServerAudioCodec.Ac3 to "AC-3",
-                CrossServerAudioCodec.Mp3 to "MP3",
-                CrossServerAudioCodec.MpegAudio to "MPEG Audio",
-            ),
-        )
-        else -> AggregationSettingsStrings(
-            title = "Aggregation & recommendation",
-            aggregationMode = "Aggregation mode",
-            aggregationSummary = "Aggregate search, favorites, continue watching, and detail sources across marked servers",
-            automaticRecommendation = "Automatic server recommendation",
-            automaticRecommendationSummary = "Recommend the strongest server after selecting each server's best version",
-            strategy = "Server comparison strategy",
-            basic = "Basic",
-            detailed = "Detailed",
-            basicPreset = "Basic preset",
-            videoQuality = "Video quality",
-            directPlayback = "Direct playback",
-            audioQuality = "Audio quality",
-            videoQualitySummary = "Prioritize resolution, HDR, frame rate, and video bitrate",
-            directPlaybackSummary = "Prioritize direct playback, then video and audio quality",
-            audioQualitySummary = "Prioritize audio codec, channels, and bitrate",
-            detailedOrder = "Detailed comparison order",
-            detailedOrderSummary = "Drag or use the arrow buttons to reorder server comparison priorities",
-            reset = "Reset",
-            moveUp = "Move up",
-            moveDown = "Move down",
-            dragHandle = "Drag the handle to reorder",
-            editOrder = "Edit type order",
-            editHdrOrder = "Edit HDR type order",
-            editAudioCodecOrder = "Edit audio codec order",
-            save = "Save",
-            cancel = "Cancel",
-            typeOrderDescription = "An empty list uses the default tiers. Once customized, every tag below must be added and ordered.",
-            orderedTypes = "Custom order",
-            useDefault = "Use default",
-            dropHint = "Drag tags here, or click a tag to add it",
-            availableTypes = "Tags to order",
-            allTypesOrdered = "All types are in the list",
-            incompleteOrder = "Order every type before saving",
-            removeType = "Return to unordered tags",
-            dragType = "Drag the tag into the custom order list",
-            saveFailed = "Failed to save settings",
-            dismiss = "Dismiss",
-            criteria = mapOf(
-                CrossServerComparisonCriterion.Delivery to "Delivery",
-                CrossServerComparisonCriterion.Resolution to "Resolution",
-                CrossServerComparisonCriterion.Hdr to "HDR",
-                CrossServerComparisonCriterion.FrameRate to "Frame rate",
-                CrossServerComparisonCriterion.VideoBitrate to "Video bitrate",
-                CrossServerComparisonCriterion.AudioCodec to "Audio codec",
-                CrossServerComparisonCriterion.AudioChannels to "Audio channels",
-                CrossServerComparisonCriterion.AudioBitrate to "Audio bitrate",
-            ),
-            hdrTypes = mapOf(
-                CrossServerHdrType.DolbyVision to "Dolby Vision",
-                CrossServerHdrType.Hdr10Plus to "HDR10+",
-                CrossServerHdrType.Hdr10 to "HDR10",
-                CrossServerHdrType.Hlg to "HLG",
-                CrossServerHdrType.Hdr to "HDR",
-                CrossServerHdrType.Sdr to "SDR",
-            ),
-            audioCodecs = mapOf(
-                CrossServerAudioCodec.TrueHd to "TrueHD",
-                CrossServerAudioCodec.Flac to "FLAC",
-                CrossServerAudioCodec.Alac to "ALAC",
-                CrossServerAudioCodec.Pcm to "PCM",
-                CrossServerAudioCodec.Mlp to "MLP",
-                CrossServerAudioCodec.DtsHdMaster to "DTS-HD MA",
-                CrossServerAudioCodec.EAc3 to "E-AC-3",
-                CrossServerAudioCodec.Aac to "AAC",
-                CrossServerAudioCodec.Opus to "Opus",
-                CrossServerAudioCodec.DtsHdHra to "DTS-HD HRA",
-                CrossServerAudioCodec.DtsCore to "DTS Core",
-                CrossServerAudioCodec.Vorbis to "Vorbis",
-                CrossServerAudioCodec.Ac3 to "AC-3",
-                CrossServerAudioCodec.Mp3 to "MP3",
-                CrossServerAudioCodec.MpegAudio to "MPEG Audio",
-            ),
-        )
+    AggregationSettingsStrings(
+        title = stringResource(Res.string.settings_aggregation_title),
+        aggregationMode = stringResource(Res.string.aggregation_mode),
+        aggregationSummary = stringResource(Res.string.aggregation_summary),
+        automaticRecommendation = stringResource(Res.string.aggregation_auto_recommendation),
+        automaticRecommendationSummary = stringResource(Res.string.aggregation_auto_recommendation_summary),
+        strategy = stringResource(Res.string.aggregation_strategy),
+        basic = stringResource(Res.string.aggregation_mode_basic),
+        detailed = stringResource(Res.string.aggregation_mode_detailed),
+        basicPreset = stringResource(Res.string.aggregation_basic_preset),
+        videoQuality = stringResource(Res.string.aggregation_preset_video_quality),
+        directPlayback = stringResource(Res.string.aggregation_preset_direct_playback),
+        audioQuality = stringResource(Res.string.aggregation_preset_audio_quality),
+        videoQualitySummary = stringResource(Res.string.aggregation_preset_video_quality_summary),
+        directPlaybackSummary = stringResource(Res.string.aggregation_preset_direct_playback_summary),
+        audioQualitySummary = stringResource(Res.string.aggregation_preset_audio_quality_summary),
+        detailedOrder = stringResource(Res.string.aggregation_detailed_order),
+        detailedOrderSummary = stringResource(Res.string.aggregation_detailed_order_summary),
+        reset = stringResource(Res.string.aggregation_reset),
+        moveUp = stringResource(Res.string.aggregation_move_up),
+        moveDown = stringResource(Res.string.aggregation_move_down),
+        dragHandle = stringResource(Res.string.aggregation_drag_handle),
+        editOrder = stringResource(Res.string.aggregation_edit_order),
+        editHdrOrder = stringResource(Res.string.aggregation_edit_hdr_order),
+        editAudioCodecOrder = stringResource(Res.string.aggregation_edit_audio_codec_order),
+        save = stringResource(Res.string.common_save),
+        cancel = stringResource(Res.string.common_cancel),
+        typeOrderDescription = stringResource(Res.string.aggregation_type_order_description),
+        orderedTypes = stringResource(Res.string.aggregation_ordered_types),
+        useDefault = stringResource(Res.string.aggregation_use_default),
+        dropHint = stringResource(Res.string.aggregation_drop_hint),
+        availableTypes = stringResource(Res.string.aggregation_available_types),
+        allTypesOrdered = stringResource(Res.string.aggregation_all_types_ordered),
+        incompleteOrder = stringResource(Res.string.aggregation_incomplete_order),
+        removeType = stringResource(Res.string.aggregation_remove_type),
+        dragType = stringResource(Res.string.aggregation_drag_type),
+        saveFailed = stringResource(Res.string.settings_save_failed),
+        dismiss = stringResource(Res.string.common_dismiss),
+        criteria = mapOf(
+            CrossServerComparisonCriterion.Delivery to stringResource(Res.string.aggregation_criterion_delivery),
+            CrossServerComparisonCriterion.Resolution to stringResource(Res.string.aggregation_criterion_resolution),
+            CrossServerComparisonCriterion.Hdr to stringResource(Res.string.aggregation_criterion_hdr),
+            CrossServerComparisonCriterion.FrameRate to stringResource(Res.string.aggregation_criterion_frame_rate),
+            CrossServerComparisonCriterion.VideoBitrate to stringResource(Res.string.aggregation_criterion_video_bitrate),
+            CrossServerComparisonCriterion.AudioCodec to stringResource(Res.string.aggregation_criterion_audio_codec),
+            CrossServerComparisonCriterion.AudioChannels to stringResource(Res.string.aggregation_criterion_audio_channels),
+            CrossServerComparisonCriterion.AudioBitrate to stringResource(Res.string.aggregation_criterion_audio_bitrate),
+        ),
+        hdrTypes = mapOf(
+            CrossServerHdrType.DolbyVision to "Dolby Vision",
+            CrossServerHdrType.Hdr10Plus to "HDR10+",
+            CrossServerHdrType.Hdr10 to "HDR10",
+            CrossServerHdrType.Hlg to "HLG",
+            CrossServerHdrType.Hdr to "HDR",
+            CrossServerHdrType.Sdr to "SDR",
+        ),
+        audioCodecs = mapOf(
+            CrossServerAudioCodec.TrueHd to "TrueHD",
+            CrossServerAudioCodec.Flac to "FLAC",
+            CrossServerAudioCodec.Alac to "ALAC",
+            CrossServerAudioCodec.Pcm to "PCM",
+            CrossServerAudioCodec.Mlp to "MLP",
+            CrossServerAudioCodec.DtsHdMaster to "DTS-HD MA",
+            CrossServerAudioCodec.EAc3 to "E-AC-3",
+            CrossServerAudioCodec.Aac to "AAC",
+            CrossServerAudioCodec.Opus to "Opus",
+            CrossServerAudioCodec.DtsHdHra to "DTS-HD HRA",
+            CrossServerAudioCodec.DtsCore to "DTS Core",
+            CrossServerAudioCodec.Vorbis to "Vorbis",
+            CrossServerAudioCodec.Ac3 to "AC-3",
+            CrossServerAudioCodec.Mp3 to "MP3",
+            CrossServerAudioCodec.MpegAudio to "MPEG Audio",
+        ),
+    )
+
+internal suspend fun resolveAggregationSettingsStrings(
+    language: AppDisplayLanguage? = null,
+): AggregationSettingsStrings {
+    if (language != null) {
+        applyPlatformLocale(language)
     }
+    return AggregationSettingsStrings(
+        title = org.jetbrains.compose.resources.getString(Res.string.settings_aggregation_title),
+        aggregationMode = org.jetbrains.compose.resources.getString(Res.string.aggregation_mode),
+        aggregationSummary = org.jetbrains.compose.resources.getString(Res.string.aggregation_summary),
+        automaticRecommendation = org.jetbrains.compose.resources.getString(Res.string.aggregation_auto_recommendation),
+        automaticRecommendationSummary = org.jetbrains.compose.resources.getString(Res.string.aggregation_auto_recommendation_summary),
+        strategy = org.jetbrains.compose.resources.getString(Res.string.aggregation_strategy),
+        basic = org.jetbrains.compose.resources.getString(Res.string.aggregation_mode_basic),
+        detailed = org.jetbrains.compose.resources.getString(Res.string.aggregation_mode_detailed),
+        basicPreset = org.jetbrains.compose.resources.getString(Res.string.aggregation_basic_preset),
+        videoQuality = org.jetbrains.compose.resources.getString(Res.string.aggregation_preset_video_quality),
+        directPlayback = org.jetbrains.compose.resources.getString(Res.string.aggregation_preset_direct_playback),
+        audioQuality = org.jetbrains.compose.resources.getString(Res.string.aggregation_preset_audio_quality),
+        videoQualitySummary = org.jetbrains.compose.resources.getString(Res.string.aggregation_preset_video_quality_summary),
+        directPlaybackSummary = org.jetbrains.compose.resources.getString(Res.string.aggregation_preset_direct_playback_summary),
+        audioQualitySummary = org.jetbrains.compose.resources.getString(Res.string.aggregation_preset_audio_quality_summary),
+        detailedOrder = org.jetbrains.compose.resources.getString(Res.string.aggregation_detailed_order),
+        detailedOrderSummary = org.jetbrains.compose.resources.getString(Res.string.aggregation_detailed_order_summary),
+        reset = org.jetbrains.compose.resources.getString(Res.string.aggregation_reset),
+        moveUp = org.jetbrains.compose.resources.getString(Res.string.aggregation_move_up),
+        moveDown = org.jetbrains.compose.resources.getString(Res.string.aggregation_move_down),
+        dragHandle = org.jetbrains.compose.resources.getString(Res.string.aggregation_drag_handle),
+        editOrder = org.jetbrains.compose.resources.getString(Res.string.aggregation_edit_order),
+        editHdrOrder = org.jetbrains.compose.resources.getString(Res.string.aggregation_edit_hdr_order),
+        editAudioCodecOrder = org.jetbrains.compose.resources.getString(Res.string.aggregation_edit_audio_codec_order),
+        save = org.jetbrains.compose.resources.getString(Res.string.common_save),
+        cancel = org.jetbrains.compose.resources.getString(Res.string.common_cancel),
+        typeOrderDescription = org.jetbrains.compose.resources.getString(Res.string.aggregation_type_order_description),
+        orderedTypes = org.jetbrains.compose.resources.getString(Res.string.aggregation_ordered_types),
+        useDefault = org.jetbrains.compose.resources.getString(Res.string.aggregation_use_default),
+        dropHint = org.jetbrains.compose.resources.getString(Res.string.aggregation_drop_hint),
+        availableTypes = org.jetbrains.compose.resources.getString(Res.string.aggregation_available_types),
+        allTypesOrdered = org.jetbrains.compose.resources.getString(Res.string.aggregation_all_types_ordered),
+        incompleteOrder = org.jetbrains.compose.resources.getString(Res.string.aggregation_incomplete_order),
+        removeType = org.jetbrains.compose.resources.getString(Res.string.aggregation_remove_type),
+        dragType = org.jetbrains.compose.resources.getString(Res.string.aggregation_drag_type),
+        saveFailed = org.jetbrains.compose.resources.getString(Res.string.settings_save_failed),
+        dismiss = org.jetbrains.compose.resources.getString(Res.string.common_dismiss),
+        criteria = mapOf(
+            CrossServerComparisonCriterion.Delivery to org.jetbrains.compose.resources.getString(Res.string.aggregation_criterion_delivery),
+            CrossServerComparisonCriterion.Resolution to org.jetbrains.compose.resources.getString(Res.string.aggregation_criterion_resolution),
+            CrossServerComparisonCriterion.Hdr to org.jetbrains.compose.resources.getString(Res.string.aggregation_criterion_hdr),
+            CrossServerComparisonCriterion.FrameRate to org.jetbrains.compose.resources.getString(Res.string.aggregation_criterion_frame_rate),
+            CrossServerComparisonCriterion.VideoBitrate to org.jetbrains.compose.resources.getString(Res.string.aggregation_criterion_video_bitrate),
+            CrossServerComparisonCriterion.AudioCodec to org.jetbrains.compose.resources.getString(Res.string.aggregation_criterion_audio_codec),
+            CrossServerComparisonCriterion.AudioChannels to org.jetbrains.compose.resources.getString(Res.string.aggregation_criterion_audio_channels),
+            CrossServerComparisonCriterion.AudioBitrate to org.jetbrains.compose.resources.getString(Res.string.aggregation_criterion_audio_bitrate),
+        ),
+        hdrTypes = mapOf(
+            CrossServerHdrType.DolbyVision to "Dolby Vision",
+            CrossServerHdrType.Hdr10Plus to "HDR10+",
+            CrossServerHdrType.Hdr10 to "HDR10",
+            CrossServerHdrType.Hlg to "HLG",
+            CrossServerHdrType.Hdr to "HDR",
+            CrossServerHdrType.Sdr to "SDR",
+        ),
+        audioCodecs = mapOf(
+            CrossServerAudioCodec.TrueHd to "TrueHD",
+            CrossServerAudioCodec.Flac to "FLAC",
+            CrossServerAudioCodec.Alac to "ALAC",
+            CrossServerAudioCodec.Pcm to "PCM",
+            CrossServerAudioCodec.Mlp to "MLP",
+            CrossServerAudioCodec.DtsHdMaster to "DTS-HD MA",
+            CrossServerAudioCodec.EAc3 to "E-AC-3",
+            CrossServerAudioCodec.Aac to "AAC",
+            CrossServerAudioCodec.Opus to "Opus",
+            CrossServerAudioCodec.DtsHdHra to "DTS-HD HRA",
+            CrossServerAudioCodec.DtsCore to "DTS Core",
+            CrossServerAudioCodec.Vorbis to "Vorbis",
+            CrossServerAudioCodec.Ac3 to "AC-3",
+            CrossServerAudioCodec.Mp3 to "MP3",
+            CrossServerAudioCodec.MpegAudio to "MPEG Audio",
+        ),
+    )
+}

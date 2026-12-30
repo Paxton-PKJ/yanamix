@@ -18,6 +18,9 @@ import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.ui.mediaselect.MediaVersionNameContext
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.details_play
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
@@ -229,7 +232,7 @@ sealed interface DetailsUiState {
 }
 
 data class PlaybackButtonState(
-    val text: String = "播放",
+    val text: UiText = UiText.Resource(Res.string.details_play),
     val progressFraction: Float? = null,
     val enabled: Boolean = false,
     /**

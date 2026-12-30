@@ -31,10 +31,37 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_audio_track
+import me.paxton.yanamix.ui.strings.player_brightness
+import me.paxton.yanamix.ui.strings.player_buffering
+import me.paxton.yanamix.ui.strings.player_decrease_speed
+import me.paxton.yanamix.ui.strings.player_episode_list
+import me.paxton.yanamix.ui.strings.player_exit
+import me.paxton.yanamix.ui.strings.player_exit_fullscreen
+import me.paxton.yanamix.ui.strings.player_fullscreen
+import me.paxton.yanamix.ui.strings.player_increase_speed
+import me.paxton.yanamix.ui.strings.player_lock
+import me.paxton.yanamix.ui.strings.player_logo
+import me.paxton.yanamix.ui.strings.player_next_episode
+import me.paxton.yanamix.ui.strings.player_pause
+import me.paxton.yanamix.ui.strings.player_play
+import me.paxton.yanamix.ui.strings.player_playback_speed
+import me.paxton.yanamix.ui.strings.player_previous_episode
+import me.paxton.yanamix.ui.strings.player_screenshot
+import me.paxton.yanamix.ui.strings.player_season_number
+import me.paxton.yanamix.ui.strings.player_source
+import me.paxton.yanamix.ui.strings.player_stats_overlay
+import me.paxton.yanamix.ui.strings.player_stop
+import me.paxton.yanamix.ui.strings.player_subtitle_track
+import me.paxton.yanamix.ui.strings.player_subtitles_off
+import me.paxton.yanamix.ui.strings.player_video_track
+import me.paxton.yanamix.ui.strings.player_volume
+import me.paxton.yanamix.ui.strings.player_watched_badge
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerState
 
@@ -276,36 +303,38 @@ internal data class PlayerOverlayStrings(
     val seasonFallback: (Int) -> String,
 )
 
-internal fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
-    play = localizedAppText(simplifiedChinese = "播放", english = "Play"),
-    pause = localizedAppText(simplifiedChinese = "暂停", english = "Pause"),
-    stop = localizedAppText(simplifiedChinese = "停止", english = "Stop"),
-    exit = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player"),
-    logo = localizedAppText(simplifiedChinese = "节目标志", english = "Title logo"),
-    videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
-    audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
-    subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
-    source = localizedAppText(simplifiedChinese = "版本", english = "Version"),
-    subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
-    statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
-    screenshot = localizedAppText(simplifiedChinese = "截图", english = "Screenshot"),
-    lock = localizedAppText(simplifiedChinese = "锁定页面", english = "Lock page"),
-    fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
-    exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
-    buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
-    previousEpisode = localizedAppText(simplifiedChinese = "上一集", english = "Previous episode"),
-    nextEpisode = localizedAppText(simplifiedChinese = "下一集", english = "Next episode"),
-    episodeList = localizedAppText(simplifiedChinese = "选集", english = "Episodes"),
-    watchedBadge = localizedAppText(simplifiedChinese = "已看", english = "Watched"),
-    brightness = localizedAppText(simplifiedChinese = "亮度", english = "Brightness"),
-    volume = localizedAppText(simplifiedChinese = "音量", english = "Volume"),
-    playbackSpeed = localizedAppText(simplifiedChinese = "播放倍速", english = "Playback speed"),
-    increaseSpeed = localizedAppText(simplifiedChinese = "加快倍速", english = "Increase speed"),
-    decreaseSpeed = localizedAppText(simplifiedChinese = "减慢倍速", english = "Decrease speed"),
-    seasonFallback = { number ->
-        localizedAppText(simplifiedChinese = "第 $number 季", english = "Season $number")
-    },
-)
+@Composable
+internal fun playerOverlayStrings(): PlayerOverlayStrings {
+    val seasonPattern = stringResource(Res.string.player_season_number, "%s")
+    return PlayerOverlayStrings(
+        play = stringResource(Res.string.player_play),
+        pause = stringResource(Res.string.player_pause),
+        stop = stringResource(Res.string.player_stop),
+        exit = stringResource(Res.string.player_exit),
+        logo = stringResource(Res.string.player_logo),
+        videoTrack = stringResource(Res.string.player_video_track),
+        audioTrack = stringResource(Res.string.player_audio_track),
+        subtitleTrack = stringResource(Res.string.player_subtitle_track),
+        source = stringResource(Res.string.player_source),
+        subtitlesOff = stringResource(Res.string.player_subtitles_off),
+        statsOverlay = stringResource(Res.string.player_stats_overlay),
+        screenshot = stringResource(Res.string.player_screenshot),
+        lock = stringResource(Res.string.player_lock),
+        fullscreen = stringResource(Res.string.player_fullscreen),
+        exitFullscreen = stringResource(Res.string.player_exit_fullscreen),
+        buffering = stringResource(Res.string.player_buffering),
+        previousEpisode = stringResource(Res.string.player_previous_episode),
+        nextEpisode = stringResource(Res.string.player_next_episode),
+        episodeList = stringResource(Res.string.player_episode_list),
+        watchedBadge = stringResource(Res.string.player_watched_badge),
+        brightness = stringResource(Res.string.player_brightness),
+        volume = stringResource(Res.string.player_volume),
+        playbackSpeed = stringResource(Res.string.player_playback_speed),
+        increaseSpeed = stringResource(Res.string.player_increase_speed),
+        decreaseSpeed = stringResource(Res.string.player_decrease_speed),
+        seasonFallback = { number -> seasonPattern.replace("%s", number.toString()) },
+    )
+}
 
 internal fun Duration.formatClock(): String {
     val totalSeconds = inWholeSeconds

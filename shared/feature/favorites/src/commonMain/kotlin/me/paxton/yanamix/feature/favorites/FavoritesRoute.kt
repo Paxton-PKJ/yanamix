@@ -76,8 +76,39 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_all
+import me.paxton.yanamix.ui.strings.common_any
+import me.paxton.yanamix.ui.strings.common_confirm
+import me.paxton.yanamix.ui.strings.common_display_style
+import me.paxton.yanamix.ui.strings.common_episode_count
+import me.paxton.yanamix.ui.strings.common_filter
+import me.paxton.yanamix.ui.strings.common_filter_decades
+import me.paxton.yanamix.ui.strings.common_filter_official_rating
+import me.paxton.yanamix.ui.strings.common_filter_playback_status
+import me.paxton.yanamix.ui.strings.common_filter_tags
+import me.paxton.yanamix.ui.strings.common_filter_type
+import me.paxton.yanamix.ui.strings.common_filter_years
+import me.paxton.yanamix.ui.strings.common_in_progress
+import me.paxton.yanamix.ui.strings.common_media_actors
+import me.paxton.yanamix.ui.strings.common_media_episodes
+import me.paxton.yanamix.ui.strings.common_media_movies
+import me.paxton.yanamix.ui.strings.common_media_seasons
+import me.paxton.yanamix.ui.strings.common_media_series
+import me.paxton.yanamix.ui.strings.common_ongoing_present
+import me.paxton.yanamix.ui.strings.common_reset_defaults
+import me.paxton.yanamix.ui.strings.common_style_backdrop_cards
+import me.paxton.yanamix.ui.strings.common_style_banner_cards
+import me.paxton.yanamix.ui.strings.common_style_list
+import me.paxton.yanamix.ui.strings.common_style_poster_grid
+import me.paxton.yanamix.ui.strings.common_unwatched
+import me.paxton.yanamix.ui.strings.common_watched
+import me.paxton.yanamix.ui.strings.favorites_empty
+import me.paxton.yanamix.ui.strings.favorites_loading
+import me.paxton.yanamix.ui.strings.favorites_title
+import me.paxton.yanamix.ui.strings.library_browser_result_count
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -1413,7 +1444,7 @@ private fun SearchResult.open(
 }
 
 private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (this) {
-    is SearchResult.Media -> item.yearRangeLabel(strings.language)
+    is SearchResult.Media -> item.yearRangeLabel(strings.ongoingPresent)
     is SearchResult.Person -> null
 }
 
@@ -1430,20 +1461,17 @@ private fun BoxScope.posterBadges(result: SearchResult) {
 private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
     if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
 
-private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
+private fun MediaItem.yearRangeLabel(ongoingPresent: String): String? {
     val startYear = productionYear
     val endYear = productionEndYear
     return when {
         startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
+        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-$ongoingPresent"
         startYear != null -> startYear.toString()
         endYear != null -> endYear.toString()
         else -> null
     }
 }
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String =
-    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
 
 // 「集」主标题=剧名（无剧名时回退到集自身标题，避免空标题）。
 private fun MediaItem.episodeMainTitle(): String = seriesTitle ?: title
@@ -1468,49 +1496,50 @@ private fun MediaItem.seasonEpisodeMarker(): String? {
 
 // endregion
 
-// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0037 / AGENTS.md）
+// region 文案（Compose Multiplatform string resources）
 
-internal fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> FavoritesStrings(
-        language = AppDisplayLanguage.SimplifiedChinese,
-        title = "收藏",
-        loading = "正在加载收藏...",
-        empty = "当前筛选条件下没有收藏内容",
-        filter = "筛选",
-        display = "展示样式",
-        confirm = "确认",
-        resetDefaults = "恢复默认",
-        type = "类型",
-        tags = "标签",
-        years = "年份",
-        decades = "年代",
-        officialRating = "官方分级",
-        playbackStatus = "播放状态",
-        watched = "已播放",
-        resultCount = { count -> "$count 项" },
-    )
-    else -> FavoritesStrings(
-        language = AppLanguageSettings.lockedDisplayLanguage,
-        title = "Favorites",
-        loading = "Loading favorites...",
-        empty = "No favorites match the current filters",
-        filter = "Filter",
-        display = "Display style",
-        confirm = "Confirm",
-        resetDefaults = "Reset defaults",
-        type = "Type",
-        tags = "Tags",
-        years = "Years",
-        decades = "Decades",
-        officialRating = "Official rating",
-        playbackStatus = "Playback status",
-        watched = "Watched",
-        resultCount = { count -> "$count items" },
+@Composable
+internal fun favoritesStrings(): FavoritesStrings {
+    val resultCountOne = pluralStringResource(Res.plurals.library_browser_result_count, 1, "__COUNT__")
+    val resultCountOther = pluralStringResource(Res.plurals.library_browser_result_count, 2, "__COUNT__")
+    val episodeCountOne = pluralStringResource(Res.plurals.common_episode_count, 1, "__COUNT__")
+    val episodeCountOther = pluralStringResource(Res.plurals.common_episode_count, 2, "__COUNT__")
+    return FavoritesStrings(
+        title = stringResource(Res.string.favorites_title),
+        loading = stringResource(Res.string.favorites_loading),
+        empty = stringResource(Res.string.favorites_empty),
+        filter = stringResource(Res.string.common_filter),
+        display = stringResource(Res.string.common_display_style),
+        confirm = stringResource(Res.string.common_confirm),
+        resetDefaults = stringResource(Res.string.common_reset_defaults),
+        type = stringResource(Res.string.common_filter_type),
+        tags = stringResource(Res.string.common_filter_tags),
+        years = stringResource(Res.string.common_filter_years),
+        decades = stringResource(Res.string.common_filter_decades),
+        officialRating = stringResource(Res.string.common_filter_official_rating),
+        playbackStatus = stringResource(Res.string.common_filter_playback_status),
+        watched = stringResource(Res.string.common_watched),
+        ongoingPresent = stringResource(Res.string.common_ongoing_present),
+        resultCount = { count -> (if (count == 1) resultCountOne else resultCountOther).replace("__COUNT__", count.toString()) },
+        episodeCountFormatter = { count -> (if (count == 1) episodeCountOne else episodeCountOther).replace("__COUNT__", count.toString()) },
+        tabMovies = stringResource(Res.string.common_media_movies),
+        tabSeries = stringResource(Res.string.common_media_series),
+        tabActors = stringResource(Res.string.common_media_actors),
+        tabEpisodes = stringResource(Res.string.common_media_episodes),
+        tabSeasons = stringResource(Res.string.common_media_seasons),
+        styleList = stringResource(Res.string.common_style_list),
+        stylePosterGrid = stringResource(Res.string.common_style_poster_grid),
+        styleBackdropCards = stringResource(Res.string.common_style_backdrop_cards),
+        styleBannerCards = stringResource(Res.string.common_style_banner_cards),
+        playbackAll = stringResource(Res.string.common_all),
+        playbackUnwatched = stringResource(Res.string.common_unwatched),
+        playbackInProgress = stringResource(Res.string.common_in_progress),
+        playbackWatched = stringResource(Res.string.common_watched),
+        playbackAny = stringResource(Res.string.common_any),
     )
 }
 
 internal data class FavoritesStrings(
-    val language: AppDisplayLanguage,
     val title: String,
     val loading: String,
     val empty: String,
@@ -1525,36 +1554,50 @@ internal data class FavoritesStrings(
     val officialRating: String,
     val playbackStatus: String,
     val watched: String,
+    val ongoingPresent: String,
     val resultCount: (Int) -> String,
+    val episodeCountFormatter: (Int) -> String,
+    val tabMovies: String,
+    val tabSeries: String,
+    val tabActors: String,
+    val tabEpisodes: String,
+    val tabSeasons: String,
+    val styleList: String,
+    val stylePosterGrid: String,
+    val styleBackdropCards: String,
+    val styleBannerCards: String,
+    val playbackAll: String,
+    val playbackUnwatched: String,
+    val playbackInProgress: String,
+    val playbackWatched: String,
+    val playbackAny: String,
 ) {
-    private val isChinese: Boolean get() = language == AppDisplayLanguage.SimplifiedChinese
-
     fun tabLabel(tab: FavoritesTab): String = when (tab) {
-        FavoritesTab.Movies -> if (isChinese) "电影" else "Movies"
-        FavoritesTab.Series -> if (isChinese) "剧集" else "Series"
-        FavoritesTab.Actors -> if (isChinese) "演员" else "Actors"
-        FavoritesTab.Episodes -> if (isChinese) "集" else "Episodes"
-        FavoritesTab.Seasons -> if (isChinese) "季" else "Seasons"
+        FavoritesTab.Movies -> tabMovies
+        FavoritesTab.Series -> tabSeries
+        FavoritesTab.Actors -> tabActors
+        FavoritesTab.Episodes -> tabEpisodes
+        FavoritesTab.Seasons -> tabSeasons
     }
 
     fun displayStyleLabel(style: FavoritesDisplayStyle): String = when (style) {
-        FavoritesDisplayStyle.List -> if (isChinese) "列表" else "List"
-        FavoritesDisplayStyle.PosterGrid -> if (isChinese) "媒体卡片" else "Poster cards"
-        FavoritesDisplayStyle.BackdropCards -> if (isChinese) "背景横版卡片" else "Backdrop cards"
-        FavoritesDisplayStyle.BannerCards -> if (isChinese) "横幅卡片" else "Banner cards"
+        FavoritesDisplayStyle.List -> styleList
+        FavoritesDisplayStyle.PosterGrid -> stylePosterGrid
+        FavoritesDisplayStyle.BackdropCards -> styleBackdropCards
+        FavoritesDisplayStyle.BannerCards -> styleBannerCards
     }
 
-    fun episodeCount(count: Int): String = if (isChinese) "$count 集" else "$count episodes"
+    fun episodeCount(count: Int): String = episodeCountFormatter(count)
 
     fun playbackLabel(playback: FavoritesPlaybackFilter): String = when (playback) {
-        FavoritesPlaybackFilter.All -> if (isChinese) "全部" else "All"
-        FavoritesPlaybackFilter.Unwatched -> if (isChinese) "未观看" else "Unwatched"
-        FavoritesPlaybackFilter.InProgress -> if (isChinese) "继续观看" else "In progress"
-        FavoritesPlaybackFilter.Watched -> if (isChinese) "已观看" else "Watched"
+        FavoritesPlaybackFilter.All -> playbackAll
+        FavoritesPlaybackFilter.Unwatched -> playbackUnwatched
+        FavoritesPlaybackFilter.InProgress -> playbackInProgress
+        FavoritesPlaybackFilter.Watched -> playbackWatched
     }
 
     fun playbackFieldValue(playback: FavoritesPlaybackFilter): String = when (playback) {
-        FavoritesPlaybackFilter.All -> if (isChinese) "任意" else "Any"
+        FavoritesPlaybackFilter.All -> playbackAny
         else -> playbackLabel(playback)
     }
 

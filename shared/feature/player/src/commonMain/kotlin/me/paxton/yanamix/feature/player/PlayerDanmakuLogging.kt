@@ -6,7 +6,16 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_log_danmaku_autoload_op
+import me.paxton.yanamix.ui.strings.player_log_danmaku_autoload_skipped
+import me.paxton.yanamix.ui.strings.player_log_danmaku_disabled
+import me.paxton.yanamix.ui.strings.player_log_danmaku_enabled
+import me.paxton.yanamix.ui.strings.player_log_danmaku_state_off
+import me.paxton.yanamix.ui.strings.player_log_danmaku_state_on
+import me.paxton.yanamix.ui.strings.player_log_danmaku_toggle_failed
+import me.paxton.yanamix.ui.strings.player_log_danmaku_toggle_op
+import org.jetbrains.compose.resources.getString
 
 internal const val PlayerDanmakuLogTag = "PlayerDanmakuEffect"
 
@@ -18,23 +27,23 @@ internal suspend fun logDanmakuToggle(
     val appLogger = logger ?: return
     withNewTrace {
         withPageScope(PlayerPageScope) {
-            val operation = localizedAppText("切换弹幕总开关", "Toggle danmaku")
+            val operation = getString(Res.string.player_log_danmaku_toggle_op)
             val stateLabel = if (enabled) {
-                localizedAppText("开启", "on")
+                getString(Res.string.player_log_danmaku_state_on)
             } else {
-                localizedAppText("关闭", "off")
+                getString(Res.string.player_log_danmaku_state_off)
             }
             appLogger.log(
                 level = if (error == null) LogLevel.Info else LogLevel.Warning,
                 tag = PlayerDanmakuLogTag,
                 message = if (error == null) {
                     if (enabled) {
-                        localizedAppText("开启弹幕", "Danmaku enabled")
+                        getString(Res.string.player_log_danmaku_enabled)
                     } else {
-                        localizedAppText("关闭弹幕", "Danmaku disabled")
+                        getString(Res.string.player_log_danmaku_disabled)
                     }
                 } else {
-                    localizedAppText("保存弹幕总开关状态失败", "Failed to save danmaku toggle") + ": $stateLabel — ${error.message}"
+                    getString(Res.string.player_log_danmaku_toggle_failed) + ": $stateLabel — ${error.message}"
                 },
                 cause = error,
                 context = LogContext(
@@ -53,13 +62,10 @@ internal suspend fun logDanmakuAutoLoadSkipped(logger: AppLogger?) {
             appLogger.log(
                 level = LogLevel.Info,
                 tag = PlayerDanmakuLogTag,
-                message = localizedAppText(
-                    "弹幕总开关已关闭，不加载弹幕。",
-                    "Danmaku is disabled; automatic loading was skipped.",
-                ),
+                message = getString(Res.string.player_log_danmaku_autoload_skipped),
                 context = LogContext(
                     domain = LogDomain.Danmaku,
-                    operation = localizedAppText("自动加载弹幕", "Load danmaku automatically"),
+                    operation = getString(Res.string.player_log_danmaku_autoload_op),
                 ),
             )
         }

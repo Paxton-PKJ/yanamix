@@ -23,6 +23,7 @@ fun SettingsRoute(
     SettingsScreen(
         state = state,
         onNavigateToAppearance = onNavigateToAppearance,
+        onAppDisplayLanguageSelected = holder::selectAppDisplayLanguage,
         onPreferredAudioLanguageSelected = holder::selectPreferredAudioLanguage,
         onPreferredSubtitleLanguageSelected = holder::selectPreferredSubtitleLanguage,
         onNavigateToDiagnostics = onNavigateToDiagnostics,

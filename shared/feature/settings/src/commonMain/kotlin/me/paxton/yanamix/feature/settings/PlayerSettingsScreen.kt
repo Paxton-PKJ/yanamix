@@ -24,8 +24,33 @@ import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownSelectRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_settings_anime4k_title
+import me.paxton.yanamix.ui.strings.player_settings_back_buffer
+import me.paxton.yanamix.ui.strings.player_settings_back_buffer_summary
+import me.paxton.yanamix.ui.strings.player_settings_buffer_hint
+import me.paxton.yanamix.ui.strings.player_settings_buffer_section
+import me.paxton.yanamix.ui.strings.player_settings_buffer_storage
+import me.paxton.yanamix.ui.strings.player_settings_buffer_storage_memory_summary
+import me.paxton.yanamix.ui.strings.player_settings_buffer_storage_temp_summary
+import me.paxton.yanamix.ui.strings.player_settings_custom_mpv_summary
+import me.paxton.yanamix.ui.strings.player_settings_custom_mpv_title
+import me.paxton.yanamix.ui.strings.player_settings_default_badge
+import me.paxton.yanamix.ui.strings.player_settings_engine_hint
+import me.paxton.yanamix.ui.strings.player_settings_engine_section
+import me.paxton.yanamix.ui.strings.player_settings_enhancement_off
+import me.paxton.yanamix.ui.strings.player_settings_enhancement_performance
+import me.paxton.yanamix.ui.strings.player_settings_enhancement_quality
+import me.paxton.yanamix.ui.strings.player_settings_forward_duration
+import me.paxton.yanamix.ui.strings.player_settings_forward_duration_summary
+import me.paxton.yanamix.ui.strings.player_settings_forward_limit
+import me.paxton.yanamix.ui.strings.player_settings_forward_limit_summary
+import me.paxton.yanamix.ui.strings.player_settings_local_limit
+import me.paxton.yanamix.ui.strings.player_settings_local_limit_summary
+import me.paxton.yanamix.ui.strings.player_settings_storage_local
+import me.paxton.yanamix.ui.strings.player_settings_storage_memory
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * 「播放器」子页：桌面 MediaMP 的播放缓冲与引擎配置。
@@ -83,33 +108,24 @@ fun PlayerSettingsScreen(
             // 「何时生效」是各项共有语义，放在分组级说一次。
             if (cacheConfig != null) {
                 SettingsSectionHeader(
-                    title = localizedAppText(simplifiedChinese = "播放缓冲", english = "Playback buffer"),
+                    title = stringResource(Res.string.player_settings_buffer_section),
                 )
                 SectionHint(
-                    localizedAppText(
-                        simplifiedChinese = "切换后于下次进入播放页时生效，不影响正在进行的播放。",
-                        english = "Takes effect the next time you open the player; ongoing playback is not interrupted.",
-                    ),
+                    stringResource(Res.string.player_settings_buffer_hint),
                 )
                 // 本地化文案在此处取一次再传进纯 lambda：label / optionSummary 不是 @Composable，
-                // 不能在其内部调用 localizedAppText。
-                val defaultLabel = localizedAppText(simplifiedChinese = "默认", english = "Default")
-                val memoryLabel = localizedAppText(simplifiedChinese = "内存", english = "Memory")
-                val localStorageLabel = localizedAppText(simplifiedChinese = "本地存储", english = "Local storage")
+                // 不能在其内部调用 stringResource。
+                val defaultLabel = stringResource(Res.string.player_settings_default_badge)
+                val memoryLabel = stringResource(Res.string.player_settings_storage_memory)
+                val localStorageLabel = stringResource(Res.string.player_settings_storage_local)
                 val defaults = cacheOptions.defaults
                 SettingsGroup {
                     entry { pad ->
                         YanamixDropdownSelectRow(
-                            title = localizedAppText(simplifiedChinese = "缓冲存储", english = "Buffer storage"),
+                            title = stringResource(Res.string.player_settings_buffer_storage),
                             summary = when (cacheConfig.storage) {
-                                PlayerCacheStorageChoice.Memory -> localizedAppText(
-                                    simplifiedChinese = "媒体数据保存在内存中。",
-                                    english = "Media data is kept in memory.",
-                                )
-                                PlayerCacheStorageChoice.TempFile -> localizedAppText(
-                                    simplifiedChinese = "媒体数据优先写入临时文件；达到上限或磁盘不足时改用内存，退出播放即删除。",
-                                    english = "Media data is written to a temporary file first; switches to memory when the limit is reached or disk space runs low. Deleted when playback ends.",
-                                )
+                                PlayerCacheStorageChoice.Memory -> stringResource(Res.string.player_settings_buffer_storage_memory_summary)
+                                PlayerCacheStorageChoice.TempFile -> stringResource(Res.string.player_settings_buffer_storage_temp_summary)
                             },
                             options = PlayerCacheStorageChoice.entries,
                             selected = cacheConfig.storage,
@@ -122,11 +138,8 @@ fun PlayerSettingsScreen(
                     }
                     entry { pad ->
                         YanamixDropdownSelectRow(
-                            title = localizedAppText(simplifiedChinese = "前向缓冲时长", english = "Forward buffer duration"),
-                            summary = localizedAppText(
-                                simplifiedChinese = "当前播放位置之后的缓冲时长。",
-                                english = "How far ahead of the current position to read.",
-                            ),
+                            title = stringResource(Res.string.player_settings_forward_duration),
+                            summary = stringResource(Res.string.player_settings_forward_duration_summary),
                             options = ForwardCacheDuration.entries,
                             selected = cacheConfig.forwardDuration,
                             label = { it.displayLabel() },
@@ -143,14 +156,8 @@ fun PlayerSettingsScreen(
                     if (cacheConfig.storage == PlayerCacheStorageChoice.Memory) {
                         entry { pad ->
                             YanamixDropdownSelectRow(
-                                title = localizedAppText(simplifiedChinese = "前向缓冲容量上限", english = "Forward buffer limit"),
-                                summary = localizedAppText(
-                                    // 措辞刻意点明"两者取先触达者"：这是 mpv 的实际行为（demuxer
-                                    // stops as soon as one of the limits is reached），写成"保证缓存
-                                    // 满指定时长"会承诺 mpv 保证不了的事。
-                                    simplifiedChinese = "前向缓冲占用内存的上限，与缓冲时长取先触达者。",
-                                    english = "Memory ceiling for the forward buffer. Whichever limit is hit first applies.",
-                                ),
+                                title = stringResource(Res.string.player_settings_forward_limit),
+                                summary = stringResource(Res.string.player_settings_forward_limit_summary),
                                 options = ForwardCacheCapacity.entries,
                                 selected = cacheConfig.forwardCapacity,
                                 label = { it.displayLabel() },
@@ -162,11 +169,8 @@ fun PlayerSettingsScreen(
                         }
                         entry { pad ->
                             YanamixDropdownSelectRow(
-                                title = localizedAppText(simplifiedChinese = "回退缓冲容量", english = "Back buffer size"),
-                                summary = localizedAppText(
-                                    simplifiedChinese = "已播放内容的内存保留量，决定回看仍不重新下载的内容量。",
-                                    english = "How much already-played data stays in memory, so seeking back stays local.",
-                                ),
+                                title = stringResource(Res.string.player_settings_back_buffer),
+                                summary = stringResource(Res.string.player_settings_back_buffer_summary),
                                 options = BackwardCacheCapacity.entries,
                                 selected = cacheConfig.backwardCapacity,
                                 label = { it.displayLabel() },
@@ -182,13 +186,8 @@ fun PlayerSettingsScreen(
                     if (cacheConfig.storage == PlayerCacheStorageChoice.TempFile) {
                         entry { pad ->
                             YanamixDropdownSelectRow(
-                                title = localizedAppText(simplifiedChinese = "本地存储缓冲上限", english = "Local storage limit"),
-                                summary = localizedAppText(
-                                    // 明确"本次播放"：文件只增不减、退出即删，不是可循环复用的
-                                    // 本地缓存池。措辞不得让用户以为下次播放还能接着用。
-                                    simplifiedChinese = "本次播放缓冲文件的最大体量；达到上限后停止写入，已缓冲内容仍可用。",
-                                    english = "Maximum size the local buffer file may reach during this playback. Writing stops at the limit; already-buffered content stays usable.",
-                                ),
+                                title = stringResource(Res.string.player_settings_local_limit),
+                                summary = stringResource(Res.string.player_settings_local_limit_summary),
                                 options = TempFileCacheLimit.entries,
                                 selected = cacheConfig.tempFileLimit,
                                 label = { it.displayLabel() },
@@ -204,25 +203,27 @@ fun PlayerSettingsScreen(
 
             if (engineSettings != null) {
                 SettingsSectionHeader(
-                    title = localizedAppText("画质与 mpv 参数", "Video quality and mpv options"),
+                    title = stringResource(Res.string.player_settings_engine_section),
                 )
-                SectionHint(localizedAppText("画质增强仅在视频小于播放区域时启用；参数在下次进入播放页时生效。", "Enhancement is enabled only when the video is smaller than the viewport; options apply next time you open the player."))
-                val defaultLabel = localizedAppText("关闭", "Off")
+                SectionHint(stringResource(Res.string.player_settings_engine_hint))
+                val offLabel = stringResource(Res.string.player_settings_enhancement_off)
+                val performanceLabel = stringResource(Res.string.player_settings_enhancement_performance)
+                val qualityLabel = stringResource(Res.string.player_settings_enhancement_quality)
                 SettingsGroup {
                     entry { pad ->
                         YanamixDropdownSelectRow(
-                            title = localizedAppText("Anime4K画质增强", "Anime4K video enhancement"),
+                            title = stringResource(Res.string.player_settings_anime4k_title),
                             summary = when (engineSettings.videoEnhancementMode) {
-                                VideoEnhancementMode.Off -> defaultLabel
-                                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
-                                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
+                                VideoEnhancementMode.Off -> offLabel
+                                VideoEnhancementMode.Performance -> performanceLabel
+                                VideoEnhancementMode.Quality -> qualityLabel
                             },
                             options = VideoEnhancementMode.entries,
                             selected = engineSettings.videoEnhancementMode,
                             label = { mode -> when (mode) {
-                                VideoEnhancementMode.Off -> defaultLabel
-                                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
-                                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
+                                VideoEnhancementMode.Off -> offLabel
+                                VideoEnhancementMode.Performance -> performanceLabel
+                                VideoEnhancementMode.Quality -> qualityLabel
                             } },
                             onSelected = onEnhancementSelected,
                             containerColor = Color.Transparent,
@@ -231,11 +232,8 @@ fun PlayerSettingsScreen(
                     }
                     entry { pad ->
                         YanamixSettingsRow(
-                            title = localizedAppText("自定义 mpv 参数", "Custom mpv options"),
-                            summary = localizedAppText(
-                                "点击编辑已保存的文本参数",
-                                "Edit the saved text options",
-                            ),
+                            title = stringResource(Res.string.player_settings_custom_mpv_title),
+                            summary = stringResource(Res.string.player_settings_custom_mpv_summary),
                             onClick = onMpvOptionsClick,
                             containerColor = Color.Transparent,
                             contentPadding = pad,

@@ -15,7 +15,6 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 
 class WatchHistoryCardDisplayTest {
     private val serverId = ServerId("server-1")
@@ -35,7 +34,7 @@ class WatchHistoryCardDisplayTest {
             episodeNumber = 2,
         )
 
-        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        val display = item.toWatchHistoryCardDisplay()
 
         assertEquals("Example Series", display.title)
         assertEquals("S01 · E02 Pilot", display.subtitle)
@@ -71,7 +70,7 @@ class WatchHistoryCardDisplayTest {
             watchedState = watchedState("movie-1", 75.minutes, 100.minutes),
         )
 
-        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        val display = item.toWatchHistoryCardDisplay()
 
         assertEquals("Example Movie", display.title)
         assertEquals(null, display.subtitle)
@@ -90,7 +89,7 @@ class WatchHistoryCardDisplayTest {
             watchedState = watchedState("movie-2", 65.seconds, 5.minutes),
         )
 
-        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        val display = item.toWatchHistoryCardDisplay()
 
         // 位置 65s = 01:05，总时长 5min = 05:00，剩余 235s = 03:55；分、秒均补两位。
         assertEquals("01:05 / 05:00", display.progressTimeLabel)

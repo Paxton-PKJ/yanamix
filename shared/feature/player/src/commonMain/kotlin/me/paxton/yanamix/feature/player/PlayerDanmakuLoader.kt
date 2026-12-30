@@ -15,7 +15,9 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_danmaku_loaded_notice
+import org.jetbrains.compose.resources.getString
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 // 日志 tag 沿用既有「播放器弹幕编排」类别名，不因装载逻辑搬到本文件而改变日志分类（用户可见）。
@@ -375,7 +377,7 @@ internal class PlayerDanmakuLoader(
      * [sourceName]/[animeTitle] 由各路径显式给出（自动/绑定用 outcome 的命中信息；手动选集用所选条目 title、
      * 源名回退 providerId），保持与拆分前一致的面板展示口径。
      */
-    private fun commitOutcome(
+    private suspend fun commitOutcome(
         token: Long,
         outcome: DanmakuResolveOutcome,
         sourceName: String?,
@@ -420,12 +422,10 @@ private fun suggestedSearchTitle(media: PlayerMedia): String? =
         ?: media.episodeContext?.current?.title
         ?: media.title
 
-/**
- * 「已装载 N 条弹幕」提示横幅文案，按 AppDisplayLanguage 本地化（AGENTS i18n：新增用户可见文本必须走
- * localizedAppText，为多语言解锁预留唯一入口）。当前锁定简体中文，英文分支预置。
- */
-private fun danmakuLoadedNoticeText(count: Int): String =
-    localizedAppText(
-        simplifiedChinese = "已装载 $count 条弹幕",
-        english = "Loaded $count danmaku",
-    )
+/** 「已装载 N 条弹幕」提示横幅文案，从共享 Compose 资源读取。 */
+private suspend fun danmakuLoadedNoticeText(count: Int): String =
+    getString(Res.string.player_danmaku_loaded_notice, count)
+
+internal suspend fun warmPlayerDanmakuLoaderStrings() {
+    getString(Res.string.player_danmaku_loaded_notice, 0)
+}

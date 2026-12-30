@@ -79,7 +79,60 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_add
+import me.paxton.yanamix.ui.strings.common_cancel
+import me.paxton.yanamix.ui.strings.common_close
+import me.paxton.yanamix.ui.strings.common_search
+import me.paxton.yanamix.ui.strings.player_danmaku_add_filter
+import me.paxton.yanamix.ui.strings.player_danmaku_bold
+import me.paxton.yanamix.ui.strings.player_danmaku_count_badge
+import me.paxton.yanamix.ui.strings.player_danmaku_count_status
+import me.paxton.yanamix.ui.strings.player_danmaku_display_area
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_as_regex
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_delete_cd
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_duplicate
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_empty
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_hint
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_pattern_label
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_regex_badge
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_regex_invalid
+import me.paxton.yanamix.ui.strings.player_danmaku_filter_text_badge
+import me.paxton.yanamix.ui.strings.player_danmaku_font_default
+import me.paxton.yanamix.ui.strings.player_danmaku_font_scale
+import me.paxton.yanamix.ui.strings.player_danmaku_group_display
+import me.paxton.yanamix.ui.strings.player_danmaku_group_filtering
+import me.paxton.yanamix.ui.strings.player_danmaku_group_font
+import me.paxton.yanamix.ui.strings.player_danmaku_group_match
+import me.paxton.yanamix.ui.strings.player_danmaku_group_timing
+import me.paxton.yanamix.ui.strings.player_danmaku_group_types
+import me.paxton.yanamix.ui.strings.player_danmaku_loading
+import me.paxton.yanamix.ui.strings.player_danmaku_manual_subtitle
+import me.paxton.yanamix.ui.strings.player_danmaku_manual_title
+import me.paxton.yanamix.ui.strings.player_danmaku_no_results
+import me.paxton.yanamix.ui.strings.player_danmaku_offset
+import me.paxton.yanamix.ui.strings.player_danmaku_offset_minus
+import me.paxton.yanamix.ui.strings.player_danmaku_offset_plus
+import me.paxton.yanamix.ui.strings.player_danmaku_opacity
+import me.paxton.yanamix.ui.strings.player_danmaku_pick_manually
+import me.paxton.yanamix.ui.strings.player_danmaku_rematch
+import me.paxton.yanamix.ui.strings.player_danmaku_reset
+import me.paxton.yanamix.ui.strings.player_danmaku_search_label
+import me.paxton.yanamix.ui.strings.player_danmaku_search_prompt
+import me.paxton.yanamix.ui.strings.player_danmaku_searching
+import me.paxton.yanamix.ui.strings.player_danmaku_settings_title
+import me.paxton.yanamix.ui.strings.player_danmaku_speed
+import me.paxton.yanamix.ui.strings.player_danmaku_state_off
+import me.paxton.yanamix.ui.strings.player_danmaku_state_on
+import me.paxton.yanamix.ui.strings.player_danmaku_stroke_width
+import me.paxton.yanamix.ui.strings.player_danmaku_toggle_title
+import me.paxton.yanamix.ui.strings.player_danmaku_type_bottom
+import me.paxton.yanamix.ui.strings.player_danmaku_type_colored
+import me.paxton.yanamix.ui.strings.player_danmaku_type_rolling
+import me.paxton.yanamix.ui.strings.player_danmaku_type_t2s
+import me.paxton.yanamix.ui.strings.player_danmaku_type_top
+import me.paxton.yanamix.ui.strings.player_danmaku_unmatched
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.ui.LocalOverlayViewportSize
 import me.paxton.yanamix.videoplayer.ui.LocalPanelExpandTarget
 import kotlinx.coroutines.delay
@@ -140,7 +193,7 @@ internal fun DanmakuControlPanel(
         // 让标题占满面板宽度，滑入行程与卡片一致，才有相同的横向弹出感。
         StaggeredPanelItem(index = 0) {
             Text(
-                text = localizedAppText(simplifiedChinese = "弹幕设置", english = "Danmaku settings"),
+                text = stringResource(Res.string.player_danmaku_settings_title),
                 style = MaterialTheme.typography.headlineLarge,
                 color = Color.White,
                 modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 2.dp),
@@ -150,10 +203,9 @@ internal fun DanmakuControlPanel(
         // 弹幕总开关（第一张卡）
         GroupCard(index = 1) {
             YanamixSwitchRow(
-                title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
-                summary = localizedAppText(
-                    simplifiedChinese = if (state.config.enabled) "已开启" else "已关闭",
-                    english = if (state.config.enabled) "On" else "Off",
+                title = stringResource(Res.string.player_danmaku_toggle_title),
+                summary = stringResource(
+                    if (state.config.enabled) Res.string.player_danmaku_state_on else Res.string.player_danmaku_state_off,
                 ),
                 checked = state.config.enabled,
                 onCheckedChange = { onConfigChange { config -> config.copy(enabled = it) } },
@@ -161,7 +213,7 @@ internal fun DanmakuControlPanel(
         }
 
         // 匹配：当前弹幕命中状态条 + 重新匹配/手动选集（紧随开关下方，item 2 手动选集触发弹窗）
-        GroupCard(index = 2, title = localizedAppText(simplifiedChinese = "匹配", english = "Match")) {
+        GroupCard(index = 2, title = stringResource(Res.string.player_danmaku_group_match)) {
             CurrentMatchStatus(
                 sourceName = state.currentSourceName,
                 animeTitle = state.currentAnimeTitle,
@@ -173,12 +225,12 @@ internal fun DanmakuControlPanel(
             ) {
                 // 主操作用实心主色（重新匹配），次操作用淡色调（手动选择），拉开视觉层级，不再两个同色按钮平铺。
                 YanamixButton(
-                    text = localizedAppText(simplifiedChinese = "重新匹配", english = "Re-match"),
+                    text = stringResource(Res.string.player_danmaku_rematch),
                     onClick = onRematch,
                     modifier = Modifier.weight(1f),
                 )
                 YanamixTonalButton(
-                    text = localizedAppText(simplifiedChinese = "手动选择", english = "Pick manually"),
+                    text = stringResource(Res.string.player_danmaku_pick_manually),
                     onClick = { showManualDialog = true },
                     modifier = Modifier.weight(1f),
                 )
@@ -186,9 +238,9 @@ internal fun DanmakuControlPanel(
         }
 
         // 显示（渲染参数条形设置）
-        GroupCard(index = 3, title = localizedAppText(simplifiedChinese = "显示", english = "Display")) {
+        GroupCard(index = 3, title = stringResource(Res.string.player_danmaku_group_display)) {
             SliderRow(
-                label = localizedAppText(simplifiedChinese = "透明度", english = "Opacity"),
+                label = stringResource(Res.string.player_danmaku_opacity),
                 value = state.config.opacity,
                 valueRange = 0.1f..1.0f,
                 defaultValue = DEFAULT_CONFIG.opacity,
@@ -196,7 +248,7 @@ internal fun DanmakuControlPanel(
                 onValueChange = { onConfigChange { config -> config.copy(opacity = it) } },
             )
             SliderRow(
-                label = localizedAppText(simplifiedChinese = "字号", english = "Font scale"),
+                label = stringResource(Res.string.player_danmaku_font_scale),
                 value = state.config.fontScale,
                 valueRange = 0.5f..2.0f,
                 defaultValue = DEFAULT_CONFIG.fontScale,
@@ -205,7 +257,7 @@ internal fun DanmakuControlPanel(
                 commitOnRelease = true,
             )
             SliderRow(
-                label = localizedAppText(simplifiedChinese = "速度", english = "Speed"),
+                label = stringResource(Res.string.player_danmaku_speed),
                 value = state.config.speed,
                 valueRange = 0.5f..2.0f,
                 defaultValue = DEFAULT_CONFIG.speed,
@@ -213,7 +265,7 @@ internal fun DanmakuControlPanel(
                 onValueChange = { onConfigChange { config -> config.copy(speed = it) } },
             )
             SliderRow(
-                label = localizedAppText(simplifiedChinese = "显示区域占比", english = "Display area"),
+                label = stringResource(Res.string.player_danmaku_display_area),
                 value = state.config.displayAreaRatio,
                 valueRange = 0.05f..1.0f,
                 defaultValue = DEFAULT_CONFIG.displayAreaRatio,
@@ -221,7 +273,7 @@ internal fun DanmakuControlPanel(
                 onValueChange = { onConfigChange { config -> config.copy(displayAreaRatio = it) } },
             )
             SliderRow(
-                label = localizedAppText(simplifiedChinese = "描边粗细", english = "Stroke width"),
+                label = stringResource(Res.string.player_danmaku_stroke_width),
                 value = state.config.strokeWidth,
                 valueRange = 0f..6f,
                 defaultValue = DEFAULT_CONFIG.strokeWidth,
@@ -232,43 +284,43 @@ internal fun DanmakuControlPanel(
         }
 
         // 字体（导入字体在设置页 D5；面板内仅切换已导入字体与粗体，即时作用于渲染）
-        GroupCard(index = 4, title = localizedAppText(simplifiedChinese = "字体", english = "Font")) {
+        GroupCard(index = 4, title = stringResource(Res.string.player_danmaku_group_font)) {
             FontSelectorRow(
                 fonts = fonts,
                 selectedFontId = state.config.fontId,
                 onSelect = { id -> onConfigChange { config -> config.copy(fontId = id) } },
             )
             YanamixSwitchRow(
-                title = localizedAppText(simplifiedChinese = "粗体", english = "Bold"),
+                title = stringResource(Res.string.player_danmaku_bold),
                 checked = state.config.bold,
                 onCheckedChange = { onConfigChange { config -> config.copy(bold = it) } },
             )
         }
 
         // 类型开关
-        GroupCard(index = 5, title = localizedAppText(simplifiedChinese = "类型", english = "Types")) {
+        GroupCard(index = 5, title = stringResource(Res.string.player_danmaku_group_types)) {
             YanamixSwitchRow(
-                title = localizedAppText(simplifiedChinese = "滚动弹幕", english = "Rolling"),
+                title = stringResource(Res.string.player_danmaku_type_rolling),
                 checked = state.config.allowRolling,
                 onCheckedChange = { onConfigChange { config -> config.copy(allowRolling = it) } },
             )
             YanamixSwitchRow(
-                title = localizedAppText(simplifiedChinese = "顶部弹幕", english = "Top"),
+                title = stringResource(Res.string.player_danmaku_type_top),
                 checked = state.config.allowTop,
                 onCheckedChange = { onConfigChange { config -> config.copy(allowTop = it) } },
             )
             YanamixSwitchRow(
-                title = localizedAppText(simplifiedChinese = "底部弹幕", english = "Bottom"),
+                title = stringResource(Res.string.player_danmaku_type_bottom),
                 checked = state.config.allowBottom,
                 onCheckedChange = { onConfigChange { config -> config.copy(allowBottom = it) } },
             )
             YanamixSwitchRow(
-                title = localizedAppText(simplifiedChinese = "彩色弹幕", english = "Colored"),
+                title = stringResource(Res.string.player_danmaku_type_colored),
                 checked = state.config.enableColor,
                 onCheckedChange = { onConfigChange { config -> config.copy(enableColor = it) } },
             )
             YanamixSwitchRow(
-                title = localizedAppText(simplifiedChinese = "繁体转简体", english = "Traditional → Simplified"),
+                title = stringResource(Res.string.player_danmaku_type_t2s),
                 checked = state.config.convertToSimplified,
                 onCheckedChange = { onConfigChange { config -> config.copy(convertToSimplified = it) } },
             )
@@ -278,11 +330,8 @@ internal fun DanmakuControlPanel(
         // 与设置页 D5 共享持久化源，标签启停/删除后命中弹幕在渲染层即时过滤。
         GroupCard(
             index = 6,
-            title = localizedAppText(simplifiedChinese = "弹幕过滤", english = "Danmaku filtering"),
-            titleActionContentDescription = localizedAppText(
-                simplifiedChinese = "添加弹幕过滤器",
-                english = "Add danmaku filter",
-            ),
+            title = stringResource(Res.string.player_danmaku_group_filtering),
+            titleActionContentDescription = stringResource(Res.string.player_danmaku_add_filter),
             onTitleAction = { showFilterAddDialog = true },
         ) {
             FilterTagFlow(
@@ -293,7 +342,7 @@ internal fun DanmakuControlPanel(
         }
 
         // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 7，末位卡）
-        GroupCard(index = 7, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
+        GroupCard(index = 7, title = stringResource(Res.string.player_danmaku_group_timing)) {
             OffsetRow(
                 offsetMs = state.config.globalOffsetMs,
                 onOffsetChange = { onConfigChange { config -> config.copy(globalOffsetMs = it) } },
@@ -482,10 +531,7 @@ private fun CurrentMatchStatus(sourceName: String?, animeTitle: String?, danmaku
                     // 当前已注入渲染层的弹幕条数，让用户确认「这一集加载了多少弹幕」。
                     if (danmakuCount != null) {
                         Text(
-                            text = localizedAppText(
-                                simplifiedChinese = "$danmakuCount 条弹幕",
-                                english = "$danmakuCount danmaku",
-                            ),
+                            text = stringResource(Res.string.player_danmaku_count_status, danmakuCount),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -493,7 +539,7 @@ private fun CurrentMatchStatus(sourceName: String?, animeTitle: String?, danmaku
                 }
             } else {
                 Text(
-                    text = localizedAppText(simplifiedChinese = "未匹配弹幕", english = "No danmaku matched"),
+                    text = stringResource(Res.string.player_danmaku_unmatched),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -594,7 +640,7 @@ private fun ResetIconButton(
     onClick: () -> Unit,
 ) {
     YanamixTextButton(
-        text = localizedAppText(simplifiedChinese = "复位", english = "Reset"),
+        text = stringResource(Res.string.player_danmaku_reset),
         onClick = onClick,
         enabled = enabled,
     )
@@ -609,7 +655,7 @@ private fun FontSelectorRow(
     var expanded by remember { mutableStateOf(false) }
     // 选中项显示名：命中已导入字体取其 family 名，否则（null 或已被删除）显示「默认」。
     val selectedName = fonts.find { it.id == selectedFontId }?.displayName
-        ?: localizedAppText(simplifiedChinese = "默认", english = "Default")
+        ?: stringResource(Res.string.player_danmaku_font_default)
     Box {
         Row(
             modifier = Modifier
@@ -619,7 +665,7 @@ private fun FontSelectorRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = localizedAppText(simplifiedChinese = "字体", english = "Font"),
+                text = stringResource(Res.string.player_danmaku_group_font),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
@@ -636,7 +682,7 @@ private fun FontSelectorRow(
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
-                text = { Text(localizedAppText(simplifiedChinese = "默认", english = "Default")) },
+                text = { Text(stringResource(Res.string.player_danmaku_font_default)) },
                 onClick = {
                     onSelect(null)
                     expanded = false
@@ -667,7 +713,7 @@ private fun OffsetRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = localizedAppText(simplifiedChinese = "时间轴偏移", english = "Offset"),
+                text = stringResource(Res.string.player_danmaku_offset),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
@@ -688,7 +734,7 @@ private fun OffsetRow(
         ) {
             YanamixIconButton(
                 onClick = { onOffsetChange((offsetMs - OFFSET_STEP_MS).coerceAtLeast(OFFSET_MIN_MS)) },
-                contentDescription = localizedAppText(simplifiedChinese = "偏移减 0.5 秒", english = "Offset -0.5s"),
+                contentDescription = stringResource(Res.string.player_danmaku_offset_minus),
                 enabled = offsetMs > OFFSET_MIN_MS,
                 icon = {
                     Icon(imageVector = Icons.Filled.Remove, contentDescription = null)
@@ -702,7 +748,7 @@ private fun OffsetRow(
             )
             YanamixIconButton(
                 onClick = { onOffsetChange((offsetMs + OFFSET_STEP_MS).coerceAtMost(OFFSET_MAX_MS)) },
-                contentDescription = localizedAppText(simplifiedChinese = "偏移加 0.5 秒", english = "Offset +0.5s"),
+                contentDescription = stringResource(Res.string.player_danmaku_offset_plus),
                 enabled = offsetMs < OFFSET_MAX_MS,
                 icon = {
                     Icon(imageVector = Icons.Filled.Add, contentDescription = null)
@@ -777,21 +823,18 @@ private fun ManualSelectionDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = localizedAppText(simplifiedChinese = "手动选择弹幕", english = "Pick danmaku manually"),
+                                text = stringResource(Res.string.player_danmaku_manual_title),
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                text = localizedAppText(
-                                    simplifiedChinese = "搜索番名，从各弹幕源结果中选择正确的一集",
-                                    english = "Search by title, then pick the right episode from each source",
-                                ),
+                                text = stringResource(Res.string.player_danmaku_manual_subtitle),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         YanamixIconButton(
                             onClick = onDismiss,
-                            contentDescription = localizedAppText(simplifiedChinese = "关闭", english = "Close"),
+                            contentDescription = stringResource(Res.string.common_close),
                             icon = { Icon(imageVector = Icons.Filled.Close, contentDescription = null) },
                         )
                     }
@@ -849,7 +892,7 @@ private fun ManualSelectionSection(
         YanamixTextField(
             value = searchInput,
             onValueChange = { searchInput = it },
-            label = localizedAppText(simplifiedChinese = "搜索番名", english = "Search anime"),
+            label = stringResource(Res.string.player_danmaku_search_label),
             modifier = Modifier.weight(1f),
         )
         // 搜索按钮用实心图标按钮（放大镜）：比文字按钮省横向空间，给输入框让宽。加载时按钮内转圈+禁用，
@@ -868,7 +911,7 @@ private fun ManualSelectionSection(
             } else {
                 Icon(
                     imageVector = Icons.Filled.Search,
-                    contentDescription = localizedAppText(simplifiedChinese = "搜索", english = "Search"),
+                    contentDescription = stringResource(Res.string.common_search),
                 )
             }
         }
@@ -918,7 +961,7 @@ private fun ManualSelectionSection(
             when {
                 activeError != null -> ManualSelectionHint(text = activeError, isError = true)
                 active.matches.isEmpty() -> ManualSelectionHint(
-                    text = localizedAppText(simplifiedChinese = "该源无匹配结果", english = "No results from this source"),
+                    text = stringResource(Res.string.player_danmaku_no_results),
                     isError = false,
                 )
                 else -> {
@@ -979,7 +1022,7 @@ private fun ManualSelectionSection(
         ) {
             CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
             Text(
-                text = localizedAppText(simplifiedChinese = "正在加载弹幕…", english = "Loading danmaku…"),
+                text = stringResource(Res.string.player_danmaku_loading),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1044,10 +1087,7 @@ private fun DanmakuCountBadge(countState: DanmakuCountState?) {
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         ) {
             Text(
-                text = localizedAppText(
-                    simplifiedChinese = "${countState.count} 条",
-                    english = "${countState.count}",
-                ),
+                text = stringResource(Res.string.player_danmaku_count_badge, countState.count),
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
@@ -1092,7 +1132,7 @@ private fun ManualSelectionEmptyState(loading: Boolean) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = localizedAppText(simplifiedChinese = "正在搜索…", english = "Searching…"),
+                    text = stringResource(Res.string.player_danmaku_searching),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1104,10 +1144,7 @@ private fun ManualSelectionEmptyState(loading: Boolean) {
                     modifier = Modifier.size(32.dp),
                 )
                 Text(
-                    text = localizedAppText(
-                        simplifiedChinese = "输入番名开始搜索",
-                        english = "Enter a title to start searching",
-                    ),
+                    text = stringResource(Res.string.player_danmaku_search_prompt),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1124,16 +1161,13 @@ private fun FilterTagFlow(
     onDelete: (BlocklistEntry) -> Unit,
 ) {
     Text(
-        text = localizedAppText(
-            simplifiedChinese = "点击标签启用或停用，点击 × 删除",
-            english = "Click a tag to enable or disable it; click × to delete it",
-        ),
+        text = stringResource(Res.string.player_danmaku_filter_hint),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     if (blocklist.isEmpty()) {
         Text(
-            text = localizedAppText(simplifiedChinese = "暂无弹幕过滤器", english = "No danmaku filters yet"),
+            text = stringResource(Res.string.player_danmaku_filter_empty),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1146,18 +1180,20 @@ private fun FilterTagFlow(
             blocklist.forEach { entry ->
                 YanamixToggleTag(
                     text = entry.pattern,
-                    badge = if (entry.isRegex) {
-                        localizedAppText(simplifiedChinese = "正则", english = "Regex")
-                    } else {
-                        localizedAppText(simplifiedChinese = "文本", english = "Text")
-                    },
+                    badge = stringResource(
+                        if (entry.isRegex) {
+                            Res.string.player_danmaku_filter_regex_badge
+                        } else {
+                            Res.string.player_danmaku_filter_text_badge
+                        },
+                    ),
                     checked = entry.enabled,
                     accented = entry.isRegex,
                     onCheckedChange = { onToggle(entry, it) },
                     onDelete = { onDelete(entry) },
-                    deleteContentDescription = localizedAppText(
-                        simplifiedChinese = "删除过滤器 ${entry.pattern}",
-                        english = "Delete filter ${entry.pattern}",
+                    deleteContentDescription = stringResource(
+                        Res.string.player_danmaku_filter_delete_cd,
+                        entry.pattern,
                     ),
                 )
             }
@@ -1232,13 +1268,13 @@ private fun AddFilterDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = localizedAppText(simplifiedChinese = "添加弹幕过滤器", english = "Add danmaku filter"),
+                            text = stringResource(Res.string.player_danmaku_add_filter),
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.weight(1f),
                         )
                         YanamixIconButton(
                             onClick = onDismiss,
-                            contentDescription = localizedAppText(simplifiedChinese = "关闭", english = "Close"),
+                            contentDescription = stringResource(Res.string.common_close),
                             icon = { Icon(imageVector = Icons.Filled.Close, contentDescription = null) },
                         )
                     }
@@ -1246,10 +1282,7 @@ private fun AddFilterDialog(
                     YanamixTextField(
                         value = pattern,
                         onValueChange = { pattern = it },
-                        label = localizedAppText(
-                            simplifiedChinese = "文本或正则表达式",
-                            english = "Text or regular expression",
-                        ),
+                        label = stringResource(Res.string.player_danmaku_filter_pattern_label),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(
@@ -1258,7 +1291,7 @@ private fun AddFilterDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = localizedAppText(simplifiedChinese = "作为正则表达式", english = "Treat as regex"),
+                            text = stringResource(Res.string.player_danmaku_filter_as_regex),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         androidx.compose.material3.Switch(
@@ -1269,13 +1302,13 @@ private fun AddFilterDialog(
                     // 校验提示：正则非法 / 重复。二者互斥优先提示正则非法（重复只在合法模式下才有意义）。
                     if (regexInvalid) {
                         Text(
-                            text = localizedAppText(simplifiedChinese = "正则表达式无效", english = "Invalid regular expression"),
+                            text = stringResource(Res.string.player_danmaku_filter_regex_invalid),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
                     } else if (duplicate) {
                         Text(
-                            text = localizedAppText(simplifiedChinese = "该过滤器已存在", english = "This filter already exists"),
+                            text = stringResource(Res.string.player_danmaku_filter_duplicate),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -1286,11 +1319,11 @@ private fun AddFilterDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         YanamixTextButton(
-                            text = localizedAppText(simplifiedChinese = "取消", english = "Cancel"),
+                            text = stringResource(Res.string.common_cancel),
                             onClick = onDismiss,
                         )
                         YanamixButton(
-                            text = localizedAppText(simplifiedChinese = "添加", english = "Add"),
+                            text = stringResource(Res.string.common_add),
                             onClick = {
                                 onAddBlocklistEntry(trimmed, isRegex)
                                 onDismiss()

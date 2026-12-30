@@ -1,5 +1,6 @@
 package me.paxton.yanamix.ui.foundation.media
 
+import androidx.compose.runtime.Composable
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.Duration
@@ -9,8 +10,9 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.watchHistoryEpisode
 import me.paxton.yanamix.domain.media.watchHistoryTarget
 import me.paxton.yanamix.domain.media.watchHistoryTitle
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.media_continue_watching
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * 继续观看卡的展示模型（原 library 私有，ADR-0042 上移为公共供聚合历史复用）。
@@ -35,9 +37,7 @@ data class WatchHistoryNavigation(
     val playbackTargetRef: MediaRef?,
 )
 
-fun MediaItem.toWatchHistoryCardDisplay(
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): WatchHistoryCardDisplay {
+fun MediaItem.toWatchHistoryCardDisplay(): WatchHistoryCardDisplay {
     val playbackPosition = watchedState?.position
     val position = playbackPosition?.position
     val duration = playbackPosition?.duration ?: runtime
@@ -58,21 +58,8 @@ fun MediaItem.toWatchHistoryCardDisplay(
     )
 }
 
-fun watchHistorySectionTitle(
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = when (language) {
-    AppDisplayLanguage.SimplifiedChinese -> "继续观看"
-    AppDisplayLanguage.TraditionalChinese -> "繼續觀看"
-    AppDisplayLanguage.English -> "Continue Watching"
-    AppDisplayLanguage.Japanese -> "続きを見る"
-    AppDisplayLanguage.Korean -> "이어서 보기"
-    AppDisplayLanguage.French -> "Continuer"
-    AppDisplayLanguage.German -> "Weiterschauen"
-    AppDisplayLanguage.Spanish -> "Continuar viendo"
-    AppDisplayLanguage.Portuguese -> "Continuar assistindo"
-    AppDisplayLanguage.Russian -> "Продолжить просмотр"
-    AppDisplayLanguage.Italian -> "Continua a guardare"
-}
+@Composable
+fun watchHistorySectionTitle(): String = stringResource(Res.string.media_continue_watching)
 
 fun MediaItem.toWatchHistoryNavigation(): WatchHistoryNavigation {
     val target = watchHistoryTarget()

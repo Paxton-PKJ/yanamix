@@ -52,8 +52,6 @@ import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
@@ -62,6 +60,12 @@ import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.details_hero_ongoing
+import me.paxton.yanamix.ui.strings.details_runtime_hm
+import me.paxton.yanamix.ui.strings.details_runtime_m
+import me.paxton.yanamix.ui.strings.details_runtime_s
+import org.jetbrains.compose.resources.stringResource
 
 // ── 详情页分轨滚动 / 毛玻璃（与媒体库 LibraryScreen 同口径）────────────────────────
 
@@ -245,7 +249,7 @@ internal fun DetailsHeroBackdrop(
                     DetailsLogoText(detail.title)
                 }
                 // logo 下方一行：评分 · 年份 · 时长 · 分级，居中；缺失项自动跳过，全无则不占位。
-                DetailsMetaLine(detail = detail, appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage)
+                DetailsMetaLine(detail = detail)
                 // 元信息下再一行：流派文字链（无填充、字号与 meta 同行）；可点进入流派列表。
                 if (detail.genres.isNotEmpty()) {
                     Spacer(Modifier.height(spacingS))
@@ -337,11 +341,13 @@ internal fun detailsTopButtonUseLightButtons(
  * 时长走精简格式（[formatRuntimeCompact]，有小时省秒）。
  */
 @Composable
-private fun DetailsMetaLine(detail: MediaDetail, appDisplayLanguage: AppDisplayLanguage) {
+private fun DetailsMetaLine(detail: MediaDetail) {
+    val yearLabel = detail.productionYearRangeLabel()
+    val runtimeLabel = detail.runtime?.let { formatRuntimeCompact(it) }
     val metaParts = buildList {
         detail.communityRating?.let { add("★ ${formatRating(it)}") }
-        detail.productionYearRangeLabel(appDisplayLanguage)?.let { add(it) }
-        detail.runtime?.let { add(formatRuntimeCompact(it, appDisplayLanguage)) }
+        yearLabel?.let { add(it) }
+        runtimeLabel?.let { add(it) }
         detail.contentRating?.let { add(it) }
     }
     if (metaParts.isEmpty()) return
@@ -357,39 +363,29 @@ private fun DetailsMetaLine(detail: MediaDetail, appDisplayLanguage: AppDisplayL
 // 详情页年份：与媒体卡片（LibraryScreen.productionYearRangeLabel）保持同一口径。
 // - 剧集：显示整部剧的年份区间（起始年-结束年），无结束年时用「至今/Present」；不随所选季变化。
 // - 电影/无区间条目：显示单一年份（productionYear 缺失时 mapper 已用 PremiereDate 回退）。
-private fun MediaDetail.productionYearRangeLabel(language: AppDisplayLanguage): String? {
+@Composable
+private fun MediaDetail.productionYearRangeLabel(): String? {
     val startYear = productionYear ?: return productionEndYear?.toString()
     val endYear = productionEndYear
     return when {
         endYear != null && endYear != startYear -> "$startYear-$endYear"
-        endYear == null && type == MediaType.Series -> "$startYear-${language.ongoingYearLabel()}"
+        endYear == null && type == MediaType.Series -> "$startYear-${stringResource(Res.string.details_hero_ongoing)}"
         else -> startYear.toString()
     }
 }
 
-private fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
-    AppDisplayLanguage.SimplifiedChinese -> "至今"
-    else -> "Present"
-}
-
 // 精简时长：有小时显示「X小时Y分」（省秒），不足一小时显示「Y分」，不足一分显示「Z秒」。
 // meta 行为一眼概览，不需要秒级精度。
-private fun formatRuntimeCompact(duration: Duration, appDisplayLanguage: AppDisplayLanguage): String {
+@Composable
+private fun formatRuntimeCompact(duration: Duration): String {
     val totalSeconds = duration.inWholeSeconds
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
-    return when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> when {
-            hours > 0 -> "${hours}小时${minutes}分"
-            minutes > 0 -> "${minutes}分"
-            else -> "${seconds}秒"
-        }
-        else -> when {
-            hours > 0 -> "${hours}h ${minutes}m"
-            minutes > 0 -> "${minutes}m"
-            else -> "${seconds}s"
-        }
+    return when {
+        hours > 0 -> stringResource(Res.string.details_runtime_hm, hours, minutes)
+        minutes > 0 -> stringResource(Res.string.details_runtime_m, minutes)
+        else -> stringResource(Res.string.details_runtime_s, seconds)
     }
 }
 

@@ -43,6 +43,8 @@ import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.resolve
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
@@ -257,7 +259,7 @@ class DetailsStateHolderTest {
         val content = assertIs<DetailsUiState.Content>(holder.state.value)
         assertEquals(2, content.selectedSeasonNumber)
         assertEquals(requestedTarget, content.playbackTargetRef)
-        assertEquals("继续 季2 - 集1", content.playbackButton.text)
+        assertEquals("继续 季2 - 集1", content.playbackButton.text.resolve(AppDisplayLanguage.SimplifiedChinese))
         assertEquals(requestedTarget, playbackUseCase.lastResolvedRef)
     }
 
@@ -1701,7 +1703,7 @@ class DetailsStateHolderTest {
         assertEquals(false, state.playbackButton.enabled)
         assertNull(state.playbackTargetRef)
         // 对照：同一份摘要走既有判定会说「暂无可播放剧集」——那正是本用例要挡住的假话。
-        assertEquals("暂无可播放剧集", state.detail.playbackButtonState(null).text)
+        assertEquals("暂无可播放剧集", state.detail.playbackButtonState(null).text.resolve(AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
@@ -1728,7 +1730,7 @@ class DetailsStateHolderTest {
         val state = assertIs<DetailsUiState.Content>(holder.state.value)
         assertEquals(false, state.playbackButton.resolving)
         assertTrue(state.playbackButton.enabled)
-        assertEquals("继续", state.playbackButton.text)
+        assertEquals("继续", state.playbackButton.text.resolve(AppDisplayLanguage.SimplifiedChinese))
         assertEquals(0.5f, state.playbackButton.progressFraction)
         assertEquals(movieRef, state.playbackTargetRef)
     }

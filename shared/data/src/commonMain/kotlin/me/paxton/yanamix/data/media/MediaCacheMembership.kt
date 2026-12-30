@@ -28,6 +28,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -40,8 +41,6 @@ import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.CachedContentKind
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -150,7 +149,7 @@ internal class MediaCacheMembership(
             when (val result = datasource.favorites(session, query)) {
                 is DatasourceResult.Failure -> result
                 is DatasourceResult.Success -> if (result.value.items.any { it !is SearchResult.Media }) {
-                    DatasourceResult.Failure(DatasourceError.ResponseFailure(membershipFailureText(MembershipFailure.ActivityType)))
+                    DatasourceResult.Failure(DatasourceError.ResponseFailure("Favorites response contained an unsupported media type."))
                 } else {
                     DatasourceResult.Success(PagedResult(result.value.items.map { (it as SearchResult.Media).item },
                         totalRecordCount = result.value.totalRecordCount), serverDate = result.serverDate)
@@ -235,24 +234,32 @@ internal class MediaCacheMembership(
                     episodes.count { it.seasonNumber == season.seasonNumber } == season.episodeCount
             }
 
-    private fun membershipProtocolFailure(reason: MembershipFailure): DomainResult.Failure =
-        DomainResult.Failure(DomainError.ResponseFailure(membershipFailureText(reason)))
-
-    private fun membershipFailureText(reason: MembershipFailure): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-            AppDisplayLanguage.SimplifiedChinese -> when (reason) {
-                MembershipFailure.ActivityType -> "用户活动同步返回了非媒体条目。"
-                MembershipFailure.ForeignRef -> "成员同步返回了不属于当前服务器的媒体引用。"
-                MembershipFailure.Details -> "集详情补取未完整返回所请求的媒体引用。"
-                MembershipFailure.Series -> "集详情补取缺少完整且匹配的所属剧集上下文。"
-            }
-            // Follow the existing data-layer strings convention while display language is locked.
-            else -> when (reason) {
-                MembershipFailure.ActivityType -> "User activity synchronization returned a non-media item."
-                MembershipFailure.ForeignRef -> "Membership synchronization returned a media reference from another server."
-                MembershipFailure.Details -> "Episode detail hydration did not return the complete requested reference set."
-                MembershipFailure.Series -> "Episode hydration is missing complete matching series context."
-            }
-        }
+    private fun membershipProtocolFailure(reason: MembershipFailure): DomainResult.Failure = when (reason) {
+        MembershipFailure.ActivityType -> DomainResult.Failure(
+            DomainError.ResponseFailure(
+                "User activity synchronization returned a non-media item.",
+                code = DomainErrorCode.MembershipNonMediaItem,
+            ),
+        )
+        MembershipFailure.ForeignRef -> DomainResult.Failure(
+            DomainError.ResponseFailure(
+                "Membership synchronization returned a media reference from another server.",
+                code = DomainErrorCode.MembershipForeignRef,
+            ),
+        )
+        MembershipFailure.Details -> DomainResult.Failure(
+            DomainError.ResponseFailure(
+                "Episode detail hydration did not return the complete requested reference set.",
+                code = DomainErrorCode.MembershipIncompleteEpisodeDetails,
+            ),
+        )
+        MembershipFailure.Series -> DomainResult.Failure(
+            DomainError.ResponseFailure(
+                "Episode hydration is missing complete matching series context.",
+                code = DomainErrorCode.MembershipMissingSeriesContext,
+            ),
+        )
+    }
 
     /**
      * Production session lifecycle hook. The work is launched in the repository refresh scope so
@@ -325,10 +332,7 @@ internal class MediaCacheMembership(
     )
 
     private fun membershipSyncMessage(status: String, serverId: ServerId): String =
-        when (AppLanguageSettings.lockedDisplayLanguage) {
-            AppDisplayLanguage.SimplifiedChinese -> "成员投影同步$status"
-            else -> "Membership projection sync $status"
-        }
+        "成员投影同步$status"
 
     internal suspend fun isMembershipProjectionInitialized(scope: CacheScope): Boolean {
         initializedMembershipScopes

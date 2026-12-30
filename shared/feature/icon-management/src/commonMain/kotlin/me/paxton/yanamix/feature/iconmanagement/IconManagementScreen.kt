@@ -54,9 +54,30 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackIcon
 import me.paxton.yanamix.domain.icon.IconPackId
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import kotlinx.coroutines.flow.distinctUntilChanged
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_cancel
+import me.paxton.yanamix.ui.strings.common_delete
+import me.paxton.yanamix.ui.strings.icon_management_add_pack
+import me.paxton.yanamix.ui.strings.icon_management_delete_pack_message
+import me.paxton.yanamix.ui.strings.icon_management_delete_pack_title
+import me.paxton.yanamix.ui.strings.icon_management_deleting
+import me.paxton.yanamix.ui.strings.icon_management_import_action
+import me.paxton.yanamix.ui.strings.icon_management_import_pack
+import me.paxton.yanamix.ui.strings.icon_management_importing
+import me.paxton.yanamix.ui.strings.icon_management_loading
+import me.paxton.yanamix.ui.strings.icon_management_pack_options
+import me.paxton.yanamix.ui.strings.icon_management_pack_url
+import me.paxton.yanamix.ui.strings.icon_management_page_options
+import me.paxton.yanamix.ui.strings.icon_management_pick_title
+import me.paxton.yanamix.ui.strings.icon_management_picking
+import me.paxton.yanamix.ui.strings.icon_management_search_icon
+import me.paxton.yanamix.ui.strings.icon_management_title
+import me.paxton.yanamix.ui.strings.icon_management_update
+import me.paxton.yanamix.ui.strings.icon_management_update_all_packs
+import me.paxton.yanamix.ui.strings.icon_management_updating_all
+import me.paxton.yanamix.ui.strings.icon_management_updating_pack
+import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -699,52 +720,31 @@ private fun ImportIconPackDialog(
     }
 }
 
-private fun iconManagementStrings(): IconManagementStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> IconManagementStrings(
-        loading = "正在加载图标包…",
-        manageTitle = "图标管理",
-        pickTitle = "选择服务器图标",
-        pageOptions = "图标管理选项",
-        addPack = "添加图标包",
-        updateAllPacks = "更新所有图标包",
-        searchIcon = "搜索图标名称",
-        importPack = "导入图标包",
-        deletePackTitle = "删除图标包",
-        delete = "删除",
-        cancel = "取消",
-        packOptions = "图标包选项",
-        update = "更新",
-        importAction = "导入",
-        importing = "正在导入图标包…",
-        updatingPack = "正在更新图标包…",
-        updatingAll = "正在更新所有图标包…",
-        deleting = "正在删除图标包…",
-        picking = "正在设置服务器图标…",
-        packUrl = "图标包链接",
-        deletePackMessage = { packName -> "确定要删除图标包「$packName」吗？" },
-    )
-    else -> IconManagementStrings(
-        loading = "Loading icon packs...",
-        manageTitle = "Icon Management",
-        pickTitle = "Choose Server Icon",
-        pageOptions = "Icon management options",
-        addPack = "Add icon pack",
-        updateAllPacks = "Update all icon packs",
-        searchIcon = "Search icons",
-        importPack = "Import icon pack",
-        deletePackTitle = "Delete icon pack",
-        delete = "Delete",
-        cancel = "Cancel",
-        packOptions = "Icon pack options",
-        update = "Update",
-        importAction = "Import",
-        importing = "Importing icon pack...",
-        updatingPack = "Updating icon pack...",
-        updatingAll = "Updating all icon packs...",
-        deleting = "Deleting icon pack...",
-        picking = "Setting server icon...",
-        packUrl = "Icon pack URL",
-        deletePackMessage = { packName -> "Delete icon pack \"$packName\"?" },
+@Composable
+private fun iconManagementStrings(): IconManagementStrings {
+    val deletePackMessageTemplate = stringResource(Res.string.icon_management_delete_pack_message, "__NAME__")
+    return IconManagementStrings(
+        loading = stringResource(Res.string.icon_management_loading),
+        manageTitle = stringResource(Res.string.icon_management_title),
+        pickTitle = stringResource(Res.string.icon_management_pick_title),
+        pageOptions = stringResource(Res.string.icon_management_page_options),
+        addPack = stringResource(Res.string.icon_management_add_pack),
+        updateAllPacks = stringResource(Res.string.icon_management_update_all_packs),
+        searchIcon = stringResource(Res.string.icon_management_search_icon),
+        importPack = stringResource(Res.string.icon_management_import_pack),
+        deletePackTitle = stringResource(Res.string.icon_management_delete_pack_title),
+        delete = stringResource(Res.string.common_delete),
+        cancel = stringResource(Res.string.common_cancel),
+        packOptions = stringResource(Res.string.icon_management_pack_options),
+        update = stringResource(Res.string.icon_management_update),
+        importAction = stringResource(Res.string.icon_management_import_action),
+        importing = stringResource(Res.string.icon_management_importing),
+        updatingPack = stringResource(Res.string.icon_management_updating_pack),
+        updatingAll = stringResource(Res.string.icon_management_updating_all),
+        deleting = stringResource(Res.string.icon_management_deleting),
+        picking = stringResource(Res.string.icon_management_picking),
+        packUrl = stringResource(Res.string.icon_management_pack_url),
+        deletePackMessage = { packName -> deletePackMessageTemplate.replace("__NAME__", packName) },
     )
 }
 

@@ -41,21 +41,26 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.asString
+import me.paxton.yanamix.ui.strings.details_favorite
+import me.paxton.yanamix.ui.strings.details_favorite_active
+import me.paxton.yanamix.ui.strings.details_watched_toggle_clear
+import me.paxton.yanamix.ui.strings.details_watched_toggle_mark
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
+import org.jetbrains.compose.resources.stringResource
 
 private val DetailsPlayButtonWidth = 144.dp
 
 @Composable
 internal fun ActionRow(
     state: DetailsUiState.Content,
-    appDisplayLanguage: AppDisplayLanguage,
     onPlay: (MediaRef, Boolean, Duration?) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
@@ -89,7 +94,6 @@ internal fun ActionRow(
                 selectedSourceId = state.selectedTracks.preferredSourceId,
                 tracks = tracks,
                 previewState = state.trackPreviewState,
-                appDisplayLanguage = appDisplayLanguage,
                 selectedAudioTrackId = state.selectedTracks.audioTrackId,
                 selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
                 onSelectSource = onSelectSource,
@@ -116,7 +120,6 @@ internal fun ActionRow(
                     state = state,
                     tracks = tracks,
                     selectedSource = selectedSource,
-                    appDisplayLanguage = appDisplayLanguage,
                     stacked = stacked,
                     includeSourceTags = includeSourceTags,
                     onSelectAudioTrack = onSelectAudioTrack,
@@ -205,7 +208,6 @@ private fun LandscapeActionControls(
     state: DetailsUiState.Content,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
     selectedSource: MediaSourceInfo?,
-    appDisplayLanguage: AppDisplayLanguage,
     stacked: Boolean,
     includeSourceTags: Boolean,
     onSelectAudioTrack: (String?) -> Unit,
@@ -221,7 +223,6 @@ private fun LandscapeActionControls(
             selectedSourceId = state.selectedTracks.preferredSourceId,
             tracks = tracks,
             previewState = state.trackPreviewState,
-            appDisplayLanguage = appDisplayLanguage,
             selectedAudioTrackId = state.selectedTracks.audioTrackId,
             selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
             onSelectSource = onSelectSource,
@@ -244,7 +245,9 @@ internal fun FavoriteButton(
     val isFavorite = state.detail.isFavorite
     YanamixIconButton(
         onClick = onToggleFavorite,
-        contentDescription = if (isFavorite) "已收藏" else "收藏",
+        contentDescription = stringResource(
+            if (isFavorite) Res.string.details_favorite_active else Res.string.details_favorite,
+        ),
     ) {
         Icon(
             imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -268,11 +271,12 @@ internal fun FavoriteButton(
 internal fun MarkWatchedButton(
     isWatched: Boolean,
     onToggle: () -> Unit,
-    appDisplayLanguage: AppDisplayLanguage,
 ) {
     YanamixIconButton(
         onClick = onToggle,
-        contentDescription = watchedToggleContentDescription(appDisplayLanguage, isWatched),
+        contentDescription = stringResource(
+            if (isWatched) Res.string.details_watched_toggle_clear else Res.string.details_watched_toggle_mark,
+        ),
     ) {
         Icon(
             imageVector = if (isWatched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
@@ -365,9 +369,10 @@ private fun PlayButtonLabel(
     // 但 AnimatedContent 会把收到的约束原样递给内容，若让它自己撑满，Text 就拿到 minHeight=48dp 精确约束
     // 被拉满整高、字形绘于节点顶部（曾因此竖直顶对齐）。外层 Box 默认不传递 min 约束，
     // 内层 AnimatedContent 因此回到 wrap-content 并由 Box 居中，几何与未分段前完全一致。
+    val resolvedText = button.text.asString()
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         AnimatedContent(
-            targetState = if (button.resolving) null else button.text,
+            targetState = if (button.resolving) null else resolvedText,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
             label = "playButtonText",
         ) { text ->
@@ -389,12 +394,3 @@ private fun PlayButtonLabel(
         }
     }
 }
-
-// 「标记已看」按钮无障碍描述：经 AppDisplayLanguage 分支提供（当前锁定简中，else 为英文回退），
-// 为后续多语言解锁预留唯一入口，与 toCreditCategoryLabel 同构。
-private fun watchedToggleContentDescription(appDisplayLanguage: AppDisplayLanguage, isWatched: Boolean): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese ->
-            if (isWatched) "已看，点击取消标记" else "标记已看"
-        else -> if (isWatched) "Watched — tap to clear" else "Mark as watched"
-    }

@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.mpv_options_editor_hint
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun MpvOptionsEditorScreen(text: String, onTextChanged: (String) -> Unit) {
@@ -18,10 +20,7 @@ fun MpvOptionsEditorScreen(text: String, onTextChanged: (String) -> Unit) {
             modifier = Modifier.fillMaxSize().formContentWidth().padding(spacingM),
         ) {
             Text(
-                text = localizedAppText(
-                    "这里按纯文本保存 mpv 参数，不做格式检查。参数是否被接受由播放器 backend 调用 mpv 时决定。",
-                    "This editor saves plain-text mpv parameters without format validation. Acceptance is decided by the player backend when it calls mpv.",
-                ),
+                text = stringResource(Res.string.mpv_options_editor_hint),
                 modifier = Modifier.padding(bottom = spacingM),
             )
             OutlinedTextField(

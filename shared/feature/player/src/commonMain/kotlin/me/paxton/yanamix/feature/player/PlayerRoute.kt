@@ -50,9 +50,16 @@ import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.state.toUiText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.asString
+import me.paxton.yanamix.ui.strings.player_exit_action
+import me.paxton.yanamix.ui.strings.player_loading
+import me.paxton.yanamix.ui.strings.player_notice_dismiss
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -122,7 +129,7 @@ fun PlayerRoute(
     var media by remember { mutableStateOf<PlayerMedia?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var eventBridge by remember { mutableStateOf<PlayerPlaybackEventBridge?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<UiText?>(null) }
     // 错误页「重试」的代际：自增即让下方媒体生命周期 effect 以相同参数重跑一遍（stop 旧集 → 关旧 bridge →
     // prepare → load），与首次进入走同一路径。重试由用户点击触发，不自动重试、不设次数。
     var retryGeneration by remember { mutableStateOf(0) }
@@ -245,7 +252,7 @@ fun PlayerRoute(
                             tryAutoPlayNext(bridge)
                         }
                         is DomainResult.Failure -> {
-                            error = result.error.message
+                            error = result.error.toUiText()
                             // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
                             // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
                             // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
@@ -358,7 +365,7 @@ fun PlayerRoute(
                         is PlayerResult.Failure -> {
                             eventBridge?.close()
                             eventBridge = null
-                            error = loadResult.error.displayMessage()
+                            error = UiText.Raw(loadResult.error.displayMessage())
                             // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
                             // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
                             autoNextController.invalidateSession(newBridge)
@@ -368,7 +375,7 @@ fun PlayerRoute(
                 }
                 is DomainResult.Failure -> {
                     switching = false
-                    error = result.error.message
+                    error = result.error.toUiText()
                 }
             }
         }
@@ -460,7 +467,7 @@ fun PlayerRoute(
             ) {
                 PlayerPageBody(
                     locked = lockState.isLocked,
-                    error = error,
+                    error = error?.asString(),
                     // 「重试」重新走 prepare + load（原实现直接退出）；退出另给显式入口——桌面全屏时错误页没有
                     // 其他返回路径，不能因为重试不再退出就把用户困在错误页。
                     onRetry = { retryGeneration += 1 },
@@ -556,14 +563,14 @@ fun PlayerRoute(
                     ) {
                         lockNotice?.let { notice ->
                             PlayerScreenshotNotice(
-                                text = notice,
+                                text = notice.asString(),
                                 onDismiss = { lockController.dismissNotice() },
                                 modifier = Modifier.padding(bottom = 8.dp),
                             )
                         }
                         screenshotNotice?.let { notice ->
                             PlayerScreenshotNotice(
-                                text = notice,
+                                text = notice.asString(),
                                 onDismiss = { screenshotController.dismissNotice() },
                             )
                         }
@@ -667,7 +674,7 @@ private fun PlayerScreenshotNotice(
             IconButton(onClick = onDismiss) {
                 Icon(
                     imageVector = Icons.Filled.Close,
-                    contentDescription = localizedAppText("关闭提示", "Dismiss"),
+                    contentDescription = stringResource(Res.string.player_notice_dismiss),
                 )
             }
         }
@@ -676,15 +683,11 @@ private fun PlayerScreenshotNotice(
 
 private val PlayerScreenshotNoticeMaxWidth = 480.dp
 
-internal fun playerLoadingMessage(): String = localizedAppText(
-    simplifiedChinese = "正在加载播放器…",
-    english = "Loading player…",
-)
+@Composable
+internal fun playerLoadingMessage(): String = stringResource(Res.string.player_loading)
 
-internal fun playerExitActionText(): String = localizedAppText(
-    simplifiedChinese = "退出播放",
-    english = "Exit player",
-)
+@Composable
+internal fun playerExitActionText(): String = stringResource(Res.string.player_exit_action)
 
 internal suspend fun pausePlayerForExit(
     player: MediaPlayer,

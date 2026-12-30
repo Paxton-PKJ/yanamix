@@ -53,7 +53,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.time.Instant
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -61,9 +60,44 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.details_media_info_field_aspect_ratio
+import me.paxton.yanamix.ui.strings.details_media_info_field_bit_depth
+import me.paxton.yanamix.ui.strings.details_media_info_field_bitrate
+import me.paxton.yanamix.ui.strings.details_media_info_field_channel_layout
+import me.paxton.yanamix.ui.strings.details_media_info_field_channels
+import me.paxton.yanamix.ui.strings.details_media_info_field_codec
+import me.paxton.yanamix.ui.strings.details_media_info_field_color_primaries
+import me.paxton.yanamix.ui.strings.details_media_info_field_color_space
+import me.paxton.yanamix.ui.strings.details_media_info_field_color_transfer
+import me.paxton.yanamix.ui.strings.details_media_info_field_default
+import me.paxton.yanamix.ui.strings.details_media_info_field_external
+import me.paxton.yanamix.ui.strings.details_media_info_field_forced
+import me.paxton.yanamix.ui.strings.details_media_info_field_frame_rate
+import me.paxton.yanamix.ui.strings.details_media_info_field_is_avc
+import me.paxton.yanamix.ui.strings.details_media_info_field_is_interlaced
+import me.paxton.yanamix.ui.strings.details_media_info_field_label
+import me.paxton.yanamix.ui.strings.details_media_info_field_language
+import me.paxton.yanamix.ui.strings.details_media_info_field_level
+import me.paxton.yanamix.ui.strings.details_media_info_field_name
+import me.paxton.yanamix.ui.strings.details_media_info_field_pixel_format
+import me.paxton.yanamix.ui.strings.details_media_info_field_profile
+import me.paxton.yanamix.ui.strings.details_media_info_field_ref_frames
+import me.paxton.yanamix.ui.strings.details_media_info_field_resolution
+import me.paxton.yanamix.ui.strings.details_media_info_field_sample_rate
+import me.paxton.yanamix.ui.strings.details_media_info_field_title
+import me.paxton.yanamix.ui.strings.details_media_info_field_video_range
+import me.paxton.yanamix.ui.strings.details_media_info_field_video_range_type
+import me.paxton.yanamix.ui.strings.details_media_info_title
+import me.paxton.yanamix.ui.strings.details_media_info_track_audio
+import me.paxton.yanamix.ui.strings.details_media_info_track_subtitle
+import me.paxton.yanamix.ui.strings.details_media_info_track_video
+import me.paxton.yanamix.ui.strings.details_media_info_value_yes
 import me.paxton.yanamix.platform.api.system.formatLocalDateTime
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.ui.mediaselect.versionTitle
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * 媒体信息栏：列出选轨器中的全部版本。当前选中版本置顶，其余保持原相对顺序。
@@ -75,14 +109,13 @@ internal fun MediaInfoSection(
     selectedSourceId: String?,
     versionDisplayNames: Map<String, String>,
     dateCreated: Instant?,
-    appDisplayLanguage: AppDisplayLanguage,
     titleModifier: Modifier,
     railContentPadding: PaddingValues,
 ) {
     val orderedSources = orderedMediaInfoSources(sources, selectedSourceId)
     if (orderedSources.isEmpty()) return
 
-    SectionTitle(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.SectionTitle), modifier = titleModifier)
+    SectionTitle(stringResource(Res.string.details_media_info_title), modifier = titleModifier)
     Spacer(Modifier.height(spacingS))
 
     val formattedDateAdded = dateCreated?.let(::formatDateAdded)
@@ -92,7 +125,6 @@ internal fun MediaInfoSection(
             source = source,
             displayName = source.versionTitle(versionDisplayNames),
             formattedDateAdded = formattedDateAdded,
-            appDisplayLanguage = appDisplayLanguage,
             titleModifier = titleModifier,
             railContentPadding = railContentPadding,
         )
@@ -104,7 +136,6 @@ private fun MediaInfoVersionBlock(
     source: MediaSourceInfo,
     displayName: String,
     formattedDateAdded: String?,
-    appDisplayLanguage: AppDisplayLanguage,
     titleModifier: Modifier,
     railContentPadding: PaddingValues,
 ) {
@@ -129,7 +160,7 @@ private fun MediaInfoVersionBlock(
         )
     }
 
-    val cards = buildTrackCards(source, appDisplayLanguage)
+    val cards = buildTrackCards(source)
     if (cards.isNotEmpty()) {
         Spacer(Modifier.height(spacingM))
         FixedMaxHeightTrackRail(
@@ -155,113 +186,117 @@ private data class TrackInfoCard(
     val key: String,
     val type: TrackInfoCardType,
     val header: String,
-    val fields: List<Pair<String, String>>,
+    val fields: List<Pair<StringResource, String>>,
 )
 
+@Composable
 private fun buildTrackCards(
     source: MediaSourceInfo,
-    appDisplayLanguage: AppDisplayLanguage,
-): List<TrackInfoCard> = buildList {
-    source.tracks.video.forEachIndexed { index, track ->
-        add(
-            TrackInfoCard(
-                key = "${source.id}-video-${track.id}",
-                type = TrackInfoCardType.Video,
-                header = "${mediaInfoLabel(appDisplayLanguage, MediaInfoKey.TrackVideo)} #${index + 1}",
-                fields = buildTrackFields(appDisplayLanguage) {
-                    // 标题类（标题 / 名称）优先，便于一眼识别轨道。
-                    text(MediaInfoKey.FieldTitle, track.title)
-                    text(MediaInfoKey.FieldDisplayName, track.displayName)
-                    text(MediaInfoKey.FieldCodec, track.codec)
-                    text(MediaInfoKey.FieldProfile, track.profile)
-                    number(MediaInfoKey.FieldLevel, track.level)
-                    text(MediaInfoKey.FieldLanguage, track.language)
-                    if (track.width != null && track.height != null) {
-                        put(MediaInfoKey.FieldResolution, "${track.width}x${track.height}")
-                    }
-                    text(MediaInfoKey.FieldAspectRatio, track.aspectRatio)
-                    text(MediaInfoKey.FieldPixelFormat, track.pixelFormat)
-                    int(MediaInfoKey.FieldBitDepth, track.bitDepth)
-                    text(MediaInfoKey.FieldVideoRange, track.videoRange)
-                    text(MediaInfoKey.FieldVideoRangeType, track.videoRangeType)
-                    text(MediaInfoKey.FieldColorSpace, track.colorSpace)
-                    text(MediaInfoKey.FieldColorTransfer, track.colorTransfer)
-                    text(MediaInfoKey.FieldColorPrimaries, track.colorPrimaries)
-                    number(MediaInfoKey.FieldFrameRate, track.frameRate)
-                    int(MediaInfoKey.FieldRefFrames, track.refFrames)
-                    if (track.isAvc) flag(MediaInfoKey.FieldIsAvc)
-                    if (track.isInterlaced) flag(MediaInfoKey.FieldIsInterlaced)
-                    track.bitrate?.let { put(MediaInfoKey.FieldBitrate, formatBitrate(it)) }
-                },
-            ),
-        )
-    }
-    source.tracks.audio.forEachIndexed { index, track ->
-        add(
-            TrackInfoCard(
-                key = "${source.id}-audio-${track.id}",
-                type = TrackInfoCardType.Audio,
-                header = "${mediaInfoLabel(appDisplayLanguage, MediaInfoKey.TrackAudio)} #${index + 1}",
-                fields = buildTrackFields(appDisplayLanguage) {
-                    text(MediaInfoKey.FieldDisplayName, track.displayName)
-                    text(MediaInfoKey.FieldCodec, track.codec)
-                    text(MediaInfoKey.FieldProfile, track.profile)
-                    number(MediaInfoKey.FieldLevel, track.level)
-                    int(MediaInfoKey.FieldBitDepth, track.bitDepth)
-                    text(MediaInfoKey.FieldLanguage, track.language)
-                    int(MediaInfoKey.FieldChannels, track.channels)
-                    text(MediaInfoKey.FieldChannelLayout, track.channelLayout)
-                    int(MediaInfoKey.FieldSampleRate, track.sampleRate)
-                    track.bitrate?.let { put(MediaInfoKey.FieldBitrate, formatBitrate(it)) }
-                    if (track.isDefault) flag(MediaInfoKey.FieldDefault)
-                },
-            ),
-        )
-    }
-    source.tracks.subtitles.forEachIndexed { index, track ->
-        add(
-            TrackInfoCard(
-                key = "${source.id}-subtitle-${track.id}",
-                type = TrackInfoCardType.Subtitle,
-                header = "${mediaInfoLabel(appDisplayLanguage, MediaInfoKey.TrackSubtitle)} #${index + 1}",
-                fields = buildTrackFields(appDisplayLanguage) {
-                    text(MediaInfoKey.FieldTitle, track.title)
-                    text(MediaInfoKey.FieldDisplayName, track.displayName)
-                    text(MediaInfoKey.FieldCodec, track.codec)
-                    text(MediaInfoKey.FieldLanguage, track.language)
-                    if (track.isForced) flag(MediaInfoKey.FieldForced)
-                    if (track.isExternal) flag(MediaInfoKey.FieldExternal)
-                    if (track.isDefault) flag(MediaInfoKey.FieldDefault)
-                },
-            ),
-        )
+): List<TrackInfoCard> {
+    val videoPrefix = stringResource(Res.string.details_media_info_track_video)
+    val audioPrefix = stringResource(Res.string.details_media_info_track_audio)
+    val subtitlePrefix = stringResource(Res.string.details_media_info_track_subtitle)
+    val yesLabel = stringResource(Res.string.details_media_info_value_yes)
+    return buildList {
+        source.tracks.video.forEachIndexed { index, track ->
+            add(
+                TrackInfoCard(
+                    key = "${source.id}-video-${track.id}",
+                    type = TrackInfoCardType.Video,
+                    header = "$videoPrefix #${index + 1}",
+                    fields = buildTrackFields(yesLabel) {
+                        text(Res.string.details_media_info_field_title, track.title)
+                        text(Res.string.details_media_info_field_name, track.displayName)
+                        text(Res.string.details_media_info_field_codec, track.codec)
+                        text(Res.string.details_media_info_field_profile, track.profile)
+                        number(Res.string.details_media_info_field_level, track.level)
+                        text(Res.string.details_media_info_field_language, track.language)
+                        if (track.width != null && track.height != null) {
+                            put(Res.string.details_media_info_field_resolution, "${track.width}x${track.height}")
+                        }
+                        text(Res.string.details_media_info_field_aspect_ratio, track.aspectRatio)
+                        text(Res.string.details_media_info_field_pixel_format, track.pixelFormat)
+                        int(Res.string.details_media_info_field_bit_depth, track.bitDepth)
+                        text(Res.string.details_media_info_field_video_range, track.videoRange)
+                        text(Res.string.details_media_info_field_video_range_type, track.videoRangeType)
+                        text(Res.string.details_media_info_field_color_space, track.colorSpace)
+                        text(Res.string.details_media_info_field_color_transfer, track.colorTransfer)
+                        text(Res.string.details_media_info_field_color_primaries, track.colorPrimaries)
+                        number(Res.string.details_media_info_field_frame_rate, track.frameRate)
+                        int(Res.string.details_media_info_field_ref_frames, track.refFrames)
+                        if (track.isAvc) flag(Res.string.details_media_info_field_is_avc)
+                        if (track.isInterlaced) flag(Res.string.details_media_info_field_is_interlaced)
+                        track.bitrate?.let { put(Res.string.details_media_info_field_bitrate, formatBitrate(it)) }
+                    },
+                ),
+            )
+        }
+        source.tracks.audio.forEachIndexed { index, track ->
+            add(
+                TrackInfoCard(
+                    key = "${source.id}-audio-${track.id}",
+                    type = TrackInfoCardType.Audio,
+                    header = "$audioPrefix #${index + 1}",
+                    fields = buildTrackFields(yesLabel) {
+                        text(Res.string.details_media_info_field_name, track.displayName)
+                        text(Res.string.details_media_info_field_codec, track.codec)
+                        text(Res.string.details_media_info_field_profile, track.profile)
+                        number(Res.string.details_media_info_field_level, track.level)
+                        int(Res.string.details_media_info_field_bit_depth, track.bitDepth)
+                        text(Res.string.details_media_info_field_language, track.language)
+                        int(Res.string.details_media_info_field_channels, track.channels)
+                        text(Res.string.details_media_info_field_channel_layout, track.channelLayout)
+                        int(Res.string.details_media_info_field_sample_rate, track.sampleRate)
+                        track.bitrate?.let { put(Res.string.details_media_info_field_bitrate, formatBitrate(it)) }
+                        if (track.isDefault) flag(Res.string.details_media_info_field_default)
+                    },
+                ),
+            )
+        }
+        source.tracks.subtitles.forEachIndexed { index, track ->
+            add(
+                TrackInfoCard(
+                    key = "${source.id}-subtitle-${track.id}",
+                    type = TrackInfoCardType.Subtitle,
+                    header = "$subtitlePrefix #${index + 1}",
+                    fields = buildTrackFields(yesLabel) {
+                        text(Res.string.details_media_info_field_title, track.title)
+                        text(Res.string.details_media_info_field_name, track.displayName)
+                        text(Res.string.details_media_info_field_codec, track.codec)
+                        text(Res.string.details_media_info_field_language, track.language)
+                        if (track.isForced) flag(Res.string.details_media_info_field_forced)
+                        if (track.isExternal) flag(Res.string.details_media_info_field_external)
+                        if (track.isDefault) flag(Res.string.details_media_info_field_default)
+                    },
+                ),
+            )
+        }
     }
 }
 
-// 轨道字段收集器：只收非空字段，键为已本地化的标签，值保留原样。
-private class TrackFieldBuilder(private val appDisplayLanguage: AppDisplayLanguage) {
-    val fields = mutableListOf<Pair<String, String>>()
-    fun put(key: MediaInfoKey, value: String) {
-        fields.add(mediaInfoLabel(appDisplayLanguage, key) to value)
+private class TrackFieldBuilder(private val yesLabel: String) {
+    val fields = mutableListOf<Pair<StringResource, String>>()
+    fun put(key: StringResource, value: String) {
+        fields.add(key to value)
     }
-    fun text(key: MediaInfoKey, value: String?) {
+    fun text(key: StringResource, value: String?) {
         value?.takeIf { it.isNotBlank() }?.let { put(key, it) }
     }
-    fun number(key: MediaInfoKey, value: Double?) {
+    fun number(key: StringResource, value: Double?) {
         value?.let { put(key, formatNumber(it)) }
     }
-    fun int(key: MediaInfoKey, value: Int?) {
+    fun int(key: StringResource, value: Int?) {
         value?.let { put(key, it.toString()) }
     }
-    fun flag(key: MediaInfoKey) {
-        fields.add(mediaInfoLabel(appDisplayLanguage, key) to mediaInfoLabel(appDisplayLanguage, MediaInfoKey.ValueYes))
+    fun flag(key: StringResource) {
+        fields.add(key to yesLabel)
     }
 }
 
 private fun buildTrackFields(
-    appDisplayLanguage: AppDisplayLanguage,
+    yesLabel: String,
     block: TrackFieldBuilder.() -> Unit,
-): List<Pair<String, String>> = TrackFieldBuilder(appDisplayLanguage).apply(block).fields
+): List<Pair<StringResource, String>> = TrackFieldBuilder(yesLabel).apply(block).fields
 
 /**
  * 逐轨信息卡片：纯展示，无点击。悬停/焦点时整卡缩放（graphicsLayer scale），带背景与描边。
@@ -329,7 +364,7 @@ private fun TrackInfoCard(card: TrackInfoCard, cardWidth: Dp) {
  */
 @Composable
 private fun TrackFieldTable(
-    fields: List<Pair<String, String>>,
+    fields: List<Pair<StringResource, String>>,
     labelColor: Color,
     valueColor: Color,
     textStyle: TextStyle,
@@ -337,9 +372,9 @@ private fun TrackFieldTable(
     val spacingPx = with(LocalDensity.current) { spacingXS.roundToPx() }
     Layout(
         content = {
-            fields.forEach { (label, value) ->
+            fields.forEach { (labelRes, value) ->
                 Text(
-                    text = "$label：",
+                    text = stringResource(Res.string.details_media_info_field_label, stringResource(labelRes)),
                     style = textStyle,
                     color = labelColor,
                     textAlign = TextAlign.End,
@@ -456,100 +491,6 @@ private fun FixedMaxHeightTrackRail(
         }
     }
 }
-
-private enum class MediaInfoKey {
-    SectionTitle, FileName, DateAdded, Container, Size, Duration,
-    TrackVideo, TrackAudio, TrackSubtitle,
-    FieldTitle, FieldDisplayName, FieldCodec, FieldLanguage, FieldResolution,
-    FieldVideoRange, FieldVideoRangeType, FieldBitrate, FieldChannels, FieldChannelLayout,
-    FieldSampleRate, FieldProfile, FieldLevel, FieldBitDepth, FieldAspectRatio, FieldPixelFormat,
-    FieldColorSpace, FieldColorTransfer, FieldColorPrimaries, FieldFrameRate,
-    FieldIsAvc, FieldIsInterlaced, FieldRefFrames,
-    FieldDefault, FieldForced, FieldExternal,
-    ValueYes,
-}
-
-// 媒体信息栏所有用户可见标签，经 AppDisplayLanguage 分支提供（当前锁定简中，else 英文回退），
-// 为后续多语言解锁预留唯一入口，与 toCreditCategoryLabel / watchedToggleContentDescription 同构。
-private fun mediaInfoLabel(appDisplayLanguage: AppDisplayLanguage, key: MediaInfoKey): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> when (key) {
-            MediaInfoKey.SectionTitle -> "媒体信息"
-            MediaInfoKey.FileName -> "视频文件名"
-            MediaInfoKey.DateAdded -> "添加日期"
-            MediaInfoKey.Container -> "容器格式"
-            MediaInfoKey.Size -> "大小"
-            MediaInfoKey.Duration -> "时长"
-            MediaInfoKey.TrackVideo -> "视频"
-            MediaInfoKey.TrackAudio -> "音频"
-            MediaInfoKey.TrackSubtitle -> "字幕"
-            MediaInfoKey.FieldTitle -> "标题"
-            MediaInfoKey.FieldDisplayName -> "名称"
-            MediaInfoKey.FieldCodec -> "编解码"
-            MediaInfoKey.FieldLanguage -> "语言"
-            MediaInfoKey.FieldResolution -> "分辨率"
-            MediaInfoKey.FieldVideoRange -> "动态范围"
-            MediaInfoKey.FieldVideoRangeType -> "动态范围类型"
-            MediaInfoKey.FieldBitrate -> "比特率"
-            MediaInfoKey.FieldChannels -> "声道数"
-            MediaInfoKey.FieldChannelLayout -> "声道布局"
-            MediaInfoKey.FieldSampleRate -> "采样率"
-            MediaInfoKey.FieldProfile -> "编码配置"
-            MediaInfoKey.FieldLevel -> "级别"
-            MediaInfoKey.FieldBitDepth -> "位深"
-            MediaInfoKey.FieldAspectRatio -> "宽高比"
-            MediaInfoKey.FieldPixelFormat -> "像素格式"
-            MediaInfoKey.FieldColorSpace -> "色彩空间"
-            MediaInfoKey.FieldColorTransfer -> "色彩传输"
-            MediaInfoKey.FieldColorPrimaries -> "色彩原色"
-            MediaInfoKey.FieldFrameRate -> "帧率"
-            MediaInfoKey.FieldIsAvc -> "AVC"
-            MediaInfoKey.FieldIsInterlaced -> "隔行扫描"
-            MediaInfoKey.FieldRefFrames -> "参考帧"
-            MediaInfoKey.FieldDefault -> "默认"
-            MediaInfoKey.FieldForced -> "强制"
-            MediaInfoKey.FieldExternal -> "外挂"
-            MediaInfoKey.ValueYes -> "是"
-        }
-        else -> when (key) {
-            MediaInfoKey.SectionTitle -> "Media info"
-            MediaInfoKey.FileName -> "File name"
-            MediaInfoKey.DateAdded -> "Date added"
-            MediaInfoKey.Container -> "Container"
-            MediaInfoKey.Size -> "Size"
-            MediaInfoKey.Duration -> "Duration"
-            MediaInfoKey.TrackVideo -> "Video"
-            MediaInfoKey.TrackAudio -> "Audio"
-            MediaInfoKey.TrackSubtitle -> "Subtitle"
-            MediaInfoKey.FieldTitle -> "Title"
-            MediaInfoKey.FieldDisplayName -> "Name"
-            MediaInfoKey.FieldCodec -> "Codec"
-            MediaInfoKey.FieldLanguage -> "Language"
-            MediaInfoKey.FieldResolution -> "Resolution"
-            MediaInfoKey.FieldVideoRange -> "Dynamic range"
-            MediaInfoKey.FieldVideoRangeType -> "HDR type"
-            MediaInfoKey.FieldBitrate -> "Bitrate"
-            MediaInfoKey.FieldChannels -> "Channels"
-            MediaInfoKey.FieldChannelLayout -> "Channel layout"
-            MediaInfoKey.FieldSampleRate -> "Sample rate"
-            MediaInfoKey.FieldProfile -> "Profile"
-            MediaInfoKey.FieldLevel -> "Level"
-            MediaInfoKey.FieldBitDepth -> "Bit depth"
-            MediaInfoKey.FieldAspectRatio -> "Aspect ratio"
-            MediaInfoKey.FieldPixelFormat -> "Pixel format"
-            MediaInfoKey.FieldColorSpace -> "Color space"
-            MediaInfoKey.FieldColorTransfer -> "Color transfer"
-            MediaInfoKey.FieldColorPrimaries -> "Color primaries"
-            MediaInfoKey.FieldFrameRate -> "Frame rate"
-            MediaInfoKey.FieldIsAvc -> "AVC"
-            MediaInfoKey.FieldIsInterlaced -> "Interlaced"
-            MediaInfoKey.FieldRefFrames -> "Ref frames"
-            MediaInfoKey.FieldDefault -> "Default"
-            MediaInfoKey.FieldForced -> "Forced"
-            MediaInfoKey.FieldExternal -> "External"
-            MediaInfoKey.ValueYes -> "Yes"
-        }
-    }
 
 // 大小：字节 → 人类可读 GB/MB/KB，保留两位小数（GB）/一位（MB）。1024 进制。
 private fun formatSize(bytes: Long): String {

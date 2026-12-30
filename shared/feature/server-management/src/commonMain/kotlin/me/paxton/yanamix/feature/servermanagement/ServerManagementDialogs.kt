@@ -12,8 +12,6 @@ import androidx.compose.ui.Modifier
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -22,6 +20,14 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_close
+import me.paxton.yanamix.ui.strings.server_aggregation_manager_empty
+import me.paxton.yanamix.ui.strings.server_aggregation_manager_title
+import me.paxton.yanamix.ui.strings.server_category_manager_empty
+import me.paxton.yanamix.ui.strings.server_category_manager_loading
+import me.paxton.yanamix.ui.strings.server_category_manager_title
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * 服务器管理页「媒体库管理」弹窗（ADR-0034）：使用应用标准居中对话框列出该服务器全部媒体库分类，
@@ -96,21 +102,14 @@ private data class ServerCategoryManagerStrings(
     val close: String,
 )
 
+@Composable
 private fun serverCategoryManagerStrings(): ServerCategoryManagerStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> ServerCategoryManagerStrings(
-            title = "媒体库管理",
-            loading = "正在加载分类…",
-            empty = "暂无可管理的分类",
-            close = "关闭",
-        )
-        else -> ServerCategoryManagerStrings(
-            title = "Manage libraries",
-            loading = "Loading categories…",
-            empty = "No categories to manage",
-            close = "Close",
-        )
-    }
+    ServerCategoryManagerStrings(
+        title = stringResource(Res.string.server_category_manager_title),
+        loading = stringResource(Res.string.server_category_manager_loading),
+        empty = stringResource(Res.string.server_category_manager_empty),
+        close = stringResource(Res.string.common_close),
+    )
 
 /**
  * 「聚合服务器管理」弹窗（ADR-0042）：列出全部已登录服务器，每行一个开关，控制该服务器是否参与
@@ -168,16 +167,10 @@ private data class AggregationServerManagerStrings(
     val close: String,
 )
 
+@Composable
 private fun aggregationServerManagerStrings(): AggregationServerManagerStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> AggregationServerManagerStrings(
-            title = "聚合服务器管理",
-            empty = "暂无可管理的服务器",
-            close = "关闭",
-        )
-        else -> AggregationServerManagerStrings(
-            title = "Aggregation servers",
-            empty = "No servers to manage",
-            close = "Close",
-        )
-    }
+    AggregationServerManagerStrings(
+        title = stringResource(Res.string.server_aggregation_manager_title),
+        empty = stringResource(Res.string.server_aggregation_manager_empty),
+        close = stringResource(Res.string.common_close),
+    )

@@ -1,12 +1,50 @@
 package me.paxton.yanamix.feature.settings.appearance
 
+import androidx.compose.runtime.Composable
 import kotlin.math.roundToInt
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.appearance_amoled_summary
+import me.paxton.yanamix.ui.strings.appearance_amoled_title
+import me.paxton.yanamix.ui.strings.appearance_color_source_section
+import me.paxton.yanamix.ui.strings.appearance_dark_mode_section
+import me.paxton.yanamix.ui.strings.appearance_detail_dynamic_summary
+import me.paxton.yanamix.ui.strings.appearance_detail_dynamic_title
+import me.paxton.yanamix.ui.strings.appearance_dynamic_theme_section
+import me.paxton.yanamix.ui.strings.appearance_frosted_bg_summary
+import me.paxton.yanamix.ui.strings.appearance_frosted_bg_title
+import me.paxton.yanamix.ui.strings.appearance_frosted_blur_summary
+import me.paxton.yanamix.ui.strings.appearance_frosted_blur_title
+import me.paxton.yanamix.ui.strings.appearance_frosted_content_scrim_summary
+import me.paxton.yanamix.ui.strings.appearance_frosted_content_scrim_title
+import me.paxton.yanamix.ui.strings.appearance_frosted_sidebar_scrim_summary
+import me.paxton.yanamix.ui.strings.appearance_frosted_sidebar_scrim_title
+import me.paxton.yanamix.ui.strings.appearance_library_dynamic_summary
+import me.paxton.yanamix.ui.strings.appearance_library_dynamic_title
+import me.paxton.yanamix.ui.strings.appearance_mode_auto
+import me.paxton.yanamix.ui.strings.appearance_mode_dark
+import me.paxton.yanamix.ui.strings.appearance_mode_light
+import me.paxton.yanamix.ui.strings.appearance_page_background_section
+import me.paxton.yanamix.ui.strings.appearance_palette_amber
+import me.paxton.yanamix.ui.strings.appearance_palette_blue
+import me.paxton.yanamix.ui.strings.appearance_palette_cyan
+import me.paxton.yanamix.ui.strings.appearance_palette_green
+import me.paxton.yanamix.ui.strings.appearance_palette_indigo
+import me.paxton.yanamix.ui.strings.appearance_palette_label
+import me.paxton.yanamix.ui.strings.appearance_palette_orange
+import me.paxton.yanamix.ui.strings.appearance_palette_pink
+import me.paxton.yanamix.ui.strings.appearance_palette_purple
+import me.paxton.yanamix.ui.strings.appearance_palette_red
+import me.paxton.yanamix.ui.strings.appearance_palette_rose
+import me.paxton.yanamix.ui.strings.appearance_palette_teal
+import me.paxton.yanamix.ui.strings.appearance_palette_yellow
+import me.paxton.yanamix.ui.strings.appearance_system_accent_summary
+import me.paxton.yanamix.ui.strings.appearance_system_accent_title
+import me.paxton.yanamix.ui.strings.appearance_theme_mode_section
+import me.paxton.yanamix.ui.strings.appearance_title
+import org.jetbrains.compose.resources.stringResource
 
-// 外观设置文案。所有新增用户可见文本经 AppDisplayLanguage 分支提供，不硬编码单一语言（AGENTS.md i18n）。
-// 当前仅锁定简体中文，其他语言分支为多语言解锁预留唯一入口。见 ADR-0031 §7。
 data class AppearanceStrings(
     val screenTitle: String,
     val entryTitle: String,
@@ -39,107 +77,58 @@ data class AppearanceStrings(
     val summarySeparator: String,
 )
 
-fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (language) {
-    AppDisplayLanguage.SimplifiedChinese -> AppearanceStrings(
-        screenTitle = "外观",
-        entryTitle = "外观",
-        themeModeSection = "主题模式",
-        modeLight = "浅色",
-        modeDark = "深色",
-        modeAuto = "自动",
-        colorSourceSection = "主题色",
-        paletteSectionLabel = "调色板",
-        paletteLabels = paletteLabels(language),
-        systemAccentTitle = "系统强调色",
-        systemAccentSummary = "跟随系统 / 壁纸主题色，不支持时回退调色板",
-        darkModeSection = "深色模式",
-        amoledTitle = "AMOLED 纯黑背景",
-        amoledSummary = "纯黑像素不发光，仅深色模式生效",
-        dynamicThemeSection = "动态主题",
-        libraryDynamicTitle = "媒体库封面取色",
-        libraryDynamicSummary = "按媒体库顶部推荐图动态切换该页主题色",
-        detailDynamicTitle = "详情页封面取色",
-        detailDynamicSummary = "按详情页封面动态切换该页主题色",
-        pageBackgroundSection = "页面背景",
-        frostedPageBackgroundTitle = "毛玻璃页面背景",
-        frostedPageBackgroundSummary = "媒体库与详情页使用封面毛玻璃底；关闭后恢复纯色背景",
-        frostedContentScrimTitle = "主内容区遮罩强度",
-        frostedContentScrimSummary = "越低越通透、越高越实；仅毛玻璃背景开启时生效",
-        frostedSidebarScrimTitle = "侧边栏遮罩强度",
-        frostedSidebarScrimSummary = "侧边栏磨砂厚度，越高越实；仅毛玻璃背景开启时生效",
-        frostedBlurTitle = "背景模糊度",
-        frostedBlurSummary = "越低越清晰、越高越模糊；仅毛玻璃背景开启时生效",
-        summarySeparator = " · ",
-    )
-    else -> AppearanceStrings(
-        screenTitle = "Appearance",
-        entryTitle = "Appearance",
-        themeModeSection = "Theme mode",
-        modeLight = "Light",
-        modeDark = "Dark",
-        modeAuto = "Auto",
-        colorSourceSection = "Theme color",
-        paletteSectionLabel = "Palette",
-        paletteLabels = paletteLabels(language),
-        systemAccentTitle = "System accent color",
-        systemAccentSummary = "Follow system / wallpaper theme color; falls back to palette when unsupported",
-        darkModeSection = "Dark mode",
-        amoledTitle = "AMOLED pure black",
-        amoledSummary = "Pure-black pixels stay unlit; dark mode only",
-        dynamicThemeSection = "Dynamic theme",
-        libraryDynamicTitle = "Library cover color",
-        libraryDynamicSummary = "Theme the library page from its recommendation image",
-        detailDynamicTitle = "Details cover color",
-        detailDynamicSummary = "Theme the details page from its cover image",
-        pageBackgroundSection = "Page background",
-        frostedPageBackgroundTitle = "Frosted page background",
-        frostedPageBackgroundSummary = "Use frosted cover backdrops on library and details; off restores solid color",
-        frostedContentScrimTitle = "Main content scrim",
-        frostedContentScrimSummary = "Lower is more translucent, higher more opaque. Effective only with frosted background on",
-        frostedSidebarScrimTitle = "Sidebar scrim",
-        frostedSidebarScrimSummary = "Sidebar frost thickness; higher is more opaque. Effective only with frosted background on",
-        frostedBlurTitle = "Backdrop blur",
-        frostedBlurSummary = "Lower is sharper, higher is blurrier. Effective only with frosted background on",
-        summarySeparator = " · ",
-    )
+@Composable
+fun appearanceStrings(): AppearanceStrings = AppearanceStrings(
+    screenTitle = stringResource(Res.string.appearance_title),
+    entryTitle = stringResource(Res.string.appearance_title),
+    themeModeSection = stringResource(Res.string.appearance_theme_mode_section),
+    modeLight = stringResource(Res.string.appearance_mode_light),
+    modeDark = stringResource(Res.string.appearance_mode_dark),
+    modeAuto = stringResource(Res.string.appearance_mode_auto),
+    colorSourceSection = stringResource(Res.string.appearance_color_source_section),
+    paletteSectionLabel = stringResource(Res.string.appearance_palette_label),
+    paletteLabels = paletteLabels(),
+    systemAccentTitle = stringResource(Res.string.appearance_system_accent_title),
+    systemAccentSummary = stringResource(Res.string.appearance_system_accent_summary),
+    darkModeSection = stringResource(Res.string.appearance_dark_mode_section),
+    amoledTitle = stringResource(Res.string.appearance_amoled_title),
+    amoledSummary = stringResource(Res.string.appearance_amoled_summary),
+    dynamicThemeSection = stringResource(Res.string.appearance_dynamic_theme_section),
+    libraryDynamicTitle = stringResource(Res.string.appearance_library_dynamic_title),
+    libraryDynamicSummary = stringResource(Res.string.appearance_library_dynamic_summary),
+    detailDynamicTitle = stringResource(Res.string.appearance_detail_dynamic_title),
+    detailDynamicSummary = stringResource(Res.string.appearance_detail_dynamic_summary),
+    pageBackgroundSection = stringResource(Res.string.appearance_page_background_section),
+    frostedPageBackgroundTitle = stringResource(Res.string.appearance_frosted_bg_title),
+    frostedPageBackgroundSummary = stringResource(Res.string.appearance_frosted_bg_summary),
+    frostedContentScrimTitle = stringResource(Res.string.appearance_frosted_content_scrim_title),
+    frostedContentScrimSummary = stringResource(Res.string.appearance_frosted_content_scrim_summary),
+    frostedSidebarScrimTitle = stringResource(Res.string.appearance_frosted_sidebar_scrim_title),
+    frostedSidebarScrimSummary = stringResource(Res.string.appearance_frosted_sidebar_scrim_summary),
+    frostedBlurTitle = stringResource(Res.string.appearance_frosted_blur_title),
+    frostedBlurSummary = stringResource(Res.string.appearance_frosted_blur_summary),
+    summarySeparator = " · ",
+)
+
+@Composable
+private fun paletteLabels(): Map<ThemePalette, String> =
+    ThemePalette.entries.associateWith { palette -> resolvePaletteLabel(palette) }
+
+@Composable
+private fun resolvePaletteLabel(palette: ThemePalette): String = when (palette) {
+    ThemePalette.Blue -> stringResource(Res.string.appearance_palette_blue)
+    ThemePalette.Purple -> stringResource(Res.string.appearance_palette_purple)
+    ThemePalette.Green -> stringResource(Res.string.appearance_palette_green)
+    ThemePalette.Red -> stringResource(Res.string.appearance_palette_red)
+    ThemePalette.Orange -> stringResource(Res.string.appearance_palette_orange)
+    ThemePalette.Yellow -> stringResource(Res.string.appearance_palette_yellow)
+    ThemePalette.Pink -> stringResource(Res.string.appearance_palette_pink)
+    ThemePalette.Cyan -> stringResource(Res.string.appearance_palette_cyan)
+    ThemePalette.Indigo -> stringResource(Res.string.appearance_palette_indigo)
+    ThemePalette.Teal -> stringResource(Res.string.appearance_palette_teal)
+    ThemePalette.Amber -> stringResource(Res.string.appearance_palette_amber)
+    ThemePalette.Rose -> stringResource(Res.string.appearance_palette_rose)
 }
-
-// 12 组预设调色板的本地化名称。用 entries.associateWith 保证覆盖全部枚举项，
-// 内部 exhaustive when 使新增枚举时编译期强制补齐译名，杜绝静默缺项（无兜底默认名）。
-private fun paletteLabels(language: AppDisplayLanguage): Map<ThemePalette, String> =
-    ThemePalette.entries.associateWith { palette -> resolvePaletteLabel(language, palette) }
-
-private fun resolvePaletteLabel(language: AppDisplayLanguage, palette: ThemePalette): String =
-    when (language) {
-        AppDisplayLanguage.SimplifiedChinese -> when (palette) {
-            ThemePalette.Blue -> "蓝"
-            ThemePalette.Purple -> "紫"
-            ThemePalette.Green -> "绿"
-            ThemePalette.Red -> "红"
-            ThemePalette.Orange -> "橙"
-            ThemePalette.Yellow -> "黄"
-            ThemePalette.Pink -> "粉"
-            ThemePalette.Cyan -> "青"
-            ThemePalette.Indigo -> "靛蓝"
-            ThemePalette.Teal -> "蓝绿"
-            ThemePalette.Amber -> "琥珀"
-            ThemePalette.Rose -> "玫红"
-        }
-        else -> when (palette) {
-            ThemePalette.Blue -> "Blue"
-            ThemePalette.Purple -> "Purple"
-            ThemePalette.Green -> "Green"
-            ThemePalette.Red -> "Red"
-            ThemePalette.Orange -> "Orange"
-            ThemePalette.Yellow -> "Yellow"
-            ThemePalette.Pink -> "Pink"
-            ThemePalette.Cyan -> "Cyan"
-            ThemePalette.Indigo -> "Indigo"
-            ThemePalette.Teal -> "Teal"
-            ThemePalette.Amber -> "Amber"
-            ThemePalette.Rose -> "Rose"
-        }
-    }
 
 // 遮罩强度百分比标签（0..1 → 整数百分比）。纯数字 + %，与语言无关，两分支同一实现。
 fun AppearanceStrings.percentLabel(fraction: Float): String {

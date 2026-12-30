@@ -52,16 +52,55 @@ import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_cancel
+import me.paxton.yanamix.ui.strings.common_close
+import me.paxton.yanamix.ui.strings.settings_about_summary
+import me.paxton.yanamix.ui.strings.settings_about_title
+import me.paxton.yanamix.ui.strings.settings_aggregation_off
+import me.paxton.yanamix.ui.strings.settings_aggregation_on
+import me.paxton.yanamix.ui.strings.settings_aggregation_title
+import me.paxton.yanamix.ui.strings.settings_app_language
+import me.paxton.yanamix.ui.strings.settings_audio_language
+import me.paxton.yanamix.ui.strings.settings_auto_recommendation_off
+import me.paxton.yanamix.ui.strings.settings_auto_recommendation_on
+import me.paxton.yanamix.ui.strings.settings_cache_clear_failed
+import me.paxton.yanamix.ui.strings.settings_cache_clearable
+import me.paxton.yanamix.ui.strings.settings_cache_cleared_by_action
+import me.paxton.yanamix.ui.strings.settings_cache_excluded_note
+import me.paxton.yanamix.ui.strings.settings_cache_user_content
+import me.paxton.yanamix.ui.strings.settings_cache_user_content_note
+import me.paxton.yanamix.ui.strings.settings_clear_cache_confirm
+import me.paxton.yanamix.ui.strings.settings_clear_cache_message
+import me.paxton.yanamix.ui.strings.settings_clear_cache_title
+import me.paxton.yanamix.ui.strings.settings_clearing_cache
+import me.paxton.yanamix.ui.strings.settings_current_cache
+import me.paxton.yanamix.ui.strings.settings_danmaku_summary
+import me.paxton.yanamix.ui.strings.settings_danmaku_title
+import me.paxton.yanamix.ui.strings.settings_diagnostics_summary
+import me.paxton.yanamix.ui.strings.settings_diagnostics_title
+import me.paxton.yanamix.ui.strings.settings_follow_system_language
+import me.paxton.yanamix.ui.strings.settings_interaction_summary
+import me.paxton.yanamix.ui.strings.settings_interaction_title
+import me.paxton.yanamix.ui.strings.settings_log_viewer_summary
+import me.paxton.yanamix.ui.strings.settings_log_viewer_title
+import me.paxton.yanamix.ui.strings.settings_media_library_summary
+import me.paxton.yanamix.ui.strings.settings_media_library_title
+import me.paxton.yanamix.ui.strings.settings_player_summary
+import me.paxton.yanamix.ui.strings.settings_player_title
+import me.paxton.yanamix.ui.strings.settings_subtitle_language
+import me.paxton.yanamix.ui.strings.settings_title
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun SettingsScreen(
     state: SettingsUiState,
     onNavigateToAppearance: () -> Unit,
+    onAppDisplayLanguageSelected: (AppDisplayLanguage) -> Unit = {},
     onPreferredAudioLanguageSelected: (String?) -> Unit,
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
@@ -78,9 +117,7 @@ fun SettingsScreen(
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
-    val appearanceStrings = remember(content.appDisplayLanguage) {
-        appearanceStrings(content.appDisplayLanguage)
-    }
+    val appearanceStrings = appearanceStrings()
 
     // 宽窗下设置项限宽居中，但标题不跟随居中：标题在 FormContentHost 外（全宽），
     // 内容列在 FormContentHost 内 + formContentWidth()（限宽居中）。
@@ -106,7 +143,7 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "设置",
+                text = stringResource(Res.string.settings_title),
                 style = MaterialTheme.typography.headlineMedium,
             )
         }
@@ -139,7 +176,7 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.AppLanguage,
-                    title = "应用语言",
+                    title = stringResource(Res.string.settings_app_language),
                     summary = appDisplayLanguageSummary(content.appDisplayLanguage),
                     onClick = { languageDialog = LanguageDialogTarget.AppDisplay },
                     contentPadding = pad,
@@ -149,7 +186,7 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.AudioLanguage,
-                    title = "默认音轨语言",
+                    title = stringResource(Res.string.settings_audio_language),
                     summary = playbackLanguageSummary(content.preferredAudioLanguage),
                     onClick = { languageDialog = LanguageDialogTarget.Audio },
                     contentPadding = pad,
@@ -159,7 +196,7 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.SubtitleLanguage,
-                    title = "默认字幕语言",
+                    title = stringResource(Res.string.settings_subtitle_language),
                     summary = playbackLanguageSummary(content.preferredSubtitleLanguage),
                     onClick = { languageDialog = LanguageDialogTarget.Subtitle },
                     contentPadding = pad,
@@ -171,12 +208,8 @@ fun SettingsScreen(
                 entry { pad ->
                     SettingsHomeEntryRow(
                         entry = SettingsHomeEntry.Player,
-                        title = localizedAppText(simplifiedChinese = "播放器", english = "Player"),
-                        summary = when (AppLanguageSettings.lockedDisplayLanguage) {
-                            AppDisplayLanguage.SimplifiedChinese -> "播放缓冲、画质与 mpv 参数"
-                            AppDisplayLanguage.TraditionalChinese -> "播放緩衝、畫質與 mpv 參數"
-                            else -> "Playback buffer, video quality, and mpv options"
-                        },
+                        title = stringResource(Res.string.settings_player_title),
+                        summary = stringResource(Res.string.settings_player_summary),
                         onClick = onNavigateToPlayerSettings,
                         contentPadding = pad,
                     )
@@ -186,11 +219,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Interaction,
-                    title = localizedAppText(simplifiedChinese = "交互与界面选项", english = "Interaction & interface"),
-                    summary = localizedAppText(
-                        simplifiedChinese = "滑动手势、overlay 显示项与长按倍速",
-                        english = "Swipe gestures, overlay display, long-press speed",
-                    ),
+                    title = stringResource(Res.string.settings_interaction_title),
+                    summary = stringResource(Res.string.settings_interaction_summary),
                     onClick = onNavigateToInteraction,
                     contentPadding = pad,
                 )
@@ -199,11 +229,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Danmaku,
-                    title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
-                    summary = localizedAppText(
-                        simplifiedChinese = "弹幕源、弹幕过滤与弹幕字体",
-                        english = "Sources, danmaku filters, and danmaku fonts",
-                    ),
+                    title = stringResource(Res.string.settings_danmaku_title),
+                    summary = stringResource(Res.string.settings_danmaku_summary),
                     onClick = onNavigateToDanmaku,
                     contentPadding = pad,
                 )
@@ -212,7 +239,7 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Aggregation,
-                    title = localizedAppText(simplifiedChinese = "聚合与优选", english = "Aggregation & recommendation"),
+                    title = stringResource(Res.string.settings_aggregation_title),
                     summary = aggregationSettingsSummary(content),
                     onClick = onNavigateToAggregation,
                     contentPadding = pad,
@@ -222,11 +249,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.MediaLibrary,
-                    title = localizedAppText(simplifiedChinese = "媒体库", english = "Media library"),
-                    summary = localizedAppText(
-                        simplifiedChinese = "媒体图片质量",
-                        english = "Media image quality",
-                    ),
+                    title = stringResource(Res.string.settings_media_library_title),
+                    summary = stringResource(Res.string.settings_media_library_summary),
                     onClick = onNavigateToMediaLibrary,
                     contentPadding = pad,
                 )
@@ -235,12 +259,12 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Cache,
-                    title = "清理缓存",
-                    summary = if (content.isClearingCache) "正在清理…"
-                    else "当前缓存：${formatSizeBytes(content.cacheSize.totalBytes)}",
+                    title = stringResource(Res.string.settings_clear_cache_title),
+                    summary = if (content.isClearingCache) stringResource(Res.string.settings_clearing_cache)
+                    else stringResource(Res.string.settings_current_cache, formatSizeBytes(content.cacheSize.totalBytes)),
                     enabled = !content.isClearingCache,
                     error = content.cacheClearError?.let { error ->
-                        "${localizedAppText(simplifiedChinese = "缓存清理失败：", english = "Failed to clear cache: ")}$error"
+                        stringResource(Res.string.settings_cache_clear_failed, error)
                     },
                     onClick = { showClearCacheDialog = true },
                     contentPadding = pad,
@@ -250,8 +274,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.LogViewer,
-                    title = "日志查看器",
-                    summary = "查看应用日志历史记录",
+                    title = stringResource(Res.string.settings_log_viewer_title),
+                    summary = stringResource(Res.string.settings_log_viewer_summary),
                     onClick = onNavigateToLogViewer,
                     contentPadding = pad,
                 )
@@ -260,8 +284,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Diagnostics,
-                    title = "诊断信息",
-                    summary = "查看当前运行状态与假数据来源",
+                    title = stringResource(Res.string.settings_diagnostics_title),
+                    summary = stringResource(Res.string.settings_diagnostics_summary),
                     onClick = onNavigateToDiagnostics,
                     contentPadding = pad,
                 )
@@ -270,11 +294,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.About,
-                    title = localizedAppText(simplifiedChinese = "关于", english = "About"),
-                    summary = localizedAppText(
-                        simplifiedChinese = "版本信息、技术构成与开源许可",
-                        english = "Version, technologies, and open source licenses",
-                    ),
+                    title = stringResource(Res.string.settings_about_title),
+                    summary = stringResource(Res.string.settings_about_summary),
                     onClick = onNavigateToAbout,
                     contentPadding = pad,
                 )
@@ -288,52 +309,51 @@ fun SettingsScreen(
     if (showClearCacheDialog) {
         YanamixDialog(
             onDismissRequest = { showClearCacheDialog = false },
-            title = "清理缓存",
+            title = stringResource(Res.string.settings_clear_cache_title),
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = "确认清理",
+                    primaryText = stringResource(Res.string.settings_clear_cache_confirm),
                     onPrimaryClick = {
                         showClearCacheDialog = false
                         onClearCache()
                     },
-                    dismissText = "取消",
+                    dismissText = stringResource(Res.string.common_cancel),
                     onDismissClick = { showClearCacheDialog = false },
                 )
             },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(spacingM)) {
-                Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes)}），不会影响服务器上的数据。")
                 Text(
-                    localizedAppText(
-                        simplifiedChinese = "可清除：${formatSizeBytes(content.cacheSize.clearable.totalBytes)}",
-                        english = "Clearable: ${formatSizeBytes(content.cacheSize.clearable.totalBytes)}",
+                    stringResource(
+                        Res.string.settings_clear_cache_message,
+                        formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes),
                     ),
                 )
                 Text(
-                    localizedAppText(
-                        simplifiedChinese = "本次清理：${formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes)}",
-                        english = "Cleared by this action: ${formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes)}",
+                    stringResource(
+                        Res.string.settings_cache_clearable,
+                        formatSizeBytes(content.cacheSize.clearable.totalBytes),
                     ),
                 )
                 Text(
-                    localizedAppText(
-                        simplifiedChinese = "用户内容：${formatSizeBytes(content.cacheSize.userContent.totalBytes)}",
-                        english = "User content: ${formatSizeBytes(content.cacheSize.userContent.totalBytes)}",
+                    stringResource(
+                        Res.string.settings_cache_cleared_by_action,
+                        formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes),
                     ),
                 )
                 Text(
-                    text = localizedAppText(
-                        simplifiedChinese = "用户内容不会随清理缓存删除",
-                        english = "User content is not deleted when clearing cache",
+                    stringResource(
+                        Res.string.settings_cache_user_content,
+                        formatSizeBytes(content.cacheSize.userContent.totalBytes),
                     ),
+                )
+                Text(
+                    text = stringResource(Res.string.settings_cache_user_content_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = localizedAppText(
-                        simplifiedChinese = "播放器临时缓存和服务器卡片缓存暂不由此按钮清除",
-                        english = "Player temporary cache and server card cache are not cleared by this action yet",
-                    ),
+                    text = stringResource(Res.string.settings_cache_excluded_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -344,9 +364,9 @@ fun SettingsScreen(
     languageDialog?.let { target ->
         LanguagePreferenceDialog(
             title = when (target) {
-                LanguageDialogTarget.AppDisplay -> "应用语言"
-                LanguageDialogTarget.Audio -> "默认音轨语言"
-                LanguageDialogTarget.Subtitle -> "默认字幕语言"
+                LanguageDialogTarget.AppDisplay -> stringResource(Res.string.settings_app_language)
+                LanguageDialogTarget.Audio -> stringResource(Res.string.settings_audio_language)
+                LanguageDialogTarget.Subtitle -> stringResource(Res.string.settings_subtitle_language)
             },
             target = target,
             appDisplayLanguage = content.appDisplayLanguage,
@@ -356,6 +376,10 @@ fun SettingsScreen(
                 LanguageDialogTarget.Subtitle -> content.preferredSubtitleLanguage
             },
             onDismiss = { languageDialog = null },
+            onAppDisplayLanguageSelected = { language ->
+                onAppDisplayLanguageSelected(language)
+                languageDialog = null
+            },
             onPlaybackSelected = { code ->
                 when (target) {
                     LanguageDialogTarget.AppDisplay -> Unit
@@ -420,6 +444,7 @@ private fun LanguagePreferenceDialog(
     appDisplayLanguage: AppDisplayLanguage,
     selectedPlaybackCode: String?,
     onDismiss: () -> Unit,
+    onAppDisplayLanguageSelected: (AppDisplayLanguage) -> Unit,
     onPlaybackSelected: (String?) -> Unit,
 ) {
     YanamixDialog(
@@ -427,7 +452,7 @@ private fun LanguagePreferenceDialog(
         title = title,
         confirmButton = {
             YanamixDialogActions(
-                primaryText = "关闭",
+                primaryText = stringResource(Res.string.common_close),
                 onPrimaryClick = onDismiss,
             )
         },
@@ -437,23 +462,18 @@ private fun LanguagePreferenceDialog(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (target == LanguageDialogTarget.AppDisplay) {
-                Text(
-                    text = "当前锁定为简体中文",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
                     YanamixSelectionRow(
                         title = option.label,
                         selected = appDisplayLanguage == option.language,
-                        enabled = false,
-                        onClick = {},
+                        enabled = true,
+                        onClick = { onAppDisplayLanguageSelected(option.language) },
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
                 }
             } else {
                 YanamixSelectionRow(
-                    title = "跟随系统语言",
+                    title = stringResource(Res.string.settings_follow_system_language),
                     selected = selectedPlaybackCode == null,
                     onClick = { onPlaybackSelected(null) },
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -478,10 +498,11 @@ private fun formatSizeBytes(bytes: Long): String = when {
     else -> "${"%.2f".format(bytes / (1024.0 * 1024.0 * 1024.0))} GB"
 }
 
+@Composable
 private fun playbackLanguageSummary(value: String?): String =
     value?.let { code ->
         PlaybackLanguageSettings.commonLanguageOptions.firstOrNull { it.code == code }?.label ?: code
-    } ?: "跟随系统语言"
+    } ?: stringResource(Res.string.settings_follow_system_language)
 
 private fun appDisplayLanguageSummary(value: AppDisplayLanguage): String =
     AppLanguageSettings.commonDisplayLanguageOptions.firstOrNull { it.language == value }?.label ?: value.tag
@@ -527,17 +548,18 @@ internal val SettingsHomeEntry.icon: ImageVector
         SettingsHomeEntry.About -> Icons.Outlined.Info
     }
 
+@Composable
 private fun aggregationSettingsSummary(content: SettingsUiState.Content): String {
     val preferences = content.crossServerRecommendationPreferences
     val enabled = if (content.aggregationEnabled) {
-        localizedAppText(simplifiedChinese = "聚合已开启", english = "Aggregation on")
+        stringResource(Res.string.settings_aggregation_on)
     } else {
-        localizedAppText(simplifiedChinese = "聚合已关闭", english = "Aggregation off")
+        stringResource(Res.string.settings_aggregation_off)
     }
     val recommendation = if (preferences.automaticServerRecommendationEnabled) {
-        localizedAppText(simplifiedChinese = "自动优选已开启", english = "Auto recommendation on")
+        stringResource(Res.string.settings_auto_recommendation_on)
     } else {
-        localizedAppText(simplifiedChinese = "自动优选已关闭", english = "Auto recommendation off")
+        stringResource(Res.string.settings_auto_recommendation_off)
     }
     return "$enabled · $recommendation"
 }

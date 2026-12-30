@@ -32,8 +32,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_refresh
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * 全内容页三端手动刷新的共享承载组件（ADR-0043，落地 ADR-0041 §5）。
@@ -133,7 +135,7 @@ fun YanamixRefreshButton(
     contentDescription: String? = null,
     tint: Color? = null,
 ) {
-    val label = contentDescription ?: localizedAppText(simplifiedChinese = "刷新", english = "Refresh")
+    val label = contentDescription ?: stringResource(Res.string.common_refresh)
     YanamixIconButton(
         onClick = onRefresh,
         contentDescription = label,

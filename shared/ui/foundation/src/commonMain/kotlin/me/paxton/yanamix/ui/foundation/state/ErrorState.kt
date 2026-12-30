@@ -13,14 +13,71 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.asString
+import me.paxton.yanamix.ui.strings.common_retry
+import me.paxton.yanamix.ui.strings.error_icon_pack_blank_icon_name
+import me.paxton.yanamix.ui.strings.error_icon_pack_blank_pack_name
+import me.paxton.yanamix.ui.strings.error_icon_pack_blank_source_url
+import me.paxton.yanamix.ui.strings.error_icon_pack_download_failed
+import me.paxton.yanamix.ui.strings.error_icon_pack_json_parse_failed
+import me.paxton.yanamix.ui.strings.error_icon_pack_local_storage_failed
+import me.paxton.yanamix.ui.strings.error_icon_pack_missing_icon_url
+import me.paxton.yanamix.ui.strings.error_icon_pack_not_found_id
+import me.paxton.yanamix.ui.strings.error_icon_pack_occupied_by_servers
+import me.paxton.yanamix.ui.strings.error_icon_pack_request_failed
+import me.paxton.yanamix.ui.strings.error_membership_foreign_ref
+import me.paxton.yanamix.ui.strings.error_membership_incomplete_episode_details
+import me.paxton.yanamix.ui.strings.error_membership_missing_series_context
+import me.paxton.yanamix.ui.strings.error_membership_non_media_item
+import org.jetbrains.compose.resources.stringResource
+
+/**
+ * Resolves a [DomainError] into a [UiText] suitable for UI display, preferring a typed
+ * [DomainErrorCode] resource when present and falling back to [DomainError.message].
+ */
+fun DomainError.toUiText(): UiText = when (val errorCode = code) {
+    DomainErrorCode.IconPackBlankSourceUrl -> UiText.Resource(Res.string.error_icon_pack_blank_source_url)
+    is DomainErrorCode.IconPackNotFound -> UiText.Resource(Res.string.error_icon_pack_not_found_id, errorCode.packId)
+    is DomainErrorCode.IconPackOccupiedByServers -> UiText.Plural(
+        Res.plurals.error_icon_pack_occupied_by_servers,
+        errorCode.serverCount,
+        errorCode.serverCount,
+    )
+    DomainErrorCode.IconPackJsonParseFailed -> UiText.Resource(Res.string.error_icon_pack_json_parse_failed)
+    DomainErrorCode.IconPackBlankPackName -> UiText.Resource(Res.string.error_icon_pack_blank_pack_name)
+    DomainErrorCode.IconPackBlankIconName -> UiText.Resource(Res.string.error_icon_pack_blank_icon_name)
+    is DomainErrorCode.IconPackMissingIconUrl -> UiText.Resource(
+        Res.string.error_icon_pack_missing_icon_url,
+        errorCode.iconName,
+    )
+    DomainErrorCode.IconPackRequestFailed -> UiText.Resource(Res.string.error_icon_pack_request_failed)
+    DomainErrorCode.IconPackDownloadFailed -> UiText.Resource(Res.string.error_icon_pack_download_failed)
+    DomainErrorCode.IconPackLocalStorageFailed -> UiText.Resource(Res.string.error_icon_pack_local_storage_failed)
+    DomainErrorCode.MembershipNonMediaItem -> UiText.Resource(Res.string.error_membership_non_media_item)
+    DomainErrorCode.MembershipForeignRef -> UiText.Resource(Res.string.error_membership_foreign_ref)
+    DomainErrorCode.MembershipIncompleteEpisodeDetails -> UiText.Resource(
+        Res.string.error_membership_incomplete_episode_details,
+    )
+    DomainErrorCode.MembershipMissingSeriesContext -> UiText.Resource(
+        Res.string.error_membership_missing_series_context,
+    )
+    null -> UiText.Raw(message)
+}
+
+@Composable
+fun DomainError.toLocalizedMessage(): String = toUiText().asString()
 
 /**
  * 错误页。[secondaryActionText] 与 [onSecondaryAction] 同时非空时，在「重试」旁加一个次要动作（如播放器的
- * 「退出播放」），文案由调用方按 `AppDisplayLanguage` 提供；缺省不显示，既有调用方不变。
+ * 「退出播放」），文案由调用方通过 Compose 字符串资源提供；缺省不显示，既有调用方不变。
  */
 @Composable
 fun ErrorState(
@@ -58,7 +115,7 @@ fun ErrorState(
                 Spacer(modifier = Modifier.height(spacingM))
                 Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
                     if (onRetry != null) {
-                        YanamixButton(text = "重试", onClick = onRetry)
+                        YanamixButton(text = stringResource(Res.string.common_retry), onClick = onRetry)
                     }
                     secondary?.let { (text, onClick) ->
                         YanamixTonalButton(text = text, onClick = onClick)

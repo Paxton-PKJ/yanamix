@@ -36,7 +36,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
@@ -57,8 +56,8 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  */
 @OptIn(ExperimentalTestApi::class)
 class PlayerSideActionsColumnTest {
-    private val lockLabel = localizedAppText(simplifiedChinese = "锁定页面", english = "Lock page")
-    private val screenshotLabel = localizedAppText(simplifiedChinese = "截图", english = "Screenshot")
+    private val lockLabel = "锁定页面"
+    private val screenshotLabel = "截图"
 
     @Test
     fun bothEntriesSitOnTheRightEdgeVerticallyCenteredAtWideAndNarrowSizes() {
@@ -190,7 +189,7 @@ class PlayerSideActionsColumnTest {
      */
     @Test
     fun lockEntryAndUnlockEntryOccupyTheExactSameRectangle() {
-        val unlockLabel = localizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
+        val unlockLabel = "解除锁定"
         for ((width, height) in listOf(1280 to 720, 640 to 360)) {
             var lockBounds: DpRect? = null
             runComposeUiTest {

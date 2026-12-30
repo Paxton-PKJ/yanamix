@@ -14,13 +14,12 @@ import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 /** Real M3 Slider gestures: commit-on-release rows report once per gesture, ordinary rows on every move. */
 @OptIn(ExperimentalTestApi::class)
 class DanmakuSliderCommitTest {
     private val slider = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
-    private val resetLabel = localizedAppText(simplifiedChinese = "复位", english = "Reset")
+    private val resetLabel = "复位"
 
     private fun dragAcross(commitOnRelease: Boolean): Pair<List<Float>, Float> {
         val reported = mutableListOf<Float>()

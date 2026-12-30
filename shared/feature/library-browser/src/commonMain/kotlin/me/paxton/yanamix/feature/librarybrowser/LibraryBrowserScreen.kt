@@ -64,9 +64,29 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.Tag
 import me.paxton.yanamix.domain.media.TagRef
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_all
+import me.paxton.yanamix.ui.strings.common_display
+import me.paxton.yanamix.ui.strings.common_filter
+import me.paxton.yanamix.ui.strings.library_browser_box_sets
+import me.paxton.yanamix.ui.strings.library_browser_continue_watching
+import me.paxton.yanamix.ui.strings.library_browser_empty_all
+import me.paxton.yanamix.ui.strings.library_browser_empty_box_sets
+import me.paxton.yanamix.ui.strings.library_browser_empty_continue
+import me.paxton.yanamix.ui.strings.library_browser_empty_favorites
+import me.paxton.yanamix.ui.strings.library_browser_empty_folders
+import me.paxton.yanamix.ui.strings.library_browser_empty_genres
+import me.paxton.yanamix.ui.strings.library_browser_empty_media_list
+import me.paxton.yanamix.ui.strings.library_browser_empty_tags
+import me.paxton.yanamix.ui.strings.library_browser_favorites
+import me.paxton.yanamix.ui.strings.library_browser_folders
+import me.paxton.yanamix.ui.strings.library_browser_genres
+import me.paxton.yanamix.ui.strings.library_browser_loading
+import me.paxton.yanamix.ui.strings.library_browser_result_count
+import me.paxton.yanamix.ui.strings.library_browser_tags
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -923,51 +943,33 @@ private fun BrowserPosterCardSlot(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun libraryBrowserStrings(): LibraryBrowserStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> LibraryBrowserStrings(
-            loading = "正在加载媒体…",
-            all = "全部",
-            continueWatching = "继续播放",
-            favorites = "收藏",
-            genres = "类型",
-            tags = "标签",
-            boxSets = "合集",
-            folders = "文件夹",
-            emptyAll = "该媒体库暂无媒体",
-            emptyContinue = "暂无继续播放",
-            emptyFavorites = "该媒体库暂无收藏",
-            emptyGenres = "该媒体库暂无类型",
-            emptyTags = "该媒体库暂无标签",
-            emptyBoxSets = "该媒体库暂无合集",
-            emptyFolders = "暂无文件夹",
-            emptyMediaList = "暂无媒体",
-            filter = "筛选",
-            display = "样式",
-            resultCountTemplate = "%d 项",
-        )
-        else -> LibraryBrowserStrings(
-            loading = "Loading media...",
-            all = "All",
-            continueWatching = "Continue watching",
-            favorites = "Favorites",
-            genres = "Genres",
-            tags = "Tags",
-            boxSets = "Collections",
-            folders = "Folders",
-            emptyAll = "No media in this library",
-            emptyContinue = "Nothing to continue",
-            emptyFavorites = "No favorites in this library",
-            emptyGenres = "No genres in this library",
-            emptyTags = "No tags in this library",
-            emptyBoxSets = "No collections in this library",
-            emptyFolders = "No folders",
-            emptyMediaList = "No media",
-            filter = "Filter",
-            display = "Display",
-            resultCountTemplate = "%d items",
-        )
-    }
+private fun libraryBrowserStrings(): LibraryBrowserStrings {
+    val resultCountOne = pluralStringResource(Res.plurals.library_browser_result_count, 1, "__COUNT__")
+    val resultCountOther = pluralStringResource(Res.plurals.library_browser_result_count, 2, "__COUNT__")
+    return LibraryBrowserStrings(
+        loading = stringResource(Res.string.library_browser_loading),
+        all = stringResource(Res.string.common_all),
+        continueWatching = stringResource(Res.string.library_browser_continue_watching),
+        favorites = stringResource(Res.string.library_browser_favorites),
+        genres = stringResource(Res.string.library_browser_genres),
+        tags = stringResource(Res.string.library_browser_tags),
+        boxSets = stringResource(Res.string.library_browser_box_sets),
+        folders = stringResource(Res.string.library_browser_folders),
+        emptyAll = stringResource(Res.string.library_browser_empty_all),
+        emptyContinue = stringResource(Res.string.library_browser_empty_continue),
+        emptyFavorites = stringResource(Res.string.library_browser_empty_favorites),
+        emptyGenres = stringResource(Res.string.library_browser_empty_genres),
+        emptyTags = stringResource(Res.string.library_browser_empty_tags),
+        emptyBoxSets = stringResource(Res.string.library_browser_empty_box_sets),
+        emptyFolders = stringResource(Res.string.library_browser_empty_folders),
+        emptyMediaList = stringResource(Res.string.library_browser_empty_media_list),
+        filter = stringResource(Res.string.common_filter),
+        display = stringResource(Res.string.common_display),
+        resultCountFormatter = { count ->
+            (if (count == 1) resultCountOne else resultCountOther).replace("__COUNT__", count.toString())
+        },
+    )
+}
 
 private data class LibraryBrowserStrings(
     val loading: String,
@@ -988,7 +990,7 @@ private data class LibraryBrowserStrings(
     val emptyMediaList: String,
     val filter: String,
     val display: String,
-    val resultCountTemplate: String,
+    val resultCountFormatter: (Int) -> String,
 ) {
     fun tabLabel(tab: LibraryBrowserTab): String = when (tab) {
         LibraryBrowserTab.All -> all
@@ -1000,5 +1002,5 @@ private data class LibraryBrowserStrings(
         LibraryBrowserTab.Folders -> folders
     }
 
-    fun resultCount(count: Int): String = resultCountTemplate.format(count)
+    fun resultCount(count: Int): String = resultCountFormatter(count)
 }

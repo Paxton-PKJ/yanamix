@@ -88,8 +88,49 @@ import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_all
+import me.paxton.yanamix.ui.strings.common_any
+import me.paxton.yanamix.ui.strings.common_confirm
+import me.paxton.yanamix.ui.strings.common_display_style
+import me.paxton.yanamix.ui.strings.common_episode_count
+import me.paxton.yanamix.ui.strings.common_filter
+import me.paxton.yanamix.ui.strings.common_filter_decades
+import me.paxton.yanamix.ui.strings.common_filter_official_rating
+import me.paxton.yanamix.ui.strings.common_filter_playback_status
+import me.paxton.yanamix.ui.strings.common_filter_tags
+import me.paxton.yanamix.ui.strings.common_filter_type
+import me.paxton.yanamix.ui.strings.common_filter_years
+import me.paxton.yanamix.ui.strings.common_in_progress
+import me.paxton.yanamix.ui.strings.common_media_actors
+import me.paxton.yanamix.ui.strings.common_media_movies
+import me.paxton.yanamix.ui.strings.common_media_series
+import me.paxton.yanamix.ui.strings.common_ongoing_present
+import me.paxton.yanamix.ui.strings.common_reset_defaults
+import me.paxton.yanamix.ui.strings.common_sort
+import me.paxton.yanamix.ui.strings.common_sort_ascending
+import me.paxton.yanamix.ui.strings.common_sort_descending
+import me.paxton.yanamix.ui.strings.common_sort_direction
+import me.paxton.yanamix.ui.strings.common_style_backdrop_cards
+import me.paxton.yanamix.ui.strings.common_style_banner_cards
+import me.paxton.yanamix.ui.strings.common_style_list
+import me.paxton.yanamix.ui.strings.common_style_poster_grid
+import me.paxton.yanamix.ui.strings.common_unwatched
+import me.paxton.yanamix.ui.strings.common_watched
+import me.paxton.yanamix.ui.strings.search_empty_for_query
+import me.paxton.yanamix.ui.strings.search_favorite_only
+import me.paxton.yanamix.ui.strings.search_filtered_empty
+import me.paxton.yanamix.ui.strings.search_idle
+import me.paxton.yanamix.ui.strings.search_keyword
+import me.paxton.yanamix.ui.strings.search_loading
+import me.paxton.yanamix.ui.strings.search_loading_filter_options
+import me.paxton.yanamix.ui.strings.search_loading_suggestions
+import me.paxton.yanamix.ui.strings.search_result_count
+import me.paxton.yanamix.ui.strings.search_sort_relevance
+import me.paxton.yanamix.ui.strings.search_sort_title
+import me.paxton.yanamix.ui.strings.search_title
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -1840,26 +1881,23 @@ private fun SearchResult.title(): String = when (this) {
 private fun SearchResult.subtitle(strings: SearchStrings): String = when (this) {
     is SearchResult.Media -> {
         val typeName = strings.mediaTypeLabel(item.type)
-        val yearLabel = item.searchYearRangeLabel(strings.language)
+        val yearLabel = item.searchYearRangeLabel(strings.ongoingPresent)
         yearLabel?.let { "$typeName · $it" } ?: typeName
     }
     is SearchResult.Person -> strings.actorResult
 }
 
-internal fun MediaItem.searchYearRangeLabel(language: AppDisplayLanguage): String? {
+internal fun MediaItem.searchYearRangeLabel(ongoingPresent: String): String? {
     val startYear = productionYear
     val endYear = productionEndYear
     return when {
         startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
+        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-$ongoingPresent"
         startYear != null -> startYear.toString()
         endYear != null -> endYear.toString()
         else -> null
     }
 }
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String =
-    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
 
 private fun SearchResult.images(): List<MediaImage> = when (this) {
     is SearchResult.Media -> item.images
@@ -1920,71 +1958,61 @@ private fun SearchUiState.withSuggestions(suggestions: SearchSuggestionUiState):
     is SearchUiState.Idle -> copy(suggestions = suggestions)
 }
 
-internal fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> SearchStrings(
-        language = AppDisplayLanguage.SimplifiedChinese,
-        title = "搜索",
-        keyword = "关键词",
-        loading = "正在搜索...",
-        loadingSuggestions = "正在加载搜索建议...",
-        idle = "输入关键词后搜索当前服务器",
-        filter = "筛选",
-        sort = "排序",
-        display = "展示样式",
-        confirm = "确认",
-        movies = "电影",
-        series = "剧集",
-        actors = "演员",
-        type = "类型",
-        tags = "标签",
-        years = "年份",
-        decades = "年代",
-        officialRating = "官方分级",
-        playbackStatus = "播放状态",
-        favoriteOnly = "收藏的",
-        resetDefaults = "恢复默认",
-        sortDirection = "排序方向",
-        filteredEmpty = "当前筛选条件下没有结果",
-        loadingFilterOptions = "正在加载筛选选项...",
-        actorResult = "演员",
-        empty = { query -> "没有找到与“$query”相关的内容" },
-        resultCount = { count -> "$count 个结果" },
-        episodeCount = { count -> "$count 集" },
-    )
-    else -> SearchStrings(
-        language = AppLanguageSettings.lockedDisplayLanguage,
-        title = "Search",
-        keyword = "Keyword",
-        loading = "Searching...",
-        loadingSuggestions = "Loading search suggestions...",
-        idle = "Enter a keyword to search the current server",
-        filter = "Filter",
-        sort = "Sort",
-        display = "Display style",
-        confirm = "Confirm",
-        movies = "Movies",
-        series = "Series",
-        actors = "Actors",
-        type = "Type",
-        tags = "Tags",
-        years = "Years",
-        decades = "Decades",
-        officialRating = "Official rating",
-        playbackStatus = "Playback status",
-        favoriteOnly = "Favorites only",
-        resetDefaults = "Reset defaults",
-        sortDirection = "Direction",
-        filteredEmpty = "No results match the current filters",
-        loadingFilterOptions = "Loading filter options...",
-        actorResult = "Actor",
-        empty = { query -> "No results for \"$query\"" },
-        resultCount = { count -> "$count results" },
-        episodeCount = { count -> "$count episodes" },
+@Composable
+internal fun searchStrings(): SearchStrings {
+    val emptyTemplate = stringResource(Res.string.search_empty_for_query, "__QUERY__")
+    val resultCountOne = pluralStringResource(Res.plurals.search_result_count, 1, "__COUNT__")
+    val resultCountOther = pluralStringResource(Res.plurals.search_result_count, 2, "__COUNT__")
+    val episodeCountOne = pluralStringResource(Res.plurals.common_episode_count, 1, "__COUNT__")
+    val episodeCountOther = pluralStringResource(Res.plurals.common_episode_count, 2, "__COUNT__")
+    return SearchStrings(
+        title = stringResource(Res.string.search_title),
+        keyword = stringResource(Res.string.search_keyword),
+        loading = stringResource(Res.string.search_loading),
+        loadingSuggestions = stringResource(Res.string.search_loading_suggestions),
+        idle = stringResource(Res.string.search_idle),
+        filter = stringResource(Res.string.common_filter),
+        sort = stringResource(Res.string.common_sort),
+        display = stringResource(Res.string.common_display_style),
+        confirm = stringResource(Res.string.common_confirm),
+        movies = stringResource(Res.string.common_media_movies),
+        series = stringResource(Res.string.common_media_series),
+        actors = stringResource(Res.string.common_media_actors),
+        type = stringResource(Res.string.common_filter_type),
+        tags = stringResource(Res.string.common_filter_tags),
+        years = stringResource(Res.string.common_filter_years),
+        decades = stringResource(Res.string.common_filter_decades),
+        officialRating = stringResource(Res.string.common_filter_official_rating),
+        playbackStatus = stringResource(Res.string.common_filter_playback_status),
+        favoriteOnly = stringResource(Res.string.search_favorite_only),
+        resetDefaults = stringResource(Res.string.common_reset_defaults),
+        sortDirection = stringResource(Res.string.common_sort_direction),
+        filteredEmpty = stringResource(Res.string.search_filtered_empty),
+        loadingFilterOptions = stringResource(Res.string.search_loading_filter_options),
+        actorResult = stringResource(Res.string.common_media_actors),
+        ongoingPresent = stringResource(Res.string.common_ongoing_present),
+        empty = { query -> emptyTemplate.replace("__QUERY__", query) },
+        resultCount = { count -> (if (count == 1) resultCountOne else resultCountOther).replace("__COUNT__", count.toString()) },
+        episodeCount = { count -> (if (count == 1) episodeCountOne else episodeCountOther).replace("__COUNT__", count.toString()) },
+        playbackAll = stringResource(Res.string.common_all),
+        playbackUnwatched = stringResource(Res.string.common_unwatched),
+        playbackInProgress = stringResource(Res.string.common_in_progress),
+        playbackWatched = stringResource(Res.string.common_watched),
+        playbackAny = stringResource(Res.string.common_any),
+        sortRelevance = stringResource(Res.string.search_sort_relevance),
+        sortTitle = stringResource(Res.string.search_sort_title),
+        sortYear = stringResource(Res.string.common_filter_years),
+        sortPlayback = stringResource(Res.string.common_filter_playback_status),
+        sortAscending = stringResource(Res.string.common_sort_ascending),
+        sortDescending = stringResource(Res.string.common_sort_descending),
+        styleList = stringResource(Res.string.common_style_list),
+        stylePosterGrid = stringResource(Res.string.common_style_poster_grid),
+        styleBackdropCards = stringResource(Res.string.common_style_backdrop_cards),
+        styleBannerCards = stringResource(Res.string.common_style_banner_cards),
     )
 }
 
 internal data class SearchStrings(
-    val language: AppDisplayLanguage,
     val title: String,
     val keyword: String,
     val loading: String,
@@ -2009,9 +2037,25 @@ internal data class SearchStrings(
     val filteredEmpty: String,
     val loadingFilterOptions: String,
     val actorResult: String,
+    val ongoingPresent: String,
     val empty: (String) -> String,
     val resultCount: (Int) -> String,
     val episodeCount: (Int) -> String,
+    val playbackAll: String,
+    val playbackUnwatched: String,
+    val playbackInProgress: String,
+    val playbackWatched: String,
+    val playbackAny: String,
+    val sortRelevance: String,
+    val sortTitle: String,
+    val sortYear: String,
+    val sortPlayback: String,
+    val sortAscending: String,
+    val sortDescending: String,
+    val styleList: String,
+    val stylePosterGrid: String,
+    val styleBackdropCards: String,
+    val styleBannerCards: String,
 ) {
     fun resultTypeLabel(type: SearchResultType): String = when (type) {
         SearchResultType.Movie -> movies
@@ -2025,37 +2069,36 @@ internal data class SearchStrings(
         else -> type.name
     }
 
-    fun playbackLabel(playback: SearchPlaybackFilter): String = when (playback) {
-        SearchPlaybackFilter.All -> if (language == AppDisplayLanguage.SimplifiedChinese) "全部" else "All"
-        SearchPlaybackFilter.Unwatched -> if (language == AppDisplayLanguage.SimplifiedChinese) "未观看" else "Unwatched"
-        SearchPlaybackFilter.InProgress -> if (language == AppDisplayLanguage.SimplifiedChinese) "继续观看" else "In progress"
-        SearchPlaybackFilter.Watched -> if (language == AppDisplayLanguage.SimplifiedChinese) "已观看" else "Watched"
+    fun playbackLabel(filter: SearchPlaybackFilter): String = when (filter) {
+        SearchPlaybackFilter.All -> playbackAll
+        SearchPlaybackFilter.Unwatched -> playbackUnwatched
+        SearchPlaybackFilter.InProgress -> playbackInProgress
+        SearchPlaybackFilter.Watched -> playbackWatched
     }
 
-    fun playbackFieldValue(playback: SearchPlaybackFilter): String = when (playback) {
-        SearchPlaybackFilter.All -> if (language == AppDisplayLanguage.SimplifiedChinese) "任意" else "Any"
-        else -> playbackLabel(playback)
+    fun playbackFieldValue(filter: SearchPlaybackFilter): String = when (filter) {
+        SearchPlaybackFilter.All -> playbackAny
+        else -> playbackLabel(filter)
     }
 
     fun sortLabel(option: SearchSortOption): String = when (option) {
-        SearchSortOption.Relevance -> if (language == AppDisplayLanguage.SimplifiedChinese) "相关性" else "Relevance"
-        SearchSortOption.Title -> if (language == AppDisplayLanguage.SimplifiedChinese) "标题" else "Title"
-        SearchSortOption.Year -> if (language == AppDisplayLanguage.SimplifiedChinese) "年份" else "Year"
-        SearchSortOption.Playback -> if (language == AppDisplayLanguage.SimplifiedChinese) "播放状态" else "Playback status"
+        SearchSortOption.Relevance -> sortRelevance
+        SearchSortOption.Title -> sortTitle
+        SearchSortOption.Year -> sortYear
+        SearchSortOption.Playback -> sortPlayback
     }
 
     fun directionLabel(direction: SearchSortDirection): String = when (direction) {
-        SearchSortDirection.Ascending -> if (language == AppDisplayLanguage.SimplifiedChinese) "升序" else "Ascending"
-        SearchSortDirection.Descending -> if (language == AppDisplayLanguage.SimplifiedChinese) "降序" else "Descending"
+        SearchSortDirection.Ascending -> sortAscending
+        SearchSortDirection.Descending -> sortDescending
     }
 
     fun displayStyleLabel(style: SearchDisplayStyle): String = when (style) {
-        SearchDisplayStyle.List -> if (language == AppDisplayLanguage.SimplifiedChinese) "列表" else "List"
-        SearchDisplayStyle.PosterGrid -> if (language == AppDisplayLanguage.SimplifiedChinese) "媒体卡片" else "Poster cards"
-        SearchDisplayStyle.BackdropCards -> if (language == AppDisplayLanguage.SimplifiedChinese) "背景横版卡片" else "Backdrop cards"
-        SearchDisplayStyle.BannerCards -> if (language == AppDisplayLanguage.SimplifiedChinese) "横幅卡片" else "Banner cards"
+        SearchDisplayStyle.List -> styleList
+        SearchDisplayStyle.PosterGrid -> stylePosterGrid
+        SearchDisplayStyle.BackdropCards -> styleBackdropCards
+        SearchDisplayStyle.BannerCards -> styleBannerCards
     }
 
     fun decadeLabel(decade: Int): String = "${decade}s"
-
 }

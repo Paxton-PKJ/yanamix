@@ -42,10 +42,12 @@ internal fun appNavigationItems(
     activeTab: NavTab?,
     aggregationEnabled: Boolean,
     syncSnapshot: SyncQueueSnapshot?,
+    strings: AppShellStrings = AppShellStrings(),
 ): List<YanamixNavigationItem> = appNavigationItemsWithSyncBadge(
     activeTab = activeTab,
     aggregationEnabled = aggregationEnabled,
     syncBadge = syncNavigationBadge(syncSnapshot),
+    strings = strings,
 )
 
 /**
@@ -59,40 +61,41 @@ internal fun appNavigationItemsWithSyncBadge(
     activeTab: NavTab?,
     aggregationEnabled: Boolean,
     syncBadge: YanamixNavigationBadge?,
+    strings: AppShellStrings = AppShellStrings(),
 ): List<YanamixNavigationItem> = listOfNotNull(
-    // 聚合模式开启时，搜索入口更名为“聚合搜索”（ADR-0042 聚合搜索 surface）。新增文案经 appShellStrings 走 i18n 分支。
+    // 聚合模式开启时，搜索入口更名为“聚合搜索”（ADR-0042 聚合搜索 surface）。
     YanamixNavigationItem(
         id = NavId.Search,
-        label = if (aggregationEnabled) appShellStrings().aggregateSearch else "搜索",
+        label = if (aggregationEnabled) strings.aggregateSearch else strings.search,
         icon = Icons.Filled.Search,
         selected = activeTab == NavTab.Search,
         placement = YanamixNavigationPlacement.Top,
     ),
     YanamixNavigationItem(
         id = NavId.ServerManagement,
-        label = "服务器",
+        label = strings.servers,
         icon = Icons.Filled.Dns,
         selected = activeTab == NavTab.ServerManagement,
     ),
     YanamixNavigationItem(
         id = NavId.Library,
-        label = "媒体库",
+        label = strings.library,
         icon = Icons.Filled.VideoLibrary,
         selected = activeTab == NavTab.Library,
     ),
-    // 收藏为主区第 6 个顶层入口，位于媒体库之下（ADR-0037）。新增文案经 appShellStrings 走 i18n 分支。
+    // 收藏为主区第 6 个顶层入口，位于媒体库之下（ADR-0037）。
     // 聚合模式开启时，收藏入口更名为“聚合收藏”（ADR-0042 聚合收藏 surface）。
     YanamixNavigationItem(
         id = NavId.Favorites,
-        label = if (aggregationEnabled) appShellStrings().aggregateFavorites else appShellStrings().favorites,
+        label = if (aggregationEnabled) strings.aggregateFavorites else strings.favorites,
         icon = Icons.Filled.Favorite,
         selected = activeTab == NavTab.Favorites,
     ),
-    // 聚合历史：条件顶层入口（ADR-0042 §6），仅聚合模式开启时出现。文案经 appShellStrings 走 i18n 分支。
+    // 聚合历史：条件顶层入口（ADR-0042 §6），仅聚合模式开启时出现。
     if (aggregationEnabled) {
         YanamixNavigationItem(
             id = NavId.AggregateHistory,
-            label = appShellStrings().aggregateHistory,
+            label = strings.aggregateHistory,
             icon = Icons.Filled.History,
             selected = activeTab == NavTab.AggregateHistory,
         )
@@ -104,7 +107,7 @@ internal fun appNavigationItemsWithSyncBadge(
     // 故它不进导航地图的目的地表。角标按队列聚合档位（Blocked > Failed > Backlog，决策 D）。
     YanamixNavigationItem(
         id = NavId.Sync,
-        label = appShellStrings().sync,
+        label = strings.sync,
         icon = Icons.Filled.Sync,
         // 它不参与标签高亮推导（不是目的地，没有对应 NavTab）——恒 false，与缓存项同处理。
         selected = false,
@@ -113,7 +116,7 @@ internal fun appNavigationItemsWithSyncBadge(
     ),
     YanamixNavigationItem(
         id = NavId.Settings,
-        label = "设置",
+        label = strings.settings,
         icon = Icons.Filled.Settings,
         selected = activeTab == NavTab.Settings,
         placement = YanamixNavigationPlacement.Bottom,

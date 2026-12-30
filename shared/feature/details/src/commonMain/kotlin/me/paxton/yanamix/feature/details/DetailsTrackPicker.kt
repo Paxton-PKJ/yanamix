@@ -38,7 +38,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
@@ -46,10 +45,19 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.details_track_audio
+import me.paxton.yanamix.ui.strings.details_track_default
+import me.paxton.yanamix.ui.strings.details_track_off
+import me.paxton.yanamix.ui.strings.details_track_segment_format
+import me.paxton.yanamix.ui.strings.details_track_subtitle
+import me.paxton.yanamix.ui.strings.details_track_unavailable
+import me.paxton.yanamix.ui.strings.details_track_version
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 import me.paxton.yanamix.ui.mediaselect.versionTags
 import me.paxton.yanamix.ui.mediaselect.versionTitle
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * 选轨胶囊 / 版本标签底色的主题着色浓度：从中性 surface 向 secondaryContainer 插值的比例
@@ -88,7 +96,6 @@ internal fun TrackSegmentedPicker(
     selectedSourceId: String?,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
     previewState: TrackPreviewState,
-    appDisplayLanguage: AppDisplayLanguage,
     selectedAudioTrackId: String?,
     selectedSubtitleTrackId: String?,
     /**
@@ -124,13 +131,19 @@ internal fun TrackSegmentedPicker(
         )
     } ?: emptyList()
 
+    val versionLabel = stringResource(Res.string.details_track_version)
+    val audioLabel = stringResource(Res.string.details_track_audio)
+    val subtitleLabel = stringResource(Res.string.details_track_subtitle)
+    val defaultLabel = stringResource(Res.string.details_track_default)
+    val offLabel = stringResource(Res.string.details_track_off)
+
     // Ready 相位的真实分段：仅保留有数据的段（版本需 sources 非空；音轨需有音轨；字幕需有字幕，无字幕时整段隐藏）。
     // 段 lambda 在 RowScope 上下文中执行，weight(1f) 在此处构建后传入段按钮（段按钮自身无 RowScope 接收者）。
     val readySegments: List<@Composable RowScope.() -> Unit> = buildList {
         if (sources.isNotEmpty() && selectedSource != null) {
             add {
                 TrackSegmentButton(
-                    label = "版本",
+                    label = versionLabel,
                     selectedLabel = selectedSource.versionTitle(versionDisplayNames),
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     // 缓存态只能看不能选（ADR-0057）：标签是真的，但一次选择会写 preferredSourceId
@@ -150,8 +163,8 @@ internal fun TrackSegmentedPicker(
         if (audioOptions.isNotEmpty()) {
             add {
                 TrackSegmentButton(
-                    label = "音轨",
-                    selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label ?: "默认",
+                    label = audioLabel,
+                    selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label ?: defaultLabel,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = selectionEnabled,
                 ) { onDismiss ->
@@ -167,14 +180,14 @@ internal fun TrackSegmentedPicker(
         if (subtitleOptions.isNotEmpty()) {
             add {
                 TrackSegmentButton(
-                    label = "字幕",
+                    label = subtitleLabel,
                     selectedLabel = subtitleOptions.firstOrNull { it.id == selectedSubtitleTrackId }?.label
-                        ?: if (selectedSubtitleTrackId == null) "关闭" else "默认",
+                        ?: if (selectedSubtitleTrackId == null) offLabel else defaultLabel,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = selectionEnabled,
                 ) { onDismiss ->
                     YanamixDropdownMenuItem(
-                        text = "关闭",
+                        text = offLabel,
                         onClick = { onDismiss(); onSelectSubtitleTrack(null) },
                     )
                     subtitleOptions.forEach { option ->
@@ -196,10 +209,10 @@ internal fun TrackSegmentedPicker(
     // 保持三段结构不变，让 Loading→Ready 在同一 Row 内就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
     // CachedPreview 走真实分段是本轮的要点：缓存已经知道版本 / 音轨 / 字幕是什么，
     // 画占位等于把已知信息藏起来，用户仍旧对着三段转圈。
-    val unavailableLabel = trackUnavailableLabel(appDisplayLanguage)
+    val unavailableLabel = stringResource(Res.string.details_track_unavailable)
     val segments: List<@Composable RowScope.() -> Unit> = when (phase) {
         CapsulePhase.Ready, CapsulePhase.CachedPreview -> readySegments
-        else -> listOf("版本", "音轨", "字幕").map { label ->
+        else -> listOf(versionLabel, audioLabel, subtitleLabel).map { label ->
             {
                 TrackSegmentButton(
                     label = label,
@@ -291,7 +304,7 @@ private fun TrackSegmentButton(
     ) {
         // Loading↔文字、以及文字内容变化都在段内 crossfade：spinner→文字不闪切，选中标签变化平滑淡换（问题①③）。
         // key 用 loading + 完整文案，任一变化即触发一次淡入淡出；宽度伸缩交给外层 Row 的 animateContentSize。
-        val content = if (loading) null else "$label：$selectedLabel"
+        val content = if (loading) null else stringResource(Res.string.details_track_segment_format, label, selectedLabel)
         AnimatedContent(
             targetState = content,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -399,9 +412,3 @@ private fun SourceTag(text: String) {
             .padding(horizontal = spacingS, vertical = 2.dp),
     )
 }
-
-private fun trackUnavailableLabel(appDisplayLanguage: AppDisplayLanguage): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "不可用"
-        else -> "Unavailable"
-    }

@@ -21,6 +21,26 @@ import me.paxton.yanamix.ui.adaptive.LayoutProfile
 import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.diagnostics_label_adaptive_tier
+import me.paxton.yanamix.ui.strings.diagnostics_label_form_factor
+import me.paxton.yanamix.ui.strings.diagnostics_label_input_mode
+import me.paxton.yanamix.ui.strings.diagnostics_label_layout_profile
+import me.paxton.yanamix.ui.strings.diagnostics_label_media_data
+import me.paxton.yanamix.ui.strings.diagnostics_label_network_state
+import me.paxton.yanamix.ui.strings.diagnostics_label_orientation
+import me.paxton.yanamix.ui.strings.diagnostics_label_platform_capabilities
+import me.paxton.yanamix.ui.strings.diagnostics_label_playback_history
+import me.paxton.yanamix.ui.strings.diagnostics_label_player
+import me.paxton.yanamix.ui.strings.diagnostics_label_server_data
+import me.paxton.yanamix.ui.strings.diagnostics_label_tv_mode
+import me.paxton.yanamix.ui.strings.diagnostics_label_window_size
+import me.paxton.yanamix.ui.strings.diagnostics_section_adaptive_layout
+import me.paxton.yanamix.ui.strings.diagnostics_section_data_sources
+import me.paxton.yanamix.ui.strings.diagnostics_section_directories
+import me.paxton.yanamix.ui.strings.diagnostics_section_platform_capabilities
+import me.paxton.yanamix.ui.strings.diagnostics_section_stage_notes
+import org.jetbrains.compose.resources.stringResource
 
 data class PlatformDiagnosticsUiState(
     val serverDataSource: String,
@@ -81,40 +101,40 @@ fun DiagnosticsRoute(
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
-        Section("自适应布局") {
-            InfoRow("窗口尺寸", windowSizeClass.name)
-            InfoRow("布局策略", layoutProfile.name)
-            InfoRow("输入模式", inputProfile.name)
-            InfoRow("布局档位", adaptiveLayoutSize.name)
-            InfoRow("运行形态", uiFormFactor.name)
-            InfoRow("TV 形态", isTv.toString())
-            InfoRow("导航形态", orientationUi.name)
+        Section(stringResource(Res.string.diagnostics_section_adaptive_layout)) {
+            InfoRow(stringResource(Res.string.diagnostics_label_window_size), windowSizeClass.name)
+            InfoRow(stringResource(Res.string.diagnostics_label_layout_profile), layoutProfile.name)
+            InfoRow(stringResource(Res.string.diagnostics_label_input_mode), inputProfile.name)
+            InfoRow(stringResource(Res.string.diagnostics_label_adaptive_tier), adaptiveLayoutSize.name)
+            InfoRow(stringResource(Res.string.diagnostics_label_form_factor), uiFormFactor.name)
+            InfoRow(stringResource(Res.string.diagnostics_label_tv_mode), isTv.toString())
+            InfoRow(stringResource(Res.string.diagnostics_label_orientation), orientationUi.name)
         }
 
-        Section("数据来源") {
-            InfoRow("服务器数据", platformDiagnostics.serverDataSource)
-            InfoRow("媒体数据", platformDiagnostics.mediaDataSource)
-            InfoRow("播放历史", platformDiagnostics.playbackHistorySource)
-            InfoRow("播放器", platformDiagnostics.playerBackend)
-            InfoRow("平台能力", platformDiagnostics.platformType)
+        Section(stringResource(Res.string.diagnostics_section_data_sources)) {
+            InfoRow(stringResource(Res.string.diagnostics_label_server_data), platformDiagnostics.serverDataSource)
+            InfoRow(stringResource(Res.string.diagnostics_label_media_data), platformDiagnostics.mediaDataSource)
+            InfoRow(stringResource(Res.string.diagnostics_label_playback_history), platformDiagnostics.playbackHistorySource)
+            InfoRow(stringResource(Res.string.diagnostics_label_player), platformDiagnostics.playerBackend)
+            InfoRow(stringResource(Res.string.diagnostics_label_platform_capabilities), platformDiagnostics.platformType)
         }
 
-        Section("平台能力") {
+        Section(stringResource(Res.string.diagnostics_section_platform_capabilities)) {
             InfoRow("TokenStore", platformDiagnostics.tokenStoreType)
             InfoRow("SettingsStore", platformDiagnostics.settingsStoreType)
             InfoRow("SecureStorage", platformDiagnostics.secureStorageType)
             InfoRow("NetworkMonitor", platformDiagnostics.networkMonitorType)
-            InfoRow("网络状态", platformDiagnostics.networkState)
+            InfoRow(stringResource(Res.string.diagnostics_label_network_state), platformDiagnostics.networkState)
             InfoRow("AppFileSystem", platformDiagnostics.fileSystemType)
         }
 
-        Section("文件目录") {
+        Section(stringResource(Res.string.diagnostics_section_directories)) {
             InfoRow("Cache", platformDiagnostics.cacheDirectory)
             InfoRow("Settings", platformDiagnostics.settingsDirectory)
             InfoRow("Downloads", platformDiagnostics.downloadsDirectory)
         }
 
-        Section("阶段说明") {
+        Section(stringResource(Res.string.diagnostics_section_stage_notes)) {
             Text(
                 text = platformDiagnostics.stageDescription,
                 style = MaterialTheme.typography.bodyMedium,

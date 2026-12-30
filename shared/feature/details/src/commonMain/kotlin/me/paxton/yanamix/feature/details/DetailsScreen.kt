@@ -49,11 +49,10 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.domain.media.MediaType
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationRecord
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -67,6 +66,21 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.applyPlatformLocale
+import me.paxton.yanamix.ui.strings.common_discard
+import me.paxton.yanamix.ui.strings.common_retry
+import me.paxton.yanamix.ui.strings.details_chapter_section_title
+import me.paxton.yanamix.ui.strings.details_failed_sync_favorite
+import me.paxton.yanamix.ui.strings.details_failed_sync_progress
+import me.paxton.yanamix.ui.strings.details_failed_sync_watched
+import me.paxton.yanamix.ui.strings.details_loading
+import me.paxton.yanamix.ui.strings.details_season_watched_refresh_error
+import me.paxton.yanamix.ui.strings.details_section_credits
+import me.paxton.yanamix.ui.strings.details_section_episodes
+import me.paxton.yanamix.ui.strings.details_section_seasons
+import me.paxton.yanamix.ui.strings.details_watched_error
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun DetailsScreen(
@@ -134,7 +148,7 @@ fun DetailsScreen(
         }
     }
     when (state) {
-        is DetailsUiState.Loading -> LoadingState(message = "正在加载详情…")
+        is DetailsUiState.Loading -> LoadingState(message = stringResource(Res.string.details_loading))
         is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is DetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
@@ -212,7 +226,6 @@ private fun DetailsContent(
     val bottomInset = contentPadding.calculateBottomPadding()
     val coroutineScope = rememberCoroutineScope()
     val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
-    val appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage
 
     var showOverviewSheet by remember { mutableStateOf(false) }
     var episodeRailSyncNonce by remember { mutableStateOf(0) }
@@ -289,7 +302,6 @@ private fun DetailsContent(
                 MarkWatchedButton(
                     isWatched = state.detailWatched,
                     onToggle = onToggleWatched,
-                    appDisplayLanguage = appDisplayLanguage,
                 )
             }
 
@@ -305,7 +317,6 @@ private fun DetailsContent(
             Column(modifier = horizontal) {
                 ActionRow(
                     state = state,
-                    appDisplayLanguage = appDisplayLanguage,
                     onPlay = onPlay,
                     onSelectAudioTrack = onSelectAudioTrack,
                     onSelectSubtitleTrack = onSelectSubtitleTrack,
@@ -363,9 +374,9 @@ private fun DetailsContent(
                 )
                 Text(
                     text = if (state.seasonWatchedRefreshError != null) {
-                        seasonWatchedRefreshErrorLabel(appDisplayLanguage, message)
+                        stringResource(Res.string.details_season_watched_refresh_error, message)
                     } else {
-                        watchedErrorLabel(appDisplayLanguage, message)
+                        stringResource(Res.string.details_watched_error, message)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = errorColor,
@@ -377,7 +388,7 @@ private fun DetailsContent(
                 Spacer(Modifier.height(spacingS))
                 Column(modifier = horizontal, verticalArrangement = Arrangement.spacedBy(spacingXS)) {
                     Text(
-                        text = failedOperationLabel(appDisplayLanguage, operation),
+                        text = failedOperationLabel(operation),
                         style = MaterialTheme.typography.bodySmall,
                         color = pageForegroundPairColor(
                             whenForegroundLight = Color(0xFFFFB4AB),
@@ -386,10 +397,10 @@ private fun DetailsContent(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
                         Button(onClick = { onRetryFailed(operation.id) }) {
-                            Text(failedRetryLabel(appDisplayLanguage))
+                            Text(stringResource(Res.string.common_retry))
                         }
                         Button(onClick = { onDiscardFailed(operation.id) }) {
-                            Text(failedDiscardLabel(appDisplayLanguage))
+                            Text(stringResource(Res.string.common_discard))
                         }
                     }
                 }
@@ -402,12 +413,11 @@ private fun DetailsContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacingL),
                 ) {
-                    SectionTitle("剧集")
+                    SectionTitle(stringResource(Res.string.details_section_episodes))
                     EpisodeJumpCapsule(
                         episodes = state.seasonEpisodes,
                         selectedEpisodeRef = state.selectedEpisodeRef,
                         playbackTargetRef = state.playbackTargetRef,
-                        appDisplayLanguage = appDisplayLanguage,
                         onSelectEpisode = { episode ->
                             val episodeRef = MediaRef(detail.ref.serverId, episode.id)
                             if (state.selectedEpisodeRef != episodeRef) {
@@ -437,7 +447,6 @@ private fun DetailsContent(
                     onToggleEpisodeWatched = { episodeId ->
                         onToggleEpisodeWatched(MediaRef(detail.ref.serverId, episodeId))
                     },
-                    appDisplayLanguage = appDisplayLanguage,
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
@@ -449,11 +458,10 @@ private fun DetailsContent(
             val chapters = state.currentTargetChapters
             if (chapters.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionTitle(chapterLabel(appDisplayLanguage, ChaptersKey.SectionTitle), modifier = horizontal)
+                SectionTitle(stringResource(Res.string.details_chapter_section_title), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 ChapterRail(
                     chapters = chapters,
-                    appDisplayLanguage = appDisplayLanguage,
                     onChapterClick = { chapter ->
                         val targetRef = state.playbackTargetRef ?: detail.ref
                         onPlay(targetRef, true, chapter.startPosition)
@@ -464,7 +472,7 @@ private fun DetailsContent(
 
             if (detail.type == MediaType.Series && detail.seasons.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionTitle("季", modifier = horizontal)
+                SectionTitle(stringResource(Res.string.details_section_seasons), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 SeasonRail(
                     seasons = detail.seasons,
@@ -475,18 +483,16 @@ private fun DetailsContent(
                     onSelectSeason = onSelectSeason,
                     onToggleSeasonFavorite = onToggleSeasonFavorite,
                     onToggleSeasonWatched = onToggleSeasonWatched,
-                    appDisplayLanguage = appDisplayLanguage,
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
 
             if (detail.credits.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionTitle("演职人员", modifier = horizontal)
+                SectionTitle(stringResource(Res.string.details_section_credits), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 CreditRail(
                     credits = detail.credits,
-                    appDisplayLanguage = appDisplayLanguage,
                     onPersonClick = onPersonClick,
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
@@ -497,7 +503,6 @@ private fun DetailsContent(
             // 弱键命中标「可能是」；Error 显式暴露原因不伪造成功。参与聚合服务器不足两台时展示回退提示。
             CrossServerSection(
                 state = state.crossServer,
-                appDisplayLanguage = appDisplayLanguage,
                 onMatchClick = onCrossServerMatchClick,
                 onPartitionRetry = onCrossServerPartitionRetry,
                 onFindSameMedia = onFindSameMediaAcrossServers,
@@ -515,7 +520,6 @@ private fun DetailsContent(
                 Spacer(Modifier.height(spacingL))
                 ExternalLinksSection(
                     links = state.currentTargetExternalLinks,
-                    appDisplayLanguage = appDisplayLanguage,
                     modifier = horizontal,
                 )
             }
@@ -539,7 +543,6 @@ private fun DetailsContent(
                         state.versionNameContext(),
                     ),
                     dateCreated = state.currentTargetDateCreated,
-                    appDisplayLanguage = appDisplayLanguage,
                     titleModifier = horizontal,
                     railContentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
@@ -565,45 +568,35 @@ private fun DetailsContent(
     }
 }
 
-// 「标记已看」写回失败提示文案：同上经 AppDisplayLanguage 分支提供。
-private fun watchedErrorLabel(appDisplayLanguage: AppDisplayLanguage, message: String): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "标记已看失败：$message"
-        else -> "Failed to update watched: $message"
-    }
-
-private fun seasonWatchedRefreshErrorLabel(appDisplayLanguage: AppDisplayLanguage, message: String): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "观看状态已提交，但刷新失败：$message"
-        else -> "Watched state was submitted, but refresh failed: $message"
-    }
-
+@Composable
 internal fun failedOperationLabel(
-    appDisplayLanguage: AppDisplayLanguage,
     operation: PendingOperationRecord,
 ): String {
     val detail = operation.lastErrorDetail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
-    val prefix = when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> when (operation.kind) {
-            PendingOperationKind.SetFavorite -> "收藏同步失败"
-            PendingOperationKind.SetWatched -> "观看状态同步失败"
-            PendingOperationKind.SetProgress -> "播放进度同步失败"
-        }
-        else -> when (operation.kind) {
-            PendingOperationKind.SetFavorite -> "Favorite sync failed"
-            PendingOperationKind.SetWatched -> "Watched state sync failed"
-            PendingOperationKind.SetProgress -> "Playback progress sync failed"
-        }
-    }
+    val prefix = stringResource(
+        when (operation.kind) {
+            PendingOperationKind.SetFavorite -> Res.string.details_failed_sync_favorite
+            PendingOperationKind.SetWatched -> Res.string.details_failed_sync_watched
+            PendingOperationKind.SetProgress -> Res.string.details_failed_sync_progress
+        },
+    )
     return prefix + detail
 }
 
-internal fun failedRetryLabel(appDisplayLanguage: AppDisplayLanguage): String = when (appDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "重试"
-    else -> "Retry"
-}
-
-internal fun failedDiscardLabel(appDisplayLanguage: AppDisplayLanguage): String = when (appDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "丢弃"
-    else -> "Discard"
+internal suspend fun resolveFailedOperationLabel(
+    operation: PendingOperationRecord,
+    language: AppDisplayLanguage? = null,
+): String {
+    if (language != null) {
+        applyPlatformLocale(language)
+    }
+    val detail = operation.lastErrorDetail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
+    val prefix = org.jetbrains.compose.resources.getString(
+        when (operation.kind) {
+            PendingOperationKind.SetFavorite -> Res.string.details_failed_sync_favorite
+            PendingOperationKind.SetWatched -> Res.string.details_failed_sync_watched
+            PendingOperationKind.SetProgress -> Res.string.details_failed_sync_progress
+        },
+    )
+    return prefix + detail
 }

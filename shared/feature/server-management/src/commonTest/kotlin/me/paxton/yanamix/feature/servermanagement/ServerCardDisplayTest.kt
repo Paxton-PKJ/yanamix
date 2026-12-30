@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
@@ -94,8 +95,8 @@ class ServerCardDisplayTest {
     }
 
     @Test
-    fun localizedTypeMappingHasNoTypePrefix() {
-        val localized = serverCardStatusStrings()
+    fun localizedTypeMappingHasNoTypePrefix() = runTest {
+        val localized = resolveServerCardStatusStrings()
 
         ServerType.entries.forEach { type ->
             assertFalse(localized.type(type).startsWith("类型"))

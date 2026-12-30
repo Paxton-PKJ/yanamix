@@ -1,8 +1,41 @@
 package me.paxton.yanamix.ui.foundation.image
 
+import androidx.compose.runtime.Composable
 import coil3.Extras
 import coil3.request.ImageRequest
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.applyPlatformLocale
+import me.paxton.yanamix.ui.strings.log_image_kind_icon_pack
+import me.paxton.yanamix.ui.strings.log_image_kind_server_icon
+import me.paxton.yanamix.ui.strings.log_page_about
+import me.paxton.yanamix.ui.strings.log_page_aggregate_history
+import me.paxton.yanamix.ui.strings.log_page_aggregation_settings
+import me.paxton.yanamix.ui.strings.log_page_appearance_settings
+import me.paxton.yanamix.ui.strings.log_page_danmaku_settings
+import me.paxton.yanamix.ui.strings.log_page_details
+import me.paxton.yanamix.ui.strings.log_page_diagnostics
+import me.paxton.yanamix.ui.strings.log_page_favorites
+import me.paxton.yanamix.ui.strings.log_page_icon_management
+import me.paxton.yanamix.ui.strings.log_page_library
+import me.paxton.yanamix.ui.strings.log_page_library_browse
+import me.paxton.yanamix.ui.strings.log_page_log_viewer
+import me.paxton.yanamix.ui.strings.log_page_media_list
+import me.paxton.yanamix.ui.strings.log_page_open_source_licenses
+import me.paxton.yanamix.ui.strings.log_page_person_details
+import me.paxton.yanamix.ui.strings.log_page_player
+import me.paxton.yanamix.ui.strings.log_page_player_interaction_settings
+import me.paxton.yanamix.ui.strings.log_page_player_settings
+import me.paxton.yanamix.ui.strings.log_page_search
+import me.paxton.yanamix.ui.strings.log_page_server_management
+import me.paxton.yanamix.ui.strings.log_page_session_restore
+import me.paxton.yanamix.ui.strings.log_page_settings
+import me.paxton.yanamix.ui.strings.log_page_splash
+import me.paxton.yanamix.ui.strings.log_page_sync
+import me.paxton.yanamix.ui.strings.log_page_unknown
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.getString
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * 图片请求的日志归组标签：随 Coil `ImageRequest` 的 extras 传递，由 app-shell 的 Coil Interceptor 读出，
@@ -28,7 +61,7 @@ object ImageLogScope {
      * [imageLogKindOf] 对本地文件回退「取末段路径」，于是类型变成 `773a40051c2639c2` 这种内容哈希——
      * 对人毫无意义，且**每张图各不相同**，导致 8 个服务器图标裂成 8 棵各含 1 条的日志树。
      *
-     * 取稳定 key 而非直接写文案：类型是用户可见文本，须走 [localizedAppText]（AGENTS 全局 i18n 前提），
+     * 取稳定 key 而非直接写文案：类型是用户可见文本，须走 `:shared:ui:strings` 的 Compose 字符串资源（AGENTS 全局 i18n 前提），
      * 故数据层只存 key、文案由 [imageLogKindLabel] 在展示侧解析（同页面标识与请求用途的既有范式）。
      */
     const val KindServerIcon: String = "icon.server"
@@ -98,37 +131,46 @@ fun ImageRequest.imageLogPageVisit(): String? = extras[ImageLogScope.PageVisitKe
  * 未知标识按原样返回：宁可露出内部名让人一眼看出「这里漏了映射」，也不做「未知页面」式吞掉——
  * 新增路由若忘记补映射，前者能被发现，后者会静默混作一团。
  */
-fun logPageLabel(page: String): String = when (page) {
-    "Library" -> localizedAppText("媒体库", "Library")
-    "LibraryBrowse" -> localizedAppText("媒体库浏览", "Library browse")
-    "MediaList" -> localizedAppText("媒体列表", "Media list")
-    "Details" -> localizedAppText("媒体详情", "Details")
-    "PersonDetails" -> localizedAppText("人物详情", "Person details")
-    "Search" -> localizedAppText("搜索", "Search")
-    "Favorites" -> localizedAppText("收藏", "Favorites")
-    "AggregateHistory" -> localizedAppText("聚合历史", "Aggregate history")
-    "ServerManagement" -> localizedAppText("服务器管理", "Servers")
-    "IconManagement" -> localizedAppText("图标管理", "Icon management")
-    "Player" -> localizedAppText("播放器", "Player")
-    "Settings" -> localizedAppText("设置", "Settings")
-    "AppearanceSettings" -> localizedAppText("外观设置", "Appearance")
-    "AggregationSettings" -> localizedAppText("聚合设置", "Aggregation")
-    "PlayerInteractionSettings" -> localizedAppText("播放交互设置", "Player interaction")
+fun logPageLabelResource(page: String): StringResource? = when (page) {
+    "Library" -> Res.string.log_page_library
+    "LibraryBrowse" -> Res.string.log_page_library_browse
+    "MediaList" -> Res.string.log_page_media_list
+    "Details" -> Res.string.log_page_details
+    "PersonDetails" -> Res.string.log_page_person_details
+    "Search" -> Res.string.log_page_search
+    "Favorites" -> Res.string.log_page_favorites
+    "AggregateHistory" -> Res.string.log_page_aggregate_history
+    "ServerManagement" -> Res.string.log_page_server_management
+    "IconManagement" -> Res.string.log_page_icon_management
+    "Player" -> Res.string.log_page_player
+    "Settings" -> Res.string.log_page_settings
+    "AppearanceSettings" -> Res.string.log_page_appearance_settings
+    "AggregationSettings" -> Res.string.log_page_aggregation_settings
+    "PlayerInteractionSettings" -> Res.string.log_page_player_interaction_settings
     // 保留旧标识以显示已有日志；当前路由使用 PlayerSettings。
-    "PlayerBackendSettings", "PlayerSettings" -> localizedAppText("播放器设置", "Player backend")
-    "DanmakuSettings" -> localizedAppText("弹幕设置", "Danmaku")
-    "LogViewer" -> localizedAppText("日志", "Logs")
-    "About" -> localizedAppText("关于", "About")
-    "OpenSourceLicenses" -> localizedAppText("开源许可", "Licenses")
-    "Diagnostics" -> localizedAppText("诊断", "Diagnostics")
-    "Splash" -> localizedAppText("启动", "Splash")
+    "PlayerBackendSettings", "PlayerSettings" -> Res.string.log_page_player_settings
+    "DanmakuSettings" -> Res.string.log_page_danmaku_settings
+    "LogViewer" -> Res.string.log_page_log_viewer
+    "About" -> Res.string.log_page_about
+    "OpenSourceLicenses" -> Res.string.log_page_open_source_licenses
+    "Diagnostics" -> Res.string.log_page_diagnostics
+    "Splash" -> Res.string.log_page_splash
     // 非页面发起方：值定义在 platform/api 的 `LogEntry` 伴生对象（PAGE_SCOPE_SYNC /
     // PAGE_SCOPE_SESSION_RESTORE）。此处写字面量而非引用常量——ui/foundation 不依赖 platform/api，
     // 上面 KDoc 提到 LogEntry 只是文档引用；故两处取值的一致靠「改任一处时同步改另一处」维护。
-    "Sync" -> localizedAppText("同步", "Sync")
-    "SessionRestore" -> localizedAppText("会话恢复", "Session restore")
-    ImageLogScope.UnknownPage -> localizedAppText("未知页面", "Unknown page")
-    else -> page
+    "Sync" -> Res.string.log_page_sync
+    "SessionRestore" -> Res.string.log_page_session_restore
+    ImageLogScope.UnknownPage -> Res.string.log_page_unknown
+    else -> null
+}
+
+@Composable
+fun logPageLabel(page: String): String =
+    logPageLabelResource(page)?.let { stringResource(it) } ?: page
+
+suspend fun resolveLogPageLabel(page: String, language: AppDisplayLanguage? = null): String {
+    if (language != null) applyPlatformLocale(language)
+    return logPageLabelResource(page)?.let { getString(it) } ?: page
 }
 
 /**
@@ -157,9 +199,18 @@ fun imageLogKindOf(url: String): String {
  * 未知值按原样返回而非吞成「未知类型」：与 [logPageLabel] 同一取舍——新增类型若忘记补映射，露出内部 key
  * 能被一眼发现，吞掉则会静默混作一团。
  */
-fun imageLogKindLabel(kind: String): String = when (kind) {
-    ImageLogScope.KindServerIcon -> localizedAppText("服务器图标", "Server icon")
-    ImageLogScope.KindIconPack -> localizedAppText("图标包", "Icon pack")
-    else -> kind
+fun imageLogKindLabelResource(kind: String): StringResource? = when (kind) {
+    ImageLogScope.KindServerIcon -> Res.string.log_image_kind_server_icon
+    ImageLogScope.KindIconPack -> Res.string.log_image_kind_icon_pack
+    else -> null
+}
+
+@Composable
+fun imageLogKindLabel(kind: String): String =
+    imageLogKindLabelResource(kind)?.let { stringResource(it) } ?: kind
+
+suspend fun resolveImageLogKindLabel(kind: String, language: AppDisplayLanguage? = null): String {
+    if (language != null) applyPlatformLocale(language)
+    return imageLogKindLabelResource(kind)?.let { getString(it) } ?: kind
 }
 

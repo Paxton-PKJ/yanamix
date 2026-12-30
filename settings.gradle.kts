@@ -59,6 +59,7 @@ include(
     ":shared:video-player:video-player-backend-mediamp",
     ":shared:video-player:video-player-ui",
 
+    ":shared:ui:strings",
     ":shared:ui:foundation",
     ":shared:ui:adaptive",
     ":shared:ui:mediaselect",

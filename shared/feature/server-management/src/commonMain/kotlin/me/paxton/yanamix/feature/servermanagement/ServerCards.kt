@@ -58,6 +58,12 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_delete
+import me.paxton.yanamix.ui.strings.common_edit
+import me.paxton.yanamix.ui.strings.common_refresh
+import me.paxton.yanamix.ui.strings.server_card_options
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.component.toLocalImageModel
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
@@ -370,16 +376,17 @@ private fun ServerCardOptionsButton(
     strings: ServerManagementIconStrings,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val optionsDescription = stringResource(Res.string.server_card_options)
 
     Box {
         YanamixIconButton(
             onClick = { expanded = true },
-            contentDescription = "服务器选项",
+            contentDescription = optionsDescription,
             modifier = Modifier.size(36.dp),
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
-                contentDescription = "服务器选项",
+                contentDescription = optionsDescription,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -388,7 +395,7 @@ private fun ServerCardOptionsButton(
             onDismissRequest = { expanded = false },
         ) {
             YanamixDropdownMenuItem(
-                text = "刷新",
+                text = stringResource(Res.string.common_refresh),
                 onClick = {
                     expanded = false
                     onRefresh()
@@ -511,7 +518,7 @@ private fun ServerCardOptionsButton(
                 },
             )
             YanamixDropdownMenuItem(
-                text = "编辑",
+                text = stringResource(Res.string.common_edit),
                 onClick = {
                     expanded = false
                     onEdit()
@@ -525,7 +532,7 @@ private fun ServerCardOptionsButton(
                 },
             )
             YanamixDropdownMenuItem(
-                text = "删除",
+                text = stringResource(Res.string.common_delete),
                 onClick = {
                     expanded = false
                     onDeleteRequested()

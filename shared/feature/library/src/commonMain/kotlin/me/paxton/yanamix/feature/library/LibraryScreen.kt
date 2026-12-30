@@ -110,8 +110,25 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_close
+import me.paxton.yanamix.ui.strings.common_list_separator
+import me.paxton.yanamix.ui.strings.common_retry
+import me.paxton.yanamix.ui.strings.library_carousel_go_to_page
+import me.paxton.yanamix.ui.strings.library_carousel_next_page
+import me.paxton.yanamix.ui.strings.library_carousel_previous_page
+import me.paxton.yanamix.ui.strings.library_category_open_manager
+import me.paxton.yanamix.ui.strings.library_empty
+import me.paxton.yanamix.ui.strings.library_loading
+import me.paxton.yanamix.ui.strings.library_partial_failure_notice
+import me.paxton.yanamix.ui.strings.library_rail_section_empty
+import me.paxton.yanamix.ui.strings.library_rail_section_failed
+import me.paxton.yanamix.ui.strings.library_rail_watch_history_failed
+import me.paxton.yanamix.ui.strings.library_recommendations_empty
+import me.paxton.yanamix.ui.strings.library_section_title
+import me.paxton.yanamix.ui.strings.server_category_manager_empty
+import me.paxton.yanamix.ui.strings.server_category_manager_title
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
@@ -270,11 +287,11 @@ fun LibraryScreen(
         } else {
             when (state) {
                 is LibraryUiState.Loading -> LoadingState(
-                    message = "正在加载媒体库…",
+                    message = stringResource(Res.string.library_loading),
                     visibilityDelay = PageEntryLoadingIndicatorDelay,
                 )
                 is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-                is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
+                is LibraryUiState.Empty -> EmptyState(message = stringResource(Res.string.library_empty))
                 // Content / Partial 已由上面的单点分支处理，不会走到这里。
                 is LibraryUiState.Content, is LibraryUiState.Partial -> Unit
             }
@@ -355,20 +372,12 @@ private data class LibraryRailPlaceholderStrings(
 
 @Composable
 private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> LibraryRailPlaceholderStrings(
-            sectionEmpty = "此媒体库中没有内容",
-            sectionFailed = "此媒体库加载失败",
-            watchHistoryFailed = "继续观看加载失败",
-            retry = "重试",
-        )
-        else -> LibraryRailPlaceholderStrings(
-            sectionEmpty = "No content in this library",
-            sectionFailed = "Failed to load this library",
-            watchHistoryFailed = "Failed to load continue watching",
-            retry = "Retry",
-        )
-    }
+    LibraryRailPlaceholderStrings(
+        sectionEmpty = stringResource(Res.string.library_rail_section_empty),
+        sectionFailed = stringResource(Res.string.library_rail_section_failed),
+        watchHistoryFailed = stringResource(Res.string.library_rail_watch_history_failed),
+        retry = stringResource(Res.string.common_retry),
+    )
 
 /**
  * 胶囊上的部分失败提示文案（ADR-0062）：只说明「有内容没刷新成功」，
@@ -377,10 +386,7 @@ private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
  */
 @Composable
 private fun libraryPartialFailureNotice(): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "部分内容刷新失败"
-        else -> "Some content failed to refresh"
-    }
+    stringResource(Res.string.library_partial_failure_notice)
 
 @Composable
 private fun LibraryContent(
@@ -612,7 +618,7 @@ private fun LibraryContent(
                 Column {
                     // 分类 rail 标题可点 + `>` chevron 提示：点击打开分类管理弹窗（与服务器胶囊左分区同路径）。
                     SectionHeader(
-                        title = "媒体库",
+                        title = stringResource(Res.string.library_section_title),
                         titleStyle = sectionTitleStyle,
                         titleColor = sectionTitleColor,
                         onTitleClick = onManageCategories,
@@ -932,20 +938,12 @@ private data class LibraryCategoryEntryStrings(
 
 @Composable
 private fun libraryCategoryEntryStrings(): LibraryCategoryEntryStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> LibraryCategoryEntryStrings(
-            openManager = "管理媒体库分类",
-            managerTitle = "媒体库管理",
-            emptyCategories = "暂无可管理的分类",
-            close = "关闭",
-        )
-        else -> LibraryCategoryEntryStrings(
-            openManager = "Manage library categories",
-            managerTitle = "Manage libraries",
-            emptyCategories = "No categories to manage",
-            close = "Close",
-        )
-    }
+    LibraryCategoryEntryStrings(
+        openManager = stringResource(Res.string.library_category_open_manager),
+        managerTitle = stringResource(Res.string.server_category_manager_title),
+        emptyCategories = stringResource(Res.string.server_category_manager_empty),
+        close = stringResource(Res.string.common_close),
+    )
 
 
 // ── 推荐区 Hero：两段速翻页 + 背景优先预加载（§三–§八 全量重构）─────────────────────────────
@@ -1069,10 +1067,7 @@ private fun RecommendationEmptyPlaceholder(
     verticalParallaxScrollPx: Float = 0f,
     frostedPageBackgroundEnabled: Boolean = true,
 ) {
-    val message = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "暂无可推荐的内容"
-        else -> "No recommendations available"
-    }
+    val message = stringResource(Res.string.library_recommendations_empty)
     val bgTranslationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
     val gradientColor = MaterialTheme.colorScheme.background
     Box(modifier = modifier.clip(RectangleShape)) {
@@ -1868,7 +1863,7 @@ private fun RecommendationPageContent(
     val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.fullSizeUrl
     val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
     val logoBounds = recommendationLogoBounds(heroWidth = heroWidth, heroHeight = heroHeight)
-    val metaText = recommendationMetaLine(media, AppLanguageSettings.lockedDisplayLanguage)
+    val metaText = recommendationMetaLine(media)
     // 简介恒占 3 行槽位：有文案时 ellipsis 截断，无文案时以空串 + minLines 保留等高空行，翻页不跳动。
     val overviewText = media.overview?.trim().orEmpty()
 
@@ -2290,27 +2285,30 @@ internal fun recommendationSettleDurationMillis(
 // 信息行文案：评分 · 年份 · 剧集/电影 · 流派 · 分级。缺失字段不加入，joinToString 只在相邻存在项间插分隔符，
 // 天然满足「缺字段不产生分隔符/双分隔符」（§六）。流派有多项时作为同一字段段内连接（不拆成多个 · 段）。
 // 新增用户可见文案经 AppDisplayLanguage 分支（i18n）。
-internal fun recommendationMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
+@Composable
+internal fun recommendationMetaLine(media: MediaItem): String = formatRecommendationMetaLine(
+    media = media,
+    typeLabel = if (media.type != MediaType.Unknown) media.type.toMediaCardTypeLabel() else null,
+    genreSeparator = stringResource(Res.string.common_list_separator),
+)
+
+internal fun formatRecommendationMetaLine(
+    media: MediaItem,
+    typeLabel: String?,
+    genreSeparator: String,
+): String {
     val parts = buildList {
         media.communityRating?.let { add("★ ${formatRating(it)}") }
         media.productionYear?.let { add(it.toString()) }
-        if (media.type != MediaType.Unknown) add(media.type.toMediaCardTypeLabel(language))
+        typeLabel?.takeIf { it.isNotEmpty() }?.let { add(it) }
         media.genres
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .takeIf { it.isNotEmpty() }
-            ?.let { add(it.joinToString(recommendationGenreListSeparator(language))) }
+            ?.let { add(it.joinToString(genreSeparator)) }
         media.contentRating?.takeIf { it.isNotBlank() }?.let { add(it) }
     }
     return parts.joinToString("  ·  ")
-}
-
-/** 信息行内多个流派的连接符：中文用顿号，其它语言用逗号空格，与字段间「 · 」区分。 */
-internal fun recommendationGenreListSeparator(language: AppDisplayLanguage): String = when (language) {
-    AppDisplayLanguage.SimplifiedChinese,
-    AppDisplayLanguage.TraditionalChinese,
-    -> "、"
-    else -> ", "
 }
 
 /**
@@ -2374,15 +2372,6 @@ private fun PagerIndicator(
     val isDarkChrome = isNeutralPageForegroundLight()
     val activeColor = neutralPageForegroundColor()
     val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
-    val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "跳到第"
-        else -> "Go to page "
-    }
-    val pageLabelSuffix = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "页"
-        else -> ""
-    }
-
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2393,7 +2382,7 @@ private fun PagerIndicator(
                 selected = i == current,
                 activeColor = activeColor,
                 inactiveAlpha = inactiveAlpha,
-                contentDescription = "$pageLabelPrefix${i + 1}$pageLabelSuffix",
+                contentDescription = stringResource(Res.string.library_carousel_go_to_page, i + 1),
                 onClick = onDotClick?.let { handler -> { handler(i) } },
             )
         }
@@ -2477,8 +2466,8 @@ private fun CarouselArrowButton(
         CarouselDirection.RIGHT -> Icons.Filled.ChevronRight
     }
     val contentDesc = when (direction) {
-        CarouselDirection.LEFT -> "上一页"
-        CarouselDirection.RIGHT -> "下一页"
+        CarouselDirection.LEFT -> stringResource(Res.string.library_carousel_previous_page)
+        CarouselDirection.RIGHT -> stringResource(Res.string.library_carousel_next_page)
     }
 
     Box(

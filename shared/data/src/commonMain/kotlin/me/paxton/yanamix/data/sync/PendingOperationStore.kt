@@ -22,8 +22,6 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.WatchStatus
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -704,10 +702,7 @@ class PendingOperationStore(
         }
 
     private fun logMembershipSkip(kind: PendingOperationKind, reason: LocalMembershipAdmission?) {
-        val message = when (AppLanguageSettings.lockedDisplayLanguage) {
-            AppDisplayLanguage.SimplifiedChinese -> "本地成员插入跳过：reason=${reason?.name ?: "Unknown"}; kind=${kind.name}"
-            else -> "Local membership insertion skipped: reason=${reason?.name ?: "Unknown"}; kind=${kind.name}"
-        }
+        val message = "本地成员插入跳过：reason=${reason?.name ?: "Unknown"}; kind=${kind.name}"
         logger?.log(
             level = LogLevel.Warning,
             tag = "PendingOperationStore",
@@ -726,12 +721,8 @@ class PendingOperationStore(
         admission: LocalMembershipAdmission?,
     ) {
         if (logger == null) return
-        val message = when (AppLanguageSettings.lockedDisplayLanguage) {
-            AppDisplayLanguage.SimplifiedChinese ->
-                "本地操作已入队：kind=${record.kind.name}; entityId=${record.entityId}; coalesced=$coalesced; admission=${admission?.name ?: "Unknown"}"
-            else ->
-                "Local operation enqueued: kind=${record.kind.name}; entityId=${record.entityId}; coalesced=$coalesced; admission=${admission?.name ?: "Unknown"}"
-        }
+        val message =
+            "本地操作已入队：kind=${record.kind.name}; entityId=${record.entityId}; coalesced=$coalesced; admission=${admission?.name ?: "Unknown"}"
         logger.log(
             level = LogLevel.Debug,
             tag = "PendingOperationStore",
@@ -766,20 +757,12 @@ class PendingOperationStore(
      * 两端，换个词会让用户以为它们是两种操作。补发侧自己的编排 operation 是 `PendingOperationSynchronizer`
      * 的「同步收藏队列操作」等——那是**编排层**的业务目的，与本处（数据源层的动作名）分属两层，不冲突。
      *
-     * 文案经 [AppLanguageSettings.lockedDisplayLanguage] 分支提供（本文件既有范式）：简中分支逐字取
-     * 数据源层既有字符串，其余语言为英文回退（数据源层暂只有简中，故英文侧无对应既有字符串可比对）。
+     * 数据层保持纯 KMP 无 UI 依赖，此处逐字沿用数据源层既有的内部操作标识。
      */
-    private fun PendingOperationKind.enqueueOperationLabel(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> when (this) {
-            PendingOperationKind.SetFavorite -> "设置收藏状态"
-            PendingOperationKind.SetWatched -> "上报观看状态"
-            PendingOperationKind.SetProgress -> "上报播放进度"
-        }
-        else -> when (this) {
-            PendingOperationKind.SetFavorite -> "Set favorite state"
-            PendingOperationKind.SetWatched -> "Report watch state"
-            PendingOperationKind.SetProgress -> "Report playback progress"
-        }
+    private fun PendingOperationKind.enqueueOperationLabel(): String = when (this) {
+        PendingOperationKind.SetFavorite -> "设置收藏状态"
+        PendingOperationKind.SetWatched -> "上报观看状态"
+        PendingOperationKind.SetProgress -> "上报播放进度"
     }
 }
 

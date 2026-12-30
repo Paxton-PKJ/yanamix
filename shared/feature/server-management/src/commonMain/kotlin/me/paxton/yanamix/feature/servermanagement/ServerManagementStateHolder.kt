@@ -18,12 +18,27 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.server_card_cache_delete_failed
+import me.paxton.yanamix.ui.strings.server_card_refresh_failed
+import me.paxton.yanamix.ui.strings.server_custom_tags_save_failed
+import me.paxton.yanamix.ui.strings.server_last_played_visibility_load_failed
+import me.paxton.yanamix.ui.strings.server_last_played_visibility_save_failed
+import me.paxton.yanamix.ui.strings.server_logout_local_session_clear_failed
+import me.paxton.yanamix.ui.strings.server_logout_rollback_separator
+import me.paxton.yanamix.ui.strings.server_logout_server_rollback_failed
+import me.paxton.yanamix.ui.strings.server_logout_token_rollback_failed
+import me.paxton.yanamix.ui.strings.server_order_save_failed
+import me.paxton.yanamix.ui.strings.server_sidebar_pin_save_failed
+import me.paxton.yanamix.ui.strings.server_signed_out_message
+import me.paxton.yanamix.ui.strings.server_test_connection_success
+import me.paxton.yanamix.ui.strings.server_username_visibility_load_failed
+import me.paxton.yanamix.ui.strings.server_username_visibility_save_failed
+import org.jetbrains.compose.resources.getString
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -108,17 +123,18 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.testConnection(serverUrl)) {
                 is DomainResult.Success -> {
+                    val successText = getString(Res.string.server_test_connection_success)
                     val latest = currentContent() ?: previous
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
                         dialogMessage = ServerManagementDialogMessage(
-                            text = "连接测试成功",
+                            text = successText,
                             type = ServerManagementDialogMessageType.Success,
                         ),
                     ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
                         dialogMessage = ServerManagementDialogMessage(
-                            text = "连接测试成功",
+                            text = successText,
                             type = ServerManagementDialogMessageType.Success,
                         ),
                     )
@@ -213,7 +229,7 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.logout(server.id)) {
                 is DomainResult.Success -> {
-                    load(message = "已退出登录")
+                    load(message = getString(Res.string.server_signed_out_message))
                     onLoggedOut()
                 }
                 is DomainResult.Failure -> {
@@ -455,11 +471,14 @@ class ServerManagementStateHolder(
         }
         val serversById = previous.servers.associateBy { it.id }
         if (orderedServerIds.size != currentServerIds.size || orderedServerIds.toSet() != currentServerIds.toSet()) {
-            _state.value = previous.copy(
-                message = serverOrderSaveFailedMessage(
-                    DomainError.Validation("Server order does not match current servers."),
-                ),
-            )
+            scope.launch {
+                val latest = currentContent() ?: previous
+                _state.value = latest.copy(
+                    message = serverOrderSaveFailedMessage(
+                        DomainError.Validation("Server order does not match current servers."),
+                    ),
+                )
+            }
             return
         }
         val nextServers = orderedServerIds.map { id -> serversById.getValue(id) }
@@ -1014,7 +1033,7 @@ class ServerManagementStateHolder(
 
     private fun currentContent(): ServerManagementUiState.Content? = _state.value as? ServerManagementUiState.Content
 
-    private fun applyReorderFailure(
+    private suspend fun applyReorderFailure(
         previous: ServerManagementUiState.Content,
         attemptedServerIds: List<ServerId>,
         error: DomainError,
@@ -1042,87 +1061,60 @@ private fun DomainError.toDisplayMessage(): String = when (this) {
 
 private const val LocalLogoutSessionClearFailure = "Failed to clear local Emby session."
 
-private fun logoutFailedMessage(error: DomainError): String {
+private suspend fun logoutFailedMessage(error: DomainError): String {
     if (error !is DomainError.ExternalFailure || error.message != LocalLogoutSessionClearFailure) {
         return error.toDisplayMessage()
     }
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> buildString {
-            append("退出登录失败：无法清除本地 Emby 会话。")
-            error.cause?.takeIf { it.isNotBlank() }?.let { cause ->
-                append(' ')
-                append(cause.toSimplifiedChineseLogoutStorageDiagnostic())
-            }
-        }
-        else -> error.toDisplayMessage()
-    }
+    val base = getString(Res.string.server_logout_local_session_clear_failed)
+    val cause = error.cause?.takeIf { it.isNotBlank() } ?: return base
+    val formattedCause = cause
+        .replace("; rollback: ", getString(Res.string.server_logout_rollback_separator))
+        .replace("token rollback failed: ", getString(Res.string.server_logout_token_rollback_failed))
+        .replace("server rollback failed: ", getString(Res.string.server_logout_server_rollback_failed))
+    return "$base $formattedCause"
 }
 
-private fun String.toSimplifiedChineseLogoutStorageDiagnostic(): String =
-    replace("; rollback: ", "；回滚失败：")
-        .replace("token rollback failed: ", "令牌回滚失败：")
-        .replace("server rollback failed: ", "服务器记录回滚失败：")
+private suspend fun serverOrderSaveFailedMessage(error: DomainError): String =
+    getString(Res.string.server_order_save_failed, error.toDisplayMessage())
 
-private fun serverOrderSaveFailedMessage(error: DomainError): String {
-    val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "服务器顺序保存失败：$detail"
-        else -> "Failed to save server order: $detail"
-    }
-}
+private suspend fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
+    getString(Res.string.server_username_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "读取“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
-        else -> "Failed to read the show-username setting: ${error.message ?: error::class.simpleName}"
-    }
+private suspend fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
+    getString(Res.string.server_username_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "保存“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
-        else -> "Failed to save the show-username setting: ${error.message ?: error::class.simpleName}"
-    }
+private suspend fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
+    getString(Res.string.server_last_played_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "读取“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
-        else -> "Failed to read the show-last-watched setting: ${error.message ?: error::class.simpleName}"
-    }
+private suspend fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
+    getString(Res.string.server_last_played_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "保存“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
-        else -> "Failed to save the show-last-watched setting: ${error.message ?: error::class.simpleName}"
-    }
+private suspend fun serverCustomTagsSaveFailedMessage(error: DomainError): String =
+    getString(Res.string.server_custom_tags_save_failed, error.toDisplayMessage())
 
-private fun serverCustomTagsSaveFailedMessage(error: DomainError): String {
-    val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "服务器标签保存失败：$detail"
-        else -> "Failed to save server tags: $detail"
-    }
-}
+private suspend fun cardRefreshFailedMessage(serverName: String, error: DomainError): String =
+    getString(Res.string.server_card_refresh_failed, serverName, error.toDisplayMessage())
 
-private fun cardRefreshFailedMessage(serverName: String, error: DomainError): String {
-    val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "“$serverName”信息刷新失败：$detail"
-        else -> "Failed to refresh \"$serverName\" info: $detail"
-    }
-}
+private suspend fun sidebarPinSaveFailedMessage(error: DomainError): String =
+    getString(Res.string.server_sidebar_pin_save_failed, error.toDisplayMessage())
 
-private fun sidebarPinSaveFailedMessage(error: DomainError): String {
-    val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "侧边栏钉选设置保存失败：$detail"
-        else -> "Failed to save sidebar pin setting: $detail"
-    }
-}
+private suspend fun serverCardCacheDeleteFailedMessage(error: Throwable): String =
+    getString(Res.string.server_card_cache_delete_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private fun serverCardCacheDeleteFailedMessage(error: Throwable): String {
-    val detail = error.message ?: error::class.simpleName.orEmpty()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "服务器已删除，但本地服务器卡片缓存删除失败：$detail"
-        else -> "The server was deleted, but its local card cache could not be removed: $detail"
-    }
+internal suspend fun warmServerManagementStrings() {
+    getString(Res.string.server_test_connection_success)
+    getString(Res.string.server_signed_out_message)
+    getString(Res.string.server_logout_local_session_clear_failed)
+    getString(Res.string.server_logout_rollback_separator)
+    getString(Res.string.server_logout_token_rollback_failed)
+    getString(Res.string.server_logout_server_rollback_failed)
+    getString(Res.string.server_order_save_failed, "")
+    getString(Res.string.server_username_visibility_load_failed, "")
+    getString(Res.string.server_username_visibility_save_failed, "")
+    getString(Res.string.server_last_played_visibility_load_failed, "")
+    getString(Res.string.server_last_played_visibility_save_failed, "")
+    getString(Res.string.server_custom_tags_save_failed, "")
+    getString(Res.string.server_card_refresh_failed, "", "")
+    getString(Res.string.server_sidebar_pin_save_failed, "")
+    getString(Res.string.server_card_cache_delete_failed, "")
 }

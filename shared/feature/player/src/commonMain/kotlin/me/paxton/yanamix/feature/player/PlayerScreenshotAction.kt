@@ -12,7 +12,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.player_screenshot_failed
+import me.paxton.yanamix.ui.strings.player_screenshot_save_failed
+import me.paxton.yanamix.ui.strings.player_screenshot_saved
+import me.paxton.yanamix.ui.strings.player_screenshot_unavailable
+import me.paxton.yanamix.ui.strings.player_screenshot_unsupported
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -153,7 +159,7 @@ private fun randomHexToken(random: Random): String = buildString(SCREENSHOT_TOKE
 }
 
 /**
- * 时间戳片段（`yyyyMMdd-HHmmss`，本地时区）。文件名不是用户可见文案，故不经过 `localizedAppText`；
+ * 时间戳片段（`yyyyMMdd-HHmmss`，本地时区）。文件名不是用户可见文案，故不走本地化资源；
  * 但各平台实现必须固定为 ASCII 数字口径（不随系统区域设置变成非 ASCII 数字字形）。
  */
 internal expect fun screenshotFileTimestamp(epochMillis: Long): String
@@ -177,8 +183,8 @@ internal class PlayerScreenshotActionController(
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
-    private val _notice = MutableStateFlow<String?>(null)
-    val notice: StateFlow<String?> = _notice.asStateFlow()
+    private val _notice = MutableStateFlow<UiText?>(null)
+    val notice: StateFlow<UiText?> = _notice.asStateFlow()
 
     private var nextRequestId: Int = 0
     private var activeJob: Job? = null
@@ -246,11 +252,11 @@ internal class PlayerScreenshotActionController(
 /**
  * 动作结果 → 页面局部提示。取消返回 null（用户自己取消了，报「失败」是误报）。
  *
- * 失败提示**只**用 [localizedAppText] 给出的应用文案，不把后端/平台可能为英文的原始 message 拼进来
- * （那会违反新增文本的双语言约定）；原始原因按类别记进日志便于排查。
+ * 失败提示**只**用 [Res.string] 给出的应用文案，不把后端/平台可能为英文的原始 message 拼进来；
+ * 原始原因按类别记进日志便于排查。
  */
-private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): String? = when (this) {
-    PlayerScreenshotOutcome.Saved -> localizedAppText("截图已保存", "Screenshot saved")
+private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): UiText? = when (this) {
+    PlayerScreenshotOutcome.Saved -> UiText.Resource(Res.string.player_screenshot_saved)
     PlayerScreenshotOutcome.Cancelled -> null
     is PlayerScreenshotOutcome.CaptureFailed -> {
         logger?.log(
@@ -266,19 +272,19 @@ private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): String? = when
             PlayerScreenshotLogTag,
             "截图保存失败: ${cause.logDescription()}",
         )
-        localizedAppText("截图保存失败", "Saving the screenshot failed")
+        UiText.Resource(Res.string.player_screenshot_save_failed)
     }
 }
 
 /** 捕获失败按错误类别映射到应用自定义的本地化文案；技术原因留在日志里。 */
-internal fun captureFailureText(error: PlayerError): String = when (error) {
-    is PlayerError.InvalidState -> localizedAppText("当前无法截图", "Screenshot is unavailable right now")
+internal fun captureFailureText(error: PlayerError): UiText = when (error) {
+    is PlayerError.InvalidState -> UiText.Resource(Res.string.player_screenshot_unavailable)
     is PlayerError.UnsupportedOperation ->
-        localizedAppText("当前播放器不支持截图", "This player does not support screenshots")
+        UiText.Resource(Res.string.player_screenshot_unsupported)
     else -> screenshotFailureText()
 }
 
-private fun screenshotFailureText(): String = localizedAppText("截图失败", "Screenshot failed")
+private fun screenshotFailureText(): UiText = UiText.Resource(Res.string.player_screenshot_failed)
 
 /** 供日志使用的技术描述。只含错误类型与 message，不刻意带媒体 URI/token（这些字段本就不在其 message 中）。 */
 private fun Throwable.logDescription(): String =

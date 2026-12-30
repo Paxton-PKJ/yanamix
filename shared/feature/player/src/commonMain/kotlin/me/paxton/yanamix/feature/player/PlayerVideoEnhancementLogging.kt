@@ -6,8 +6,15 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_log_enhancement_changed
+import me.paxton.yanamix.ui.strings.player_log_enhancement_failed
+import me.paxton.yanamix.ui.strings.player_log_enhancement_off
+import me.paxton.yanamix.ui.strings.player_log_enhancement_op
+import me.paxton.yanamix.ui.strings.player_log_enhancement_performance
+import me.paxton.yanamix.ui.strings.player_log_enhancement_quality
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+import org.jetbrains.compose.resources.getString
 
 internal const val PlayerVideoEnhancementLogTag = "VideoPlayerUi"
 
@@ -20,18 +27,18 @@ internal suspend fun logVideoEnhancementChange(
     withNewTrace {
         withPageScope(PlayerPageScope) {
             val label = when (mode) {
-                VideoEnhancementMode.Off -> localizedAppText("关闭", "Off")
-                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
-                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
+                VideoEnhancementMode.Off -> getString(Res.string.player_log_enhancement_off)
+                VideoEnhancementMode.Performance -> getString(Res.string.player_log_enhancement_performance)
+                VideoEnhancementMode.Quality -> getString(Res.string.player_log_enhancement_quality)
             }
-            val operation = localizedAppText("切换 Anime4K 画质增强档位", "Change Anime4K enhancement mode")
+            val operation = getString(Res.string.player_log_enhancement_op)
             appLogger.log(
                 level = if (error == null) LogLevel.Info else LogLevel.Warning,
                 tag = PlayerVideoEnhancementLogTag,
                 message = if (error == null) {
-                    localizedAppText("切换 Anime4K 画质增强档位", "Changed Anime4K enhancement mode") + ": $label"
+                    getString(Res.string.player_log_enhancement_changed) + ": $label"
                 } else {
-                    localizedAppText("保存 Anime4K 画质增强档位失败", "Failed to save Anime4K enhancement mode") + ": $label — ${error.message}"
+                    getString(Res.string.player_log_enhancement_failed) + ": $label — ${error.message}"
                 },
                 cause = error,
                 context = LogContext(

@@ -70,12 +70,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.common_close
+import me.paxton.yanamix.ui.strings.server_tag_editor_input_placeholder
+import me.paxton.yanamix.ui.strings.server_tag_editor_remove_tag
+import me.paxton.yanamix.ui.strings.server_tag_editor_title
+import org.jetbrains.compose.resources.stringResource
 
 private const val TagEditorDraggingScale = 1.06f
 
@@ -324,21 +328,17 @@ private data class ServerTagEditorStrings(
 
 internal const val ServerTagEditorDialogTestTag = "server-tag-editor-dialog"
 
-private fun serverTagEditorStrings(): ServerTagEditorStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> ServerTagEditorStrings(
-            title = { "编辑标签 · $it" },
-            inputPlaceholder = "新标签",
-            close = "关闭",
-            removeTag = { "删除标签 $it" },
-        )
-        else -> ServerTagEditorStrings(
-            title = { "Edit tags · $it" },
-            inputPlaceholder = "New tag",
-            close = "Close",
-            removeTag = { "Remove tag $it" },
-        )
-    }
+@Composable
+private fun serverTagEditorStrings(): ServerTagEditorStrings {
+    val titleTemplate = stringResource(Res.string.server_tag_editor_title, "__NAME__")
+    val removeTagTemplate = stringResource(Res.string.server_tag_editor_remove_tag, "__TAG__")
+    return ServerTagEditorStrings(
+        title = { titleTemplate.replace("__NAME__", it) },
+        inputPlaceholder = stringResource(Res.string.server_tag_editor_input_placeholder),
+        close = stringResource(Res.string.common_close),
+        removeTag = { removeTagTemplate.replace("__TAG__", it) },
+    )
+}
 
 @Composable
 internal fun ServerTagEditorPanel(

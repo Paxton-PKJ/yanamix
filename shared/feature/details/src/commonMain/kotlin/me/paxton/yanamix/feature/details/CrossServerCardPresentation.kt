@@ -10,7 +10,37 @@ import me.paxton.yanamix.domain.aggregation.progressiveResolution
 import me.paxton.yanamix.domain.aggregation.MatchConfidence
 import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.media.MediaImageKind
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.details_cross_server_audio_channels
+import me.paxton.yanamix.ui.strings.details_cross_server_audio_codec_channels
+import me.paxton.yanamix.ui.strings.details_cross_server_auth_failed
+import me.paxton.yanamix.ui.strings.details_cross_server_available
+import me.paxton.yanamix.ui.strings.details_cross_server_checking_server
+import me.paxton.yanamix.ui.strings.details_cross_server_current
+import me.paxton.yanamix.ui.strings.details_cross_server_direct
+import me.paxton.yanamix.ui.strings.details_cross_server_missing_episode
+import me.paxton.yanamix.ui.strings.details_cross_server_network_failed
+import me.paxton.yanamix.ui.strings.details_cross_server_no_media_source
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_audio_bitrate
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_audio_channels
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_audio_codec
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_direct
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_frame_rate
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_hdr
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_only_available
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_resolution
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_server_order
+import me.paxton.yanamix.ui.strings.details_cross_server_rec_video_bitrate
+import me.paxton.yanamix.ui.strings.details_cross_server_response_error
+import me.paxton.yanamix.ui.strings.details_cross_server_server_error
+import me.paxton.yanamix.ui.strings.details_cross_server_transcoded
+import me.paxton.yanamix.ui.strings.details_cross_server_unavailable_detail
+import me.paxton.yanamix.ui.strings.details_cross_server_unknown_delivery
+import me.paxton.yanamix.ui.strings.details_cross_server_video
+import me.paxton.yanamix.ui.strings.details_media_info_field_frame_rate
+import me.paxton.yanamix.ui.strings.details_media_info_field_resolution
+import me.paxton.yanamix.ui.strings.details_media_info_track_audio
 
 internal enum class CrossServerCardStatusKind {
     Checking,
@@ -26,22 +56,22 @@ internal enum class CrossServerMediaInfoKind {
 
 internal data class CrossServerMediaInfoRow(
     val kind: CrossServerMediaInfoKind,
-    val label: String,
-    val value: String,
+    val label: UiText,
+    val value: UiText,
 )
 
 internal data class CrossServerCardPresentation(
     val serverName: String,
     val episodeLabel: String?,
-    val status: String?,
+    val status: UiText?,
     val statusKind: CrossServerCardStatusKind?,
-    val deliveryLabel: String?,
+    val deliveryLabel: UiText?,
     val mediaInfoRows: List<CrossServerMediaInfoRow>,
-    val qualityLines: List<String>,
+    val qualityLines: List<UiText>,
     val isCurrentServer: Boolean,
     val isWeakMatch: Boolean,
     val isRecommended: Boolean,
-    val recommendationDescription: String?,
+    val recommendationDescription: UiText?,
 )
 
 internal fun crossServerPosterUrl(match: MediaMatch): String? =
@@ -50,7 +80,6 @@ internal fun crossServerPosterUrl(match: MediaMatch): String? =
 internal fun crossServerCardPresentation(
     match: MediaMatch,
     evaluationState: CrossServerEpisodeEvaluationState,
-    language: AppDisplayLanguage,
 ): CrossServerCardPresentation {
     val candidate = (evaluationState as? CrossServerEpisodeEvaluationState.Ready)
         ?.evaluation
@@ -76,22 +105,24 @@ internal fun crossServerCardPresentation(
         else -> null
     }
     val status = when {
-        match.isCurrentServer -> label(language, CardText.Current)
-        evaluationState is CrossServerEpisodeEvaluationState.Checking -> label(language, CardText.Checking)
+        match.isCurrentServer -> UiText.Resource(Res.string.details_cross_server_current)
+        evaluationState is CrossServerEpisodeEvaluationState.Checking ->
+            UiText.Resource(Res.string.details_cross_server_checking_server)
         evaluationState is CrossServerEpisodeEvaluationState.Failed ->
-            label(language, CardText.UnavailableWithDetail, evaluationState.message)
-        availability is CrossServerEpisodeAvailability.Available -> label(language, CardText.Available)
-        availability is CrossServerEpisodeAvailability.Unavailable -> unavailableLabel(language, availability.reason)
+            UiText.Resource(Res.string.details_cross_server_unavailable_detail, evaluationState.message)
+        availability is CrossServerEpisodeAvailability.Available ->
+            UiText.Resource(Res.string.details_cross_server_available)
+        availability is CrossServerEpisodeAvailability.Unavailable -> unavailableLabel(availability.reason)
         else -> null
     }
-    val deliveryLabel = quality?.let { deliveryLabel(it.delivery, language) }
-    val mediaInfoRows = quality?.let { mediaInfoRows(it, language) }.orEmpty()
+    val deliveryLabel = quality?.let { deliveryLabel(it.delivery) }
+    val mediaInfoRows = quality?.let { mediaInfoRows(it) }.orEmpty()
     val evaluation = (evaluationState as? CrossServerEpisodeEvaluationState.Ready)?.evaluation
     val isRecommended =
         evaluation?.recommendedServerId == match.server.id &&
         evaluation.recommendedEpisodeRef == candidate?.episodeRef
     val recommendationDescription = if (isRecommended) {
-        evaluation.recommendationReason?.let { recommendationLabel(language, it) }
+        evaluation.recommendationReason?.let { recommendationLabel(it) }
     } else {
         null
     }
@@ -116,16 +147,15 @@ internal fun crossServerCardPresentation(
 private fun episodeLabel(season: Int?, episode: Int?): String? =
     if (season != null && episode != null) "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}" else null
 
-private fun deliveryLabel(delivery: EpisodeMediaDelivery, language: AppDisplayLanguage): String =
+private fun deliveryLabel(delivery: EpisodeMediaDelivery): UiText =
     when (delivery) {
-        EpisodeMediaDelivery.Direct -> label(language, CardText.Direct)
-        EpisodeMediaDelivery.Transcoded -> label(language, CardText.Transcoded)
-        EpisodeMediaDelivery.Unknown -> label(language, CardText.UnknownDelivery)
+        EpisodeMediaDelivery.Direct -> UiText.Resource(Res.string.details_cross_server_direct)
+        EpisodeMediaDelivery.Transcoded -> UiText.Resource(Res.string.details_cross_server_transcoded)
+        EpisodeMediaDelivery.Unknown -> UiText.Resource(Res.string.details_cross_server_unknown_delivery)
     }
 
 private fun mediaInfoRows(
     quality: EpisodeQualitySummary,
-    language: AppDisplayLanguage,
 ): List<CrossServerMediaInfoRow> = buildList {
     listOfNotNull(
         quality.progressiveResolution()?.let { "${it}p" },
@@ -134,8 +164,8 @@ private fun mediaInfoRows(
         add(
             CrossServerMediaInfoRow(
                 kind = CrossServerMediaInfoKind.Resolution,
-                label = label(language, CardText.Resolution),
-                value = value,
+                label = UiText.Resource(Res.string.details_media_info_field_resolution),
+                value = UiText.Raw(value),
             ),
         )
     }
@@ -143,8 +173,8 @@ private fun mediaInfoRows(
         add(
             CrossServerMediaInfoRow(
                 kind = CrossServerMediaInfoKind.FrameRate,
-                label = label(language, CardText.FrameRate),
-                value = "${formatNumber(frameRate)} fps",
+                label = UiText.Resource(Res.string.details_media_info_field_frame_rate),
+                value = UiText.Raw("${formatNumber(frameRate)} fps"),
             ),
         )
     }
@@ -155,127 +185,66 @@ private fun mediaInfoRows(
         add(
             CrossServerMediaInfoRow(
                 kind = CrossServerMediaInfoKind.Video,
-                label = label(language, CardText.Video),
-                value = value,
+                label = UiText.Resource(Res.string.details_cross_server_video),
+                value = UiText.Raw(value),
             ),
         )
     }
-    listOfNotNull(
-        quality.audioCodec?.takeIf { it.isNotBlank() },
-        quality.audioChannelLayout?.takeIf { it.isNotBlank() }
-            ?: quality.audioChannels?.let { label(language, CardText.AudioChannels, it.toString()) },
-    ).takeIf { it.isNotEmpty() }?.joinToString(" · ")?.let { value ->
+    val audioCodec = quality.audioCodec?.takeIf { it.isNotBlank() }
+    val audioLayout = quality.audioChannelLayout?.takeIf { it.isNotBlank() }
+    val audioChannels = quality.audioChannels
+    val audioValue: UiText? = when {
+        audioCodec != null && audioLayout != null -> UiText.Raw("$audioCodec · $audioLayout")
+        audioCodec != null && audioChannels != null ->
+            UiText.Resource(Res.string.details_cross_server_audio_codec_channels, audioCodec, audioChannels)
+        audioCodec != null -> UiText.Raw(audioCodec)
+        audioLayout != null -> UiText.Raw(audioLayout)
+        audioChannels != null ->
+            UiText.Resource(Res.string.details_cross_server_audio_channels, audioChannels.toString())
+        else -> null
+    }
+    audioValue?.let { value ->
         add(
             CrossServerMediaInfoRow(
                 kind = CrossServerMediaInfoKind.Audio,
-                label = label(language, CardText.Audio),
+                label = UiText.Resource(Res.string.details_media_info_track_audio),
                 value = value,
             ),
         )
     }
 }
 
-
 private fun unavailableLabel(
-    language: AppDisplayLanguage,
     reason: CrossServerEpisodeUnavailableReason,
-): String = when (reason) {
-    CrossServerEpisodeUnavailableReason.MissingEpisode -> crossServerMissingEpisodeLabel(language)
-    is CrossServerEpisodeUnavailableReason.Authentication -> label(language, CardText.Authentication, reason.detail)
-    is CrossServerEpisodeUnavailableReason.Network -> label(language, CardText.Network, reason.detail)
-    is CrossServerEpisodeUnavailableReason.Response -> label(language, CardText.Response, reason.detail)
-    is CrossServerEpisodeUnavailableReason.Server -> label(language, CardText.Server, reason.detail)
-    CrossServerEpisodeUnavailableReason.NoMediaSource -> label(language, CardText.NoMediaSource)
+): UiText = when (reason) {
+    CrossServerEpisodeUnavailableReason.MissingEpisode -> crossServerMissingEpisodeLabel()
+    is CrossServerEpisodeUnavailableReason.Authentication ->
+        UiText.Resource(Res.string.details_cross_server_auth_failed, reason.detail)
+    is CrossServerEpisodeUnavailableReason.Network ->
+        UiText.Resource(Res.string.details_cross_server_network_failed, reason.detail)
+    is CrossServerEpisodeUnavailableReason.Response ->
+        UiText.Resource(Res.string.details_cross_server_response_error, reason.detail)
+    is CrossServerEpisodeUnavailableReason.Server ->
+        UiText.Resource(Res.string.details_cross_server_server_error, reason.detail)
+    CrossServerEpisodeUnavailableReason.NoMediaSource ->
+        UiText.Resource(Res.string.details_cross_server_no_media_source)
 }
 
-private fun recommendationLabel(language: AppDisplayLanguage, reason: EpisodeRecommendationReason): String =
-    label(
-        language,
+private fun recommendationLabel(reason: EpisodeRecommendationReason): UiText =
+    UiText.Resource(
         when (reason) {
-            EpisodeRecommendationReason.OnlyAvailable -> CardText.RecommendedOnlyAvailable
-            EpisodeRecommendationReason.DirectPlayback -> CardText.RecommendedDirect
-            EpisodeRecommendationReason.HigherResolution -> CardText.RecommendedResolution
-            EpisodeRecommendationReason.Hdr -> CardText.RecommendedHdr
-            EpisodeRecommendationReason.HigherFrameRate -> CardText.RecommendedFrameRate
-            EpisodeRecommendationReason.HigherVideoBitrate -> CardText.RecommendedVideoBitrate
-            EpisodeRecommendationReason.BetterAudioCodec -> CardText.RecommendedAudioCodec
-            EpisodeRecommendationReason.MoreAudioChannels -> CardText.RecommendedAudioChannels
-            EpisodeRecommendationReason.HigherAudioBitrate -> CardText.RecommendedAudioBitrate
-            EpisodeRecommendationReason.ServerOrder -> CardText.RecommendedServerOrder
+            EpisodeRecommendationReason.OnlyAvailable -> Res.string.details_cross_server_rec_only_available
+            EpisodeRecommendationReason.DirectPlayback -> Res.string.details_cross_server_rec_direct
+            EpisodeRecommendationReason.HigherResolution -> Res.string.details_cross_server_rec_resolution
+            EpisodeRecommendationReason.Hdr -> Res.string.details_cross_server_rec_hdr
+            EpisodeRecommendationReason.HigherFrameRate -> Res.string.details_cross_server_rec_frame_rate
+            EpisodeRecommendationReason.HigherVideoBitrate -> Res.string.details_cross_server_rec_video_bitrate
+            EpisodeRecommendationReason.BetterAudioCodec -> Res.string.details_cross_server_rec_audio_codec
+            EpisodeRecommendationReason.MoreAudioChannels -> Res.string.details_cross_server_rec_audio_channels
+            EpisodeRecommendationReason.HigherAudioBitrate -> Res.string.details_cross_server_rec_audio_bitrate
+            EpisodeRecommendationReason.ServerOrder -> Res.string.details_cross_server_rec_server_order
         },
     )
 
-private enum class CardText {
-    Current, Checking, Available, UnavailableWithDetail, Direct, Transcoded, UnknownDelivery,
-    MissingEpisode, Authentication, Network, Response, Server, NoMediaSource, AudioChannels, Resolution, FrameRate, Video, Audio,
-    RecommendedOnlyAvailable, RecommendedDirect, RecommendedResolution, RecommendedHdr, RecommendedFrameRate,
-    RecommendedVideoBitrate, RecommendedAudioCodec, RecommendedAudioChannels, RecommendedAudioBitrate,
-    RecommendedServerOrder,
-}
-
-internal fun crossServerMissingEpisodeLabel(language: AppDisplayLanguage): String =
-    label(language, CardText.MissingEpisode)
-
-private fun label(language: AppDisplayLanguage, key: CardText, detail: String? = null): String =
-    when (language) {
-        AppDisplayLanguage.SimplifiedChinese -> when (key) {
-            CardText.Current -> "当前"
-            CardText.Checking -> "正在检测"
-            CardText.Available -> "可用"
-            CardText.UnavailableWithDetail -> "不可用：$detail"
-            CardText.Direct -> "可直放"
-            CardText.Transcoded -> "需转码"
-            CardText.UnknownDelivery -> "播放方式未知"
-            CardText.MissingEpisode -> "缺少该集"
-            CardText.Authentication -> "鉴权失败：$detail"
-            CardText.Network -> "连接失败：$detail"
-            CardText.Response -> "响应错误：$detail"
-            CardText.Server -> "媒体解析失败：$detail"
-            CardText.NoMediaSource -> "没有可播放媒体源"
-            CardText.AudioChannels -> "${detail} 声道"
-            CardText.Resolution -> "分辨率"
-            CardText.FrameRate -> "帧率"
-            CardText.Video -> "编码"
-            CardText.Audio -> "音频"
-            CardText.RecommendedOnlyAvailable -> "自动优选"
-            CardText.RecommendedDirect -> "自动优选 · 可直放"
-            CardText.RecommendedResolution -> "自动优选 · 分辨率更高"
-            CardText.RecommendedHdr -> "自动优选 · HDR"
-            CardText.RecommendedFrameRate -> "自动优选 · 帧率更高"
-            CardText.RecommendedVideoBitrate -> "自动优选 · 视频码率更高"
-            CardText.RecommendedAudioCodec -> "自动优选 · 音频编码更优"
-            CardText.RecommendedAudioChannels -> "自动优选 · 音频声道更多"
-            CardText.RecommendedAudioBitrate -> "自动优选 · 音频码率更高"
-            CardText.RecommendedServerOrder -> "自动优选 · 服务器顺序"
-        }
-        else -> when (key) {
-            CardText.Current -> "Current"
-            CardText.Checking -> "Checking"
-            CardText.Available -> "Available"
-            CardText.UnavailableWithDetail -> "Unavailable: $detail"
-            CardText.Direct -> "Direct play"
-            CardText.Transcoded -> "Transcoded"
-            CardText.UnknownDelivery -> "Delivery unknown"
-            CardText.MissingEpisode -> "Missing this episode"
-            CardText.Authentication -> "Authentication failed: $detail"
-            CardText.Network -> "Connection failed: $detail"
-            CardText.Response -> "Response error: $detail"
-            CardText.Server -> "Media resolution failed: $detail"
-            CardText.NoMediaSource -> "No playable media source"
-            CardText.AudioChannels -> "${detail} channels"
-            CardText.Resolution -> "Resolution"
-            CardText.FrameRate -> "Frame rate"
-            CardText.Video -> "Video"
-            CardText.Audio -> "Audio"
-            CardText.RecommendedOnlyAvailable -> "Auto pick"
-            CardText.RecommendedDirect -> "Auto pick · direct play"
-            CardText.RecommendedResolution -> "Auto pick · higher resolution"
-            CardText.RecommendedHdr -> "Auto pick · HDR"
-            CardText.RecommendedFrameRate -> "Auto pick · higher frame rate"
-            CardText.RecommendedVideoBitrate -> "Auto pick · higher video bitrate"
-            CardText.RecommendedAudioCodec -> "Auto pick · better audio codec"
-            CardText.RecommendedAudioChannels -> "Auto pick · more audio channels"
-            CardText.RecommendedAudioBitrate -> "Auto pick · higher audio bitrate"
-            CardText.RecommendedServerOrder -> "Auto pick · server order"
-        }
-    }
+internal fun crossServerMissingEpisodeLabel(): UiText =
+    UiText.Resource(Res.string.details_cross_server_missing_episode)

@@ -8,6 +8,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)
+            api(projects.shared.ui.strings)
             // 三端输入模型（LocalInputMode）：YanamixRefreshablePage 依据 InputMode 分派刷新入口（ADR-0043）。
             // adaptive 仅依赖 compose 基础库、不依赖 foundation，故此为无环下行依赖。
             implementation(projects.shared.ui.adaptive)
@@ -15,7 +16,6 @@ kotlin {
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
             implementation(libs.compose.ui)
-            implementation(libs.compose.components.resources)
             implementation(libs.compose.material.icons.extended)
             implementation(libs.coil.compose)
             implementation(libs.coil.network.core)

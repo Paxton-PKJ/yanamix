@@ -94,13 +94,22 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.cardElevation
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusL
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.details_episode_jump_capsule
+import me.paxton.yanamix.ui.strings.details_episode_jump_current
+import me.paxton.yanamix.ui.strings.details_episode_jump_current_enter_input
+import me.paxton.yanamix.ui.strings.details_episode_jump_first
+import me.paxton.yanamix.ui.strings.details_episode_jump_input
+import me.paxton.yanamix.ui.strings.details_episode_jump_item
+import me.paxton.yanamix.ui.strings.details_episode_jump_last
+import me.paxton.yanamix.ui.strings.details_episode_jump_picker
+import org.jetbrains.compose.resources.stringResource
 
 /**
  * 剧集行标题后的三分区定位胶囊：`< | 当前集数 | >`。
@@ -114,7 +123,6 @@ internal fun EpisodeJumpCapsule(
     episodes: List<EpisodeSummary>,
     selectedEpisodeRef: MediaRef?,
     playbackTargetRef: MediaRef?,
-    appDisplayLanguage: AppDisplayLanguage,
     onSelectEpisode: (EpisodeSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -124,7 +132,7 @@ internal fun EpisodeJumpCapsule(
     val currentIndex = episodeJumpIndex(episodes, selectedEpisodeRef, playbackTargetRef)
     val currentEpisode = episodes[currentIndex]
     val currentNumber = episodeJumpNumber(currentEpisode, currentIndex)
-    val strings = remember(appDisplayLanguage) { episodeJumpStrings(appDisplayLanguage) }
+    val strings = episodeJumpStrings()
     val capsuleHeight = episodeJumpCapsuleHeight()
 
     var mode by remember(episodeIds) { mutableStateOf(EpisodeJumpMode.Collapsed) }
@@ -322,8 +330,8 @@ private fun EpisodeJumpCapsuleRow(
             onClick = onMiddleClick,
             enabled = segmentsEnabled && !showInputField,
             contentDescription = when (mode) {
-                EpisodeJumpMode.Collapsed -> strings.current(currentNumber)
-                EpisodeJumpMode.Picker -> strings.currentEnterInput(currentNumber)
+                EpisodeJumpMode.Collapsed -> stringResource(Res.string.details_episode_jump_current, currentNumber)
+                EpisodeJumpMode.Picker -> stringResource(Res.string.details_episode_jump_current_enter_input, currentNumber)
                 EpisodeJumpMode.Input -> strings.input
             },
             testTag = middleTag,
@@ -576,6 +584,7 @@ private fun EpisodeJumpPicker(
                     val number = episodeJumpNumber(episode, index)
                     val title = episode.episodeTitle()
                     val isCentered = index == centeredIndex
+                    val itemDescription = stringResource(Res.string.details_episode_jump_item, number, title)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -583,7 +592,7 @@ private fun EpisodeJumpPicker(
                             .clickable { onConfirmEpisode(episode) }
                             .padding(horizontal = spacingS)
                             .testTag(EpisodeJumpTags.item(number))
-                            .semantics { contentDescription = strings.item(number, title) },
+                            .semantics { contentDescription = itemDescription },
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
@@ -711,31 +720,13 @@ private data class EpisodeJumpStrings(
     val last: String,
     val picker: String,
     val input: String,
-    val current: (Int) -> String,
-    val currentEnterInput: (Int) -> String,
-    val item: (Int, String) -> String,
 )
 
-private fun episodeJumpStrings(language: AppDisplayLanguage): EpisodeJumpStrings =
-    when (language) {
-        AppDisplayLanguage.SimplifiedChinese -> EpisodeJumpStrings(
-            capsule = "剧集定位",
-            first = "跳到第一集",
-            last = "跳到最后一集",
-            picker = "剧集选择器",
-            input = "输入集数",
-            current = { number -> "当前第 $number 集，点击选择" },
-            currentEnterInput = { number -> "当前第 $number 集，点击输入集数" },
-            item = { number, title -> "选择第 $number 集：$title" },
-        )
-        else -> EpisodeJumpStrings(
-            capsule = "Episode locator",
-            first = "Jump to first episode",
-            last = "Jump to last episode",
-            picker = "Episode picker",
-            input = "Enter episode number",
-            current = { number -> "Episode $number, tap to choose" },
-            currentEnterInput = { number -> "Episode $number, tap to type a number" },
-            item = { number, title -> "Select episode $number: $title" },
-        )
-    }
+@Composable
+private fun episodeJumpStrings(): EpisodeJumpStrings = EpisodeJumpStrings(
+    capsule = stringResource(Res.string.details_episode_jump_capsule),
+    first = stringResource(Res.string.details_episode_jump_first),
+    last = stringResource(Res.string.details_episode_jump_last),
+    picker = stringResource(Res.string.details_episode_jump_picker),
+    input = stringResource(Res.string.details_episode_jump_input),
+)

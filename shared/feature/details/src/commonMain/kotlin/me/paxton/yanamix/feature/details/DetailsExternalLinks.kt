@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
+import org.jetbrains.compose.resources.stringResource
 import yanamix.shared.feature.details.generated.resources.Res
 import yanamix.shared.feature.details.generated.resources.logo_imdb
 import yanamix.shared.feature.details.generated.resources.logo_musicbrainz
@@ -42,11 +43,16 @@ import yanamix.shared.feature.details.generated.resources.logo_tmdb
 import yanamix.shared.feature.details.generated.resources.logo_trakt
 import yanamix.shared.feature.details.generated.resources.logo_tvdb
 import me.paxton.yanamix.domain.media.ExternalLink
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.Res as StringsRes
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.asString
+import me.paxton.yanamix.ui.strings.details_external_links_empty
+import me.paxton.yanamix.ui.strings.details_external_links_open_failed
+import me.paxton.yanamix.ui.strings.details_external_links_title
 
 /**
  * 外部链接栏：当前目标（电影/选中集/选中季，层级跟随简介）的 Emby ExternalUrls，
@@ -57,15 +63,14 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 @Composable
 internal fun ExternalLinksSection(
     links: List<ExternalLink>,
-    appDisplayLanguage: AppDisplayLanguage,
     modifier: Modifier = Modifier,
 ) {
-    SectionTitle(externalLinksLabel(appDisplayLanguage, ExternalLinksKey.SectionTitle), modifier = modifier)
+    SectionTitle(stringResource(StringsRes.string.details_external_links_title), modifier = modifier)
     Spacer(Modifier.height(spacingS))
 
     if (links.isEmpty()) {
         Text(
-            text = externalLinksLabel(appDisplayLanguage, ExternalLinksKey.Empty),
+            text = stringResource(StringsRes.string.details_external_links_empty),
             style = MaterialTheme.typography.bodySmall,
             // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
             color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
@@ -75,18 +80,18 @@ internal fun ExternalLinksSection(
     }
 
     val uriHandler = LocalUriHandler.current
-    var linkError by remember { mutableStateOf<String?>(null) }
+    var linkError by remember { mutableStateOf<UiText?>(null) }
 
     Column(modifier = modifier) {
         ExternalLinkButtons(
             links = links,
-            onClick = { url -> linkError = openExternalUri(uriHandler, url, appDisplayLanguage) },
+            onClick = { url -> linkError = openExternalUri(uriHandler, url) },
         )
         // 打开失败显式展示错误信息，不伪装成功（与 person-details 外部链接一致）。
         linkError?.let { message ->
             Spacer(Modifier.height(spacingS))
             Text(
-                text = message,
+                text = message.asString(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -221,34 +226,14 @@ private fun externalLinkLogo(name: String): DrawableResource? {
     }
 }
 
-private enum class ExternalLinksKey { SectionTitle, Empty }
-
-// 外部链接栏新增文案：走 AppDisplayLanguage 分支（当前锁定简中，其余回退英文），
-// 为后续多语言解锁预留唯一入口——与媒体信息栏 mediaInfoLabel 同构。
-private fun externalLinksLabel(appDisplayLanguage: AppDisplayLanguage, key: ExternalLinksKey): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> when (key) {
-            ExternalLinksKey.SectionTitle -> "外部链接"
-            ExternalLinksKey.Empty -> "暂无外部链接"
-        }
-        else -> when (key) {
-            ExternalLinksKey.SectionTitle -> "External Links"
-            ExternalLinksKey.Empty -> "No external links"
-        }
-    }
-
 // 打开外链失败时返回可读错误文案（不吞异常、不伪装成功），成功返回 null。
 private fun openExternalUri(
     uriHandler: UriHandler,
     url: String,
-    appDisplayLanguage: AppDisplayLanguage,
-): String? = try {
+): UiText? = try {
     uriHandler.openUri(url)
     null
 } catch (error: Throwable) {
     val reason = error.message ?: url
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "无法打开链接：$reason"
-        else -> "Failed to open link: $reason"
-    }
+    UiText.Resource(StringsRes.string.details_external_links_open_failed, reason)
 }

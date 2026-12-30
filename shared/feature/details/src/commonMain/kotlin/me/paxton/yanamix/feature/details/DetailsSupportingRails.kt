@@ -50,7 +50,6 @@ import me.paxton.yanamix.domain.media.MediaChapter
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.WatchStatus
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -64,16 +63,31 @@ import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.details_chapter_fallback_title
+import me.paxton.yanamix.ui.strings.details_chapter_no_image
+import me.paxton.yanamix.ui.strings.details_chapter_section_title
+import me.paxton.yanamix.ui.strings.details_credit_actor
+import me.paxton.yanamix.ui.strings.details_credit_director
+import me.paxton.yanamix.ui.strings.details_credit_guest_star
+import me.paxton.yanamix.ui.strings.details_credit_no_image
+import me.paxton.yanamix.ui.strings.details_credit_producer
+import me.paxton.yanamix.ui.strings.details_credit_writer
+import me.paxton.yanamix.ui.strings.details_season_favorite
+import me.paxton.yanamix.ui.strings.details_season_favorited
+import me.paxton.yanamix.ui.strings.details_season_mark_watched
+import me.paxton.yanamix.ui.strings.details_season_unplayed_count
+import me.paxton.yanamix.ui.strings.details_season_watched
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 
-private fun String.toCreditCategoryLabel(appDisplayLanguage: AppDisplayLanguage): String = when (appDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> when (this) {
-        "Actor" -> "演员"
-        "Director" -> "导演"
-        "Writer" -> "编剧"
-        "Producer" -> "制片"
-        "GuestStar" -> "客串"
-        else -> this
-    }
+@Composable
+private fun String.toCreditCategoryLabel(): String = when (this) {
+    "Actor" -> stringResource(Res.string.details_credit_actor)
+    "Director" -> stringResource(Res.string.details_credit_director)
+    "Writer" -> stringResource(Res.string.details_credit_writer)
+    "Producer" -> stringResource(Res.string.details_credit_producer)
+    "GuestStar" -> stringResource(Res.string.details_credit_guest_star)
     else -> this
 }
 
@@ -81,7 +95,6 @@ private fun String.toCreditCategoryLabel(appDisplayLanguage: AppDisplayLanguage)
 @Composable
 internal fun ChapterRail(
     chapters: List<MediaChapter>,
-    appDisplayLanguage: AppDisplayLanguage,
     onChapterClick: (MediaChapter) -> Unit,
     contentPadding: PaddingValues,
 ) {
@@ -94,7 +107,6 @@ internal fun ChapterRail(
             ChapterCard(
                 chapter = chapter,
                 index = index,
-                appDisplayLanguage = appDisplayLanguage,
                 onClick = { onChapterClick(chapter) },
             )
         }
@@ -105,12 +117,10 @@ internal fun ChapterRail(
 private fun ChapterCard(
     chapter: MediaChapter,
     index: Int,
-    appDisplayLanguage: AppDisplayLanguage,
     onClick: () -> Unit,
 ) {
-    // 主标题：章节标题，缺失时回退「第 N 章」（走语言分支，不硬编码单语言）。
     val title = chapter.title?.takeIf { it.isNotBlank() }
-        ?: chapterLabel(appDisplayLanguage, ChaptersKey.FallbackTitle, index + 1)
+        ?: stringResource(Res.string.details_chapter_fallback_title, index + 1)
     YanamixHighlightableCard(
         onClick = onClick,
         modifier = Modifier.width(200.dp),
@@ -157,7 +167,7 @@ private fun ChapterCard(
                     // 无章节图：居中渲染「无图」图标占位，明确表示该章节无缩略图（不留空白格）。
                     Icon(
                         imageVector = Icons.Filled.ImageNotSupported,
-                        contentDescription = chapterLabel(appDisplayLanguage, ChaptersKey.NoImage),
+                        contentDescription = stringResource(Res.string.details_chapter_no_image),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(iconSizeLarge),
                     )
@@ -188,7 +198,6 @@ private fun ChapterCard(
 @Composable
 internal fun CreditRail(
     credits: List<MediaCredit>,
-    appDisplayLanguage: AppDisplayLanguage,
     onPersonClick: (PersonRef) -> Unit,
     contentPadding: PaddingValues,
 ) {
@@ -198,7 +207,7 @@ internal fun CreditRail(
         horizontalArrangement = Arrangement.spacedBy(spacingM),
     ) {
         items(credits) { credit ->
-            CreditCard(credit = credit, appDisplayLanguage = appDisplayLanguage, onPersonClick = onPersonClick)
+            CreditCard(credit = credit, onPersonClick = onPersonClick)
         }
     }
 }
@@ -206,7 +215,6 @@ internal fun CreditRail(
 @Composable
 private fun CreditCard(
     credit: MediaCredit,
-    appDisplayLanguage: AppDisplayLanguage,
     onPersonClick: (PersonRef) -> Unit,
 ) {
     // 有完整 personRef 才可点击跳转人物页；否则保留展示但不可点击、不伪造跳转。
@@ -258,7 +266,7 @@ private fun CreditCard(
                     )
                 } else {
                     Text(
-                        text = "无图",
+                        text = stringResource(Res.string.details_credit_no_image),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -286,7 +294,7 @@ private fun CreditCard(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            credit.category?.toCreditCategoryLabel(appDisplayLanguage)?.let { label ->
+            credit.category?.toCreditCategoryLabel()?.let { label ->
                 Text(
                     text = label,
                     style = MaterialTheme.typography.bodySmall,
@@ -312,7 +320,6 @@ internal fun SeasonRail(
     onSelectSeason: (Int?) -> Unit,
     onToggleSeasonFavorite: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
     onToggleSeasonWatched: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
-    appDisplayLanguage: AppDisplayLanguage,
     contentPadding: PaddingValues,
 ) {
     LazyRow(
@@ -332,7 +339,6 @@ internal fun SeasonRail(
                 onToggleWatched = { onToggleSeasonWatched(season.id) },
                 watchedOperationSeasonId = watchedOperationSeasonId,
                 watchedButtonEnabled = watchedButtonsEnabled,
-                appDisplayLanguage = appDisplayLanguage,
             )
         }
     }
@@ -349,7 +355,6 @@ private fun SeasonCard(
     onToggleWatched: () -> Unit,
     watchedOperationSeasonId: me.paxton.yanamix.domain.id.MediaId?,
     watchedButtonEnabled: Boolean,
-    appDisplayLanguage: AppDisplayLanguage,
 ) {
     val posterUrl = season.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
     val defaultTextColor = detailsNeutralForeground()
@@ -402,11 +407,10 @@ private fun SeasonCard(
                 DetailsCardCornerButton(
                     onClick = onToggleFavorite,
                     focusReturnRequester = cardFocusRequester,
-                    contentDescription = if (season.isFavorite) {
-                        seasonCardLabel(appDisplayLanguage, SeasonCardKey.Favorited, season.title)
-                    } else {
-                        seasonCardLabel(appDisplayLanguage, SeasonCardKey.Favorite, season.title)
-                    },
+                    contentDescription = stringResource(
+                        if (season.isFavorite) Res.string.details_season_favorited else Res.string.details_season_favorite,
+                        season.title,
+                    ),
                     icon = if (season.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     tint = if (season.isFavorite) Color(0xFFE53935) else Color.White,
                     modifier = Modifier.align(Alignment.TopStart),
@@ -414,11 +418,10 @@ private fun SeasonCard(
                 DetailsCardCornerButton(
                     onClick = onToggleWatched,
                     focusReturnRequester = cardFocusRequester,
-                    contentDescription = if (watched) {
-                        seasonCardLabel(appDisplayLanguage, SeasonCardKey.Watched, season.title)
-                    } else {
-                        seasonCardLabel(appDisplayLanguage, SeasonCardKey.MarkWatched, season.title)
-                    },
+                    contentDescription = stringResource(
+                        if (watched) Res.string.details_season_watched else Res.string.details_season_mark_watched,
+                        season.title,
+                    ),
                     icon = if (watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
                     tint = if (watched) MaterialTheme.colorScheme.primary else Color.White,
                     modifier = Modifier.align(Alignment.TopEnd),
@@ -429,7 +432,11 @@ private fun SeasonCard(
                 if (explicitlyUnwatched && unplayedCount != null && unplayedCount > 0) {
                     SeasonUnplayedCountBadge(
                         count = unplayedCount,
-                        contentDescription = seasonUnplayedCountLabel(appDisplayLanguage, unplayedCount),
+                        contentDescription = pluralStringResource(
+                            Res.plurals.details_season_unplayed_count,
+                            unplayedCount,
+                            unplayedCount,
+                        ),
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
                 }
@@ -452,34 +459,6 @@ private fun SeasonCard(
         }
     }
 }
-
-private enum class SeasonCardKey { Favorite, Favorited, MarkWatched, Watched }
-
-private fun seasonCardLabel(
-    appDisplayLanguage: AppDisplayLanguage,
-    key: SeasonCardKey,
-    seasonTitle: String,
-): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> when (key) {
-            SeasonCardKey.Favorite -> "收藏此季：$seasonTitle"
-            SeasonCardKey.Favorited -> "已收藏此季：$seasonTitle"
-            SeasonCardKey.MarkWatched -> "标记此季已看：$seasonTitle"
-            SeasonCardKey.Watched -> "此季已看，点击取消标记：$seasonTitle"
-        }
-        else -> when (key) {
-            SeasonCardKey.Favorite -> "Favorite season: $seasonTitle"
-            SeasonCardKey.Favorited -> "Season favorited: $seasonTitle"
-            SeasonCardKey.MarkWatched -> "Mark season as watched: $seasonTitle"
-            SeasonCardKey.Watched -> "Season watched — tap to clear: $seasonTitle"
-        }
-    }
-
-private fun seasonUnplayedCountLabel(appDisplayLanguage: AppDisplayLanguage, count: Int): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "剩余 $count 集未观看"
-        else -> "$count episodes unwatched"
-    }
 
 @Composable
 private fun SeasonUnplayedCountBadge(
@@ -504,28 +483,6 @@ private fun SeasonUnplayedCountBadge(
             color = Color.White,
             maxLines = 1,
         )
-    }
-}
-
-internal enum class ChaptersKey { SectionTitle, FallbackTitle, NoImage }
-
-// 章节栏新增文案：走 AppDisplayLanguage 分支（当前锁定简中，其余回退英文），
-// 为后续多语言解锁预留唯一入口——与外部链接栏 externalLinksLabel 同构。
-// FallbackTitle 需要章节序号，故带 number 参数（缺失标题时用「第 N 章」/「Chapter N」）。
-internal fun chapterLabel(
-    appDisplayLanguage: AppDisplayLanguage,
-    key: ChaptersKey,
-    number: Int = 0,
-): String = when (appDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> when (key) {
-        ChaptersKey.SectionTitle -> "章节"
-        ChaptersKey.FallbackTitle -> "第 $number 章"
-        ChaptersKey.NoImage -> "无章节图"
-    }
-    else -> when (key) {
-        ChaptersKey.SectionTitle -> "Chapters"
-        ChaptersKey.FallbackTitle -> "Chapter $number"
-        ChaptersKey.NoImage -> "No chapter image"
     }
 }
 

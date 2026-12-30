@@ -31,9 +31,10 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 ## 全局前提：国际化 (i18n)
 
-- 项目中**已编写的用户可见文本暂不修改**。
-- 所有**新增**的用户可见文本（UI 标签、按钮文案、占位提示、错误信息等）必须考虑国际化，遵守应用语言设置（`AppLanguageSettings.lockedDisplayLanguage`）。
-- 新增文本不得硬编码单一语言；如果当前应用仅支持简体中文锁定，也必须通过当前应用展示语言 (`AppDisplayLanguage`) 分支提供，为后续多语言解锁预留唯一入口。
+- 所有用户可见文本（UI 标签、按钮文案、占位提示、错误信息、复数文案等）必须统一定义在 `:shared:ui:strings` 的 Compose Multiplatform 字符串资源目录（`shared/ui/strings/src/commonMain/composeResources/values*/strings.xml`）中，并在 UI 层通过 `stringResource(Res.string.*)` / `pluralStringResource(Res.plurals.*)` 或 `UiText` 读取。
+- 禁止在生产代码中新增硬编码单语用户文案，也禁止通过 `when (AppDisplayLanguage)` 等内联语言分支拼装 UI 文案。
+- `:shared:domain` 与 `:shared:data` 保持纯 KMP（不引入 Compose 依赖），仅向上层传递结构化错误码或稳定 key，由 UI/Feature 层映射为 `Res.string.*` / `Res.plurals.*`。
+- 新增字符串或复数资源时，必须同步维护 `values/strings.xml`（英文默认回退）、`values-zh-rCN/strings.xml`（简体中文）与 `values-zh-rTW/strings.xml`（繁体中文）的 key 一致性。
 
 ## 进度播报格式
 

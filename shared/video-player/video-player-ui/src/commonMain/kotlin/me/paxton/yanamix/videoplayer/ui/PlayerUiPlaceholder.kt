@@ -28,7 +28,12 @@ import kotlinx.coroutines.launch
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.Res
+import me.paxton.yanamix.ui.strings.player_anime4k_enhancement
+import me.paxton.yanamix.ui.strings.player_enhancement_off
+import me.paxton.yanamix.ui.strings.player_enhancement_performance
+import me.paxton.yanamix.ui.strings.player_enhancement_quality
+import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -445,7 +450,7 @@ private fun Anime4kModeMenu(
         ) {
             Icon(
                 imageVector = Icons.Filled.AutoAwesome,
-                contentDescription = localizedAppText("Anime4K画质增强", "Anime4K enhancement"),
+                contentDescription = stringResource(Res.string.player_anime4k_enhancement),
                 tint = MaterialTheme.colorScheme.onSurface,
             )
         }
@@ -455,9 +460,9 @@ private fun Anime4kModeMenu(
                     text = {
                         Text(
                             when (mode) {
-                                VideoEnhancementMode.Off -> localizedAppText("关闭", "Off")
-                                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
-                                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
+                                VideoEnhancementMode.Off -> stringResource(Res.string.player_enhancement_off)
+                                VideoEnhancementMode.Performance -> stringResource(Res.string.player_enhancement_performance)
+                                VideoEnhancementMode.Quality -> stringResource(Res.string.player_enhancement_quality)
                             },
                         )
                     },
