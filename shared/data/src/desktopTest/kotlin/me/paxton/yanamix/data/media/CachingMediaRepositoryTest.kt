@@ -138,6 +138,8 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.PersonSearchItem
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SortDirection
@@ -14037,6 +14039,143 @@ class CachingMediaRepositoryTest {
         assertEquals(false, cached.movies.single().isFavorite)
     }
 
+    @Test
+    fun searchFilterOptionsCachesWithinTtlAndRefetchesAfterExpiration() = runTest {
+        var now = 1_000L
+        val firstOptions = SearchFilterOptions(genres = listOf("Drama"), years = listOf(2024))
+        val secondOptions = SearchFilterOptions(genres = listOf("Drama", "Sci-Fi"), years = listOf(2025, 2024))
+        val datasource = CountingMediaDatasource(searchFilterOptionsResult = firstOptions)
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            cacheMaxAgeMs = 10_000L,
+        )
+        try {
+            val query = SearchFilterOptionsQuery(serverId)
+            assertEquals(firstOptions, assertSuccess(fixture.repository.searchFilterOptions(query)))
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+
+            now += 9_999L
+            datasource.searchFilterOptionsResult = secondOptions
+            assertEquals(firstOptions, assertSuccess(fixture.repository.searchFilterOptions(query)))
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+
+            now += 1L
+            assertEquals(secondOptions, assertSuccess(fixture.repository.searchFilterOptions(query)))
+            assertEquals(2, datasource.searchFilterOptionsCalls)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun searchFilterOptionsCoalescesConcurrentCallsIntoSingleFetch() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val expected = SearchFilterOptions(genres = listOf("Sci-Fi"), tags = listOf("Space"))
+        val datasource = CountingMediaDatasource(
+            searchFilterOptionsHandler = {
+                gate.await()
+                DatasourceResult.Success(expected)
+            },
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        try {
+            val query = SearchFilterOptionsQuery(serverId)
+            val first = async { fixture.repository.searchFilterOptions(query) }
+            val second = async { fixture.repository.searchFilterOptions(query) }
+            val third = async { fixture.repository.searchFilterOptions(query) }
+            runCurrent()
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+
+            gate.complete(Unit)
+            val results = awaitAll(first, second, third)
+            results.forEach { assertEquals(expected, assertSuccess(it)) }
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun searchFilterOptionsEvictsServerEntriesOnSessionUpdatedWithoutAffectingOtherServers() = runTest {
+        val secondServerId = ServerId("server-2")
+        val datasource = CountingMediaDatasource(
+            searchFilterOptionsHandler = { query ->
+                DatasourceResult.Success(SearchFilterOptions(genres = listOf("genre-${query.serverId.value}")))
+            },
+        )
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        settingsStore.writeString(
+            "emby.servers",
+            """
+            {"servers":[
+              {"id":"${serverId.value}","name":"Demo 1","baseUrl":"https://example-1.test","type":"Emby","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}},
+              {"id":"${secondServerId.value}","name":"Demo 2","baseUrl":"https://example-2.test","type":"Emby","session":{"sessionId":"session-2","userId":"user-1","userName":"Demo"}}
+            ]}
+            """.trimIndent(),
+        )
+        tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
+        tokenStore.write(RealServerRepository.tokenKey(secondServerId), "token-2")
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+        try {
+            assertSuccess(fixture.repository.searchFilterOptions(SearchFilterOptionsQuery(serverId)))
+            assertSuccess(fixture.repository.searchFilterOptions(SearchFilterOptionsQuery(secondServerId)))
+            assertEquals(2, datasource.searchFilterOptionsCalls)
+
+            fixture.repository.onSessionUpdated(serverId)
+
+            // server-2 remains cached (0 extra calls), while server-1 refetches.
+            assertSuccess(fixture.repository.searchFilterOptions(SearchFilterOptionsQuery(secondServerId)))
+            assertEquals(2, datasource.searchFilterOptionsCalls)
+
+            assertSuccess(fixture.repository.searchFilterOptions(SearchFilterOptionsQuery(serverId)))
+            assertEquals(3, datasource.searchFilterOptionsCalls)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun searchFilterOptionsDoesNotCacheFailuresAndIsolatesScopeAndFingerprint() = runTest {
+        val datasource = CountingMediaDatasource(
+            searchFilterOptionsFailure = DatasourceError.NetworkFailure("temporary outage"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        try {
+            val query = SearchFilterOptionsQuery(serverId)
+            val failure = fixture.repository.searchFilterOptions(query)
+            assertIs<DomainResult.Failure>(failure)
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+
+            // Failed response must not be cached.
+            datasource.searchFilterOptionsFailure = null
+            datasource.searchFilterOptionsResult = SearchFilterOptions(genres = listOf("User1"))
+            assertEquals(listOf("User1"), assertSuccess(fixture.repository.searchFilterOptions(query)).genres)
+            assertEquals(2, datasource.searchFilterOptionsCalls)
+
+            // Different user on same server must not share cached entry.
+            writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+            datasource.searchFilterOptionsResult = SearchFilterOptions(genres = listOf("User2"))
+            assertEquals(listOf("User2"), assertSuccess(fixture.repository.searchFilterOptions(query)).genres)
+            assertEquals(3, datasource.searchFilterOptionsCalls)
+
+            // Different session fingerprint (token change) for same user must not share cached entry.
+            fixture.tokenStore.write(RealServerRepository.tokenKey(serverId), "token-rotated")
+            datasource.searchFilterOptionsResult = SearchFilterOptions(genres = listOf("Rotated"))
+            assertEquals(listOf("Rotated"), assertSuccess(fixture.repository.searchFilterOptions(query)).genres)
+            assertEquals(4, datasource.searchFilterOptionsCalls)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
     /** 记录总线事件，用于验证后台刷新的回传（ADR-0041 Amendment / ADR-0052 Decision 5）。 */
     private class RecordingDataChangeBus(
         // 事件发出时的额外动作。取消时机 (c) 的用例用它取消调用方：`emit` 现在位于存储块内、
@@ -14094,6 +14233,9 @@ class CachingMediaRepositoryTest {
         // （genreId = null）行为不变。
         var secondaryBrowseItems: List<MediaItem> = emptyList(),
         val secondaryBrowseGenreId: GenreId = secondarySnapshotGenreId,
+        var searchFilterOptionsResult: SearchFilterOptions = SearchFilterOptions(),
+        var searchFilterOptionsFailure: DatasourceError? = null,
+        val searchFilterOptionsHandler: (suspend (SearchFilterOptionsQuery) -> DatasourceResult<SearchFilterOptions>)? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("test"), DatasourceKind.MediaServer, "Test")
         override val capabilities = DatasourceCapabilities()
@@ -14125,6 +14267,8 @@ class CachingMediaRepositoryTest {
         var favoritesCalls = 0
             private set
         var favoriteCalls = 0
+            private set
+        var searchFilterOptionsCalls = 0
             private set
         var collectionCountUserId: String? = null
             private set
@@ -14263,6 +14407,16 @@ class CachingMediaRepositoryTest {
             session: DatasourceAuthSession,
             query: SearchQuery,
         ): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+
+        override suspend fun searchFilterOptions(
+            session: DatasourceAuthSession,
+            query: SearchFilterOptionsQuery,
+        ): DatasourceResult<SearchFilterOptions> {
+            searchFilterOptionsCalls += 1
+            searchFilterOptionsHandler?.let { return it(query) }
+            return searchFilterOptionsFailure?.let { DatasourceResult.Failure(it) }
+                ?: DatasourceResult.Success(searchFilterOptionsResult)
+        }
 
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             detailsCalls++

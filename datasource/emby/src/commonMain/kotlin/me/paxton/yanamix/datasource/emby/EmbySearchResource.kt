@@ -33,6 +33,8 @@ import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -132,34 +134,67 @@ internal class EmbySearchResource(private val runtime: EmbyDatasourceRuntime) {
                 message = "搜索内容(含人物): keyword=${query.keyword}, includePeople=${query.includePeople}",
                 context = embyLogContext(LogDomain.Search, "搜索内容", session),
             )
-            val results = mutableListOf<SearchResult>()
-            if (query.mediaTypes.isNotEmpty()) {
-                when (val mediaResult = search(session, query.copy(includePeople = false))) {
-                    is DatasourceResult.Success -> results += mediaResult.value.items.map { SearchResult.Media(it) }
-                    is DatasourceResult.Failure -> return mediaResult
-                }
-            }
-            if (query.includePeople) {
-                val peopleResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
-                    request = EmbyRequest.get(
-                        endpoint = EmbyEndpoint.persons(),
-                        queryParameters = query.toEmbyPersonSearchQueryParameters(session.user.id.value),
-                    ),
-                    authContext = context,
-                )
-                when (peopleResult) {
-                    is DatasourceResult.Success -> {
-                        results += peopleResult.value.items.mapNotNull { item ->
-                            item.toPersonSearchItem(
-                                serverId = query.serverId,
-                                imageUrlFactory = client::imageUrl,
-                            )
-                        }.map { SearchResult.Person(it) }
+            val hasMedia = query.mediaTypes.isNotEmpty()
+            val hasPeople = query.includePeople
+            return when {
+                hasMedia && hasPeople -> coroutineScope {
+                    val mediaDeferred = async { search(session, query.copy(includePeople = false)) }
+                    val peopleDeferred = async {
+                        client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                            request = EmbyRequest.get(
+                                endpoint = EmbyEndpoint.persons(),
+                                queryParameters = query.toEmbyPersonSearchQueryParameters(session.user.id.value),
+                            ),
+                            authContext = context,
+                        )
                     }
-                    is DatasourceResult.Failure -> return peopleResult
+                    val mediaResult = mediaDeferred.await()
+                    if (mediaResult is DatasourceResult.Failure) {
+                        peopleDeferred.cancel()
+                        return@coroutineScope mediaResult
+                    }
+                    val peopleResult = peopleDeferred.await()
+                    if (peopleResult is DatasourceResult.Failure) {
+                        return@coroutineScope peopleResult
+                    }
+                    val mediaItems = (mediaResult as DatasourceResult.Success).value.items.map { SearchResult.Media(it) }
+                    val personItems = (peopleResult as DatasourceResult.Success).value.items.mapNotNull { item ->
+                        item.toPersonSearchItem(
+                            serverId = query.serverId,
+                            imageUrlFactory = client::imageUrl,
+                        )
+                    }.map { SearchResult.Person(it) }
+                    DatasourceResult.Success(PagedResult(mediaItems + personItems))
                 }
+                hasMedia -> when (val mediaResult = search(session, query.copy(includePeople = false))) {
+                    is DatasourceResult.Success -> DatasourceResult.Success(
+                        PagedResult(mediaResult.value.items.map { SearchResult.Media(it) }),
+                    )
+                    is DatasourceResult.Failure -> mediaResult
+                }
+                hasPeople -> when (
+                    val peopleResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                        request = EmbyRequest.get(
+                            endpoint = EmbyEndpoint.persons(),
+                            queryParameters = query.toEmbyPersonSearchQueryParameters(session.user.id.value),
+                        ),
+                        authContext = context,
+                    )
+                ) {
+                    is DatasourceResult.Success -> DatasourceResult.Success(
+                        PagedResult(
+                            peopleResult.value.items.mapNotNull { item ->
+                                item.toPersonSearchItem(
+                                    serverId = query.serverId,
+                                    imageUrlFactory = client::imageUrl,
+                                )
+                            }.map { SearchResult.Person(it) },
+                        ),
+                    )
+                    is DatasourceResult.Failure -> peopleResult
+                }
+                else -> DatasourceResult.Success(PagedResult(emptyList()))
             }
-            return DatasourceResult.Success(PagedResult(results))
         }
     }
 
@@ -296,30 +331,63 @@ internal class EmbySearchResource(private val runtime: EmbyDatasourceRuntime) {
             )
             val mediaParameters = searchFilterOptionsMediaQueryParameters(session.user.id.value)
 
-            val genres = when (val result = client.loadFilterOptions(EmbyEndpoint.genres(), mediaParameters, context)) {
-                is DatasourceResult.Success -> result.value.mapNotNull { it.name?.trim()?.takeIf { name -> name.isNotBlank() } }.distinct().sorted()
-                is DatasourceResult.Failure -> return result
+            return coroutineScope {
+                val genresDeferred = async { client.loadFilterOptions(EmbyEndpoint.genres(), mediaParameters, context) }
+                val tagsDeferred = async { client.loadFilterOptions(EmbyEndpoint.tags(), mediaParameters, context) }
+                val yearsDeferred = async { client.loadFilterOptions(EmbyEndpoint.years(), mediaParameters, context) }
+                val officialRatingsDeferred = async {
+                    client.loadFilterOptions(EmbyEndpoint.officialRatings(), mediaParameters, context)
+                }
+
+                val genresResult = genresDeferred.await()
+                if (genresResult is DatasourceResult.Failure) {
+                    tagsDeferred.cancel()
+                    yearsDeferred.cancel()
+                    officialRatingsDeferred.cancel()
+                    return@coroutineScope genresResult
+                }
+                val tagsResult = tagsDeferred.await()
+                if (tagsResult is DatasourceResult.Failure) {
+                    yearsDeferred.cancel()
+                    officialRatingsDeferred.cancel()
+                    return@coroutineScope tagsResult
+                }
+                val yearsResult = yearsDeferred.await()
+                if (yearsResult is DatasourceResult.Failure) {
+                    officialRatingsDeferred.cancel()
+                    return@coroutineScope yearsResult
+                }
+                val officialRatingsResult = officialRatingsDeferred.await()
+                if (officialRatingsResult is DatasourceResult.Failure) {
+                    return@coroutineScope officialRatingsResult
+                }
+
+                val genres = (genresResult as DatasourceResult.Success).value
+                    .mapNotNull { it.name?.trim()?.takeIf { name -> name.isNotBlank() } }
+                    .distinct()
+                    .sorted()
+                val tags = (tagsResult as DatasourceResult.Success).value
+                    .mapNotNull { it.name?.trim()?.takeIf { name -> name.isNotBlank() } }
+                    .distinct()
+                    .sorted()
+                val years = (yearsResult as DatasourceResult.Success).value
+                    .mapNotNull { it.toProductionYearOrNull() }
+                    .distinct()
+                    .sortedDescending()
+                val officialRatings = (officialRatingsResult as DatasourceResult.Success).value
+                    .mapNotNull { it.name?.trim()?.takeIf { rating -> rating.isNotBlank() } }
+                    .distinct()
+                    .sorted()
+
+                DatasourceResult.Success(
+                    SearchFilterOptions(
+                        genres = genres,
+                        tags = tags,
+                        years = years,
+                        officialRatings = officialRatings,
+                    ),
+                )
             }
-            val tags = when (val result = client.loadFilterOptions(EmbyEndpoint.tags(), mediaParameters, context)) {
-                is DatasourceResult.Success -> result.value.mapNotNull { it.name?.trim()?.takeIf { name -> name.isNotBlank() } }.distinct().sorted()
-                is DatasourceResult.Failure -> return result
-            }
-            val years = when (val result = client.loadFilterOptions(EmbyEndpoint.years(), mediaParameters, context)) {
-                is DatasourceResult.Success -> result.value.mapNotNull { it.toProductionYearOrNull() }.distinct().sortedDescending()
-                is DatasourceResult.Failure -> return result
-            }
-            val officialRatings = when (val result = client.loadFilterOptions(EmbyEndpoint.officialRatings(), mediaParameters, context)) {
-                is DatasourceResult.Success -> result.value.mapNotNull { it.name?.trim()?.takeIf { rating -> rating.isNotBlank() } }.distinct().sorted()
-                is DatasourceResult.Failure -> return result
-            }
-            return DatasourceResult.Success(
-                SearchFilterOptions(
-                    genres = genres,
-                    tags = tags,
-                    years = years,
-                    officialRatings = officialRatings,
-                ),
-            )
         }
     }
 
