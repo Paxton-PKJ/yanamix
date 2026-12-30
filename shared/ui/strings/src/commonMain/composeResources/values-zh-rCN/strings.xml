@@ -331,6 +331,7 @@
     <string name="details_external_links_title">外部链接</string>
     <string name="details_failed_sync_favorite">收藏同步失败</string>
     <string name="details_failed_sync_progress">播放进度同步失败</string>
+    <string name="details_failed_sync_stop">播放停止同步失败</string>
     <string name="details_failed_sync_watched">观看状态同步失败</string>
     <string name="details_favorite">收藏</string>
     <string name="details_favorite_active">已收藏</string>

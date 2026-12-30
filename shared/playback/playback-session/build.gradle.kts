@@ -11,6 +11,7 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(projects.shared.playback.playbackTesting)
+            implementation(libs.kotlinx.coroutines.test)
         }
     }
 }

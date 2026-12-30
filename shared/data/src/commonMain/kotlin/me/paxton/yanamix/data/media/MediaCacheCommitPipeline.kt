@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.domain.error.DomainError
@@ -16,15 +17,16 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 
 internal class MediaCacheCommitPipeline(
+    private val sqlCacheLifecycle: SqlCacheLifecycle,
     private val inFlightCoordinator: CacheInFlightCoordinator,
     private val monotonicClock: () -> Long,
     private val logger: AppLogger?,
-    // A YanamixCache instance owns one SqlDriver. Different cache identities may fetch in parallel,
-    // but SQLite/JDBC rejects overlapping transactions on that shared driver. Sharing the same mutex
-    // with SqlCacheLifecycle invalidations serializes cache writes and clears without nested locks.
-    private val cacheWriteMutex: Mutex = Mutex(),
     private val readSession: suspend (ServerId) -> DatasourceAuthSession?,
 ) {
+    // A YanamixCache instance owns one SqlDriver. Different cache identities may fetch in parallel,
+    // but SQLite/JDBC rejects overlapping transactions on that shared driver. Sharing
+    // SqlCacheLifecycle.writeMutex also serializes all cache writes against lifecycle table clears.
+    private val cacheWriteMutex: Mutex get() = sqlCacheLifecycle.writeMutex
     /**
      * [cacheWriteMutex] 的观测标识（CT.4，ADR-0075）：**每个仓储实例各有一个**，使不同实例的记录
      * 不会被误并成同一把锁。取值与业务无关，不标识请求、操作或用户，也不参与任何业务判断。
@@ -252,12 +254,12 @@ internal class MediaCacheCommitPipeline(
         // 计时归属是**显式参数**，不是仓库级「当前尝试」字段：writeCachedItems 还会从
         // PendingOperationStore 的 episodeSummaryMaterializer 旁路进入（不经 cacheWriteMutex、
         // 也不经本方法），若靠共享字段推断归属，那条旁路会被误记进另一次尝试。
-        var rejectedBySession = false
-        fun logSessionChanged() {
+        var rejectionOutcome: CommitAttemptOutcome? = null
+        fun logCommitRejected(message: String, rejectionReason: String) {
             logger?.log(
                 LogLevel.Warning,
                 tag = cacheLogTag,
-                message = "缓存刷新提交被拒绝：会话身份已变化",
+                message = message,
                 context = LogContext(
                     domain = LogDomain.Library,
                     extras = mapOf(
@@ -270,7 +272,7 @@ internal class MediaCacheCommitPipeline(
                         LogContext.EXTRA_CACHE_KIND to context.kind.name,
                         LogContext.EXTRA_CACHE_INTENT to context.intent.name,
                         LogContext.EXTRA_CACHE_COMMIT to "rejected",
-                        LogContext.EXTRA_CACHE_COMMIT_REJECTION to "session_changed",
+                        LogContext.EXTRA_CACHE_COMMIT_REJECTION to rejectionReason,
                     ),
                 ),
             )
@@ -287,12 +289,17 @@ internal class MediaCacheCommitPipeline(
                     readSession(context.snapshot.scope.serverId)?.fingerprint() == context.snapshot.fingerprint
                 }
                 if (!fingerprintMatches) {
-                    rejectedBySession = true
-                    logSessionChanged()
+                    rejectionOutcome = CommitAttemptOutcome.RejectedSession
+                    logCommitRejected("缓存刷新提交被拒绝：会话身份已变化", "session_changed")
+                    return@commitIfCurrent false
+                }
+                if (!sqlCacheLifecycle.isCurrentWriteEpoch(context.snapshot.scope, context.writeEpoch)) {
+                    rejectionOutcome = CommitAttemptOutcome.RejectedGeneration
+                    logCommitRejected("缓存刷新提交被拒绝：缓存代际已失效", "generation_changed")
                     return@commitIfCurrent false
                 }
                 timing.open(CommitTimingPhase.BusinessLockWait)
-                val wrote = try {
+                val committedInLock = try {
                     // CT.4：与 CT.1 的 business_lock_wait 是**两次独立观测**——本记录的 wait_start 在进入
                     // 取锁动作之前，两者互不替代，也**不移动** CT.1 的任何计时起止。
                     val attempt = beginCacheWriteLockAttempt(CacheWriteLockOperation.CommitRefresh, path)
@@ -304,12 +311,16 @@ internal class MediaCacheCommitPipeline(
                         if (!canCommit()) {
                             return@runObservedCacheWriteLock false
                         }
-                        // Authoritative session re-check inside cacheWriteMutex (aligned with #56):
-                        // same-account re-login / token rotation or logout may occur while waiting
-                        // for the write lock without clearing cache tables.
+                        // Authoritative re-check inside writeMutex: invalidation or session revocation
+                        // may have occurred while waiting to acquire the write lock.
+                        if (!sqlCacheLifecycle.isCurrentWriteEpoch(context.snapshot.scope, context.writeEpoch)) {
+                            rejectionOutcome = CommitAttemptOutcome.RejectedGeneration
+                            logCommitRejected("缓存刷新提交被拒绝：缓存代际已失效", "generation_changed")
+                            return@runObservedCacheWriteLock false
+                        }
                         if (readSession(context.snapshot.scope.serverId)?.fingerprint() != context.snapshot.fingerprint) {
-                            rejectedBySession = true
-                            logSessionChanged()
+                            rejectionOutcome = CommitAttemptOutcome.RejectedSession
+                            logCommitRejected("缓存刷新提交被拒绝：会话身份已变化", "session_changed")
                             return@runObservedCacheWriteLock false
                         }
                         timing.open(CommitTimingPhase.Write)
@@ -327,7 +338,7 @@ internal class MediaCacheCommitPipeline(
                     // 已正常关闭时这里是空操作。
                     timing.closeIfOpen(CommitTimingPhase.BusinessLockWait, interrupted = true)
                 }
-                wrote
+                committedInLock
             }
         } catch (error: Throwable) {
             timing.closeIfOpen(CommitTimingPhase.CoordinatorEnter, interrupted = true)
@@ -350,7 +361,7 @@ internal class MediaCacheCommitPipeline(
             context,
             when {
                 committed -> CommitAttemptOutcome.Completed
-                rejectedBySession -> CommitAttemptOutcome.RejectedSession
+                rejectionOutcome != null -> rejectionOutcome!!
                 else -> CommitAttemptOutcome.RejectedGeneration
             },
             errorKind = null,

@@ -73,6 +73,7 @@ import me.paxton.yanamix.ui.strings.common_retry
 import me.paxton.yanamix.ui.strings.details_chapter_section_title
 import me.paxton.yanamix.ui.strings.details_failed_sync_favorite
 import me.paxton.yanamix.ui.strings.details_failed_sync_progress
+import me.paxton.yanamix.ui.strings.details_failed_sync_stop
 import me.paxton.yanamix.ui.strings.details_failed_sync_watched
 import me.paxton.yanamix.ui.strings.details_loading
 import me.paxton.yanamix.ui.strings.details_season_watched_refresh_error
@@ -578,6 +579,7 @@ internal fun failedOperationLabel(
             PendingOperationKind.SetFavorite -> Res.string.details_failed_sync_favorite
             PendingOperationKind.SetWatched -> Res.string.details_failed_sync_watched
             PendingOperationKind.SetProgress -> Res.string.details_failed_sync_progress
+            PendingOperationKind.ReportStop -> Res.string.details_failed_sync_stop
         },
     )
     return prefix + detail
@@ -596,6 +598,7 @@ internal suspend fun resolveFailedOperationLabel(
             PendingOperationKind.SetFavorite -> Res.string.details_failed_sync_favorite
             PendingOperationKind.SetWatched -> Res.string.details_failed_sync_watched
             PendingOperationKind.SetProgress -> Res.string.details_failed_sync_progress
+            PendingOperationKind.ReportStop -> Res.string.details_failed_sync_stop
         },
     )
     return prefix + detail

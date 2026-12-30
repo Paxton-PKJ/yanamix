@@ -44,6 +44,15 @@ class DetailsFailureTextTest {
                 "Favorite sync failed: 404",
                 resolveFailedOperationLabel(operation, AppDisplayLanguage.English),
             )
+            val stopOperation = operation.copy(kind = PendingOperationKind.ReportStop)
+            assertEquals(
+                "播放停止同步失败: 404",
+                resolveFailedOperationLabel(stopOperation, AppDisplayLanguage.SimplifiedChinese),
+            )
+            assertEquals(
+                "Playback stop sync failed: 404",
+                resolveFailedOperationLabel(stopOperation, AppDisplayLanguage.English),
+            )
             val retryZh = UiText.Resource(Res.string.common_retry).resolve(AppDisplayLanguage.SimplifiedChinese)
             val retryEn = UiText.Resource(Res.string.common_retry).resolve(AppDisplayLanguage.English)
             val discardZh = UiText.Resource(Res.string.common_discard).resolve(AppDisplayLanguage.SimplifiedChinese)

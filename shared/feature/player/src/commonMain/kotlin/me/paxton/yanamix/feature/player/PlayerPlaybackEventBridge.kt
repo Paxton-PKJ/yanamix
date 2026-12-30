@@ -1,7 +1,8 @@
 package me.paxton.yanamix.feature.player
 
 import kotlin.time.Duration
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
@@ -25,6 +26,14 @@ class PlayerPlaybackEventBridge(
     private var started: Boolean = false
     private var playingObserved: Boolean = false
     private var terminalReported: Boolean = false
+    private var terminalInFlightCount: Int = 0
+    private val terminalInFlight: Boolean
+        get() = terminalInFlightCount > 0
+    private val terminalStateMutex = Mutex()
+    // Serializes local-only terminal transitions (reportStopped / close) so concurrent stop+close
+    // never duplicate local persistence. reportCompleted (which may await remote server confirmation)
+    // deliberately does NOT hold this mutex so manual exit/switch never blocks on remote HTTP.
+    private val localTerminalMutex = Mutex()
 
     // 播放上报全程发生在播放器内，故在本桥的两个公开入口（onEvent / close）统一绑定播放器页面归属，
     // 使上报链路（PlaybackUseCase → EmbyPlaybackReporter → HTTP）的日志自动带上「播放器」
@@ -42,24 +51,7 @@ class PlayerPlaybackEventBridge(
 
     internal suspend fun onEventWithOutcome(event: PlayerEvent): BridgeEventOutcome = withPageScope(PlayerPageScope) {
         if (event is PlayerEvent.PlaybackCompleted) {
-            if (terminalReported) {
-                BridgeEventOutcome(
-                    result = DomainResult.Success(Unit),
-                    completionReported = false,
-                )
-            } else {
-                terminalReported = true
-                val result = try {
-                    playbackUseCase.reportCompleted(session, currentPosition)
-                } catch (error: CancellationException) {
-                    terminalReported = false
-                    throw error
-                }
-                BridgeEventOutcome(
-                    result = result,
-                    completionReported = true,
-                )
-            }
+            reportCompletedOnceWithOutcome()
         } else {
             BridgeEventOutcome(
                 result = dispatchEvent(event),
@@ -71,7 +63,7 @@ class PlayerPlaybackEventBridge(
     private suspend fun dispatchEvent(event: PlayerEvent): DomainResult<Unit> = when (event) {
         is PlayerEvent.PositionChanged -> {
             currentPosition = event.position.position
-            if ((started || playingObserved) && !terminalReported) {
+            if ((started || playingObserved) && !terminalReported && !terminalInFlight) {
                 playbackUseCase.reportProgress(
                     session = session,
                     position = currentPosition,
@@ -95,7 +87,7 @@ class PlayerPlaybackEventBridge(
             PlayerState.Stopped -> reportStoppedOnce()
             else -> DomainResult.Success(Unit)
         }
-        is PlayerEvent.PlaybackCompleted -> reportCompletedOnce()
+        is PlayerEvent.PlaybackCompleted -> reportCompletedOnceWithOutcome().result
         is PlayerEvent.TracksChanged -> persistUserTrackSelection(event)
         is PlayerEvent.BufferingChanged,
         is PlayerEvent.SourceChanged,
@@ -117,32 +109,18 @@ class PlayerPlaybackEventBridge(
     private suspend fun closeInner(
         finalPosition: Duration?,
         playbackStarted: Boolean,
-    ): DomainResult<Unit> {
-        if (finalPosition != null) {
-            currentPosition = finalPosition
-        }
-        if (playbackStarted) {
-            playingObserved = true
-        }
-        if (terminalReported) return DomainResult.Success(Unit)
-        terminalReported = true
+    ): DomainResult<Unit> = reportTerminalNonBlocking(
+        overrideFinalPosition = finalPosition,
+        overridePlaybackStarted = playbackStarted,
+    ) { resolvedPosition, hasPlaybackActivity ->
         // 退出与换集时若本会话已进入播放且尚未终态上报，显式通过 reportStopped 持久化最终播放位置；
         // 未起播的预备会话仍走 playbackUseCase.close(session) 清理，不伪造停止上报。
-        // 若关闭返回 Failure 或抛出异常（含 CancellationException），回滚 terminalReported，
+        // 若关闭返回 Failure 或抛出异常（含 CancellationException），terminalReported 保持未置位，
         // 确保后续重试关闭不会假报已完成。
-        return try {
-            val result = if (started || playingObserved) {
-                playbackUseCase.reportStopped(session, currentPosition)
-            } else {
-                playbackUseCase.close(session)
-            }
-            if (result is DomainResult.Failure) {
-                terminalReported = false
-            }
-            result
-        } catch (error: Throwable) {
-            terminalReported = false
-            throw error
+        if (hasPlaybackActivity) {
+            playbackUseCase.reportStopped(session, resolvedPosition)
+        } else {
+            playbackUseCase.close(session)
         }
     }
 
@@ -173,7 +151,7 @@ class PlayerPlaybackEventBridge(
         }
 
     private suspend fun reportStartedOnce(): DomainResult<Unit> {
-        if (started || terminalReported) return DomainResult.Success(Unit)
+        if (started || terminalReported || terminalInFlight) return DomainResult.Success(Unit)
         return when (val result = playbackUseCase.reportStarted(session, currentPosition)) {
             is DomainResult.Success -> {
                 started = true
@@ -183,19 +161,12 @@ class PlayerPlaybackEventBridge(
         }
     }
 
-    private suspend fun reportStoppedOnce(): DomainResult<Unit> {
-        if (terminalReported) return DomainResult.Success(Unit)
-        terminalReported = true
-        return try {
-            playbackUseCase.reportStopped(session, currentPosition)
-        } catch (error: CancellationException) {
-            terminalReported = false
-            throw error
-        }
+    private suspend fun reportStoppedOnce(): DomainResult<Unit> = reportTerminalNonBlocking { finalPosition, _ ->
+        playbackUseCase.reportStopped(session, finalPosition)
     }
 
     private suspend fun reportProgressCheckpoint(isPaused: Boolean): DomainResult<Unit> {
-        if ((!started && !playingObserved) || terminalReported) return DomainResult.Success(Unit)
+        if ((!started && !playingObserved) || terminalReported || terminalInFlight) return DomainResult.Success(Unit)
         return playbackUseCase.reportProgress(
             session = session,
             position = currentPosition,
@@ -212,14 +183,64 @@ class PlayerPlaybackEventBridge(
         return reportProgressCheckpoint(isPaused)
     }
 
-    private suspend fun reportCompletedOnce(): DomainResult<Unit> {
-        if (terminalReported) return DomainResult.Success(Unit)
-        terminalReported = true
+    private suspend fun reportCompletedOnceWithOutcome(): BridgeEventOutcome {
+        val finalPosition = terminalStateMutex.withLock {
+            if (terminalReported || terminalInFlight) {
+                return BridgeEventOutcome(
+                    result = DomainResult.Success(Unit),
+                    completionReported = false,
+                )
+            }
+            terminalInFlightCount++
+            currentPosition
+        }
+        var succeeded = false
         return try {
-            playbackUseCase.reportCompleted(session, currentPosition)
-        } catch (error: CancellationException) {
-            terminalReported = false
-            throw error
+            val result = playbackUseCase.reportCompleted(session, finalPosition)
+            succeeded = result is DomainResult.Success
+            BridgeEventOutcome(
+                result = result,
+                completionReported = true,
+            )
+        } finally {
+            terminalStateMutex.withLock {
+                if (succeeded) terminalReported = true
+                terminalInFlightCount = (terminalInFlightCount - 1).coerceAtLeast(0)
+            }
+        }
+    }
+
+    /**
+     * Executes a local-only terminal transition (`reportStopped` / `close`) serialized by
+     * [localTerminalMutex] so concurrent `stop` + `close` do not duplicate terminal calls, while
+     * never blocking on [reportCompletedOnce]'s remote confirmation wait.
+     */
+    private suspend fun reportTerminalNonBlocking(
+        overrideFinalPosition: Duration? = null,
+        overridePlaybackStarted: Boolean = false,
+        report: suspend (finalPosition: Duration, hasPlaybackActivity: Boolean) -> DomainResult<Unit>,
+    ): DomainResult<Unit> = localTerminalMutex.withLock {
+        val snapshot = terminalStateMutex.withLock {
+            if (overrideFinalPosition != null) {
+                currentPosition = overrideFinalPosition
+            }
+            if (overridePlaybackStarted) {
+                playingObserved = true
+            }
+            if (terminalReported) return@withLock null
+            terminalInFlightCount++
+            currentPosition to (started || playingObserved)
+        } ?: return@withLock DomainResult.Success(Unit)
+        var succeeded = false
+        try {
+            val result = report(snapshot.first, snapshot.second)
+            succeeded = result is DomainResult.Success
+            result
+        } finally {
+            terminalStateMutex.withLock {
+                if (succeeded) terminalReported = true
+                terminalInFlightCount = (terminalInFlightCount - 1).coerceAtLeast(0)
+            }
         }
     }
 }

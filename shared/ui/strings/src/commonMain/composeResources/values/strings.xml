@@ -331,6 +331,7 @@
     <string name="details_external_links_title">External Links</string>
     <string name="details_failed_sync_favorite">Favorite sync failed</string>
     <string name="details_failed_sync_progress">Playback progress sync failed</string>
+    <string name="details_failed_sync_stop">Playback stop sync failed</string>
     <string name="details_failed_sync_watched">Watched state sync failed</string>
     <string name="details_favorite">Favorite</string>
     <string name="details_favorite_active">Favorited</string>
