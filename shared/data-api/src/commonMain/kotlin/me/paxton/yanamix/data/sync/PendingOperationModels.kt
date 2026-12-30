@@ -13,6 +13,7 @@ enum class PendingOperationKind {
     SetFavorite,
     SetWatched,
     SetProgress,
+    ReportStop,
 }
 
 enum class PendingOperationState {

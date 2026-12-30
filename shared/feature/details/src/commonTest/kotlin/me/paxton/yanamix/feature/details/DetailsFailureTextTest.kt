@@ -31,6 +31,9 @@ class DetailsFailureTextTest {
 
         assertEquals("收藏同步失败: 404", failedOperationLabel(AppDisplayLanguage.SimplifiedChinese, operation))
         assertEquals("Favorite sync failed: 404", failedOperationLabel(AppDisplayLanguage.English, operation))
+        val stopOperation = operation.copy(kind = PendingOperationKind.ReportStop)
+        assertEquals("播放停止同步失败: 404", failedOperationLabel(AppDisplayLanguage.SimplifiedChinese, stopOperation))
+        assertEquals("Playback stop sync failed: 404", failedOperationLabel(AppDisplayLanguage.English, stopOperation))
         assertNotEquals(
             failedRetryLabel(AppDisplayLanguage.SimplifiedChinese),
             failedRetryLabel(AppDisplayLanguage.English),
