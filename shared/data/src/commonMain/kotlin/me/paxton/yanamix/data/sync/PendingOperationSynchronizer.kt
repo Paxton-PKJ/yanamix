@@ -25,6 +25,7 @@ import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.WatchStateReport
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.ServerId
@@ -355,18 +356,32 @@ class PendingOperationSynchronizer(
             )
         logRequestStarted(operation)
         val result = try {
-            reporter.reportProgress(
-                PlaybackProgressReport(
-                    serverId = session.serverId,
-                    userId = session.user.id,
-                    mediaId = me.paxton.yanamix.domain.id.MediaId(operation.entityId),
-                    position = positionMs.milliseconds,
-                    duration = payload.durationMs?.milliseconds,
-                    isPaused = payload.isPaused,
-                    playSessionId = payload.playSessionId,
-                    mediaSourceId = payload.mediaSourceId,
-                ),
-            )
+            if (payload.isStop) {
+                reporter.reportStop(
+                    PlaybackStopReport(
+                        serverId = session.serverId,
+                        userId = session.user.id,
+                        mediaId = me.paxton.yanamix.domain.id.MediaId(operation.entityId),
+                        position = positionMs.milliseconds,
+                        duration = payload.durationMs?.milliseconds,
+                        playSessionId = payload.playSessionId,
+                        mediaSourceId = payload.mediaSourceId,
+                    ),
+                )
+            } else {
+                reporter.reportProgress(
+                    PlaybackProgressReport(
+                        serverId = session.serverId,
+                        userId = session.user.id,
+                        mediaId = me.paxton.yanamix.domain.id.MediaId(operation.entityId),
+                        position = positionMs.milliseconds,
+                        duration = payload.durationMs?.milliseconds,
+                        isPaused = payload.isPaused,
+                        playSessionId = payload.playSessionId,
+                        mediaSourceId = payload.mediaSourceId,
+                    ),
+                )
+            }
         } catch (error: CancellationException) {
             logRequestCancelled(operation, error)
             throw error

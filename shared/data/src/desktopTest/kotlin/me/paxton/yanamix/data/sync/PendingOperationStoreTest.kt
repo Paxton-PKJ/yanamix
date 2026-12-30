@@ -36,7 +36,13 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
+import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.WatchStatus
+import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -95,6 +101,97 @@ class PendingOperationStoreTest {
 
         assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
         assertTrue(ids.zipWithNext().all { (previous, current) -> current > previous })
+    }
+
+    @Test
+    fun enqueueStopSupersedesPendingProgressAndReplaysStrictlyAfterInFlightProgress() = runTest {
+        var now = 1_000L
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { now })
+
+        // 1. Existing Pending SetProgress is atomically superseded by enqueueStop under the same coalesce key.
+        val pendingProgress = store.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = ServerId("server-1"),
+                userId = UserId("user-1"),
+                mediaId = MediaId("media-1"),
+                position = 35.minutes,
+                duration = 60.minutes,
+                playSessionId = "play-1",
+                mediaSourceId = "source-1",
+            ),
+            lastPlayedEpochMs = 1_000L,
+        )
+        now = 2_000L
+        val coalescedStop = store.enqueueStop(
+            PlaybackStopReport(
+                serverId = ServerId("server-1"),
+                userId = UserId("user-1"),
+                mediaId = MediaId("media-1"),
+                position = 40.minutes,
+                duration = 60.minutes,
+                playSessionId = "play-1",
+                mediaSourceId = "source-1",
+            ),
+            lastPlayedEpochMs = 2_000L,
+        )
+
+        assertTrue(coalescedStop.id > pendingProgress.id)
+        assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
+        val decodedStop = decodePendingProgressPayload(coalescedStop.payload)
+        assertEquals(40.minutes.inWholeMilliseconds, decodedStop.positionMs)
+        assertTrue(decodedStop.isStop)
+
+        // 2. When a SetProgress row is already InFlight, enqueueStop queues behind it and drainBucket
+        // processes the InFlight progress first and the stop strictly second.
+        val cache2 = YanamixCache(newDriver())
+        val store2 = PendingOperationStore(cache2, clock = { now })
+        store2.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = ServerId("server-1"),
+                userId = UserId("user-1"),
+                mediaId = MediaId("media-2"),
+                position = 35.minutes,
+                duration = 60.minutes,
+            ),
+            lastPlayedEpochMs = 3_000L,
+        )
+        val replayed = mutableListOf<Pair<Long, Boolean>>()
+        var stopEnqueued = false
+        store2.drainBucket("server-1", "user-1", "media-2") { op ->
+            val payload = decodePendingProgressPayload(op.payload)
+            replayed += payload.positionMs!! to payload.isStop
+            if (!stopEnqueued) {
+                stopEnqueued = true
+                store2.enqueueStop(
+                    PlaybackStopReport(
+                        serverId = ServerId("server-1"),
+                        userId = UserId("user-1"),
+                        mediaId = MediaId("media-2"),
+                        position = 40.minutes,
+                        duration = 60.minutes,
+                    ),
+                    lastPlayedEpochMs = 4_000L,
+                )
+            }
+            store2.completeProgress(
+                id = op.id,
+                positionMs = payload.positionMs,
+                durationMs = payload.durationMs,
+                lastPlayedEpochMs = payload.lastPlayedEpochMs!!,
+                responseReceivedAtEpochMs = 5_000L,
+            )
+            PendingOperationDisposition.Completed
+        }
+
+        assertEquals(
+            listOf(
+                35.minutes.inWholeMilliseconds to false,
+                40.minutes.inWholeMilliseconds to true,
+            ),
+            replayed,
+        )
+        assertEquals(0L, store2.countByBucket("server-1", "user-1", "media-2"))
     }
 
     @Test

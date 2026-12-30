@@ -1,12 +1,18 @@
 package me.paxton.yanamix.data.playback
 
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.withContext
+import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.sync.decodePendingProgressPayload
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
@@ -57,6 +63,8 @@ class RealPlaybackUseCase(
      */
     private val playbackTracksCache: PlaybackTracksCache? = null,
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
+    private val cache: YanamixCache? = null,
+    private val storageContext: CoroutineContext = EmptyCoroutineContext,
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
@@ -94,7 +102,11 @@ class RealPlaybackUseCase(
                 null
             }
         }
-        val resumePosition = if (request.resume) detail?.watchedState?.position else null
+        val resumePosition = if (request.resume) {
+            readPendingResumePosition(session, request.ref) ?: detail?.watchedState?.position
+        } else {
+            null
+        }
         val episodeContext = detail?.let { resolveEpisodeContext(session, request.ref, it) }
         val mediaWithMetadata = media.copy(
             title = detail?.title,
@@ -277,6 +289,31 @@ class RealPlaybackUseCase(
 
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? =
         readStoredSession(serverId, settingsStore, tokenStore)
+
+    private suspend fun readPendingResumePosition(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): PlaybackPosition? {
+        val localCache = cache ?: return null
+        val effective = withContext(storageContext) {
+            localCache.cachedMediaUserStateQueries
+                .selectEffectiveByMediaIds(
+                    server_id = session.serverId.value,
+                    user_id = session.user.id.value,
+                    media_id = listOf(ref.mediaId.value),
+                )
+                .executeAsOneOrNull()
+        } ?: return null
+        val progressId = effective.progress_id ?: return null
+        val watchedId = effective.watched_id
+        if (watchedId != null && watchedId >= progressId) return null
+        val payload = effective.progress_payload?.let(::decodePendingProgressPayload) ?: return null
+        val positionMs = payload.positionMs ?: return null
+        return PlaybackPosition(
+            position = positionMs.milliseconds,
+            duration = payload.durationMs?.milliseconds,
+        )
+    }
 
     private suspend fun readPlaybackPreference(): PlaybackPreference {
         val systemLanguage = systemLanguageProvider.currentLanguageTag()?.takeIf { it.isNotBlank() }

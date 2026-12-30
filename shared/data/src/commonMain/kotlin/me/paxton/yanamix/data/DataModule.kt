@@ -13,6 +13,7 @@ import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
 import me.paxton.yanamix.data.sync.SyncQueueObserver
 import me.paxton.yanamix.data.sync.enqueueProgress
+import me.paxton.yanamix.data.sync.enqueueStop
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.icon.RealIconPackRepository
@@ -49,6 +50,7 @@ import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackProgressSink
 import me.paxton.yanamix.playback.session.PlaybackSessionManager
+import me.paxton.yanamix.playback.session.PlaybackStopSink
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -78,6 +80,12 @@ val dataRealServerModule get() = module {
                 // 注：本注释刻意不写出那两个带括号的调用形态，免得下次同款 grep 被这行命中。
                 withNewTrace {
                     get<PendingOperationStore>().enqueueProgress(report)
+                    me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
+                }
+            },
+            stopSink = PlaybackStopSink { report ->
+                withNewTrace {
+                    get<PendingOperationStore>().enqueueStop(report)
                     me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
                 }
             },
@@ -273,6 +281,8 @@ val dataRealServerModule get() = module {
             trackSelectionRepository = get<TrackSelectionRepository>(),
             playbackTracksCache = get<PlaybackTracksCacheStore>(),
             playbackCacheCoordinator = get<CacheInFlightCoordinator>(),
+            cache = get<YanamixCache>(),
+            storageContext = Dispatchers.IO,
         )
     } binds arrayOf(PlaybackUseCase::class, CachedPlaybackTracksSource::class)
     // 进度条悬停预览缩略图（只读元数据 + 图片 URL，不建播放会话）。

@@ -5,6 +5,7 @@ import kotlinx.serialization.encodeToString
 import me.paxton.yanamix.data.serialization.DataJson
 import kotlinx.serialization.Serializable
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
 
 /** Structured payload for a local-first SetProgress operation. */
 @Serializable
@@ -17,6 +18,9 @@ internal data class PendingProgressPayload(
     // Defaults keep existing queued payloads readable without inventing a playback session.
     val playSessionId: String? = null,
     val mediaSourceId: String? = null,
+    // Terminal playback stop/completion flag. Defaults to false so already-queued
+    // SetProgress payloads remain backward-compatible and replay via reportProgress.
+    val isStop: Boolean = false,
 )
 
 private val pendingProgressJson = DataJson.strictQueuePayload
@@ -38,6 +42,29 @@ suspend fun PendingOperationStore.enqueueProgress(
                 isPaused = report.isPaused,
                 playSessionId = report.playSessionId,
                 mediaSourceId = report.mediaSourceId,
+            ),
+        ),
+    ),
+)
+
+suspend fun PendingOperationStore.enqueueStop(
+    report: PlaybackStopReport,
+    lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
+): PendingOperationRecord = enqueue(
+    PendingOperationInput(
+        serverId = report.serverId.value,
+        userId = report.userId.value,
+        entityId = report.mediaId.value,
+        kind = PendingOperationKind.SetProgress,
+        payload = pendingProgressJson.encodeToString(
+            PendingProgressPayload(
+                positionMs = report.position.inWholeMilliseconds,
+                durationMs = report.duration?.inWholeMilliseconds,
+                lastPlayedEpochMs = lastPlayedEpochMs,
+                isPaused = false,
+                playSessionId = report.playSessionId,
+                mediaSourceId = report.mediaSourceId,
+                isStop = true,
             ),
         ),
     ),

@@ -22,6 +22,7 @@ class DefaultPlaybackSessionManager(
     private val reportingPolicy: PlaybackReportingPolicy = PlaybackReportingPolicy(),
     private val reportClock: PlaybackReportClock = PlaybackReportClock.monotonic(),
     private val progressSink: PlaybackProgressSink? = null,
+    private val stopSink: PlaybackStopSink? = null,
     // Notifies off-screen pages (library continue-watching, details) after a playback-end report
     // succeeds so they re-read on next visible. Optional so existing tests can construct without it;
     // null means no notification (pure session bookkeeping, unchanged behavior). See ADR-0041.
@@ -212,18 +213,16 @@ class DefaultPlaybackSessionManager(
         position: Duration,
         removeWhenStopped: Boolean,
     ): DomainResult<Unit> {
-        val reporter = state.reporter ?: return reporterUnsupported()
-        return reporter.reportStop(
-            PlaybackStopReport(
-                serverId = state.mediaRef.serverId,
-                userId = state.userId,
-                mediaId = state.mediaRef.mediaId,
-                position = position,
-                duration = state.media.duration,
-                playSessionId = state.playSessionId,
-                mediaSourceId = state.mediaSourceId,
-            )
-        ).mapReporterResult {
+        val report = PlaybackStopReport(
+            serverId = state.mediaRef.serverId,
+            userId = state.userId,
+            mediaId = state.mediaRef.mediaId,
+            position = position,
+            duration = state.media.duration,
+            playSessionId = state.playSessionId,
+            mediaSourceId = state.mediaSourceId,
+        )
+        val onSuccess: () -> Unit = {
             if (removeWhenStopped) {
                 activeSession = null
                 lastClosedSessionRef = state.ref
@@ -234,6 +233,29 @@ class DefaultPlaybackSessionManager(
             // 故只通知“该 ref 的播放进度/继续观看条目可能已变”，由订阅方重读，不伪造 watched 布尔（见 ADR-0041）。
             dataChangeBus?.emit(DataChangeEvent.PlaybackProgressChanged(state.mediaRef))
         }
+        val result = try {
+            stopSink?.enqueue(report)?.let { domainResult ->
+                return when (domainResult) {
+                    is DomainResult.Success -> {
+                        onSuccess()
+                        domainResult
+                    }
+                    is DomainResult.Failure -> domainResult
+                }
+            }
+            val reporter = state.reporter ?: return reporterUnsupported()
+            reporter.reportStop(report)
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            return DomainResult.Failure(
+                PlaybackError.StorageFailure(
+                    message = "Playback stop storage failure." + (error.message?.let { ": $it" } ?: ""),
+                    cause = error.message,
+                ),
+            )
+        }
+        return result.mapReporterResult(onSuccess)
     }
 
     private fun activeSessionFor(session: PlaybackSessionRef): PlaybackSessionState? =

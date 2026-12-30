@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.playback
 
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -9,8 +10,12 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.sync.PendingOperationStore
+import me.paxton.yanamix.data.sync.enqueueStop
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
@@ -227,6 +232,70 @@ class RealPlaybackUseCaseTest {
         val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(result).value
         assertEquals(resumePosition, prepared.resumePosition)
         assertEquals(1, datasource.detailsCalls)
+    }
+
+    @Test
+    fun prepareWithResumeUsesLocalEffectivePendingOrInFlightProgressOverOlderRemotePosition() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        try {
+            val cache = YanamixCache(driver)
+            val store = PendingOperationStore(cache, clock = { 2_000L })
+            val remotePosition = PlaybackPosition(position = 90.seconds, duration = 10.minutes)
+            val datasource = FakePlaybackDatasource(
+                detail = MediaDetail(
+                    ref = mediaRef,
+                    title = "Movie",
+                    type = MediaType.Movie,
+                    watchedState = WatchedState(serverId, UserId("user-1"), mediaRef.mediaId, WatchStatus.InProgress, remotePosition),
+                ),
+            )
+            val useCase = useCase(datasource = datasource, cache = cache)
+
+            // Pending stop row overrides older remote details position.
+            val pendingStop = store.enqueueStop(
+                PlaybackStopReport(
+                    serverId = serverId,
+                    userId = UserId("user-1"),
+                    mediaId = mediaRef.mediaId,
+                    position = 240.seconds,
+                    duration = 10.minutes,
+                ),
+                lastPlayedEpochMs = 2_000L,
+            )
+            val preparedFromPending = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
+            ).value
+            assertEquals(
+                PlaybackPosition(position = 240.seconds, duration = 10.minutes),
+                preparedFromPending.resumePosition,
+            )
+
+            // InFlight SetProgress row also overrides older remote details position.
+            store.markInFlight(pendingStop.id)
+            val preparedFromInFlight = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
+            ).value
+            assertEquals(
+                PlaybackPosition(position = 240.seconds, duration = 10.minutes),
+                preparedFromInFlight.resumePosition,
+            )
+
+            // Once confirmed (no Pending/InFlight row), remote details remains authoritative.
+            store.completeProgress(
+                id = pendingStop.id,
+                positionMs = 240.seconds.inWholeMilliseconds,
+                durationMs = 10.minutes.inWholeMilliseconds,
+                lastPlayedEpochMs = 2_000L,
+                responseReceivedAtEpochMs = 3_000L,
+            )
+            val preparedAfterSync = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = true)),
+            ).value
+            assertEquals(remotePosition, preparedAfterSync.resumePosition)
+        } finally {
+            driver.close()
+        }
     }
 
     @Test
@@ -488,6 +557,7 @@ class RealPlaybackUseCaseTest {
         tokenStore: MemoryTokenStore = MemoryTokenStore(),
         playbackTracksCache: PlaybackTracksCache? = null,
         playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
+        cache: YanamixCache? = null,
     ): RealPlaybackUseCase {
         if (writeSession) writeStoredSession(settingsStore, tokenStore)
         settings.forEach { (key, value) -> settingsStore.writeString(key, value) }
@@ -504,6 +574,7 @@ class RealPlaybackUseCaseTest {
             trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
             playbackTracksCache = playbackTracksCache,
             playbackCacheCoordinator = playbackCacheCoordinator,
+            cache = cache,
         )
     }
 

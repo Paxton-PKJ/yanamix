@@ -12,6 +12,7 @@ import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
@@ -22,6 +23,11 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import me.paxton.yanamix.playback.testing.FakePlaybackReporter
 import me.paxton.yanamix.playback.testing.FakePlaybackSessionIdFactory
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -446,6 +452,63 @@ class PlaybackSessionManagerTest {
         assertEquals(0, reporter.progresses.size)
     }
 
+    @Test
+    fun stopSinkQueuesCompletedStoppedCloseAndReplacementWithoutDirectReportStop() {
+        val reporter = FakePlaybackReporter()
+        val stops = mutableListOf<PlaybackStopReport>()
+        val bus = RecordingDataChangeBus()
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            stopSink = PlaybackStopSink { report ->
+                stops += report
+                DomainResult.Success(Unit)
+            },
+            dataChangeBus = bus,
+        )
+
+        val completedSession = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-completed"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(completedSession, 5.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportCompleted(completedSession, 10.minutes) })
+        // Already closed: repeating stop is a no-op and does not enqueue a second stop.
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportCompleted(completedSession, 10.minutes) })
+
+        val stoppedSession = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-stopped"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(stoppedSession, 10.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(stoppedSession, 95.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(stoppedSession) })
+
+        val closedSession = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-closed"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(closedSession, 15.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(closedSession, 45.seconds, PlaybackProgressReportReason.Checkpoint) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(closedSession) })
+
+        val replacedSession = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-replaced"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(replacedSession, 20.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(replacedSession, 120.seconds, PlaybackProgressReportReason.Checkpoint) })
+        val next = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-next"), reporter = reporter)) })
+        assertEquals(null, next.replacedSessionStopFailure)
+
+        assertEquals(0, reporter.stops.size)
+        assertEquals(
+            listOf(
+                MediaId("media-completed") to 10.minutes,
+                MediaId("media-stopped") to 95.seconds,
+                MediaId("media-closed") to 45.seconds,
+                MediaId("media-replaced") to 120.seconds,
+            ),
+            stops.map { it.mediaId to it.position },
+        )
+        assertEquals(
+            listOf<DataChangeEvent>(
+                DataChangeEvent.PlaybackProgressChanged(mediaRef("media-completed")),
+                DataChangeEvent.PlaybackProgressChanged(mediaRef("media-stopped")),
+                DataChangeEvent.PlaybackProgressChanged(mediaRef("media-closed")),
+                DataChangeEvent.PlaybackProgressChanged(mediaRef("media-replaced")),
+            ),
+            bus.emitted,
+        )
+    }
+
     private fun manager(clock: FakePlaybackReportClock = FakePlaybackReportClock()): DefaultPlaybackSessionManager {
         val sessionIds = FakePlaybackSessionIdFactory()
         return DefaultPlaybackSessionManager(
@@ -504,6 +567,17 @@ class PlaybackSessionManagerTest {
 
         fun advance(duration: Duration) {
             current += duration
+        }
+    }
+
+    private class RecordingDataChangeBus : DataChangeBus {
+        private val flow = MutableSharedFlow<DataChangeEvent>(extraBufferCapacity = 16)
+        override val events: SharedFlow<DataChangeEvent> = flow.asSharedFlow()
+        val emitted = mutableListOf<DataChangeEvent>()
+
+        override fun emit(event: DataChangeEvent) {
+            emitted += event
+            flow.tryEmit(event)
         }
     }
 

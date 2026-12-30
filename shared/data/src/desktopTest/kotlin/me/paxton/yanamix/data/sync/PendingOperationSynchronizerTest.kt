@@ -39,9 +39,12 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
+import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
@@ -859,6 +862,83 @@ class PendingOperationSynchronizerTest {
         assertEquals(0L, store.countByBucket("server-1", "user-1", "media-offline"))
         synchronizer.stop()
         syncScope.cancel()
+    }
+
+    @Test
+    fun setProgressDispatchesReportStopForStopFlagAndReportProgressForLegacyPayload() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        try {
+            val cache = YanamixCache(database)
+            val store = PendingOperationStore(cache, clock = { 1_000L })
+            val settings = MemorySettingsStore()
+            val tokens = MemoryTokenStore()
+            seedSessions(settings, tokens, onlyServer1 = true)
+            val datasource = MultiServerDatasource()
+            val synchronizer = PendingOperationSynchronizer(
+                store = store,
+                datasource = datasource,
+                settingsStore = settings,
+                tokenStore = tokens,
+                networkMonitor = ControlledNetworkMonitor(true),
+                scope = backgroundScope,
+                clock = { 5_000L },
+                backoffDelay = { _ -> },
+            )
+
+            // 1. Queued stop row (isStop = true) dispatches reporter.reportStop and commits confirmed progress.
+            store.enqueueStop(
+                PlaybackStopReport(
+                    serverId = ServerId("server-1"),
+                    userId = UserId("user-1"),
+                    mediaId = MediaId("media-stop"),
+                    position = 25.minutes,
+                    duration = 60.minutes,
+                    playSessionId = "play-stop-1",
+                    mediaSourceId = "source-stop-1",
+                ),
+                lastPlayedEpochMs = 2_000L,
+            )
+            // 2. Legacy payload without the isStop field still decodes as isStop = false and dispatches reporter.reportProgress.
+            store.enqueue(
+                PendingOperationInput(
+                    serverId = "server-1",
+                    userId = "user-1",
+                    entityId = "media-legacy",
+                    kind = PendingOperationKind.SetProgress,
+                    payload = """{"positionMs":120000,"durationMs":600000,"lastPlayedEpochMs":2500,"isPaused":true,"playSessionId":"play-legacy","mediaSourceId":"source-legacy"}""",
+                ),
+            )
+
+            synchronizer.drainOnce()
+
+            val reporter = datasource.reporter("server-1")
+            val stop = reporter.stops.single()
+            assertEquals(MediaId("media-stop"), stop.mediaId)
+            assertEquals(25.minutes, stop.position)
+            assertEquals(60.minutes, stop.duration)
+            assertEquals("play-stop-1", stop.playSessionId)
+            assertEquals("source-stop-1", stop.mediaSourceId)
+
+            val progress = reporter.progresses.single()
+            assertEquals(MediaId("media-legacy"), progress.mediaId)
+            assertEquals(120_000L, progress.position.inWholeMilliseconds)
+            assertEquals(600_000L, progress.duration?.inWholeMilliseconds)
+            assertEquals(true, progress.isPaused)
+            assertEquals("play-legacy", progress.playSessionId)
+            assertEquals("source-legacy", progress.mediaSourceId)
+
+            assertTrue(store.pendingOperations().isEmpty())
+            val confirmedStop = cache.cachedMediaUserStateQueries
+                .selectByMediaIds("server-1", "user-1", listOf("media-stop"))
+                .executeAsOne()
+            assertEquals(25.minutes.inWholeMilliseconds, confirmedStop.playback_position_ms)
+            assertEquals(60.minutes.inWholeMilliseconds, confirmedStop.playback_duration_ms)
+            assertEquals(2_000L, confirmedStop.last_played_epoch_ms)
+            assertNull(confirmedStop.watched_status)
+        } finally {
+            database.close()
+        }
     }
 
     /**
