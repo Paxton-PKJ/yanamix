@@ -134,7 +134,13 @@ class CachingMediaRepository internal constructor(
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
 ) : MediaRepository, CachedMediaSummarySource, PlaybackSeriesDetailCache {
     private val cache = sqlCacheLifecycle.sqlCache
-    private val commits = MediaCacheCommitPipeline(inFlightCoordinator, monotonicClock, logger, ::readSession)
+    private val commits = MediaCacheCommitPipeline(
+        inFlightCoordinator = inFlightCoordinator,
+        monotonicClock = monotonicClock,
+        logger = logger,
+        readSession = ::readSession,
+        cacheWriteMutex = sqlCacheLifecycle.mutationMutex,
+    )
     private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
     private val writes = MediaCacheWrites(sqlCacheLifecycle, sharedScopeMediaGc, clock, logger, commits, ::readSession)
     private val membership = MediaCacheMembership(
@@ -894,6 +900,7 @@ class CachingMediaRepository internal constructor(
         seriesRef: MediaRef,
         fullDetail: MediaDetail,
         expectedGeneration: Any?,
+        canCommit: () -> Boolean,
     ): Boolean = withContext(storageContext) {
         val scope = CacheScope(seriesRef.serverId, session.user.id)
         val responseReceivedAtEpochMs = clock()
@@ -904,8 +911,9 @@ class CachingMediaRepository internal constructor(
             detail = fullDetail,
             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
             canCommit = {
-                expectedGeneration !is SqlCacheLifecycle.ReadGeneration ||
-                    sqlCacheLifecycle.isCurrentReadGeneration(scope, expectedGeneration)
+                (expectedGeneration !is SqlCacheLifecycle.ReadGeneration ||
+                    sqlCacheLifecycle.isCurrentReadGeneration(scope, expectedGeneration)) &&
+                    canCommit()
             },
         ) == CacheWriteOutcome.Committed
     }

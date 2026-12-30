@@ -1448,10 +1448,12 @@ class RealPlaybackUseCaseTest {
             seriesRef: MediaRef,
             fullDetail: MediaDetail,
             expectedGeneration: Any?,
+            canCommit: () -> Boolean,
         ): Boolean {
             writeAttempts += seriesRef to session.user.id
             if (!activeSessionCheck(session)) return false
             if (expectedGeneration != null && expectedGeneration != generation) return false
+            if (!canCommit()) return false
             entries[seriesRef to session.user.id] = CachedSeriesEntry(fullDetail, clock())
             committedWrites += seriesRef to session.user.id
             return true

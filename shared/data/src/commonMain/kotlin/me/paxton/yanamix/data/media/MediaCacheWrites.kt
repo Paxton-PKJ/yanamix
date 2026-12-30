@@ -78,6 +78,7 @@ internal class MediaCacheWrites(
         canCommit: () -> Boolean = { true },
     ): CacheWriteOutcome = try {
             val payload = json.encodeToString(detail.toPayload())
+            sqlCacheLifecycle.onBeforeWriterAcquireMutationLock?.invoke()
             // CT.4：记录在进入取锁动作之前建好；会话拒绝发生在锁内，故它仍是一次真实锁尝试
             // （`entered=true`、`outcome=returned`），而**未走到取锁**的路径不会建出记录。
             val writeLock = commits.beginCacheWriteLockAttempt(CacheWriteLockOperation.MediaDetail)
@@ -101,21 +102,10 @@ internal class MediaCacheWrites(
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
                     }
-                    sqlCacheLifecycle.withWriteMutationLock {
-                        if (!canCommit()) {
-                            logger?.log(
-                                LogLevel.Warning,
-                                tag = cacheLogTag,
-                                message = "详情缓存写入被拒绝：缓存已在请求期间失效",
-                                context = LogContext(domain = LogDomain.Library, operation = cachedDetailOperation),
-                            )
-                            return@withWriteMutationLock CacheWriteOutcome.Rejected
-                        }
-                        cache.transaction {
-                            writeCachedDetailRows(scope, ref, detail, payload, responseReceivedAtEpochMs)
-                        }
-                        CacheWriteOutcome.Committed
+                    cache.transaction {
+                        writeCachedDetailRows(scope, ref, detail, payload, responseReceivedAtEpochMs)
                     }
+                    CacheWriteOutcome.Committed
                 }
             } finally {
                 commits.emitCacheWriteLockAttempt(writeLock)

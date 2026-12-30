@@ -3,8 +3,8 @@ package me.paxton.yanamix.data.playback
 import kotlin.time.Duration
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.updateAndGet
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
@@ -63,88 +63,74 @@ class RealPlaybackUseCase(
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
     private val seriesDetailCache: PlaybackSeriesDetailCache? = null,
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
-    private val prepareSequenceMutex = Mutex()
-    private var latestPrepareSequence: Long = 0L
-    private val sessionInstallMutex = Mutex()
+    private val latestPrepareSequence = MutableStateFlow(0L)
 
-    override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
-        val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
-        val sessionFingerprint = session.cacheFingerprint()
+    override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> {
         val prepareSequence = nextPrepareSequence()
-        val seriesCacheGeneration = seriesDetailCache?.captureCacheGeneration(request.ref.serverId, session.user.id)
-        val capabilities = playerFactory.resolveCapabilities()
-        val playbackRequest = DatasourcePlaybackRequest(
-            ref = request.ref,
-            profile = capabilities.toDatasourcePlaybackProfile(),
-        )
-        coroutineScope {
-            // Both playback negotiation and episode/movie details depend only on session and
-            // request.ref, so run them concurrently in one round-trip.
-            val playbackDeferred = async { datasource.playback(session, playbackRequest) }
-            val detailDeferred = async { datasource.details(session, request.ref) }
-
-            val playback = when (val result = playbackDeferred.await()) {
-                is DatasourceResult.Success -> result.value
-                is DatasourceResult.Failure -> {
-                    detailDeferred.cancel()
-                    return@coroutineScope DomainResult.Failure(result.error.toPlaybackError())
-                }
-            }
-            val userSelection = when (val result = trackSelectionRepository.get(request.ref)) {
-                is DomainResult.Success -> result.value
-                is DomainResult.Failure -> {
-                    detailDeferred.cancel()
-                    return@coroutineScope DomainResult.Failure(result.error.toResolverPlaybackError())
-                }
-            }
-            val media = when (
-                val result = resolver.resolve(
-                    playback = playback,
-                    preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
-                    capabilities = capabilities,
-                    userSelection = userSelection,
-                )
-            ) {
-                is DomainResult.Success -> result.value
-                is DomainResult.Failure -> {
-                    detailDeferred.cancel()
-                    return@coroutineScope DomainResult.Failure(result.error.toResolverPlaybackError())
-                }
-            }
-            // One detail fetch serves the resume position, the overlay logo, the episode label and (for an
-            // episode) the series id used to load the sibling list. A failure aborts only when resuming (the
-            // position is load-critical); otherwise it degrades to no logo / no episode context.
-            val detail = when (val result = detailDeferred.await()) {
-                is DatasourceResult.Success -> result.value
-                is DatasourceResult.Failure -> if (request.resume) {
-                    return@coroutineScope DomainResult.Failure(result.error.toPlaybackError())
-                } else {
-                    null
-                }
-            }
-            val resumePosition = if (request.resume) detail?.watchedState?.position else null
-            val episodeContext = detail?.let { resolveEpisodeContext(session, request.ref, it, seriesCacheGeneration) }
-            val mediaWithMetadata = media.copy(
-                title = detail?.title,
-                logoUrl = detail?.logoUrl(),
-                episodeContext = episodeContext,
+        return withStorageErrorMapping {
+            val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
+            val sessionFingerprint = session.cacheFingerprint()
+            val seriesCacheGeneration = seriesDetailCache?.captureCacheGeneration(request.ref.serverId, session.user.id)
+            val capabilities = playerFactory.resolveCapabilities()
+            val playbackRequest = DatasourcePlaybackRequest(
+                ref = request.ref,
+                profile = capabilities.toDatasourcePlaybackProfile(),
             )
-            val prepared = sessionInstallMutex.withLock {
-                if (readSession(request.ref.serverId)?.cacheFingerprint() != sessionFingerprint) {
-                    return@withLock DomainResult.Failure(
-                        PlaybackError.AuthenticationExpired(
-                            "Active Emby session changed before playback session installation for server: ${request.ref.serverId.value}",
-                        ),
-                    )
+            coroutineScope {
+                // Both playback negotiation and episode/movie details depend only on session and
+                // request.ref, so run them concurrently in one round-trip.
+                val playbackDeferred = async { datasource.playback(session, playbackRequest) }
+                val detailDeferred = async { datasource.details(session, request.ref) }
+
+                val playback = when (val result = playbackDeferred.await()) {
+                    is DatasourceResult.Success -> result.value
+                    is DatasourceResult.Failure -> {
+                        detailDeferred.cancel()
+                        return@coroutineScope DomainResult.Failure(result.error.toPlaybackError())
+                    }
                 }
-                if (!isLatestPrepareSequence(prepareSequence)) {
-                    return@withLock DomainResult.Failure(
-                        PlaybackError.MissingSession(
-                            "Playback prepare request for ${request.ref.mediaId.value} was superseded by a newer request.",
-                        ),
-                    )
+                val userSelection = when (val result = trackSelectionRepository.get(request.ref)) {
+                    is DomainResult.Success -> result.value
+                    is DomainResult.Failure -> {
+                        detailDeferred.cancel()
+                        return@coroutineScope DomainResult.Failure(result.error.toResolverPlaybackError())
+                    }
                 }
-                sessionManager.prepare(
+                val media = when (
+                    val result = resolver.resolve(
+                        playback = playback,
+                        preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
+                        capabilities = capabilities,
+                        userSelection = userSelection,
+                    )
+                ) {
+                    is DomainResult.Success -> result.value
+                    is DomainResult.Failure -> {
+                        detailDeferred.cancel()
+                        return@coroutineScope DomainResult.Failure(result.error.toResolverPlaybackError())
+                    }
+                }
+                // One detail fetch serves the resume position, the overlay logo, the episode label and (for an
+                // episode) the series id used to load the sibling list. A failure aborts only when resuming (the
+                // position is load-critical); otherwise it degrades to no logo / no episode context.
+                val detail = when (val result = detailDeferred.await()) {
+                    is DatasourceResult.Success -> result.value
+                    is DatasourceResult.Failure -> if (request.resume) {
+                        return@coroutineScope DomainResult.Failure(result.error.toPlaybackError())
+                    } else {
+                        null
+                    }
+                }
+                val resumePosition = if (request.resume) detail?.watchedState?.position else null
+                val episodeContext = detail?.let {
+                    resolveEpisodeContext(session, request.ref, it, seriesCacheGeneration, prepareSequence)
+                }
+                val mediaWithMetadata = media.copy(
+                    title = detail?.title,
+                    logoUrl = detail?.logoUrl(),
+                    episodeContext = episodeContext,
+                )
+                val prepared = sessionManager.prepare(
                     PlaybackSessionPrepareRequest(
                         ref = request.ref,
                         userId = session.user.id,
@@ -153,19 +139,22 @@ class RealPlaybackUseCase(
                         playSessionId = playback.playSessionId,
                         mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
                         resumePosition = resumePosition,
+                        validateBeforeInstall = {
+                            validateSessionForInstall(request.ref, sessionFingerprint, prepareSequence)
+                        },
                     )
                 )
-            }
-            when (prepared) {
-                is DomainResult.Success -> DomainResult.Success(
-                    PreparedPlayback(
-                        media = prepared.value.media,
-                        session = prepared.value.ref,
-                        resumePosition = prepared.value.resumePosition,
-                        replacedSessionStopFailure = prepared.value.replacedSessionStopFailure,
+                when (prepared) {
+                    is DomainResult.Success -> DomainResult.Success(
+                        PreparedPlayback(
+                            media = prepared.value.media,
+                            session = prepared.value.ref,
+                            resumePosition = prepared.value.resumePosition,
+                            replacedSessionStopFailure = prepared.value.replacedSessionStopFailure,
+                        )
                     )
-                )
-                is DomainResult.Failure -> DomainResult.Failure(prepared.error)
+                    is DomainResult.Failure -> DomainResult.Failure(prepared.error)
+                }
             }
         }
     }
@@ -261,11 +250,13 @@ class RealPlaybackUseCase(
         ref: MediaRef,
         detail: MediaDetail,
         seriesCacheGeneration: Any?,
+        prepareSequence: Long,
     ): PlayerEpisodeContext? {
         if (detail.type != MediaType.Episode) return null
         val seriesId = detail.seriesId ?: return null
         val seriesRef = MediaRef(ref.serverId, seriesId)
-        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef, detail, seriesCacheGeneration) ?: return null
+        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef, detail, seriesCacheGeneration, prepareSequence)
+            ?: return null
         val episodes = seriesDetail.episodes
         if (episodes.isEmpty()) return null
         val currentIndex = episodes.indexOfFirst { it.id == ref.mediaId }
@@ -309,6 +300,7 @@ class RealPlaybackUseCase(
         seriesRef: MediaRef,
         episodeDetail: MediaDetail,
         seriesCacheGeneration: Any?,
+        prepareSequence: Long,
     ): MediaDetail? {
         val cached = seriesDetailCache?.readFresh(seriesRef, session.user.id)
         if (cached != null && isReusableSeriesDetail(cached, seriesRef, episodeRef, episodeDetail)) {
@@ -322,12 +314,15 @@ class RealPlaybackUseCase(
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> return null
         }
-        seriesDetailCache?.writeFullSeriesDetailIfSessionMatches(
-            session = session,
-            seriesRef = seriesRef,
-            fullDetail = fullSeriesDetail,
-            expectedGeneration = seriesCacheGeneration,
-        )
+        if (isLatestPrepareSequence(prepareSequence)) {
+            seriesDetailCache?.writeFullSeriesDetailIfSessionMatches(
+                session = session,
+                seriesRef = seriesRef,
+                fullDetail = fullSeriesDetail,
+                expectedGeneration = seriesCacheGeneration,
+                canCommit = { isLatestPrepareSequence(prepareSequence) },
+            )
+        }
         return fullSeriesDetail
     }
 
@@ -363,13 +358,26 @@ class RealPlaybackUseCase(
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? =
         readStoredSession(serverId, settingsStore, tokenStore)
 
-    private suspend fun nextPrepareSequence(): Long = prepareSequenceMutex.withLock {
-        latestPrepareSequence += 1L
-        latestPrepareSequence
-    }
+    private fun nextPrepareSequence(): Long = latestPrepareSequence.updateAndGet { it + 1L }
 
-    private suspend fun isLatestPrepareSequence(sequence: Long): Boolean = prepareSequenceMutex.withLock {
-        latestPrepareSequence == sequence
+    private fun isLatestPrepareSequence(sequence: Long): Boolean = latestPrepareSequence.value == sequence
+
+    private suspend fun validateSessionForInstall(
+        ref: MediaRef,
+        expectedFingerprint: PlaybackCacheSessionFingerprint,
+        prepareSequence: Long,
+    ): PlaybackError? {
+        if (readSession(ref.serverId)?.cacheFingerprint() != expectedFingerprint) {
+            return PlaybackError.AuthenticationExpired(
+                "Active Emby session changed before playback session installation for server: ${ref.serverId.value}",
+            )
+        }
+        if (!isLatestPrepareSequence(prepareSequence)) {
+            return PlaybackError.MissingSession(
+                "Playback prepare request for ${ref.mediaId.value} was superseded by a newer request.",
+            )
+        }
+        return null
     }
 
     private suspend fun readPlaybackPreference(): PlaybackPreference {

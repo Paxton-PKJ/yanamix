@@ -40,17 +40,20 @@ interface PlaybackSeriesDetailCache {
     /**
      * Writes a **full** series [MediaDetail] for [seriesRef] under [session]'s scope only if:
      * 1. The active stored session for [seriesRef.serverId] still matches [session] (verified by
-     *    session fingerprint under the cache write lock), and
+     *    session fingerprint under the shared cache write lock),
      * 2. If [expectedGeneration] was captured via [captureCacheGeneration], no cache invalidation
-     *    covering `(seriesRef.serverId, session.user.id)` has occurred since capture.
+     *    covering `(seriesRef.serverId, session.user.id)` has occurred since capture, and
+     * 3. [canCommit] returns `true` at the commit boundary under the shared cache write lock (for
+     *    example verifying that the originating playback prepare request has not been superseded).
      *
-     * Returns `true` if committed, `false` if rejected (for example after an account switch or
-     * cache clear) or if the write failed.
+     * Returns `true` if committed, `false` if rejected (for example after an account switch,
+     * superseded request, or cache clear) or if the write failed.
      */
     suspend fun writeFullSeriesDetailIfSessionMatches(
         session: DatasourceAuthSession,
         seriesRef: MediaRef,
         fullDetail: MediaDetail,
         expectedGeneration: Any? = null,
+        canCommit: () -> Boolean = { true },
     ): Boolean
 }

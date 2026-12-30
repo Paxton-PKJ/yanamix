@@ -31,7 +31,7 @@ class SqlCacheLifecycle(
         private set
 
     private val invalidations = MutableStateFlow(Invalidations())
-    private val mutationMutex = Mutex()
+    internal val mutationMutex = Mutex()
     internal var onBeforeWriterAcquireMutationLock: (suspend () -> Unit)? = null
 
     /**
@@ -55,11 +55,6 @@ class SqlCacheLifecycle(
 
     internal fun isCurrentReadGeneration(scope: CacheScope, generation: ReadGeneration): Boolean =
         !generation.isClearing && invalidations.value.forScope(scope) == generation
-
-    internal suspend fun <T> withWriteMutationLock(block: () -> T): T {
-        onBeforeWriterAcquireMutationLock?.invoke()
-        return mutationMutex.withLock { block() }
-    }
 
     /** ADR-0069 §4.7：该 scope 的成员投影是否已就绪，供已存活的列表订阅重选 SQL 上游。 */
     internal fun observeMembershipReady(scope: CacheScope): Flow<Boolean> =
