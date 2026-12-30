@@ -91,10 +91,10 @@ internal class MediaCacheWrites(
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
                     }
-                    cache.transaction {
+                    val committedAtEpochMs = cache.transactionWithResult {
                         writeCachedDetailRows(scope, ref, detail, payload, responseReceivedAtEpochMs)
                     }
-                    CacheWriteOutcome.Committed
+                    CacheWriteOutcome.Committed(committedAtEpochMs)
                 }
             } finally {
                 commits.emitCacheWriteLockAttempt(writeLock)
@@ -118,11 +118,18 @@ internal class MediaCacheWrites(
         detail: MediaDetail,
         payload: String,
         responseReceivedAtEpochMs: Long,
-    ) {
+    ): Long {
+        val existingCachedAtEpochMs = cache.cachedMediaDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
+            .executeAsOneOrNull()
+            ?.cached_at_epoch_ms
+        val committedAtEpochMs = existingCachedAtEpochMs
+            ?.let { existing -> maxOf(responseReceivedAtEpochMs, existing + 1L) }
+            ?: responseReceivedAtEpochMs
         cache.cachedMediaDetailQueries.insertOrReplace(
             server_id = scope.serverId.value, user_id = scope.userId.value, media_id = ref.mediaId.value,
             payload = payload, payload_version = CachedMediaDetailPayload.VERSION,
-            cached_at_epoch_ms = responseReceivedAtEpochMs,
+            cached_at_epoch_ms = committedAtEpochMs,
         )
         writeCachedUserStates(
             scope = scope,
@@ -139,6 +146,7 @@ internal class MediaCacheWrites(
             now = responseReceivedAtEpochMs,
             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
         )
+        return committedAtEpochMs
     }
 
     /**
@@ -165,15 +173,21 @@ internal class MediaCacheWrites(
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
                     }
-                    val now = responseReceivedAtEpochMs
-                    cache.transaction {
+                    val committedAtEpochMs = cache.transactionWithResult {
+                        val existingCachedAtEpochMs = cache.cachedPersonDetailQueries
+                            .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
+                            .executeAsOneOrNull()
+                            ?.cached_at_epoch_ms
+                        val committedAt = existingCachedAtEpochMs
+                            ?.let { existing -> maxOf(responseReceivedAtEpochMs, existing + 1L) }
+                            ?: responseReceivedAtEpochMs
                         cache.cachedPersonDetailQueries.insertOrReplace(
                             server_id = scope.serverId.value,
                             user_id = scope.userId.value,
                             person_id = ref.personId.value,
                             payload = payload,
                             payload_version = CachedPersonDetailPayload.VERSION,
-                            cached_at_epoch_ms = now,
+                            cached_at_epoch_ms = committedAt,
                         )
                         writeCachedUserStates(
                             scope = scope,
@@ -184,11 +198,12 @@ internal class MediaCacheWrites(
                                     isFavorite = item.isFavorite,
                                 )
                             },
-                            now = now,
+                            now = responseReceivedAtEpochMs,
                             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                         )
+                        committedAt
                     }
-                    CacheWriteOutcome.Committed
+                    CacheWriteOutcome.Committed(committedAtEpochMs)
                 }
             } finally {
                 commits.emitCacheWriteLockAttempt(writeLock)

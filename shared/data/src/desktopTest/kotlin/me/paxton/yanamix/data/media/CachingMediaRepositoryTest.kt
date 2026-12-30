@@ -7326,6 +7326,238 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun detailsFlowPreservesPendingAndInFlightOverlaysAndStaysLiveAfterRefresh() = runTest {
+        val baseDetail = fullDetail()
+        val initial = baseDetail.copy(
+            isFavorite = false,
+            overview = "Cached overview",
+            episodes = baseDetail.episodes.map { episode ->
+                episode.copy(
+                    watchedState = WatchedState(serverId, userId, episode.id, WatchStatus.Unwatched),
+                    isFavorite = false,
+                )
+            },
+        )
+        val refreshed = initial.copy(
+            overview = "Fresh server overview",
+            isFavorite = false,
+        )
+        var serverDetail = initial
+        val base = CountingMediaDatasource(detailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> = DatasourceResult.Success(serverDetail)
+        }
+        // Fixed clock verifies monotonic commit timestamps when a row already exists at the same millisecond.
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { 1_000L })
+        assertSuccess(fixture.repository.details(initial.ref))
+
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+        val ep1Watched = fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.episodes[0].id.value,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Watched.name,
+            ),
+        )
+        fixture.pendingOperationStore.markInFlight(ep1Watched.id)
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.episodes[1].id.value,
+                kind = PendingOperationKind.SetProgress,
+                payload = """{"positionMs":90000,"durationMs":3600000,"lastPlayedEpochMs":1500}""",
+            ),
+        )
+
+        serverDetail = refreshed
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(initial.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val serverEmission = emissions.firstOrNull { it.origin == Resource.Origin.Server }
+        assertNotNull(serverEmission, "observeDetails must emit a Resource.Origin.Server terminal turn")
+        assertFalse(serverEmission.isRevalidating)
+        assertEquals("Fresh server overview", serverEmission.value?.overview)
+        assertEquals(true, serverEmission.value?.isFavorite)
+        assertEquals(WatchStatus.Watched, serverEmission.value?.episodes?.get(0)?.watchedState?.status)
+        assertEquals(90_000L, serverEmission.value?.episodes?.get(1)?.watchedState?.position?.position?.inWholeMilliseconds)
+        assertTrue(
+            emissions.mapNotNull { it.value }.all { it.isFavorite },
+            "Pending favorite overlay must never revert to raw server payload during refresh",
+        )
+
+        val idle = emissions.last()
+        assertEquals(Resource.Origin.Cache, idle.origin)
+        assertEquals(Instant.fromEpochMilliseconds(1_001L), idle.lastLoadedAt)
+        assertFalse(idle.isRevalidating)
+        assertEquals("Fresh server overview", idle.value?.overview)
+        assertEquals(true, idle.value?.isFavorite)
+
+        // Subsequent local toggle must flow immediately after returning to Idle.
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(false, emissions.last().value?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun detailsFlowCompletesRevalidationWhenNewerCachedUserStateIsPreserved() = runTest {
+        val newerLocal = fullDetail().copy(
+            overview = "Initial overview",
+            isFavorite = true,
+            watchedState = WatchedState(serverId, userId, MediaId("series-1"), WatchStatus.Watched),
+        )
+        val staleServer = newerLocal.copy(
+            overview = "Updated metadata from older response",
+            isFavorite = false,
+            watchedState = WatchedState(serverId, userId, MediaId("series-1"), WatchStatus.Unwatched),
+        )
+        var now = 5_000L
+        var serverDetail = newerLocal
+        val base = CountingMediaDatasource(detailResult = newerLocal)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> = DatasourceResult.Success(serverDetail)
+        }
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.details(newerLocal.ref))
+
+        now = 1_000L
+        serverDetail = staleServer
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(newerLocal.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val serverEmission = emissions.firstOrNull { it.origin == Resource.Origin.Server }
+        assertNotNull(serverEmission)
+        assertEquals("Updated metadata from older response", serverEmission.value?.overview)
+        assertEquals(true, serverEmission.value?.isFavorite)
+        assertEquals(WatchStatus.Watched, serverEmission.value?.watchedState?.status)
+
+        val idle = emissions.last()
+        assertEquals(Resource.Origin.Cache, idle.origin)
+        assertFalse(idle.isRevalidating)
+        assertEquals("Updated metadata from older response", idle.value?.overview)
+        assertEquals(true, idle.value?.isFavorite)
+        assertEquals(WatchStatus.Watched, idle.value?.watchedState?.status)
+
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = newerLocal.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(false, emissions.last().value?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun detailsFlowHandlesCacheWriteFailureWithOverlayWithoutStallingLaterUpdates() = runTest {
+        val initial = fullDetail().copy(overview = "Cached overview", isFavorite = false)
+        val refreshed = initial.copy(overview = "Refreshed despite write failure", isFavorite = false)
+        var failDetailWrite = false
+        var serverDetail = initial
+        val recorder = SqlStatementRecorder(onExecute = { sql ->
+            if (failDetailWrite && sql.contains("INSERT OR REPLACE INTO CachedMediaDetail")) {
+                error("Simulated detail cache write failure")
+            }
+        })
+        val base = CountingMediaDatasource(detailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun details(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+            ): DatasourceResult<MediaDetail> = DatasourceResult.Success(serverDetail)
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { 2_000L },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.details(initial.ref))
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+
+        failDetailWrite = true
+        serverDetail = refreshed
+        val emissions = mutableListOf<Resource<MediaDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeDetails(initial.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val serverEmission = emissions.firstOrNull { it.origin == Resource.Origin.Server }
+        assertNotNull(serverEmission)
+        assertEquals("Refreshed despite write failure", serverEmission.value?.overview)
+        assertEquals(true, serverEmission.value?.isFavorite)
+        assertFalse(serverEmission.isRevalidating)
+        assertEquals(null, serverEmission.lastFailure)
+
+        val idle = emissions.last()
+        assertEquals(Resource.Origin.Cache, idle.origin)
+        assertFalse(idle.isRevalidating)
+        assertEquals("Refreshed despite write failure", idle.value?.overview)
+        assertEquals(true, idle.value?.isFavorite)
+
+        failDetailWrite = false
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = initial.ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(false, emissions.last().value?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
     fun detailRoundTripsThroughTheCacheWithEveryDetailOnlyBlockIntact() = runTest {
         // ADR-0056 的全部意义：季 / 集 / 演职人员 / 章节 / 外部链接 / 外部 id / 入库时间这几块
         // **只有 details 端点才有**，摘要里根本没有。它们能原样回来，详情页下半页才可能首帧就画出来。
@@ -8052,6 +8284,224 @@ class CachingMediaRepositoryTest {
         assertEquals(Resource.Origin.Cache, failed.origin)
         assertFalse(failed.isRevalidating)
         assertIs<DomainError.NetworkFailure>(failed.lastFailure)
+    }
+
+    @Test
+    fun personDetailsFlowPreservesPendingAndInFlightOverlaysAndStaysLiveAfterRefresh() = runTest {
+        val initial = fullPersonDetail()
+        val refreshed = initial.copy(
+            overview = "Updated person biography",
+            movies = initial.movies.map { it.copy(isFavorite = false) },
+            series = initial.series.map {
+                it.copy(
+                    watchedState = it.watchedState?.copy(status = WatchStatus.Unwatched, position = null),
+                    isFavorite = false,
+                )
+            },
+        )
+        var serverPerson = initial
+        val base = CountingMediaDatasource(personDetailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> = DatasourceResult.Success(serverPerson)
+        }
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { 3_000L })
+        assertSuccess(fixture.repository.personDetails(initial.ref))
+
+        val movieId = initial.movies.first().ref.mediaId.value
+        val seriesId = initial.series.first().ref.mediaId.value
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+        val watchedOp = fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = seriesId,
+                kind = PendingOperationKind.SetWatched,
+                payload = WatchStatus.Watched.name,
+            ),
+        )
+        fixture.pendingOperationStore.markInFlight(watchedOp.id)
+
+        serverPerson = refreshed
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(initial.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val serverEmission = emissions.firstOrNull { it.origin == Resource.Origin.Server }
+        assertNotNull(serverEmission)
+        assertFalse(serverEmission.isRevalidating)
+        assertEquals("Updated person biography", serverEmission.value?.overview)
+        assertEquals(true, serverEmission.value?.movies?.first()?.isFavorite)
+        assertEquals(WatchStatus.Watched, serverEmission.value?.series?.first()?.watchedState?.status)
+        assertTrue(
+            emissions.mapNotNull { it.value }.all { it.movies.first().isFavorite },
+            "Pending favorite overlay on person works must never revert during refresh",
+        )
+
+        val idle = emissions.last()
+        assertEquals(Resource.Origin.Cache, idle.origin)
+        assertEquals(Instant.fromEpochMilliseconds(3_001L), idle.lastLoadedAt)
+        assertFalse(idle.isRevalidating)
+        assertEquals(true, idle.value?.movies?.first()?.isFavorite)
+
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(false, emissions.last().value?.movies?.first()?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun personDetailsFlowCompletesRevalidationWhenNewerCachedUserStateIsPreserved() = runTest {
+        val basePerson = fullPersonDetail()
+        val newerLocal = basePerson.copy(
+            overview = "Initial person overview",
+            movies = basePerson.movies.map { it.copy(isFavorite = true) },
+        )
+        val staleServer = newerLocal.copy(
+            overview = "Stale server person overview",
+            movies = newerLocal.movies.map { it.copy(isFavorite = false) },
+        )
+        var now = 5_000L
+        var serverPerson = newerLocal
+        val base = CountingMediaDatasource(personDetailResult = newerLocal)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> = DatasourceResult.Success(serverPerson)
+        }
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        assertSuccess(fixture.repository.personDetails(newerLocal.ref))
+
+        now = 1_000L
+        serverPerson = staleServer
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(newerLocal.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val serverEmission = emissions.firstOrNull { it.origin == Resource.Origin.Server }
+        assertNotNull(serverEmission)
+        assertEquals("Stale server person overview", serverEmission.value?.overview)
+        assertEquals(true, serverEmission.value?.movies?.first()?.isFavorite)
+
+        val idle = emissions.last()
+        assertEquals(Resource.Origin.Cache, idle.origin)
+        assertFalse(idle.isRevalidating)
+        assertEquals("Stale server person overview", idle.value?.overview)
+        assertEquals(true, idle.value?.movies?.first()?.isFavorite)
+
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = newerLocal.movies.first().ref.mediaId.value,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(false, emissions.last().value?.movies?.first()?.isFavorite)
+        job.cancel()
+    }
+
+    @Test
+    fun personDetailsFlowHandlesCacheWriteFailureWithOverlayWithoutStallingLaterUpdates() = runTest {
+        val initial = fullPersonDetail().copy(
+            overview = "Cached bio",
+            movies = fullPersonDetail().movies.map { it.copy(isFavorite = false) },
+        )
+        val refreshed = initial.copy(overview = "Refreshed bio despite write failure")
+        var failPersonWrite = false
+        var serverPerson = initial
+        val recorder = SqlStatementRecorder(onExecute = { sql ->
+            if (failPersonWrite && sql.contains("INSERT OR REPLACE INTO CachedPersonDetail")) {
+                error("Simulated person detail cache write failure")
+            }
+        })
+        val base = CountingMediaDatasource(personDetailResult = initial)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun personDetails(
+                session: DatasourceAuthSession,
+                ref: PersonRef,
+            ): DatasourceResult<PersonDetail> = DatasourceResult.Success(serverPerson)
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { 4_000L },
+            statementRecorder = recorder,
+        )
+        assertSuccess(fixture.repository.personDetails(initial.ref))
+        val movieId = initial.movies.first().ref.mediaId.value
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "true",
+            ),
+        )
+
+        failPersonWrite = true
+        serverPerson = refreshed
+        val emissions = mutableListOf<Resource<PersonDetail>>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observePersonDetails(initial.ref).collect { emissions += it }
+        }
+        testScheduler.advanceUntilIdle()
+
+        val serverEmission = emissions.firstOrNull { it.origin == Resource.Origin.Server }
+        assertNotNull(serverEmission)
+        assertEquals("Refreshed bio despite write failure", serverEmission.value?.overview)
+        assertEquals(true, serverEmission.value?.movies?.first()?.isFavorite)
+        assertFalse(serverEmission.isRevalidating)
+        assertEquals(null, serverEmission.lastFailure)
+
+        val idle = emissions.last()
+        assertEquals(Resource.Origin.Cache, idle.origin)
+        assertFalse(idle.isRevalidating)
+        assertEquals("Refreshed bio despite write failure", idle.value?.overview)
+        assertEquals(true, idle.value?.movies?.first()?.isFavorite)
+
+        failPersonWrite = false
+        fixture.pendingOperationStore.enqueue(
+            PendingOperationInput(
+                serverId = serverId.value,
+                userId = userId.value,
+                entityId = movieId,
+                kind = PendingOperationKind.SetFavorite,
+                payload = "false",
+            ),
+        )
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(false, emissions.last().value?.movies?.first()?.isFavorite)
+        job.cancel()
     }
 
     @Test

@@ -424,6 +424,7 @@ class CachingMediaRepository internal constructor(
         serverId: ServerId,
         observeCached: (CacheScope) -> Flow<CacheRead<T>>,
         refresh: suspend (DatasourceAuthSession, CacheScope) -> RealtimeRefresh<T>,
+        applyEffectiveUserStates: (CacheScope, T) -> T = { _, value -> value },
     ): Flow<Resource<T>> {
         val resources = channelFlow {
         withNewTrace {
@@ -460,31 +461,43 @@ class CachingMediaRepository internal constructor(
             val refreshed = refresh(session, scope)
             when (val result = refreshed.result) {
                 is DomainResult.Success -> {
-                    revalidation.value = RealtimeRevalidation.Succeeded(
-                        value = result.value,
-                        loadedAt = Instant.fromEpochMilliseconds(clock()),
-                    )
-                    // Give the server-origin terminal state its own observable turn before the committed
-                    // SQL snapshot takes over. This is scheduling, not a time threshold.
-                    yield()
-                    if (refreshed.cacheCommitted) {
-                        val committed = currentSnapshot.value.takeIf { read ->
-                            read is CacheRead.Hit && read.value == result.value
-                        } ?: snapshots.first { read ->
-                            read is CacheRead.Hit && read.value == result.value
+                    val committedAtEpochMs = refreshed.committedAtEpochMs
+                    if (committedAtEpochMs != null) {
+                        val committed = (currentSnapshot.value as? CacheRead.Hit)
+                            ?.takeIf { read -> read.lastLoadedAtEpochMs >= committedAtEpochMs }
+                            ?: snapshots.first { read ->
+                                read is CacheRead.Hit && read.lastLoadedAtEpochMs >= committedAtEpochMs
+                            } as CacheRead.Hit<T>
+                        val current = currentSnapshot.value
+                        if (current !is CacheRead.Hit || current.lastLoadedAtEpochMs < committedAtEpochMs) {
+                            currentSnapshot.value = committed
                         }
-                        currentSnapshot.value = committed
+                        revalidation.value = RealtimeRevalidation.Succeeded(
+                            value = committed.value,
+                            loadedAt = Instant.fromEpochMilliseconds(committed.lastLoadedAtEpochMs),
+                        )
+                        // Give the server-origin terminal state its own observable turn before the committed
+                        // SQL snapshot takes over. This is scheduling, not a time threshold.
+                        yield()
                         revalidation.value = RealtimeRevalidation.Idle
                     } else {
-                        val snapshotAtSuccess = currentSnapshot.value
-                        val cachedAtSuccess = (snapshotAtSuccess as? CacheRead.Hit)?.lastLoadedAtEpochMs
-                        launch {
-                            val next = snapshots.first { read ->
-                                read is CacheRead.Hit && read.lastLoadedAtEpochMs != cachedAtSuccess
-                            }
-                            currentSnapshot.value = next
-                            revalidation.value = RealtimeRevalidation.Idle
+                        val loadedAtEpochMs = clock()
+                        val overlaid = try {
+                            applyEffectiveUserStates(scope, result.value)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Throwable) {
+                            (currentSnapshot.value as? CacheRead.Hit)?.value ?: result.value
                         }
+                        currentSnapshot.value = CacheRead.Hit(overlaid, loadedAtEpochMs)
+                        revalidation.value = RealtimeRevalidation.Succeeded(
+                            value = overlaid,
+                            loadedAt = Instant.fromEpochMilliseconds(loadedAtEpochMs),
+                        )
+                        // Give the server-origin terminal state its own observable turn before returning
+                        // to Idle so subsequent SQLite snapshot emissions are never blocked.
+                        yield()
+                        revalidation.value = RealtimeRevalidation.Idle
                     }
                 }
                 is DomainResult.Failure -> {
@@ -774,6 +787,7 @@ class CachingMediaRepository internal constructor(
         serverId = ref.serverId,
         observeCached = { scope -> cacheSnapshots.observeCachedDetail(scope, ref) },
         refresh = { session, scope -> refreshDetail(session, scope, ref) },
+        applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
     )
 
     private suspend fun refreshDetail(
@@ -784,20 +798,26 @@ class CachingMediaRepository internal constructor(
         when (val result = datasource.details(session, ref)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
-                when (writes.writeCachedDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
-                    CacheWriteOutcome.Committed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = true)
-                    CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
+                when (val outcome = writes.writeCachedDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
+                    is CacheWriteOutcome.Committed -> RealtimeRefresh(
+                        result = DomainResult.Success(result.value),
+                        committedAtEpochMs = outcome.committedAtEpochMs,
+                    )
+                    CacheWriteOutcome.Failed -> RealtimeRefresh(
+                        result = DomainResult.Success(result.value),
+                        committedAtEpochMs = null,
+                    )
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
                         DomainResult.Failure(
                             DomainError.ExternalFailure("Detail result was superseded before cache commit."),
                         ),
-                        cacheCommitted = false,
+                        committedAtEpochMs = null,
                     )
                 }
             }
             is DatasourceResult.Failure -> RealtimeRefresh(
-                DomainResult.Failure(result.error.toDomainError()),
-                cacheCommitted = false,
+                result = DomainResult.Failure(result.error.toDomainError()),
+                committedAtEpochMs = null,
             )
         }
 
@@ -906,6 +926,7 @@ class CachingMediaRepository internal constructor(
         serverId = ref.serverId,
         observeCached = { scope -> cacheSnapshots.observeCachedPersonDetail(scope, ref) },
         refresh = { session, scope -> refreshPersonDetail(session, scope, ref) },
+        applyEffectiveUserStates = { scope, detail -> cacheSnapshots.applyEffectiveUserStates(scope, detail) },
     )
 
     private suspend fun refreshPersonDetail(
@@ -916,20 +937,26 @@ class CachingMediaRepository internal constructor(
         when (val result = datasource.personDetails(session, ref)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
-                when (writes.writeCachedPersonDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
-                    CacheWriteOutcome.Committed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = true)
-                    CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
+                when (val outcome = writes.writeCachedPersonDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
+                    is CacheWriteOutcome.Committed -> RealtimeRefresh(
+                        result = DomainResult.Success(result.value),
+                        committedAtEpochMs = outcome.committedAtEpochMs,
+                    )
+                    CacheWriteOutcome.Failed -> RealtimeRefresh(
+                        result = DomainResult.Success(result.value),
+                        committedAtEpochMs = null,
+                    )
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(
                         DomainResult.Failure(
                             DomainError.ExternalFailure("Person detail result was superseded before cache commit."),
                         ),
-                        cacheCommitted = false,
+                        committedAtEpochMs = null,
                     )
                 }
             }
             is DatasourceResult.Failure -> RealtimeRefresh(
-                DomainResult.Failure(result.error.toDomainError()),
-                cacheCommitted = false,
+                result = DomainResult.Failure(result.error.toDomainError()),
+                committedAtEpochMs = null,
             )
         }
 
@@ -1712,7 +1739,7 @@ class CachingMediaRepository internal constructor(
 
     private data class RealtimeRefresh<T>(
         val result: DomainResult<T>,
-        val cacheCommitted: Boolean,
+        val committedAtEpochMs: Long? = null,
     )
 
 

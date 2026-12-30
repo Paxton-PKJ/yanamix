@@ -20,10 +20,13 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
 import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
 import me.paxton.yanamix.data.cache.CachedMediaItem
+import me.paxton.yanamix.data.cache.CachedMediaUserState
 import me.paxton.yanamix.data.cache.cachedQueryResult.SelectReactiveSnapshotByKey as CachedMediaListSnapshotRow
 import me.paxton.yanamix.data.cache.CachedPersonList
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
@@ -52,6 +55,9 @@ import me.paxton.yanamix.domain.media.MediaSortField
 import me.paxton.yanamix.domain.media.SortDirection
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.PersonSearchItem
+import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
 
 internal class MediaCacheSnapshots(
     sqlCacheLifecycle: SqlCacheLifecycle,
@@ -732,6 +738,103 @@ internal class MediaCacheSnapshots(
         val imageFullSizeUrl: String?,
         val imageKind: String?,
     )
+
+    internal fun applyEffectiveUserStates(scope: CacheScope, detail: MediaDetail): MediaDetail {
+        val mediaIds = buildList {
+            add(detail.ref.mediaId.value)
+            detail.seasons.mapTo(this) { it.id.value }
+            detail.episodes.mapTo(this) { it.id.value }
+        }.distinct()
+        val userStates = cache.readEffectiveUserStates(scope, mediaIds)
+        if (userStates.isEmpty()) return detail
+
+        val rootRow = userStates[detail.ref.mediaId.value]
+        val overlaidEpisodes = detail.episodes.map { episode ->
+            val row = userStates[episode.id.value] ?: return@map episode
+            episode.copy(
+                watchedState = row.overlayWatchedState(scope, episode.watchedState),
+                isFavorite = row.is_favorite?.let { it != 0L } ?: episode.isFavorite,
+            )
+        }
+        val overlaidSeasons = detail.seasons.map { season ->
+            val row = userStates[season.id.value]
+            val seasonEpisodes = season.seasonNumber?.let { number ->
+                overlaidEpisodes.filter { it.seasonNumber == number }
+            }
+            val hasCompleteEpisodeStates = season.episodeCount != null && seasonEpisodes != null &&
+                seasonEpisodes.size == season.episodeCount &&
+                seasonEpisodes.map { it.id }.distinct().size == season.episodeCount &&
+                seasonEpisodes.all { it.watchedState != null }
+            val unplayedItemCount = if (hasCompleteEpisodeStates) {
+                requireNotNull(seasonEpisodes).count { it.watchedState?.status != WatchStatus.Watched }
+            } else {
+                row?.unplayed_item_count?.toInt() ?: season.unplayedItemCount
+            }
+            season.copy(
+                watchedState = row?.overlayWatchedState(scope, season.watchedState) ?: season.watchedState,
+                isFavorite = row?.is_favorite?.let { it != 0L } ?: season.isFavorite,
+                unplayedItemCount = unplayedItemCount,
+            )
+        }
+        return detail.copy(
+            watchedState = rootRow?.overlayWatchedState(scope, detail.watchedState) ?: detail.watchedState,
+            isFavorite = rootRow?.is_favorite?.let { it != 0L } ?: detail.isFavorite,
+            seasons = overlaidSeasons,
+            episodes = overlaidEpisodes,
+        )
+    }
+
+    internal fun applyEffectiveUserStates(scope: CacheScope, detail: PersonDetail): PersonDetail {
+        val mediaIds = (detail.movies + detail.series).map { it.ref.mediaId.value }.distinct()
+        if (mediaIds.isEmpty()) return detail
+        val userStates = cache.readEffectiveUserStates(scope, mediaIds)
+        if (userStates.isEmpty()) return detail
+
+        fun MediaItem.overlay(): MediaItem {
+            val row = userStates[ref.mediaId.value] ?: return this
+            return copy(
+                watchedState = row.overlayWatchedState(scope, watchedState),
+                isFavorite = row.is_favorite?.let { it != 0L } ?: isFavorite,
+            )
+        }
+        return detail.copy(
+            movies = detail.movies.map(MediaItem::overlay),
+            series = detail.series.map(MediaItem::overlay),
+        )
+    }
+
+    private fun CachedMediaUserState.overlayWatchedState(
+        scope: CacheScope,
+        fallback: WatchedState?,
+    ): WatchedState? {
+        if (watched_status != null) {
+            val status = WatchStatus.entries.firstOrNull { it.name == watched_status } ?: return fallback
+            return WatchedState(
+                serverId = scope.serverId,
+                userId = scope.userId,
+                mediaId = MediaId(media_id),
+                status = status,
+                position = playback_position_ms?.let {
+                    PlaybackPosition(it.milliseconds, playback_duration_ms?.milliseconds)
+                },
+                lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) },
+            )
+        }
+        if (playback_position_ms != null || playback_duration_ms != null || last_played_epoch_ms != null) {
+            return WatchedState(
+                serverId = scope.serverId,
+                userId = scope.userId,
+                mediaId = MediaId(media_id),
+                status = fallback?.status ?: WatchStatus.InProgress,
+                position = playback_position_ms?.let {
+                    PlaybackPosition(it.milliseconds, playback_duration_ms?.milliseconds ?: fallback?.position?.duration)
+                } ?: fallback?.position,
+                lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) }
+                    ?: fallback?.lastPlayedDate,
+            )
+        }
+        return fallback
+    }
 
     private data class DecodedMediaDetail(
         val payload: CachedMediaDetailPayload,
