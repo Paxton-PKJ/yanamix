@@ -31,6 +31,11 @@ interface DanmakuSettingsRepository {
 
     suspend fun getBinding(serverId: String, mediaId: String): String?
     suspend fun setBinding(serverId: String, mediaId: String, episodeId: String)
+
+    companion object {
+        // 内置弹弹play官方源条目（ADR-0032）：固定 providerId，无 address（用官方 baseUrl）。
+        const val BUILTIN_DANDANPLAY_PROVIDER_ID = "dandanplay"
+    }
 }
 
 data class DanmakuSourceEntry(

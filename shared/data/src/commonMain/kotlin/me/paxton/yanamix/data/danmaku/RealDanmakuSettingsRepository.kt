@@ -83,7 +83,7 @@ class RealDanmakuSettingsRepository(
         }
         // 保证内置 dandanplay 条目存在（ADR-0032）：持久化列表无该条目时补一条并写回，
         // 使 UI 和 UseCase 都拿到含内置源的完整有序列表，无需各自补。
-        if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+        if (stored.none { it.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID }) {
             val withBuiltin = listOf(BUILTIN_DANDANPLAY_ENTRY) + stored
             writeSources(withBuiltin)
             withBuiltin
@@ -97,7 +97,7 @@ class RealDanmakuSettingsRepository(
     override suspend fun updateSources(transform: (List<DanmakuSourceEntry>) -> List<DanmakuSourceEntry>): List<DanmakuSourceEntry> = writes.withLock {
         val raw = settingsStore.readString(KEY_SOURCES)
         val stored = raw?.let { json.decodeFromString<List<DanmakuSourceDto>>(it).map { dto -> dto.toDomain() } }.orEmpty()
-        val current = if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+        val current = if (stored.none { it.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID }) {
             listOf(BUILTIN_DANDANPLAY_ENTRY) + stored
         } else stored
         transform(current).also { writeSources(it) }
@@ -196,10 +196,8 @@ class RealDanmakuSettingsRepository(
         private const val KEY_FONTS = "danmaku.fonts"
         private const val KEY_BINDING_PREFIX = "danmaku.binding."
 
-        // 内置弹弹play官方源条目（ADR-0032）：固定 providerId，无 address（用官方 baseUrl）。
-        const val BUILTIN_DANDANPLAY_PROVIDER_ID = "dandanplay"
         private val BUILTIN_DANDANPLAY_ENTRY = DanmakuSourceEntry(
-            providerId = BUILTIN_DANDANPLAY_PROVIDER_ID,
+            providerId = DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
             name = "弹弹play",
             enabled = true,
             address = null,
