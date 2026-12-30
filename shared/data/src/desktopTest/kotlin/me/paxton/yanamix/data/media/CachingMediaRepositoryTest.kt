@@ -2206,6 +2206,48 @@ class CachingMediaRepositoryTest {
         assertEquals(colonGenreKey.replaceFirst("browse:v9:", "browse:"), cacheFamilyKey(colonGenreKey))
         assertTrue(colonGenreKey.contains("Sci%3AFi"))
         assertTrue(percentEncodedGenreKey.contains("Sci%253AFi"))
+
+        // 真实 v8（无尾部两段）与未设 genreName/tagId 的 v9 必须落到同一 family_key，
+        // 而任一非空筛选组合保留独立 family_key，互不碰撞。
+        val sampleScope = CacheScope(ServerId("s"), UserId("u"))
+        val sampleQuery = MediaQuery(
+            serverId = ServerId("s"),
+            libraryId = LibraryId("lib"),
+            mediaTypes = setOf(MediaType.Movie),
+            recursive = true,
+            page = PageRequest(offset = 0, limit = 20),
+        )
+        val legacyV8Key = "browse:v8:s:u:lib::Movie:true:::0:20:false"
+        val unfilteredV9Key = "browse:v9:s:u:lib::Movie:true:::0:20:false::"
+        assertEquals(legacyV8Key, sampleQuery.legacyBrowseV8CacheKey(sampleScope))
+        assertEquals(unfilteredV9Key, sampleQuery.browseCacheKey(sampleScope))
+        val legacyFamilyKey = cacheFamilyKey(legacyV8Key)
+        assertEquals("browse:s:u:lib::Movie:true:::0:20:false", legacyFamilyKey)
+        assertEquals(legacyFamilyKey, cacheFamilyKey(unfilteredV9Key))
+
+        val genreOnlyFamily = cacheFamilyKey(sampleQuery.copy(genreName = "Action").browseCacheKey(sampleScope))
+        val tagOnlyFamily = cacheFamilyKey(sampleQuery.copy(tagId = TagId("tag-1")).browseCacheKey(sampleScope))
+        val genreAndTagFamily = cacheFamilyKey(
+            sampleQuery.copy(genreName = "Action", tagId = TagId("tag-1")).browseCacheKey(sampleScope),
+        )
+        assertEquals(
+            4,
+            setOf(legacyFamilyKey, genreOnlyFamily, tagOnlyFamily, genreAndTagFamily).size,
+        )
+    }
+
+    /** 构造升级前的真实 browse:v8 键（不含 v9 追加的 genreName 与 tagId 两段）。 */
+    private fun MediaQuery.legacyBrowseV8CacheKey(scope: CacheScope): String = buildString {
+        append("browse:v8:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append(":").append(libraryId?.value.orEmpty())
+        append(":").append(genreId?.value.orEmpty())
+        append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
+        append(":").append(recursive?.toString().orEmpty())
+        append(":").append(sort?.field?.name.orEmpty())
+        append(":").append(sort?.direction?.name.orEmpty())
+        append(":").append(page.offset)
+        append(":").append(page.limit?.toString().orEmpty())
+        append(":").append(favoritePeople)
     }
 
     @Test
@@ -6069,8 +6111,10 @@ class CachingMediaRepositoryTest {
         val currentKey = assertNotNull(
             fixture.driver.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v9:%'"),
         )
-        val oldKey = currentKey.replaceFirst("browse:v9:", "browse:v8:")
-        val familyKey = currentKey.replaceFirst("browse:v9:", "browse:")
+        val scope = CacheScope(serverId, userId)
+        val oldKey = query.legacyBrowseV8CacheKey(scope)
+        val familyKey = oldKey.replaceFirst("browse:v8:", "browse:")
+        assertEquals("${oldKey.replaceFirst("browse:v8:", "browse:v9:")}::", currentKey)
         fixture.cache.cachedMediaItemContributionQueries.insertCommit()
         val oldCommitId = fixture.cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
         fixture.cache.cachedMediaItemContributionQueries.insertOrReplace(
@@ -6714,8 +6758,10 @@ class CachingMediaRepositoryTest {
         val currentKey = assertNotNull(
             fixture.driver.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v9:%'"),
         )
-        val oldKey = currentKey.replaceFirst("browse:v9:", "browse:v8:")
-        val familyKey = currentKey.replaceFirst("browse:v9:", "browse:")
+        val scope = CacheScope(serverId, userId)
+        val oldKey = query.legacyBrowseV8CacheKey(scope)
+        val familyKey = oldKey.replaceFirst("browse:v8:", "browse:")
+        assertEquals("${oldKey.replaceFirst("browse:v8:", "browse:v9:")}::", currentKey)
         fixture.cache.transaction {
             fixture.cache.cachedMediaItemContributionQueries.insertCommit()
             val oldCommitId = fixture.cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
@@ -6805,6 +6851,212 @@ class CachingMediaRepositoryTest {
                     "SELECT COUNT(*) FROM $table WHERE $idColumn = '$unprotectedId' AND user_id = '${userId.value}'",
                 ),
                 "$table 必须删除未被详情引用的旧 family 条目",
+            )
+        }
+    }
+
+    @Test
+    fun realV8BrowseSnapshotRetiresOnV9WriteWhilePreservingMemberDetailOtherUserAndV9FilterCombinations() = runTest {
+        val detailProtectedId = "series-1"
+        val memberProtectedId = "member-protected-v8"
+        val unprotectedId = "unprotected-v8"
+        val currentId = "current-v9"
+        val baseQuery = MediaQuery(
+            serverId = serverId,
+            libraryId = libraryId,
+            mediaTypes = setOf(MediaType.Movie),
+            recursive = true,
+            page = PageRequest(offset = 0, limit = 20),
+            cachePolicy = CachePolicy.ForceRefresh,
+        )
+        val filteredQueries = listOf(
+            "genre-only" to baseQuery.copy(genreName = "Action"),
+            "tag-only" to baseQuery.copy(tagId = TagId("tag-1")),
+            "genre-and-tag" to baseQuery.copy(genreName = "Action", tagId = TagId("tag-1")),
+            "escaped-genre" to baseQuery.copy(genreName = "Sci:Fi"),
+        )
+        val datasource = CountingMediaDatasource(
+            browseQueryHandler = { query ->
+                val item = when {
+                    query.genreName == "Action" && query.tagId == TagId("tag-1") -> mediaItem("v9-genre-tag", "GenreAndTag")
+                    query.genreName == "Action" -> mediaItem("v9-genre", "GenreOnly")
+                    query.tagId == TagId("tag-1") -> mediaItem("v9-tag", "TagOnly")
+                    query.genreName == "Sci:Fi" -> mediaItem("v9-escaped", "EscapedGenre")
+                    else -> mediaItem(currentId, "UnfilteredV9")
+                }
+                DatasourceResult.Success(PagedResult(listOf(item)))
+            },
+            detailResult = fullDetail(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val scope = CacheScope(serverId, userId)
+
+        // 建立详情保护、成员保护，以及全部 v9 筛选组合的既有快照。
+        assertSuccess(fixture.repository.details(MediaRef(serverId, MediaId(detailProtectedId))))
+        fixture.cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+            serverId.value, userId.value, memberProtectedId,
+        )
+        filteredQueries.forEach { (_, q) ->
+            assertSuccess(fixture.repository.browseOnce(q))
+        }
+
+        // 注入升级前的真实 browse:v8 快照及其真实 family_key（均不含尾部 `::`）。
+        val oldKey = baseQuery.legacyBrowseV8CacheKey(scope)
+        val oldFamilyKey = oldKey.replaceFirst("browse:v8:", "browse:")
+        val v9Key = baseQuery.browseCacheKey(scope)
+        assertEquals("${oldKey.replaceFirst("browse:v8:", "browse:v9:")}::", v9Key)
+        assertFalse(oldKey.endsWith("::"))
+        assertFalse(oldFamilyKey.endsWith("::"))
+
+        val otherUser = "other-user"
+        fixture.cache.transaction {
+            fixture.cache.cachedMediaItemContributionQueries.insertCommit()
+            val oldCommitId = fixture.cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
+            listOf(detailProtectedId, memberProtectedId, unprotectedId).forEach { mediaId ->
+                fixture.cache.cachedMediaItemContributionQueries.insertOrReplace(
+                    server_id = serverId.value,
+                    user_id = userId.value,
+                    media_id = mediaId,
+                    source_key = oldKey,
+                    source_kind = "Browse",
+                    commit_id = oldCommitId,
+                    title = "Old $mediaId",
+                    type = "Movie",
+                    library_id = libraryId.value,
+                    overview = null,
+                    runtime_ms = null,
+                    production_year = null,
+                    production_end_year = null,
+                    episode_count = null,
+                    community_rating = null,
+                    genres = null,
+                    content_rating = null,
+                    tags = null,
+                    favorite_hint = 0L,
+                    series_id = null,
+                    series_title = null,
+                    season_number = null,
+                    episode_number = null,
+                    cached_at_epoch_ms = 1L,
+                )
+                fixture.cache.cachedQueryResultQueries.insertOrReplace(
+                    oldKey, mediaId, serverId.value, userId.value, 0L,
+                )
+                fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+                    server_id = serverId.value,
+                    user_id = userId.value,
+                    media_id = mediaId,
+                    watched_status = null,
+                    playback_position_ms = null,
+                    playback_duration_ms = null,
+                    last_played_epoch_ms = null,
+                    is_favorite = 0L,
+                    unplayed_item_count = null,
+                    cached_at_epoch_ms = 1L,
+                )
+                fixture.cache.cachedMediaImageQueries.insertOrReplace(
+                    serverId.value, userId.value, "Media", mediaId, oldKey, "Browse",
+                    "old-$mediaId-img", "old-$mediaId-img", "Primary", 1L,
+                )
+            }
+            fixture.cache.cachedMediaImageQueries.insertOrReplace(
+                serverId.value, userId.value, "Library", libraryId.value, oldKey, "Browse",
+                "old-lib-img", "old-lib-img", "Primary", 1L,
+            )
+            fixture.cache.cacheMetadataQueries.upsert(oldKey, serverId.value, userId.value, oldFamilyKey, 1L)
+
+            // 同键写入另一用户作用域，验证退休严格按用户隔离。
+            fixture.cache.cachedMediaItemContributionQueries.insertOrReplace(
+                server_id = serverId.value,
+                user_id = otherUser,
+                media_id = unprotectedId,
+                source_key = oldKey,
+                source_kind = "Browse",
+                commit_id = oldCommitId,
+                title = "Other user v8",
+                type = "Movie",
+                library_id = libraryId.value,
+                overview = null,
+                runtime_ms = null,
+                production_year = null,
+                production_end_year = null,
+                episode_count = null,
+                community_rating = null,
+                genres = null,
+                content_rating = null,
+                tags = null,
+                favorite_hint = 0L,
+                series_id = null,
+                series_title = null,
+                season_number = null,
+                episode_number = null,
+                cached_at_epoch_ms = 1L,
+            )
+            fixture.cache.cachedQueryResultQueries.insertOrReplace(
+                oldKey, unprotectedId, serverId.value, otherUser, 0L,
+            )
+            fixture.cache.cachedMediaImageQueries.insertOrReplace(
+                serverId.value, otherUser, "Media", unprotectedId, oldKey, "Browse",
+                "other-user-img", "other-user-img", "Primary", 1L,
+            )
+            fixture.cache.cacheMetadataQueries.upsert(oldKey, serverId.value, otherUser, oldFamilyKey, 1L)
+        }
+
+        // 执行未筛选 v9 写入，触发真实 v8 退休。
+        assertEquals(listOf(currentId), assertSuccess(fixture.repository.browseOnce(baseQuery)).map { it.ref.mediaId.value })
+
+        // 1. 当前用户的真实 v8 元数据、快照、非媒体图片及不受保护的贡献/图片/根条目必须退出。
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$oldKey' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$oldKey' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE source_key = '$oldKey' AND owner_kind = 'Library' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE source_key = '$oldKey' AND media_id = '$unprotectedId' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE source_key = '$oldKey' AND owner_kind = 'Media' AND owner_id = '$unprotectedId' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '$unprotectedId' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = '$unprotectedId' AND user_id = '${userId.value}'"))
+
+        // 2. 仍受成员保护或详情保护的贡献与图片必须保留。
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE source_key = '$oldKey' AND media_id = '$memberProtectedId' AND user_id = '${userId.value}'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE source_key = '$oldKey' AND owner_kind = 'Media' AND owner_id = '$memberProtectedId' AND user_id = '${userId.value}'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE source_key = '$oldKey' AND media_id = '$detailProtectedId' AND user_id = '${userId.value}'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE source_key = '$oldKey' AND owner_kind = 'Media' AND owner_id = '$detailProtectedId' AND user_id = '${userId.value}'"))
+
+        // 3. 其他用户的 v8 元数据、快照、贡献与图片不受影响。
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$oldKey' AND user_id = '$otherUser'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$oldKey' AND user_id = '$otherUser'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE source_key = '$oldKey' AND user_id = '$otherUser'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE source_key = '$oldKey' AND user_id = '$otherUser'"))
+
+        // 4. 所有 v9 筛选组合均未被误删，且缓存只读仍能命中各自隔离的快照。
+        filteredQueries.forEach { (label, q) ->
+            val key = q.browseCacheKey(scope)
+            assertEquals(
+                1L,
+                fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$key' AND user_id = '${userId.value}'"),
+                "v9 筛选组合 $label 的元数据不得被误删",
+            )
+            assertEquals(
+                1,
+                assertSuccess(fixture.repository.browseOnce(q.copy(cachePolicy = CachePolicy.CacheOnly))).size,
+                "v9 筛选组合 $label 的快照不得被误删",
+            )
+        }
+
+        // 5. 刷新任一 v9 筛选组合时，不得误删未筛选 v9 或其他 v9 筛选组合。
+        assertSuccess(fixture.repository.browseOnce(filteredQueries.first().second))
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$v9Key' AND user_id = '${userId.value}'"),
+        )
+        assertEquals(
+            listOf(currentId),
+            assertSuccess(fixture.repository.browseOnce(baseQuery.copy(cachePolicy = CachePolicy.CacheOnly))).map { it.ref.mediaId.value },
+        )
+        filteredQueries.forEach { (label, q) ->
+            val key = q.browseCacheKey(scope)
+            assertEquals(
+                1L,
+                fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$key' AND user_id = '${userId.value}'"),
+                "刷新其他筛选组合后，$label 的元数据不得被误删",
             )
         }
     }

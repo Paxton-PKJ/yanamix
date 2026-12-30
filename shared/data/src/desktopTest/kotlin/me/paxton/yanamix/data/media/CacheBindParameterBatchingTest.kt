@@ -8,6 +8,7 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.MediaMembershipStore
 import me.paxton.yanamix.data.cache.MediaSummaryBatchSize
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
@@ -111,17 +113,21 @@ class CacheBindParameterBatchingTest {
         fixture.datasource.detail = detail
         assertSuccess(fixture.repository.details(detail.ref))
         fixture.datasource.browseItems = listOf(item("current-0"))
-        assertSuccess(fixture.repository.browseOnce(forceRefresh()))
+        val query = forceRefresh()
+        val scope = CacheScope(SERVER_ID, USER_ID)
+        assertSuccess(fixture.repository.browseOnce(query))
 
         val currentKey = fixture.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v9:%'")
-        val family = fixture.singleString("SELECT family_key FROM CacheMetadata WHERE cache_key = '$currentKey'")
-        val oldKey = currentKey.replaceFirst("browse:v9:", "browse:v8:")
+        val oldKey = query.legacyBrowseV8CacheKey(scope)
+        val oldFamily = oldKey.replaceFirst("browse:v8:", "browse:")
+        assertTrue(currentKey.endsWith("::"))
+        assertFalse(oldKey.endsWith("::"))
         val protectedId = episodes.first().id.value
-        fixture.seedOldVersion(oldKey, family, mediaIds = listOf(protectedId, "old-only"))
+        fixture.seedOldVersion(oldKey, oldFamily, mediaIds = listOf(protectedId, "old-only"))
 
         fixture.datasource.browseItems = listOf(item("current-1"))
         fixture.recorder.reset()
-        assertSuccess(fixture.repository.browseOnce(forceRefresh()))
+        assertSuccess(fixture.repository.browseOnce(query))
         fixture.assertWithinLegacyLimit("retire older version")
 
         assertEquals(0L, fixture.count("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$oldKey'"))
@@ -398,6 +404,20 @@ class CacheBindParameterBatchingTest {
     )
 
     private fun forceRefresh(): MediaQuery = MediaQuery(SERVER_ID, cachePolicy = CachePolicy.ForceRefresh)
+
+    /** 构造升级前的真实 browse:v8 键（不含 v9 追加的 genreName 与 tagId 两段）。 */
+    private fun MediaQuery.legacyBrowseV8CacheKey(scope: CacheScope): String = buildString {
+        append("browse:v8:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append(":").append(libraryId?.value.orEmpty())
+        append(":").append(genreId?.value.orEmpty())
+        append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
+        append(":").append(recursive?.toString().orEmpty())
+        append(":").append(sort?.field?.name.orEmpty())
+        append(":").append(sort?.direction?.name.orEmpty())
+        append(":").append(page.offset)
+        append(":").append(page.limit?.toString().orEmpty())
+        append(":").append(favoritePeople)
+    }
 
     private fun <T> assertSuccess(result: DomainResult<T>): T = assertIs<DomainResult.Success<T>>(result).value
 

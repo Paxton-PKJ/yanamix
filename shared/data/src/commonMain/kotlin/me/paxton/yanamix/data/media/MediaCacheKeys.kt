@@ -8,13 +8,32 @@ import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaQuery
 
+private const val BROWSE_V8_PAYLOAD_SEGMENT_COUNT = 11
+private const val BROWSE_V9_PAYLOAD_SEGMENT_COUNT = 13
+
 internal fun cacheFamilyKey(cacheKey: String): String {
     val parts = cacheKey.split(':')
-    return if (parts.size >= 2 && parts[1].startsWith("v") && parts[1].drop(1).all(Char::isDigit)) {
-        (listOf(parts.first()) + parts.drop(2)).joinToString(":")
-    } else {
-        cacheKey
+    if (parts.size < 2 || !parts[1].startsWith("v") || !parts[1].drop(1).all(Char::isDigit)) {
+        return cacheKey
     }
+    val version = parts[1].drop(1).toIntOrNull()
+    val payload = parts.drop(2)
+    val normalizedPayload = if (
+        parts.first() == "browse" &&
+        version != null &&
+        version >= 9 &&
+        payload.size == BROWSE_V9_PAYLOAD_SEGMENT_COUNT &&
+        payload[BROWSE_V8_PAYLOAD_SEGMENT_COUNT].isEmpty() &&
+        payload[BROWSE_V8_PAYLOAD_SEGMENT_COUNT + 1].isEmpty()
+    ) {
+        // v9 在 v8 末尾追加了 genreName 与 tagId 两段；两者皆空时归一化回 v8 的 family_key，
+        // 使升级后首次写入未筛选 v9 快照能按 family_key 等值查询命中并退休真实 v8 快照，
+        // 同时保持所有非空 genreName/tagId 组合拥有各自独立的 family_key。
+        payload.dropLast(2)
+    } else {
+        payload
+    }
+    return (listOf(parts.first()) + normalizedPayload).joinToString(":")
 }
 
 internal fun LibraryQuery.librariesCacheKey(scope: CacheScope): String = buildString {
