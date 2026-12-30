@@ -6,10 +6,11 @@ plugins {
 // MediaMP 后端模块：本仓库唯一允许 import org.openani.mediamp.* 的位置
 // （docs/01-initial-project-structure.md 播放器后端边界条款）。
 // 依赖走 Maven Central 官方发布物（版本集中在 gradle/libs.versions.toml 的 mediamp），不复制 MediaMP 源码。
-// 当前仅提供 Windows x64 的桌面实现；其他平台后续接入时在对应 source set 增加实现与 runtime 依赖即可。
+// Windows 使用 mpv Render API，Android 使用 ExoPlayer；上游实现只出现在对应平台 source set。
 kotlin {
     androidLibrary {
         namespace = "me.paxton.yanamix.videoplayer.backend.mediamp"
+        withHostTest {}
     }
 
     sourceSets {
@@ -17,14 +18,28 @@ kotlin {
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             api(libs.koin.core)
             implementation(libs.kotlinx.coroutines.core)
-            // Compose 编译器插件作用于本模块全部 target；commonMain 需 runtime 兜底
-            // （desktopMain 的 MediampVideoSurface 为 @Composable，Android 端虽无 Composable
-            // 也会被插件校验 classpath）。
+            // 两个平台的 MediampVideoSurface 都使用 Compose；插件也会检查 commonMain 的 runtime。
             implementation(libs.compose.runtime)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.testJunit)
             implementation(libs.kotlinx.coroutines.test)
+        }
+        getByName("androidMain") {
+            dependencies {
+                implementation(libs.mediamp.api)
+                implementation(libs.mediamp.exoplayer)
+                implementation(libs.androidx.media3.exoplayer)
+                implementation(libs.androidx.media3.exoplayer.hls)
+                implementation(libs.androidx.media3.ui)
+                implementation(libs.compose.ui)
+            }
+        }
+        getByName("androidHostTest") {
+            dependencies {
+                implementation(libs.kotlin.testJunit)
+                implementation(libs.kotlinx.coroutines.test)
+            }
         }
         getByName("desktopMain") {
             dependencies {

@@ -1,5 +1,7 @@
 package me.paxton.yanamix.appshell
 
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 data class PlayerBackendDiagnosticsConfig(
     val playerBackend: String,
@@ -20,6 +22,15 @@ data class PlayerBackendDiagnosticsConfig(
             playerBackend = "MediampMediaPlayer (video-player-backend-mediamp)",
             stageDescription = "Windows 桌面使用 MediaMP mpv Render API 后端（视频渲染于主窗口 Compose 画布内）；" +
                 "旧 mpv --wid 后端保留，可经 -Dyanamix.player.backend=mpv 切回。",
+        )
+
+        fun mediampAndroid(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
+            playerBackend = "AndroidMediampMediaPlayer (MediaMP ExoPlayer)",
+            stageDescription = when (AppLanguageSettings.lockedDisplayLanguage) {
+                AppDisplayLanguage.SimplifiedChinese -> "Android 手机与 TV 使用 MediaMP ExoPlayer 后端及其视频组件。"
+                AppDisplayLanguage.TraditionalChinese -> "Android 手機與 TV 使用 MediaMP ExoPlayer 後端及其影片元件。"
+                else -> "Android mobile and TV use the MediaMP ExoPlayer backend and its video surface."
+            },
         )
     }
 }

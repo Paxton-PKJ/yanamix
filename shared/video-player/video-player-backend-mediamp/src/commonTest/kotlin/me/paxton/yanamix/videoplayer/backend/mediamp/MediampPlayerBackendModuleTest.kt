@@ -23,8 +23,8 @@ class MediampPlayerBackendModuleTest {
     @Test
     fun moduleProvidesMediaPlayerFactory() {
         val koin = startKoin { modules(mediampPlayerBackendModule()) }.koin
-        // 平台 actual 决定具体类型（Windows 真实实现 / 其余占位实现）；此处只验证 DI 绑定成立。
-        koin.get<MediaPlayerFactory>()
+        val factory = koin.get<MediaPlayerFactory>()
+        kotlin.test.assertSame(factory, koin.get<MediaPlayerFactory>())
     }
 
     @Test

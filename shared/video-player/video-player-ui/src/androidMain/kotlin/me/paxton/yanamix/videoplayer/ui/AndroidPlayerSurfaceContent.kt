@@ -3,9 +3,9 @@ package me.paxton.yanamix.videoplayer.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import kotlin.time.Duration
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
@@ -23,7 +23,7 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  * 布局结构：
  * ```
  * Box {
- *     PlayerSurfaceHost (SurfaceView) ← mpv 渲染目标
+ *     videoSurface / PlayerSurfaceHost ← 注入的后端 surface 或平台原生目标
  *     PlayerOverlayContent            ← 控件叠加在视频之上
  * }
  * ```
@@ -43,7 +43,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     commandError: PlayerError?,
-    @Suppress("UNUSED_PARAMETER") hasRenderedFirstFrame: Boolean,
+    hasRenderedFirstFrame: Boolean,
     onSurfaceError: (PlayerError) -> Unit,
     onExit: () -> Unit,
     onPlayPause: () -> Unit,
@@ -76,25 +76,34 @@ internal actual fun PlatformPlayerSurfaceContent(
     screenshotEnabled: Boolean,
     pageLock: PlayerPageLockState,
     onRequestLock: (() -> Unit)?,
-    // Compose 画布视频注入：Android 端当前后端均走 SurfaceView 原生路径，接收即忽略。
-    @Suppress("UNUSED_PARAMETER") videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
+    videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
 ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface),
+            .background(Color.Black),
     ) {
         // 移动端手势的平台副作用：窗口亮度 / 系统音量（各返回「归一化值 + 提交回调」，见 ADR-0037）。
         // 能力缺席时值为 null，commonMain 据此不启用对应竖向手势。
         val (brightnessFraction, onBrightnessChange) = rememberWindowBrightnessController()
         val (volumeFraction, onVolumeChange) = rememberSystemVolumeController()
 
-        // SurfaceView 作为视频渲染目标
-        PlayerSurfaceHost(
-            player = player,
-            onError = onSurfaceError,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (videoSurface != null) {
+            // MediaMP owns its PlayerView/SurfaceView. Mount it even before the first frame;
+            // creating the legacy host as well would bind a second output to the same player.
+            videoSurface(player, Modifier.fillMaxSize())
+        } else {
+            PlayerSurfaceHost(
+                player = player,
+                onError = onSurfaceError,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Keep the video component mounted under the mask during initial load and episode changes.
+        if (!hasRenderedFirstFrame) {
+            Box(Modifier.fillMaxSize().background(Color.Black))
+        }
 
         // 弹幕层：视频之上、控件之下。锁定保留绘制及挂载，不改变用户的弹幕开关。
         danmakuContent?.let { content ->
@@ -106,7 +115,7 @@ internal actual fun PlatformPlayerSurfaceContent(
         PlayerOverlayContent(
             state = state,
             positionProvider = positionProvider,
-            buffering = buffering,
+            buffering = if (hasRenderedFirstFrame) buffering else buffering.copy(isBuffering = true),
             tracks = tracks,
             selected = selected,
             sources = media.sources,
