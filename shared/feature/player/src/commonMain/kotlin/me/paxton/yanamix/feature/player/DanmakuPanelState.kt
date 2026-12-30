@@ -130,6 +130,10 @@ internal class DanmakuPanelState {
         manualFetchDomainError = null
     }
 
+    fun manualFetchCancelled() {
+        manualFetchLoading = false
+    }
+
     fun manualFetchFailure(message: String) {
         manualFetchLoading = false
         manualFetchDomainError = null
