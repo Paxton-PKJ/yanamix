@@ -48,6 +48,7 @@ class RealServerRepository(
     private val invalidateInFlightCache: suspend (ServerId) -> Unit = {},
     private val discardPendingOperations: suspend (ServerId) -> Unit = {},
     private val cpuDispatcher: CoroutineDispatcher,
+    private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
     private val onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
@@ -68,6 +69,7 @@ class RealServerRepository(
         invalidateInFlightCache = invalidateInFlightCache,
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = Dispatchers.Default,
+        authSessionLifecycle = AuthSessionLifecycle(),
         onSessionUpdated = onSessionUpdated,
         onSessionIdentityChanged = {},
     )
@@ -227,6 +229,9 @@ class RealServerRepository(
                         writeRecords(currentRecords.map { item ->
                             if (item.id == serverId.value) nextRecord else item
                         })
+                        if (nextRecord.session != currentSession) {
+                            authSessionLifecycle.advance(serverId)
+                        }
                     }
                     persisted = true
                     DomainResult.Success(
@@ -425,10 +430,12 @@ class RealServerRepository(
                     try {
                         tokenWriteAttempted = true
                         tokenStore.write(storageTokenKey, null)
+                        authSessionLifecycle.advance(serverId)
                         recordsWriteAttempted = true
                         writeRecords(currentRecords.map { item ->
                             if (item.id == serverId.value) currentRecord.copy(session = null) else item
                         })
+                        authSessionLifecycle.advance(serverId)
                     } catch (error: Throwable) {
                         // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败（含存储层
                         // 主动抛出 CancellationException）都必须先完成完整回滚，否则会留下“记录仍显示已登录
@@ -526,8 +533,10 @@ class RealServerRepository(
                         writeSidebarPinnedIds(remainingPinnedIds)
                         recordsWriteAttempted = true
                         writeRecords(remaining)
+                        authSessionLifecycle.advance(serverId)
                         tokenWriteAttempted = true
                         tokenStore.write(storageTokenKey, null)
+                        authSessionLifecycle.advance(serverId)
                         consistencyGuard.markSessionConfirmed(serverId)
                         null
                     } catch (error: Throwable) {
@@ -714,6 +723,7 @@ class RealServerRepository(
             consistencyGuard.withMutation {
                 try {
                     tokenStore.write(storageTokenKey, token)
+                    authSessionLifecycle.advance(serverId)
                 } catch (error: Throwable) {
                     // TokenStore 契约不保证抛出存储异常或 CancellationException 前未落盘新凭据（例如底层先写入
                     // 再在提交/返回阶段失败），因此首次 token 写入失败也必须先补偿恢复原凭据，避免旧服务器记录配到新凭据；
@@ -738,6 +748,7 @@ class RealServerRepository(
 
                 try {
                     writeRecords(previousRecords.filterNot { it.id == record.id } + record)
+                    authSessionLifecycle.advance(serverId)
                 } catch (error: Throwable) {
                     val rollback = rollbackLoginStorage(
                         storageTokenKey = storageTokenKey,

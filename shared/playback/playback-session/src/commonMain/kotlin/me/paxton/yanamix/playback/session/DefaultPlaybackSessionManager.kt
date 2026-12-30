@@ -1,6 +1,8 @@
 package me.paxton.yanamix.playback.session
 
 import kotlin.time.Duration
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
@@ -27,44 +29,69 @@ class DefaultPlaybackSessionManager(
     // null means no notification (pure session bookkeeping, unchanged behavior). See ADR-0041.
     private val dataChangeBus: DataChangeBus? = null,
 ) : PlaybackSessionManager {
+    private val installMutex = Mutex()
+    private var prepareGeneration: Long = 0
     private var activeSession: PlaybackSessionState? = null
     private var lastClosedSessionRef: PlaybackSessionRef? = null
     private var nextSessionNumber: Long = 0
 
     override suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession> {
+        val (myGeneration, previous) = installMutex.withLock {
+            val preValidationError = request.validateBeforeInstall?.invoke()
+            if (preValidationError != null) {
+                return DomainResult.Failure(preValidationError)
+            }
+            val generation = ++prepareGeneration
+            val current = activeSession
+            activeSession = null
+            generation to current
+        }
+
         // 替换旧会话：stop 失败也丢弃旧会话，不阻断新会话。旧行为（失败即返回、旧会话保留）会让此后每次 prepare
         // 重试同一个必败的 stop（例如 token 已撤销），本单例在进程内永远无法再播放。失败原因经
-        // replacedSessionStopFailure 交给调用方记录，不静默吞掉。见 docs/architecture/playback.md 与
+        // replacedSessionStopFailure 交给调用方记录，不静默吞掉。在 installMutex 外执行挂起的
+        // closeForReplacement，避免持锁跨远端等待；已提前摘除 activeSession，防止并发新请求重复 stop。
+        // 见 docs/architecture/playback.md 与
         // docs/adr/d3cb0e70-606e-4deb-a370-1a83b60f53c8-playback-action-failure-and-session-replacement.md。
-        val replacedSessionStopFailure = activeSession
-            ?.let { previous -> closeForReplacement(previous) as? DomainResult.Failure }
+        val replacedSessionStopFailure = previous
+            ?.let { prev -> closeForReplacement(prev) as? DomainResult.Failure }
             ?.error
-        activeSession = null
 
-        val sessionRef = PlaybackSessionRef(nextSessionId())
-        activeSession = PlaybackSessionState(
-            ref = sessionRef,
-            mediaRef = request.ref,
-            userId = request.userId,
-            media = request.media,
-            reporter = request.reporter,
-            playSessionId = request.playSessionId,
-            mediaSourceId = request.mediaSourceId,
-            resumePosition = request.resumePosition,
-            lastKnownPosition = request.resumePosition?.position,
-            lastProgressReportedAt = null,
-            lastProgressReport = null,
-            started = false,
-            startFailure = null,
-        )
-        return DomainResult.Success(
-            PreparedPlaybackSession(
+        return installMutex.withLock {
+            val postValidationError = request.validateBeforeInstall?.invoke()
+            if (postValidationError != null) {
+                return@withLock DomainResult.Failure(postValidationError)
+            }
+            if (myGeneration != prepareGeneration) {
+                return@withLock DomainResult.Failure(
+                    PlaybackError.MissingSession("Playback prepare was superseded while closing previous session."),
+                )
+            }
+            val sessionRef = PlaybackSessionRef(nextSessionId())
+            activeSession = PlaybackSessionState(
                 ref = sessionRef,
+                mediaRef = request.ref,
+                userId = request.userId,
                 media = request.media,
+                reporter = request.reporter,
+                playSessionId = request.playSessionId,
+                mediaSourceId = request.mediaSourceId,
                 resumePosition = request.resumePosition,
-                replacedSessionStopFailure = replacedSessionStopFailure,
+                lastKnownPosition = request.resumePosition?.position,
+                lastProgressReportedAt = null,
+                lastProgressReport = null,
+                started = false,
+                startFailure = null,
             )
-        )
+            DomainResult.Success(
+                PreparedPlaybackSession(
+                    ref = sessionRef,
+                    media = request.media,
+                    resumePosition = request.resumePosition,
+                    replacedSessionStopFailure = replacedSessionStopFailure,
+                )
+            )
+        }
     }
 
     override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
@@ -87,12 +114,14 @@ class DefaultPlaybackSessionManager(
             )
         )) {
             is DatasourceResult.Success -> {
-                activeSession = state.copy(
-                    started = true,
-                    startFailure = null,
-                    lastKnownPosition = position,
-                    lastProgressReportedAt = reportClock.now(),
-                )
+                if (activeSession?.ref == state.ref) {
+                    activeSession = state.copy(
+                        started = true,
+                        startFailure = null,
+                        lastKnownPosition = position,
+                        lastProgressReportedAt = reportClock.now(),
+                    )
+                }
                 DomainResult.Success(Unit)
             }
             is DatasourceResult.Failure -> recordStartFailure(state, result.error.toPlaybackError())
@@ -130,11 +159,13 @@ class DefaultPlaybackSessionManager(
             progressSink?.enqueue(report)?.let { domainResult ->
                 return when (domainResult) {
                     is DomainResult.Success -> {
-                        activeSession = state.copy(
-                            lastKnownPosition = position,
-                            lastProgressReportedAt = now,
-                            lastProgressReport = progressReport,
-                        )
+                        if (activeSession?.ref == state.ref) {
+                            activeSession = state.copy(
+                                lastKnownPosition = position,
+                                lastProgressReportedAt = now,
+                                lastProgressReport = progressReport,
+                            )
+                        }
                         domainResult
                     }
                     is DomainResult.Failure -> domainResult
@@ -153,11 +184,13 @@ class DefaultPlaybackSessionManager(
             )
         }
         return result.mapReporterResult {
-            activeSession = state.copy(
-                lastKnownPosition = position,
-                lastProgressReportedAt = now,
-                lastProgressReport = progressReport,
-            )
+            if (activeSession?.ref == state.ref) {
+                activeSession = state.copy(
+                    lastKnownPosition = position,
+                    lastProgressReportedAt = now,
+                    lastProgressReport = progressReport,
+                )
+            }
         }
     }
 
@@ -168,14 +201,30 @@ class DefaultPlaybackSessionManager(
         stopStartedSession(session, position, removeWhenStopped = true)
 
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
-        if (!state.started) {
+        val (state, claimGeneration) = installMutex.withLock {
+            val current = activeSessionFor(session) ?: return closedOrMissingSession(session)
+            if (!current.started) {
+                activeSession = null
+                lastClosedSessionRef = current.ref
+                return DomainResult.Success(Unit)
+            }
             activeSession = null
-            lastClosedSessionRef = state.ref
-            return DomainResult.Success(Unit)
+            current to prepareGeneration
         }
         val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
-        return stopStartedState(state, position, removeWhenStopped = true)
+        val result = stopStartedState(state, position, removeWhenStopped = true, updateLastClosedOnSuccess = false)
+        installMutex.withLock {
+            if (result is DomainResult.Success) {
+                if (prepareGeneration == claimGeneration || lastClosedSessionRef == null) {
+                    lastClosedSessionRef = state.ref
+                }
+            } else if (activeSession == null && prepareGeneration == claimGeneration) {
+                // Restore only if no newer prepare arrived while close() was in flight, preserving
+                // single-retry on subsequent replacement without double-stopping a concurrent prepare.
+                activeSession = state
+            }
+        }
+        return result
     }
 
     private fun nextSessionId(): PlaybackSessionId {
@@ -186,11 +235,13 @@ class DefaultPlaybackSessionManager(
 
     private suspend fun closeForReplacement(state: PlaybackSessionState): DomainResult<Unit> {
         if (!state.started) {
-            activeSession = null
+            if (activeSession?.ref == state.ref) {
+                activeSession = null
+            }
             return DomainResult.Success(Unit)
         }
         val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
-        return stopStartedState(state, position, removeWhenStopped = true)
+        return stopStartedState(state, position, removeWhenStopped = true, updateLastClosedOnSuccess = false)
     }
 
     private suspend fun stopStartedSession(
@@ -198,19 +249,30 @@ class DefaultPlaybackSessionManager(
         position: Duration,
         removeWhenStopped: Boolean,
     ): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
-        if (!state.started) {
-            activeSession = null
-            lastClosedSessionRef = state.ref
-            return state.startFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
+        val state = installMutex.withLock {
+            val current = activeSessionFor(session) ?: return closedOrMissingSession(session)
+            if (!current.started) {
+                activeSession = null
+                lastClosedSessionRef = current.ref
+                return current.startFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
+            }
+            if (removeWhenStopped) {
+                // Claim terminal stop ownership synchronously before the remote HTTP call so a
+                // concurrent prepare() neither stalls on this HTTP stop nor sends a duplicate
+                // closeForReplacement() stop at an older position.
+                activeSession = null
+                lastClosedSessionRef = current.ref
+            }
+            current
         }
-        return stopStartedState(state, position, removeWhenStopped)
+        return stopStartedState(state, position, removeWhenStopped, updateLastClosedOnSuccess = false)
     }
 
     private suspend fun stopStartedState(
         state: PlaybackSessionState,
         position: Duration,
         removeWhenStopped: Boolean,
+        updateLastClosedOnSuccess: Boolean = true,
     ): DomainResult<Unit> {
         val reporter = state.reporter ?: return reporterUnsupported()
         return reporter.reportStop(
@@ -225,9 +287,13 @@ class DefaultPlaybackSessionManager(
             )
         ).mapReporterResult {
             if (removeWhenStopped) {
-                activeSession = null
-                lastClosedSessionRef = state.ref
-            } else {
+                if (activeSession?.ref == state.ref) {
+                    activeSession = null
+                }
+                if (updateLastClosedOnSuccess) {
+                    lastClosedSessionRef = state.ref
+                }
+            } else if (activeSession?.ref == state.ref) {
                 activeSession = state.copy(lastKnownPosition = position)
             }
             // 播放结束（看完 / 中途停 / 关闭）后广播：本层无法判定 watched 真值（服务端按阈值判定），
@@ -257,7 +323,9 @@ class DefaultPlaybackSessionManager(
         state: PlaybackSessionState,
         error: PlaybackError,
     ): DomainResult.Failure {
-        activeSession = state.copy(startFailure = error)
+        if (activeSession?.ref == state.ref) {
+            activeSession = state.copy(startFailure = error)
+        }
         return DomainResult.Failure(error)
     }
 
