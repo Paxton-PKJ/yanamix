@@ -3,8 +3,6 @@ package me.paxton.yanamix.data.media
 import app.cash.sqldelight.TransacterImpl
 import app.cash.sqldelight.db.SqlDriver
 import me.paxton.yanamix.data.cache.CacheScope
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 /**
  * 三张媒体材料表共享一次保护根集合。调用方必须已经持有目标写入的外层事务。
@@ -18,10 +16,7 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
         timing: CacheCommitTiming? = null,
     ) {
         check(driver.currentTransaction() != null) {
-            when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> "共享保护根清理必须在已有数据库事务内执行。"
-                else -> "Shared-root cleanup requires an existing database transaction."
-            }
+            "Shared-root cleanup requires an existing database transaction."
         }
         val serverId = scope.serverId.value
         val userId = scope.userId.value

@@ -5,9 +5,11 @@ import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
 import me.paxton.yanamix.danmaku.api.DanmakuMatcher
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
+import me.paxton.yanamix.danmaku.api.DanmakuProviderErrorCode
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -46,7 +48,12 @@ class RealDanmakuUseCase(
                     operation = OPERATION_AUTO_MATCH,
                 ),
             )
-            return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
+            return DomainResult.Failure(
+                DomainError.ExternalFailure(
+                    message = "No enabled danmaku sources",
+                    code = DomainErrorCode.DanmakuNoEnabledSources,
+                ),
+            )
         }
 
         var attemptedCount = 0
@@ -126,7 +133,12 @@ class RealDanmakuUseCase(
                     operation = OPERATION_AUTO_MATCH,
                 ),
             )
-            return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
+            return DomainResult.Failure(
+                DomainError.ExternalFailure(
+                    message = "No enabled danmaku sources",
+                    code = DomainErrorCode.DanmakuNoEnabledSources,
+                ),
+            )
         }
         if (searchFailCount == attemptedCount) {
             logger?.log(
@@ -138,7 +150,12 @@ class RealDanmakuUseCase(
                     operation = OPERATION_AUTO_MATCH,
                 ),
             )
-            return DomainResult.Failure(DomainError.ExternalFailure("All sources failed to search"))
+            return DomainResult.Failure(
+                DomainError.ExternalFailure(
+                    message = "All sources failed to search",
+                    code = DomainErrorCode.DanmakuAllSourcesSearchFailed,
+                ),
+            )
         }
         logger?.log(
             LogLevel.Info,
@@ -162,7 +179,12 @@ class RealDanmakuUseCase(
     private suspend fun searchInner(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> {
         val enabledEntries = getEnabledSourceEntries()
         if (enabledEntries.isEmpty()) {
-            return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
+            return DomainResult.Failure(
+                DomainError.ExternalFailure(
+                    message = "No enabled danmaku sources",
+                    code = DomainErrorCode.DanmakuNoEnabledSources,
+                ),
+            )
         }
 
         val results = mutableListOf<DanmakuSourceSearchResult>()
@@ -200,6 +222,7 @@ class RealDanmakuUseCase(
                             sourceName = entry.name,
                             matches = emptyList(),
                             error = result.message,
+                            errorCode = result.toDomainErrorCode(),
                         )
                     )
                     logger?.log(
@@ -235,7 +258,12 @@ class RealDanmakuUseCase(
                         "已注册=${providers.map { it.id }}",
                     context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
                 )
-                return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
+                return DomainResult.Failure(
+                    DomainError.NotFound(
+                        message = "Provider '$providerId' not found",
+                        code = DomainErrorCode.DanmakuProviderNotFound(providerId),
+                    ),
+                )
             }
         val sourceName = settingsRepository.getSources().find { it.providerId == providerId }?.name ?: providerId
 
@@ -269,7 +297,7 @@ class RealDanmakuUseCase(
                     result.cause,
                     LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
                 )
-                DomainResult.Failure(DomainError.ExternalFailure(result.message))
+                DomainResult.Failure(result.toDomainError())
             }
         }
     }
@@ -290,7 +318,12 @@ class RealDanmakuUseCase(
                         "已注册=${providers.map { it.id }}",
                     context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
                 )
-                return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
+                return DomainResult.Failure(
+                    DomainError.NotFound(
+                        message = "Provider '$providerId' not found",
+                        code = DomainErrorCode.DanmakuProviderNotFound(providerId),
+                    ),
+                )
             }
         return when (val result = provider.fetch(episodeId)) {
             is DanmakuProviderResult.Success -> {
@@ -313,7 +346,7 @@ class RealDanmakuUseCase(
                     result.cause,
                     LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
                 )
-                DomainResult.Failure(DomainError.ExternalFailure(result.message))
+                DomainResult.Failure(result.toDomainError())
             }
         }
     }
@@ -357,9 +390,47 @@ class RealDanmakuUseCase(
                         operation = OPERATION_LOAD,
                     ),
                 )
-                DomainResult.Failure(DomainError.ExternalFailure(result.message))
+                DomainResult.Failure(result.toDomainError())
             }
         }
+    }
+
+    private fun DanmakuProviderResult.Error.toDomainErrorCode(): DomainErrorCode = when (code) {
+        DanmakuProviderErrorCode.MissingAddress -> DomainErrorCode.DanmakuMissingProviderAddress
+        DanmakuProviderErrorCode.InvalidEpisodeId -> DomainErrorCode.DanmakuInvalidEpisodeId
+        DanmakuProviderErrorCode.HttpFailure -> DomainErrorCode.DanmakuProviderHttpFailure(httpStatusCode)
+        DanmakuProviderErrorCode.ProviderError -> DomainErrorCode.DanmakuProviderBusinessFailure
+        DanmakuProviderErrorCode.NetworkOrRequestFailure,
+        DanmakuProviderErrorCode.Unknown,
+        -> DomainErrorCode.DanmakuProviderRequestFailure
+    }
+
+    private fun DanmakuProviderResult.Error.toDomainError(): DomainError = when (code) {
+        DanmakuProviderErrorCode.MissingAddress -> DomainError.Validation(
+            message = message,
+            code = DomainErrorCode.DanmakuMissingProviderAddress,
+        )
+        DanmakuProviderErrorCode.InvalidEpisodeId -> DomainError.Validation(
+            message = message,
+            code = DomainErrorCode.DanmakuInvalidEpisodeId,
+        )
+        DanmakuProviderErrorCode.HttpFailure -> DomainError.ResponseFailure(
+            message = message,
+            statusCode = httpStatusCode,
+            code = DomainErrorCode.DanmakuProviderHttpFailure(httpStatusCode),
+        )
+        DanmakuProviderErrorCode.ProviderError -> DomainError.ExternalFailure(
+            message = message,
+            cause = cause?.message,
+            code = DomainErrorCode.DanmakuProviderBusinessFailure,
+        )
+        DanmakuProviderErrorCode.NetworkOrRequestFailure,
+        DanmakuProviderErrorCode.Unknown,
+        -> DomainError.ExternalFailure(
+            message = message,
+            cause = cause?.message,
+            code = DomainErrorCode.DanmakuProviderRequestFailure,
+        )
     }
 
     private suspend fun getEnabledSourceEntries(): List<DanmakuSourceEntry> {

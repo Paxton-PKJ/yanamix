@@ -24,6 +24,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationState
+import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
 
 /**
@@ -89,7 +90,7 @@ class SyncCenterContentDesktopTest {
                                         row(
                                             id = 2,
                                             state = PendingOperationState.Failed,
-                                            lastErrorKind = "StorageFailure",
+                                            lastErrorKind = SyncErrorKind.StorageFailure,
                                         ),
                                         row(id = 3, state = PendingOperationState.InFlight),
                                     ),
@@ -117,7 +118,7 @@ class SyncCenterContentDesktopTest {
         onNodeWithTag(syncRowCancelTestTag(2)).assertDoesNotExist()
         onNodeWithTag(syncRowRetryTestTag(2)).assertExists()
         onNodeWithTag(syncRowDiscardTestTag(2)).assertExists()
-        onNodeWithText("同步失败：StorageFailure").assertExists()
+        onNodeWithText("同步失败：本地存储失败").assertExists()
         // InFlight：只读——三个动作都不存在，但「正在发送」状态词必须渲染，
         // 以证明这行确实在屏幕上（否则「无按钮」可能只是整行没渲染出来）。
         onNodeWithTag(syncRowCancelTestTag(3)).assertDoesNotExist()
@@ -308,7 +309,7 @@ class SyncCenterContentDesktopTest {
         state: PendingOperationState = PendingOperationState.Pending,
         title: String = "标题 $id",
         summary: RowSummary? = null,
-        lastErrorKind: String? = null,
+        lastErrorKind: SyncErrorKind? = null,
     ): RowUi = RowUi(
         id = id,
         kind = PendingOperationKind.SetFavorite,

@@ -16,6 +16,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 // 日志 tag 沿用既有「播放器弹幕编排」类别名，不因装载逻辑搬到本文件而改变日志分类（用户可见）。
@@ -242,7 +243,7 @@ internal class PlayerDanmakuLoader(
                     }
                     is DomainResult.Failure -> {
                         if (!isCurrent(token)) return@withNewTrace
-                        panelState.manualFetchFailure(fetchResult.error.message)
+                        panelState.manualFetchFailure(fetchResult.error, presentDomainError(fetchResult.error))
                         logger?.log(
                             LogLevel.Warning,
                             TAG,

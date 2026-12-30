@@ -1,0 +1,226 @@
+package me.paxton.yanamix.ui.foundation.i18n
+
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
+import me.paxton.yanamix.domain.error.PlaybackError
+import me.paxton.yanamix.domain.error.ServerStorageRollbackFailure
+import me.paxton.yanamix.domain.error.ServerStorageRollbackTarget
+import me.paxton.yanamix.domain.error.SyncErrorKind
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+
+/**
+ * Exhaustive UI error presenter for [DomainError], [DomainErrorCode], and [SyncErrorKind].
+ *
+ * All user-facing error copy is formatted here for the active [AppDisplayLanguage], keeping
+ * diagnostic [DomainError.message] strings out of user-facing banners.
+ */
+fun presentDomainError(
+    error: DomainError,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    error.code?.let { return presentDomainErrorCode(it, language) }
+    val isChinese = language == AppDisplayLanguage.SimplifiedChinese
+    return when (error) {
+        is DomainError.NotFound -> if (isChinese) "未找到内容" else "Not found"
+        is DomainError.Unauthorized -> if (isChinese) "未授权，请重新登录" else "Unauthorized, please sign in again"
+        is DomainError.PermissionDenied -> if (isChinese) "没有访问权限" else "Permission denied"
+        is DomainError.Unsupported -> if (isChinese) "该服务器不支持此操作" else "Unsupported operation"
+        is DomainError.Validation -> if (isChinese) "请求参数有误" else "Invalid request"
+        is DomainError.ExternalFailure -> if (isChinese) "网络或服务端异常" else "Network or server error"
+        is DomainError.NetworkFailure -> if (isChinese) "无法连接到服务器" else "Unable to reach server"
+        is DomainError.ResponseFailure -> {
+            val status = error.statusCode
+            if (isChinese) {
+                if (status != null) "服务器响应异常（HTTP $status）" else "服务器响应异常"
+            } else {
+                if (status != null) "Server returned an unexpected response (HTTP $status)" else "Unexpected server response"
+            }
+        }
+        is DomainError.StorageFailure -> if (isChinese) "本地存储读写失败" else "Local storage error"
+        is PlaybackError.MissingSession -> if (isChinese) "缺少有效的登录会话" else "Missing active session"
+        is PlaybackError.ReporterUnsupported -> if (isChinese) "该服务器不支持播放进度上报" else "Playback reporting is not supported"
+        is PlaybackError.AuthenticationExpired -> if (isChinese) "登录已过期，请重新登录" else "Session expired, please sign in again"
+        is PlaybackError.NetworkFailure -> if (isChinese) "播放请求网络连接失败" else "Playback network error"
+        is PlaybackError.ResponseFailure -> if (isChinese) "播放请求服务器响应异常" else "Playback server response error"
+        is PlaybackError.ResolverFailure -> if (isChinese) "无法解析播放地址" else "Unable to resolve playback stream"
+        is PlaybackError.StorageFailure -> if (isChinese) "播放数据本地存储失败" else "Playback local storage error"
+    }
+}
+
+fun presentDomainErrorCode(
+    code: DomainErrorCode,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    val isChinese = language == AppDisplayLanguage.SimplifiedChinese
+    return when (code) {
+        is DomainErrorCode.ServerLogoutLocalClearFailed -> formatRollbackStorageError(
+            prefix = if (isChinese) "退出登录失败：无法清除本地 Emby 会话。" else "Failed to sign out: unable to clear local Emby session.",
+            primaryCause = code.primaryCause,
+            rollbackFailures = code.rollbackFailures,
+            language = language,
+        )
+        is DomainErrorCode.ServerDeleteLocalFailed -> formatRollbackStorageError(
+            prefix = if (isChinese) "删除服务器失败：无法清理本地 Emby 数据。" else "Failed to delete server: unable to clear local Emby data.",
+            primaryCause = code.primaryCause,
+            rollbackFailures = code.rollbackFailures,
+            language = language,
+        )
+        DomainErrorCode.ServerStorageFailure ->
+            if (isChinese) "服务器本地存储读写失败。" else "Failed to access local server storage."
+        DomainErrorCode.IconPackBlankSourceUrl ->
+            if (isChinese) "图标包链接不能为空。" else "Icon pack URL cannot be blank."
+        is DomainErrorCode.IconPackNotFound ->
+            if (isChinese) "图标包未找到：${code.packId}" else "Icon pack not found: ${code.packId}"
+        is DomainErrorCode.IconPackOccupiedByServers ->
+            if (isChinese) "该图标包正在被 ${code.serverCount} 个服务器使用。" else "This icon pack is used by ${code.serverCount} servers."
+        DomainErrorCode.IconPackJsonParseFailed ->
+            if (isChinese) "图标包 JSON 解析失败。" else "Failed to parse icon pack JSON."
+        DomainErrorCode.IconPackBlankName ->
+            if (isChinese) "图标包名称不能为空。" else "Icon pack name cannot be blank."
+        DomainErrorCode.IconPackBlankIconName ->
+            if (isChinese) "图标包包含空图标名称。" else "Icon pack contains a blank icon name."
+        is DomainErrorCode.IconPackMissingIconUrl ->
+            if (isChinese) "图标「${code.iconName}」缺少图片链接。" else "Icon \"${code.iconName}\" is missing an image URL."
+        is DomainErrorCode.IconPackRequestFailed -> {
+            val status = code.httpStatusCode
+            if (isChinese) {
+                if (status != null) "图标包请求失败（HTTP $status）。" else "图标包请求失败。"
+            } else {
+                if (status != null) "Failed to fetch icon pack (HTTP $status)." else "Failed to fetch icon pack."
+            }
+        }
+        is DomainErrorCode.IconPackIconDownloadFailed -> {
+            val status = code.httpStatusCode
+            if (isChinese) {
+                if (status != null) "图标图片下载失败（HTTP $status）。" else "图标图片下载失败。"
+            } else {
+                if (status != null) "Failed to download icon image (HTTP $status)." else "Failed to download icon image."
+            }
+        }
+        DomainErrorCode.IconPackLocalStorageFailed ->
+            if (isChinese) "图标包本地存储失败。" else "Failed to store icon pack locally."
+        DomainErrorCode.MembershipNonMediaItem ->
+            if (isChinese) "用户活动同步返回了非媒体条目。" else "User activity synchronization returned a non-media item."
+        DomainErrorCode.MembershipForeignMediaRef ->
+            if (isChinese) "成员同步返回了不属于当前服务器的媒体引用。" else "Membership synchronization returned a media reference from another server."
+        DomainErrorCode.MembershipIncompleteDetails ->
+            if (isChinese) "集详情补取未完整返回所请求的媒体引用。" else "Episode detail hydration did not return the complete requested reference set."
+        DomainErrorCode.MembershipMissingSeriesContext ->
+            if (isChinese) "集详情补取缺少完整且匹配的所属剧集上下文。" else "Episode hydration is missing complete matching series context."
+        DomainErrorCode.MembershipMissingHttpDate ->
+            if (isChinese) "成员同步响应缺少 HTTP Date 时间戳。" else "Membership response did not include HTTP Date."
+        DomainErrorCode.MembershipIncompletePage ->
+            if (isChinese) "成员同步分页在达到总条目数前提前结束。" else "Membership page ended before TotalRecordCount was reached."
+        DomainErrorCode.DanmakuNoEnabledSources ->
+            if (isChinese) "未启用任何弹幕源。" else "No enabled danmaku sources."
+        DomainErrorCode.DanmakuAllSourcesSearchFailed ->
+            if (isChinese) "所有弹幕源搜索均失败。" else "All danmaku sources failed to search."
+        is DomainErrorCode.DanmakuProviderNotFound ->
+            if (isChinese) "未找到弹幕源：${code.providerId}" else "Danmaku provider not found: ${code.providerId}"
+        DomainErrorCode.DanmakuMissingProviderAddress ->
+            if (isChinese) "弹幕源未配置服务器地址。" else "Danmaku provider address is not configured."
+        DomainErrorCode.DanmakuInvalidEpisodeId ->
+            if (isChinese) "无效的弹幕剧集标识。" else "Invalid danmaku episode ID."
+        is DomainErrorCode.DanmakuProviderHttpFailure -> {
+            val status = code.statusCode
+            if (isChinese) {
+                if (status != null) "弹幕源请求失败（HTTP $status）。" else "弹幕源请求失败。"
+            } else {
+                if (status != null) "Danmaku provider request failed (HTTP $status)." else "Danmaku provider request failed."
+            }
+        }
+        DomainErrorCode.DanmakuProviderBusinessFailure ->
+            if (isChinese) "弹幕源返回错误响应。" else "Danmaku provider returned an error."
+        DomainErrorCode.DanmakuProviderRequestFailure ->
+            if (isChinese) "弹幕源请求异常，请稍后重试。" else "Danmaku provider request failed. Please try again."
+        DomainErrorCode.DanmakuBindingSaveFailed ->
+            if (isChinese) "弹幕选集绑定保存失败。" else "Failed to save danmaku episode binding."
+    }
+}
+
+fun presentSyncErrorKind(
+    kind: SyncErrorKind,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    val isChinese = language == AppDisplayLanguage.SimplifiedChinese
+    return when (kind) {
+        SyncErrorKind.Offline -> if (isChinese) "当前离线" else "Offline"
+        SyncErrorKind.Blocked -> if (isChinese) "登录已失效" else "Session expired"
+        SyncErrorKind.Validation -> if (isChinese) "请求参数无效" else "Invalid request"
+        SyncErrorKind.Unsupported -> if (isChinese) "服务器不支持此操作" else "Unsupported operation"
+        SyncErrorKind.StorageFailure -> if (isChinese) "本地存储失败" else "Local storage error"
+        SyncErrorKind.NetworkFailure -> if (isChinese) "网络连接失败" else "Network error"
+        SyncErrorKind.ResponseFailure -> if (isChinese) "服务器响应异常" else "Server response error"
+        SyncErrorKind.Unauthorized -> if (isChinese) "未授权，请重新登录" else "Unauthorized"
+        SyncErrorKind.PermissionDenied -> if (isChinese) "没有访问权限" else "Permission denied"
+        SyncErrorKind.NotFound -> if (isChinese) "未找到目标内容" else "Not found"
+        SyncErrorKind.ExternalFailure -> if (isChinese) "外部服务异常" else "External service error"
+        SyncErrorKind.SupersededAuthenticationFailure ->
+            if (isChinese) "认证状态已变更，等待重试" else "Authentication changed, retrying"
+    }
+}
+
+fun presentSyncFailure(
+    kind: SyncErrorKind,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    val reason = presentSyncErrorKind(kind, language)
+    return if (language == AppDisplayLanguage.SimplifiedChinese) {
+        "同步失败：$reason"
+    } else {
+        "Sync failed: $reason"
+    }
+}
+
+fun presentAggregatePartitionError(
+    error: DomainError,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    val reason = presentDomainError(error, language)
+    return if (language == AppDisplayLanguage.SimplifiedChinese) {
+        "此服务器加载失败：$reason"
+    } else {
+        "Failed to load this server: $reason"
+    }
+}
+
+private fun formatRollbackStorageError(
+    prefix: String,
+    primaryCause: String?,
+    rollbackFailures: List<ServerStorageRollbackFailure>,
+    language: AppDisplayLanguage,
+): String {
+    val isChinese = language == AppDisplayLanguage.SimplifiedChinese
+    val details = buildList {
+        primaryCause?.takeIf { it.isNotBlank() }?.let { add(it) }
+        if (rollbackFailures.isNotEmpty()) {
+            val formattedRollbacks = rollbackFailures.joinToString(separator = if (isChinese) "；" else "; ") { failure ->
+                val label = presentRollbackTarget(failure.target, language)
+                val cause = failure.cause?.takeIf { it.isNotBlank() }
+                if (cause != null) {
+                    if (isChinese) "$label：$cause" else "$label: $cause"
+                } else {
+                    label
+                }
+            }
+            add(if (isChinese) "回滚失败：$formattedRollbacks" else "rollback: $formattedRollbacks")
+        }
+    }
+    if (details.isEmpty()) return prefix
+    val separator = if (isChinese) "；" else "; "
+    return "$prefix ${details.joinToString(separator = separator)}"
+}
+
+private fun presentRollbackTarget(
+    target: ServerStorageRollbackTarget,
+    language: AppDisplayLanguage,
+): String {
+    val isChinese = language == AppDisplayLanguage.SimplifiedChinese
+    return when (target) {
+        ServerStorageRollbackTarget.Token -> if (isChinese) "令牌回滚失败" else "token rollback failed"
+        ServerStorageRollbackTarget.ServerRecord -> if (isChinese) "服务器记录回滚失败" else "server rollback failed"
+        ServerStorageRollbackTarget.SidebarPin -> if (isChinese) "侧边栏钉选回滚失败" else "sidebar pin rollback failed"
+        ServerStorageRollbackTarget.ActiveServer -> if (isChinese) "当前服务器回滚失败" else "active server rollback failed"
+    }
+}

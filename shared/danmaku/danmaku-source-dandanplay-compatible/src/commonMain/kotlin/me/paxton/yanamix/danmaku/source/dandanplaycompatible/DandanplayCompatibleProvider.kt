@@ -5,6 +5,7 @@ import me.paxton.yanamix.danmaku.api.DanmakuMatch
 import me.paxton.yanamix.danmaku.api.DanmakuMatcher
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
 import me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities
+import me.paxton.yanamix.danmaku.api.DanmakuProviderErrorCode
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 
@@ -31,7 +32,10 @@ internal class DandanplayCompatibleProvider(
 
     override suspend fun search(query: DanmakuSearchQuery, address: String?): DanmakuProviderResult<List<DanmakuMatch>> {
         if (address.isNullOrBlank()) {
-            return DanmakuProviderResult.Error("dandanplay-compatible 源未配置地址")
+            return DanmakuProviderResult.Error(
+                message = "dandanplay-compatible provider address is not configured",
+                code = DanmakuProviderErrorCode.MissingAddress,
+            )
         }
         // danmu_api 协议：search/anime 只返回 animeId（无 episodes），需对每个 anime 调
         // /api/v2/bangumi/{animeId} 拿 episode 列表。详情失败必须向上传播，避免把不完整结果当成成功。
@@ -72,7 +76,10 @@ internal class DandanplayCompatibleProvider(
 
     override suspend fun fetch(episodeId: String): DanmakuProviderResult<List<Danmaku>> {
         val (address, realId) = decodeEpisodeId(episodeId)
-            ?: return DanmakuProviderResult.Error("无法解析 episodeId 溯源地址: $episodeId")
+            ?: return DanmakuProviderResult.Error(
+                message = "Unable to decode episodeId source address: $episodeId",
+                code = DanmakuProviderErrorCode.InvalidEpisodeId,
+            )
         return when (val result = client.fetchComments(address, realId)) {
             is DanmakuProviderResult.Error -> result
             is DanmakuProviderResult.Success -> {

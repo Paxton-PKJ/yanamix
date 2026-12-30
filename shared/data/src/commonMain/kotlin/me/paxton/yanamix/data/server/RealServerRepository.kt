@@ -24,7 +24,10 @@ import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.ServerStorageRollbackFailure
+import me.paxton.yanamix.domain.error.ServerStorageRollbackTarget
 import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
@@ -407,14 +410,22 @@ class RealServerRepository(
             } catch (error: Throwable) {
                 // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败都必须恢复二者，
                 // 否则会留下“记录仍显示已登录但凭据已丢失”的半提交状态。该回滚只进入失败路径。
-                val rollbackFailure = rollbackLogoutStorage(
+                val rollbackFailures = rollbackLogoutStorage(
                     storageTokenKey = storageTokenKey,
                     previousToken = currentToken,
                     previousRecords = currentRecords,
                     tokenWriteAttempted = tokenWriteAttempted,
                     recordsWriteAttempted = recordsWriteAttempted,
                 )
-                return@withLock storageFailure("Failed to clear local Emby session.", error, rollbackFailure)
+                return@withLock storageFailure(
+                    message = "Failed to clear local Emby session.",
+                    error = error,
+                    rollbackFailure = rollbackFailures.toDiagnosticString(),
+                    code = DomainErrorCode.ServerLogoutLocalClearFailed(
+                        primaryCause = error.toStorageCause(),
+                        rollbackFailures = rollbackFailures,
+                    ),
+                )
             }
             DomainResult.Success(Unit)
         }
@@ -475,7 +486,7 @@ class RealServerRepository(
                     tokenWriteAttempted = true
                     tokenStore.write(storageTokenKey, null)
                 } catch (error: Throwable) {
-                    val rollbackFailure = rollbackDeletedServerStorage(
+                    val rollbackFailures = rollbackDeletedServerStorage(
                         storageTokenKey = storageTokenKey,
                         previousToken = previousToken,
                         previousRecords = records,
@@ -486,7 +497,15 @@ class RealServerRepository(
                         pinsWriteAttempted = pinsWriteAttempted,
                         activeWriteAttempted = activeWriteAttempted,
                     )
-                    return@withContext storageFailure("Failed to delete Emby server.", error, rollbackFailure)
+                    return@withContext storageFailure(
+                        message = "Failed to delete Emby server.",
+                        error = error,
+                        rollbackFailure = rollbackFailures.toDiagnosticString(),
+                        code = DomainErrorCode.ServerDeleteLocalFailed(
+                            primaryCause = error.toStorageCause(),
+                            rollbackFailures = rollbackFailures,
+                        ),
+                    )
                 }
                 remoteLogoutSession = if (session != null && previousToken != null) {
                     session.toDatasourceSession(serverId, record.baseUrl, previousToken)
@@ -644,23 +663,29 @@ class RealServerRepository(
         previousRecords: List<ServerRecordDto>,
         tokenWriteAttempted: Boolean,
         recordsWriteAttempted: Boolean,
-    ): String? {
-        val failures = mutableListOf<String>()
+    ): List<ServerStorageRollbackFailure> {
+        val failures = mutableListOf<ServerStorageRollbackFailure>()
         if (tokenWriteAttempted) {
             try {
                 tokenStore.write(storageTokenKey, previousToken)
             } catch (error: Throwable) {
-                failures += "token rollback failed: ${error.toStorageCause()}"
+                failures += ServerStorageRollbackFailure(
+                    target = ServerStorageRollbackTarget.Token,
+                    cause = error.toStorageCause(),
+                )
             }
         }
         if (recordsWriteAttempted) {
             try {
                 writeRecords(previousRecords)
             } catch (error: Throwable) {
-                failures += "server rollback failed: ${error.toStorageCause()}"
+                failures += ServerStorageRollbackFailure(
+                    target = ServerStorageRollbackTarget.ServerRecord,
+                    cause = error.toStorageCause(),
+                )
             }
         }
-        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        return failures
     }
 
     private suspend fun rollbackDeletedServerStorage(
@@ -673,37 +698,49 @@ class RealServerRepository(
         recordsWriteAttempted: Boolean,
         pinsWriteAttempted: Boolean,
         activeWriteAttempted: Boolean,
-    ): String? {
-        val failures = mutableListOf<String>()
+    ): List<ServerStorageRollbackFailure> {
+        val failures = mutableListOf<ServerStorageRollbackFailure>()
         if (tokenWriteAttempted) {
             try {
                 tokenStore.write(storageTokenKey, previousToken)
             } catch (error: Throwable) {
-                failures += "token rollback failed: ${error.toStorageCause()}"
+                failures += ServerStorageRollbackFailure(
+                    target = ServerStorageRollbackTarget.Token,
+                    cause = error.toStorageCause(),
+                )
             }
         }
         if (recordsWriteAttempted) {
             try {
                 writeRecords(previousRecords)
             } catch (error: Throwable) {
-                failures += "server rollback failed: ${error.toStorageCause()}"
+                failures += ServerStorageRollbackFailure(
+                    target = ServerStorageRollbackTarget.ServerRecord,
+                    cause = error.toStorageCause(),
+                )
             }
         }
         if (pinsWriteAttempted) {
             try {
                 writeSidebarPinnedIds(previousPinnedIds)
             } catch (error: Throwable) {
-                failures += "sidebar pin rollback failed: ${error.toStorageCause()}"
+                failures += ServerStorageRollbackFailure(
+                    target = ServerStorageRollbackTarget.SidebarPin,
+                    cause = error.toStorageCause(),
+                )
             }
         }
         if (activeWriteAttempted) {
             try {
                 settingsStore.writeString(lastActiveServerKey, previousActiveServer)
             } catch (error: Throwable) {
-                failures += "active server rollback failed: ${error.toStorageCause()}"
+                failures += ServerStorageRollbackFailure(
+                    target = ServerStorageRollbackTarget.ActiveServer,
+                    cause = error.toStorageCause(),
+                )
             }
         }
-        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        return failures
     }
 
     private suspend fun rollbackLoginStorage(
@@ -777,6 +814,7 @@ class RealServerRepository(
         message: String,
         error: Throwable,
         rollbackFailure: String? = null,
+        code: DomainErrorCode? = DomainErrorCode.ServerStorageFailure,
     ): DomainResult<T> = DomainResult.Failure(
         DomainError.ExternalFailure(
             message = message,
@@ -787,8 +825,21 @@ class RealServerRepository(
                     append(rollbackFailure)
                 }
             },
+            code = code,
         ),
     )
+
+    private fun List<ServerStorageRollbackFailure>.toDiagnosticString(): String? =
+        takeIf { it.isNotEmpty() }?.joinToString("; ") { failure ->
+            val targetName = when (failure.target) {
+                ServerStorageRollbackTarget.Token -> "token rollback failed"
+                ServerStorageRollbackTarget.ServerRecord -> "server rollback failed"
+                ServerStorageRollbackTarget.SidebarPin -> "sidebar pin rollback failed"
+                ServerStorageRollbackTarget.ActiveServer -> "active server rollback failed"
+            }
+            val cause = failure.cause?.takeIf { it.isNotBlank() }
+            if (cause != null) "$targetName: $cause" else targetName
+        }
 
     private fun normalizeAlternateLines(lines: List<ServerConnectionLine>): DomainResult<List<ServerConnectionLine>> {
         val normalized = mutableListOf<ServerConnectionLine>()

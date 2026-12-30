@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.data.danmaku.DanmakuSourceSearchResult
+import me.paxton.yanamix.domain.error.DomainError
 
 /**
  * 播放器内弹幕面板的交互状态：承载高频渲染参数的即时调节值、当前命中信息与手动选集搜索状态。
@@ -54,6 +55,9 @@ internal class DanmakuPanelState {
         private set
 
     var manualFetchError: String? by mutableStateOf(null)
+        private set
+
+    var manualFetchDomainError: DomainError? by mutableStateOf(null)
         private set
 
     fun updateConfig(config: DanmakuConfig) {
@@ -117,6 +121,7 @@ internal class DanmakuPanelState {
     fun beginManualFetch() {
         manualFetchLoading = true
         manualFetchError = null
+        manualFetchDomainError = null
     }
 
     fun manualFetchSuccess() {
@@ -125,7 +130,14 @@ internal class DanmakuPanelState {
 
     fun manualFetchFailure(message: String) {
         manualFetchLoading = false
+        manualFetchDomainError = null
         manualFetchError = message
+    }
+
+    fun manualFetchFailure(error: DomainError, displayMessage: String) {
+        manualFetchLoading = false
+        manualFetchDomainError = error
+        manualFetchError = displayMessage
     }
 
     fun resetManualSearch() {

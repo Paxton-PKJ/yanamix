@@ -16,6 +16,7 @@ import me.paxton.yanamix.data.serialization.DataJson
 import kotlin.text.encodeToByteArray
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackDeletePreview
@@ -25,8 +26,6 @@ import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -58,9 +57,13 @@ class RealIconPackRepository(
     }
 
     override suspend fun importOrUpdate(sourceUrl: String): DomainResult<IconPack> {
-        val strings = iconPackRepositoryStrings()
         val normalizedUrl = normalizeSourceUrl(sourceUrl)
-            ?: return DomainResult.Failure(DomainError.Validation(strings.blankSourceUrl))
+            ?: return DomainResult.Failure(
+                DomainError.Validation(
+                    message = "Icon pack URL cannot be blank.",
+                    code = DomainErrorCode.IconPackBlankSourceUrl,
+                ),
+            )
         val existing = when (val result = readRecordsResult()) {
             is DomainResult.Success -> result.value.firstOrNull { it.sourceUrl == normalizedUrl }
             is DomainResult.Failure -> return result
@@ -75,13 +78,17 @@ class RealIconPackRepository(
     }
 
     override suspend fun update(packId: IconPackId): DomainResult<IconPack> {
-        val strings = iconPackRepositoryStrings()
         val records = when (val result = readRecordsResult()) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
         val existing = records.find { it.id == packId.value }
-            ?: return DomainResult.Failure(DomainError.NotFound(strings.notFound(packId.value)))
+            ?: return DomainResult.Failure(
+                DomainError.NotFound(
+                    message = "Icon pack not found: ${packId.value}",
+                    code = DomainErrorCode.IconPackNotFound(packId.value),
+                ),
+            )
         return when (val result = buildPackRecord(existing.sourceUrl, existing)) {
             is DomainResult.Success -> when (val persisted = persistUpdatedRecord(existing, result.value)) {
                 is DomainResult.Success -> DomainResult.Success(result.value.toDomain())
@@ -141,9 +148,13 @@ class RealIconPackRepository(
         }
 
     override suspend fun deletePreview(packId: IconPackId): DomainResult<IconPackDeletePreview> = withStorageErrorMapping {
-        val strings = iconPackRepositoryStrings()
         val record = readRecords().find { it.id == packId.value }
-            ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound(strings.notFound(packId.value)))
+            ?: return@withStorageErrorMapping DomainResult.Failure(
+                DomainError.NotFound(
+                    message = "Icon pack not found: ${packId.value}",
+                    code = DomainErrorCode.IconPackNotFound(packId.value),
+                ),
+            )
         val servers = when (val result = serverRepository.servers()) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error)
@@ -157,7 +168,6 @@ class RealIconPackRepository(
     }
 
     override suspend fun delete(packId: IconPackId, clearServerIcons: Boolean): DomainResult<Unit> = withStorageErrorMapping {
-        val strings = iconPackRepositoryStrings()
         val records = readRecords()
         val target = records.find { it.id == packId.value }
             ?: return@withStorageErrorMapping DomainResult.Success(Unit)
@@ -168,7 +178,10 @@ class RealIconPackRepository(
         val affected = servers.filter { it.customIcon?.packId == packId }
         if (affected.isNotEmpty() && !clearServerIcons) {
             return@withStorageErrorMapping DomainResult.Failure(
-                DomainError.Validation(strings.occupiedByServers(affected.size)),
+                DomainError.Validation(
+                    message = "This icon pack is used by ${affected.size} servers.",
+                    code = DomainErrorCode.IconPackOccupiedByServers(affected.size),
+                ),
             )
         }
         val packDirectory = packCacheDirectory(target.id)
@@ -205,13 +218,17 @@ class RealIconPackRepository(
         packId: IconPackId,
         iconUrls: List<String>,
     ): DomainResult<IconPack> {
-        val strings = iconPackRepositoryStrings()
         val records = when (val result = readRecordsResult()) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
         val previous = records.find { it.id == packId.value }
-            ?: return DomainResult.Failure(DomainError.NotFound(strings.notFound(packId.value)))
+            ?: return DomainResult.Failure(
+                DomainError.NotFound(
+                    message = "Icon pack not found: ${packId.value}",
+                    code = DomainErrorCode.IconPackNotFound(packId.value),
+                ),
+            )
         val previouslyOwnedPaths = previous.icons.mapNotNull { it.localFilePath.takeIf(String::isNotBlank) }.toSet()
         val stagedPaths = linkedSetOf<String>()
         var next = previous
@@ -261,7 +278,12 @@ class RealIconPackRepository(
             when (val result = cacheIcons(icon.packId, listOf(icon.remoteUrl))) {
                 is DomainResult.Success -> {
                     val found = result.value.icons.find { it.remoteUrl == icon.remoteUrl }
-                    found ?: return DomainResult.Failure(DomainError.NotFound(iconPackRepositoryStrings().notFound(icon.remoteUrl)))
+                    found ?: return DomainResult.Failure(
+                        DomainError.NotFound(
+                            message = "Icon pack not found: ${icon.remoteUrl}",
+                            code = DomainErrorCode.IconPackNotFound(icon.remoteUrl),
+                        ),
+                    )
                 }
                 is DomainResult.Failure -> return DomainResult.Failure(result.error)
             }
@@ -310,7 +332,6 @@ class RealIconPackRepository(
     }
 
     private suspend fun buildPackRecord(sourceUrl: String, existing: IconPackRecordDto?): DomainResult<IconPackRecordDto> {
-        val strings = iconPackRepositoryStrings()
         val packText = when (val result = getText(sourceUrl)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return DomainResult.Failure(result.error)
@@ -320,25 +341,48 @@ class RealIconPackRepository(
         } catch (error: SerializationException) {
             logFailure("parse_pack", error)
             return DomainResult.Failure(
-                DomainError.ExternalFailure(strings.jsonParseFailed, error.message),
+                DomainError.ExternalFailure(
+                    message = "Failed to parse icon pack JSON.",
+                    cause = error.message,
+                    code = DomainErrorCode.IconPackJsonParseFailed,
+                ),
             )
         } catch (error: IllegalArgumentException) {
             logFailure("parse_pack", error)
             return DomainResult.Failure(
-                DomainError.ExternalFailure(strings.jsonParseFailed, error.message),
+                DomainError.ExternalFailure(
+                    message = "Failed to parse icon pack JSON.",
+                    cause = error.message,
+                    code = DomainErrorCode.IconPackJsonParseFailed,
+                ),
             )
         }
         val packName = remotePack.name.trim().ifBlank {
-            return DomainResult.Failure(DomainError.Validation(strings.blankPackName))
+            return DomainResult.Failure(
+                DomainError.Validation(
+                    message = "Icon pack name cannot be blank.",
+                    code = DomainErrorCode.IconPackBlankName,
+                ),
+            )
         }
         val packId = existing?.id ?: iconPackIdFor(sourceUrl).value
         val previousIcons = existing?.icons.orEmpty()
         val icons = remotePack.icons.map { remoteIcon ->
             val iconName = remoteIcon.name.trim().ifBlank {
-                return DomainResult.Failure(DomainError.Validation(strings.blankIconName))
+                return DomainResult.Failure(
+                    DomainError.Validation(
+                        message = "Icon pack contains a blank icon name.",
+                        code = DomainErrorCode.IconPackBlankIconName,
+                    ),
+                )
             }
             val remoteUrl = remoteIcon.url.trim().ifBlank {
-                return DomainResult.Failure(DomainError.Validation(strings.missingIconUrl(iconName)))
+                return DomainResult.Failure(
+                    DomainError.Validation(
+                        message = "Icon \"$iconName\" is missing an image URL.",
+                        code = DomainErrorCode.IconPackMissingIconUrl(iconName),
+                    ),
+                )
             }
             val previousLocalPath = previousIcons.firstOrNull { previous ->
                 previous.name == iconName && previous.remoteUrl == remoteUrl
@@ -361,12 +405,15 @@ class RealIconPackRepository(
     }
 
     private suspend fun getText(url: String): DomainResult<String> = try {
-        val strings = iconPackRepositoryStrings()
         val response = httpClient.get(url)
         if (!response.status.isSuccess()) {
             logDiagnostic(LogLevel.Warning, "fetch_pack", "status=failed; http_status=${response.status.value}")
             DomainResult.Failure(
-                DomainError.ExternalFailure(strings.packRequestFailed, "HTTP ${response.status.value}"),
+                DomainError.ExternalFailure(
+                    message = "Failed to fetch icon pack.",
+                    cause = "HTTP ${response.status.value}",
+                    code = DomainErrorCode.IconPackRequestFailed(httpStatusCode = response.status.value),
+                ),
             )
         } else {
             DomainResult.Success(response.bodyAsText())
@@ -376,17 +423,24 @@ class RealIconPackRepository(
     } catch (error: Throwable) {
         logFailure("fetch_pack", error)
         DomainResult.Failure(
-            DomainError.ExternalFailure(iconPackRepositoryStrings().packRequestFailed, error.toErrorCause()),
+            DomainError.ExternalFailure(
+                message = "Failed to fetch icon pack.",
+                cause = error.toErrorCause(),
+                code = DomainErrorCode.IconPackRequestFailed(),
+            ),
         )
     }
 
     private suspend fun getBytes(url: String): DomainResult<ByteArray> = try {
-        val strings = iconPackRepositoryStrings()
         val response = httpClient.get(url)
         if (!response.status.isSuccess()) {
             logDiagnostic(LogLevel.Warning, "download_icon", "status=failed; http_status=${response.status.value}")
             DomainResult.Failure(
-                DomainError.ExternalFailure(strings.iconDownloadFailed, "$url HTTP ${response.status.value}"),
+                DomainError.ExternalFailure(
+                    message = "Failed to download icon image.",
+                    cause = "$url HTTP ${response.status.value}",
+                    code = DomainErrorCode.IconPackIconDownloadFailed(httpStatusCode = response.status.value),
+                ),
             )
         } else {
             DomainResult.Success(response.bodyAsBytes())
@@ -396,7 +450,11 @@ class RealIconPackRepository(
     } catch (error: Throwable) {
         logFailure("download_icon", error)
         DomainResult.Failure(
-            DomainError.ExternalFailure(iconPackRepositoryStrings().iconDownloadFailed, "$url ${error.toErrorCause()}"),
+            DomainError.ExternalFailure(
+                message = "Failed to download icon image.",
+                cause = "$url ${error.toErrorCause()}",
+                code = DomainErrorCode.IconPackIconDownloadFailed(),
+            ),
         )
     }
 
@@ -500,7 +558,11 @@ class RealIconPackRepository(
         mapStorageErrors({ error ->
             logFailure("local_storage", error)
             DomainResult.Failure(
-                DomainError.ExternalFailure(iconPackRepositoryStrings().localStorageFailed, error.toErrorCause()),
+                DomainError.ExternalFailure(
+                    message = "Failed to store icon pack locally.",
+                    cause = error.toErrorCause(),
+                    code = DomainErrorCode.IconPackLocalStorageFailed,
+                ),
             )
         }) { block() }
 
@@ -559,10 +621,7 @@ class RealIconPackRepository(
         logger?.log(
             level = level,
             tag = "RealIconPackRepository",
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> "图标包诊断：$event; $details"
-                else -> "Icon pack diagnostic: $event; $details"
-            },
+            message = "图标包诊断：$event; $details",
             context = LogContext(domain = LogDomain.Image),
         )
     }
@@ -597,46 +656,6 @@ private fun normalizeGithubFileUrl(sourceUrl: String): String? {
     val filePath = parts.drop(4).joinToString("/")
     return "https://raw.githubusercontent.com/$owner/$repo/$branch/$filePath"
 }
-
-private fun iconPackRepositoryStrings(): IconPackRepositoryStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> IconPackRepositoryStrings(
-        blankSourceUrl = "图标包链接不能为空。",
-        notFound = { packId -> "图标包未找到：$packId" },
-        occupiedByServers = { count -> "该图标包正在被 $count 个服务器使用。" },
-        jsonParseFailed = "图标包 JSON 解析失败。",
-        blankPackName = "图标包名称不能为空。",
-        blankIconName = "图标包包含空图标名称。",
-        missingIconUrl = { iconName -> "图标「$iconName」缺少图片链接。" },
-        packRequestFailed = "图标包请求失败。",
-        iconDownloadFailed = "图标图片下载失败。",
-        localStorageFailed = "图标包本地存储失败。",
-    )
-    else -> IconPackRepositoryStrings(
-        blankSourceUrl = "Icon pack URL cannot be blank.",
-        notFound = { packId -> "Icon pack not found: $packId" },
-        occupiedByServers = { count -> "This icon pack is used by $count servers." },
-        jsonParseFailed = "Failed to parse icon pack JSON.",
-        blankPackName = "Icon pack name cannot be blank.",
-        blankIconName = "Icon pack contains a blank icon name.",
-        missingIconUrl = { iconName -> "Icon \"$iconName\" is missing an image URL." },
-        packRequestFailed = "Failed to fetch icon pack.",
-        iconDownloadFailed = "Failed to download icon image.",
-        localStorageFailed = "Failed to store icon pack locally.",
-    )
-}
-
-private data class IconPackRepositoryStrings(
-    val blankSourceUrl: String,
-    val notFound: (String) -> String,
-    val occupiedByServers: (Int) -> String,
-    val jsonParseFailed: String,
-    val blankPackName: String,
-    val blankIconName: String,
-    val missingIconUrl: (String) -> String,
-    val packRequestFailed: String,
-    val iconDownloadFailed: String,
-    val localStorageFailed: String,
-)
 
 private fun joinPath(first: String, vararg rest: String): String =
     (listOf(first.trimEnd('/', '\\')) + rest.map { it.trim('/', '\\') }).joinToString("/")
