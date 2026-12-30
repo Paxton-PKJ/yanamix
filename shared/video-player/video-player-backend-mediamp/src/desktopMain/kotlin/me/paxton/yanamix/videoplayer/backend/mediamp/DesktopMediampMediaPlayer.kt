@@ -192,7 +192,10 @@ internal class DesktopMediampMediaPlayer(
     private val _state = MutableStateFlow(PlayerState.Idle)
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
-    private val eventSink = MutableSharedFlow<PlayerEvent>(replay = 32)
+    // 命令可能由事件收集器发起（如 SurfaceChanged 自动起播），事件发射不得在持有 commandMutex /
+    // bufferingMutex / stateMutex 时挂起等待慢收集器。与 AndroidMediampMediaPlayer 一致采用无界
+    // extraBufferCapacity + 非挂起 tryEmit 保持无损且不死锁。
+    private val eventSink = MutableSharedFlow<PlayerEvent>(replay = 32, extraBufferCapacity = Int.MAX_VALUE)
     override val events: Flow<PlayerEvent> = eventSink.asSharedFlow()
 
     private var currentMedia: PlayerMedia? = null
@@ -1101,11 +1104,11 @@ internal class DesktopMediampMediaPlayer(
         }
     }
 
-    private suspend fun emit(event: PlayerEvent) {
+    private fun emit(event: PlayerEvent) {
         val diagnosticId = me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.begin("mediamp.emit", event)
         var completed = false
         try {
-            eventSink.emit(event)
+            check(eventSink.tryEmit(event))
             completed = true
         } finally {
             me.paxton.yanamix.videoplayer.api.diagnostics.DiagnosticPlayerTrace.end("mediamp.emit", event, diagnosticId, completed)

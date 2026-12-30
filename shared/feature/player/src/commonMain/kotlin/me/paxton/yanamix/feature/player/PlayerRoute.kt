@@ -121,7 +121,7 @@ fun PlayerRoute(
     // whole player produced a visible flash).
     var media by remember { mutableStateOf<PlayerMedia?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
-    var eventBridge by remember { mutableStateOf<PlayerPlaybackEventBridge?>(null) }
+    var eventBridgeQueue by remember { mutableStateOf<PlayerPlaybackEventQueue?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     // 错误页「重试」的代际：自增即让下方媒体生命周期 effect 以相同参数重跑一遍（stop 旧集 → 关旧 bridge →
     // prepare → load），与首次进入走同一路径。重试由用户点击触发，不自动重试、不设次数。
@@ -146,7 +146,7 @@ fun PlayerRoute(
     // 导航之间不会被打断（判定与会话作废都在同一组合线程里原子发生）。
     fun tryAutoPlayNext(bridge: PlayerPlaybackEventBridge) {
         // 会话还是当前：本集 bridge 若已被换集替换/关闭，本次完成属旧会话，放弃。
-        if (eventBridge !== bridge) return
+        if (eventBridgeQueue?.bridge !== bridge) return
         // 换集窗口（旧集已停、新集未就绪）内不再续播。
         if (switching) return
         // 页面正在退出：不再起一次导航。
@@ -220,16 +220,17 @@ fun PlayerRoute(
             player = activePlayer
             try {
                 activePlayer.events.collect { event ->
-                    val bridge = eventBridge ?: return@collect
-                    // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。放在 onEvent 之前
+                    val queue = eventBridgeQueue ?: return@collect
+                    val bridge = queue.bridge
+                    // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。放在入队之前
                     // 与终止态判定同一处理步，使「本会话已播」这一事实不被本事件可能挂起的网络上报推迟。
                     if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
                         autoNextController.markPlaying(bridge)
                     }
-                    // 会话终态事件（stop/error/release）一到即作废本会话的自动续播资格，且必须在 await 上报之前：
+                    // 会话终态事件（stop/error/release）一到即作废本会话的自动续播资格，且必须在网络上报之前：
                     // 这样即便随后有一个**迟到**的 PlaybackCompleted（其上报入口会因 terminalReported 已置位而
                     // 直接返回 no-op Success），也因会话已作废而不放行——stop/error 后的迟到完成不得重启续播。
-                    // 放在 onEvent 之前使作废与「停/错」在同一处理步内原子发生，不被本事件可能挂起的网络上报推迟。
+                    // 放在入队之前使作废与「停/错」在同一处理步内原子发生，不被本事件可能挂起的网络上报推迟。
                     // 自然播完的 Completed **不**作废：那正是要放行的一种终态。
                     //
                     // **按「已激活」作废**（invalidateActiveSession）：换集 `stop()` 的 Stopped 若因 prepare 命中
@@ -238,33 +239,15 @@ fun PlayerRoute(
                     if (event.endsAutoNextEligibility()) {
                         autoNextController.invalidateActiveSession(bridge)
                     }
-                    when (val result = bridge.onEvent(event)) {
-                        // 上报成功后，仅当本事件是「自然播完」（MediaMP MediaEnded → PlaybackCompleted）
-                        // 时才考虑自动续播：先走完上报（成功）才允许导航；失败走下方原错误通道，不假成功、不导航。
-                        is DomainResult.Success -> if (event is PlayerEvent.PlaybackCompleted) {
-                            tryAutoPlayNext(bridge)
-                        }
-                        is DomainResult.Failure -> {
-                            error = result.error.message
-                            // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
-                            // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
-                            // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
-                            if (event is PlayerEvent.PlaybackCompleted) {
-                                autoNextController.invalidateSession(bridge)
-                            }
-                        }
-                    }
+                    // 非挂起入队到本会话专属有序队列，避免慢 Emby HTTP 上报阻塞事件采集循环。
+                    queue.enqueue(event)
                 }
             } finally {
                 withContext(NonCancellable) {
-                    when (val closeResult = eventBridge?.close()) {
-                        is DomainResult.Failure -> appLogger?.log(
-                            LogLevel.Warning,
-                            PlayerRouteLogTag,
-                            "播放器会话关闭失败: ${closeResult.error.message}",
-                        )
-                        else -> Unit
-                    }
+                    val closingQueue = eventBridgeQueue
+                    eventBridgeQueue = null
+                    // 先取消在途与排队的上报，再立即释放原生播放器，确保慢网络上报不会阻塞 libmpv 释放。
+                    closingQueue?.cancelPending()
                     when (val releaseResult = activePlayer.release()) {
                         is PlayerResult.Failure -> appLogger?.log(
                             LogLevel.Warning,
@@ -272,6 +255,14 @@ fun PlayerRoute(
                             "播放器实例释放失败: ${releaseResult.error.message}",
                         )
                         is PlayerResult.Success -> Unit
+                    }
+                    when (val closeResult = closingQueue?.close()) {
+                        is DomainResult.Failure -> appLogger?.log(
+                            LogLevel.Warning,
+                            PlayerRouteLogTag,
+                            "播放器会话关闭失败: ${closeResult.error.message}",
+                        )
+                        else -> Unit
                     }
                     // 会话关闭与 release 都已执行：诊断场景的宿主据此关闭应用。
                     diagnosticScenario?.playerReleased()
@@ -312,8 +303,9 @@ fun PlayerRoute(
             }
             // Closing the bridge reports the outgoing episode's stop and clears the active session, so the
             // upcoming prepare() starts a fresh session without double-reporting.
-            eventBridge?.close()
-            eventBridge = null
+            val previousQueue = eventBridgeQueue
+            eventBridgeQueue = null
+            previousQueue?.close()
             when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
                 is DomainResult.Success -> {
                     val pb = result.value
@@ -337,7 +329,31 @@ fun PlayerRoute(
                         trackSelectionRepository = trackSelectionRepository,
                         initialPosition = pb.resumePosition?.position ?: kotlin.time.Duration.ZERO,
                     )
-                    eventBridge = newBridge
+                    val newQueue = PlayerPlaybackEventQueue(
+                        bridge = newBridge,
+                        scope = routeScope,
+                        onEventResult = { bridge, event, eventResult ->
+                            when (eventResult) {
+                                // 上报成功后，仅当本事件是「自然播完」（MediaMP MediaEnded → PlaybackCompleted）
+                                // 时才考虑自动续播：先走完上报（成功）才允许导航；失败走下方原错误通道，不假成功、不导航。
+                                is DomainResult.Success -> if (event is PlayerEvent.PlaybackCompleted) {
+                                    tryAutoPlayNext(bridge)
+                                }
+                                is DomainResult.Failure -> {
+                                    if (eventBridgeQueue?.bridge === bridge) {
+                                        error = eventResult.error.message
+                                    }
+                                    // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
+                                    // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
+                                    // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
+                                    if (event is PlayerEvent.PlaybackCompleted) {
+                                        autoNextController.invalidateSession(bridge)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    eventBridgeQueue = newQueue
                     media = pb.media
                     // 建立本场会话的自动续播资格：身份＝本集 bridge，ref＝本集，next＝本集同剧下一集（无则
                     // null）。load 失败会在下方 invalidate，使该代际不被放行。
@@ -356,8 +372,8 @@ fun PlayerRoute(
                     when (val loadResult = activePlayer.load(pb.media, loadStartPosition)) {
                         is PlayerResult.Success -> Unit
                         is PlayerResult.Failure -> {
-                            eventBridge?.close()
-                            eventBridge = null
+                            eventBridgeQueue = null
+                            newQueue.close()
                             error = loadResult.error.displayMessage()
                             // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
                             // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
