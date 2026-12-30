@@ -102,7 +102,8 @@ class EmbyDatasourceDetailsTest {
         )
         assertTrue(requestedUrl.contains("/Users/user-1/Items?"))
         assertTrue(requestedUrl.contains("Ids=movie-1"))
-        assertTrue(requestedUrl.contains("Fields=Overview%2CPrimaryImageAspectRatio%2CProviderIds%2CImageTags%2CPeople"))
+        assertTrue(requestedUrl.contains("Fields=Overview%2CProviderIds%2CImageTags%2CPeople"))
+        assertFalse(requestedUrl.contains("PrimaryImageAspectRatio"))
         // Fields 必须包含 ExternalUrls，否则 Emby 不会在响应中构造该数组（服务端按 ProviderIds 即时生成）。
         assertTrue(
             requestedUrl.contains("ExternalUrls"),

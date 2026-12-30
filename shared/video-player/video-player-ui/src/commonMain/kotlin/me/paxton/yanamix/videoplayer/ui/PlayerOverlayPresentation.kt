@@ -308,6 +308,11 @@ internal fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings
     },
 )
 
+internal fun androidMissingVideoSurfaceErrorMessage(): String = localizedAppText(
+    simplifiedChinese = "Android MediaMP 视频输出需要注入 videoSurface。",
+    english = "Android MediaMP video output requires an injected videoSurface.",
+)
+
 internal fun Duration.formatClock(): String = LocaleFormatters.formatDuration(this)
 
 private fun Long.twoDigits(): String = if (this < 10) "0$this" else toString()

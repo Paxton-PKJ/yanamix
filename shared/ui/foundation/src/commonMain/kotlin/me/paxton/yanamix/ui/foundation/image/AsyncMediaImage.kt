@@ -64,7 +64,7 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 @Composable
 fun AsyncMediaImage(
     url: String,
-    contentDescription: String,
+    contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     alignment: Alignment = Alignment.Center,
@@ -394,7 +394,7 @@ internal fun imageFailureIsTerminal(
 private fun DataSourceAwareImageContent(
     painter: AsyncImagePainter,
     state: AsyncImagePainter.State.Success,
-    contentDescription: String,
+    contentDescription: String?,
     modifier: Modifier,
     alignment: Alignment,
     contentScale: ContentScale,
