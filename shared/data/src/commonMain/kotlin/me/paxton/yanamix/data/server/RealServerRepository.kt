@@ -7,7 +7,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -71,9 +70,11 @@ class RealServerRepository(
         onSessionUpdated = onSessionUpdated,
     )
 
-    private val sidebarStorageMutex = Mutex()
     private val recordStore = ServerRecordStore(settingsStore, cpuDispatcher)
     private val consistencyGuard = serverSessionConsistencyGuardFor(settingsStore)
+    // 与同一 SettingsStore 上的其他 RealServerRepository 实例共用本地存储锁，防止跨实例交错发布半套状态；
+    // 所有网络请求（authenticate / resolveServerInfo / restoreSession / logout / testConnection）均保持在锁外。
+    private val sidebarStorageMutex = consistencyGuard.storageMutex
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = withStorageErrorMapping {
         sidebarStorageMutex.withLock {
@@ -170,18 +171,10 @@ class RealServerRepository(
     }
 
     override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> = withStorageErrorMapping {
-        val stored = sidebarStorageMutex.withLock {
-            val record = readRecords().find { it.id == serverId.value }
-                ?: return@withLock null
-            val token = if (consistencyGuard.isSessionUnconfirmed(serverId)) {
-                null
-            } else {
-                tokenStore.read(tokenKey(serverId))
-            }
-            record to token
-        } ?: return@withStorageErrorMapping DomainResult.Failure(
-            DomainError.NotFound("Server not found: ${serverId.value}"),
-        )
+        val stored = readConsistentSessionSnapshot(serverId)
+            ?: return@withStorageErrorMapping DomainResult.Failure(
+                DomainError.NotFound("Server not found: ${serverId.value}"),
+            )
         val (record, token) = stored
         val session = record.session ?: return@withStorageErrorMapping DomainResult.Success(null)
         token ?: return@withStorageErrorMapping DomainResult.Success(null)
@@ -380,16 +373,8 @@ class RealServerRepository(
     }
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
-        val stored = sidebarStorageMutex.withLock {
-            val record = readRecords().find { it.id == serverId.value }
-                ?: return@withLock null
-            val token = if (consistencyGuard.isSessionUnconfirmed(serverId)) {
-                null
-            } else {
-                tokenStore.read(tokenKey(serverId))
-            }
-            record to token
-        } ?: return@withStorageErrorMapping DomainResult.Success(Unit)
+        val stored = readConsistentSessionSnapshot(serverId)
+            ?: return@withStorageErrorMapping DomainResult.Success(Unit)
         val (record, token) = stored
         val session = record.session
         if (session != null && token != null) {
@@ -476,7 +461,15 @@ class RealServerRepository(
             // 否则删除首项后 activeServer() 会错误地自动落到下一台服务器。
             val effectiveActiveServerId = previousActiveServer ?: records.firstOrNull()?.id
             val storageTokenKey = tokenKey(serverId)
-            val previousToken = tokenStore.read(storageTokenKey)
+            val sessionConfirmedBeforeDelete = !consistencyGuard.isSessionUnconfirmed(serverId)
+            // 本地回滚必须保留原始底层 token；对外远端登出只允许使用删除前已确认一致的凭据，
+            // 隔离状态下可以完成本地删除，但绝不把未确认的记录/凭据组合交给网络。
+            val previousTokenForRollback = tokenStore.read(storageTokenKey)
+            val confirmedTokenForRemoteLogout = if (sessionConfirmedBeforeDelete) {
+                previousTokenForRollback
+            } else {
+                null
+            }
 
             // ── 最小不可取消区（ADR-0051 v1.2 §3.2 手段 2）──
             // 依据：清缓存 → 丢弃队列是本地一致性的第一处不可逆修改；此后每一步（active → pins →
@@ -517,7 +510,7 @@ class RealServerRepository(
                     } catch (error: Throwable) {
                         val rollback = rollbackDeletedServerStorage(
                             storageTokenKey = storageTokenKey,
-                            previousToken = previousToken,
+                            previousToken = previousTokenForRollback,
                             previousRecords = records,
                             previousPinnedIds = previousPinnedIds,
                             previousActiveServer = previousActiveServer,
@@ -526,7 +519,7 @@ class RealServerRepository(
                             pinsWriteAttempted = pinsWriteAttempted,
                             activeWriteAttempted = activeWriteAttempted,
                         )
-                        if (rollback.sessionConsistencyUnconfirmed) {
+                        if (!sessionConfirmedBeforeDelete || rollback.sessionConsistencyUnconfirmed) {
                             consistencyGuard.markSessionUnconfirmed(serverId)
                         }
                         handleMutationFailure<Unit>(
@@ -539,8 +532,8 @@ class RealServerRepository(
                 if (mutationFailure != null) {
                     return@runNonCancellableLocalTransaction mutationFailure
                 }
-                remoteLogoutSession = if (session != null && previousToken != null) {
-                    session.toDatasourceSession(serverId, record.baseUrl, previousToken)
+                remoteLogoutSession = if (session != null && confirmedTokenForRemoteLogout != null) {
+                    session.toDatasourceSession(serverId, record.baseUrl, confirmedTokenForRemoteLogout)
                 } else {
                     null
                 }
@@ -635,6 +628,20 @@ class RealServerRepository(
         while ("$base-$suffix" in takenIds) suffix++
         return ServerId("$base-$suffix")
     }
+
+    private suspend fun readConsistentSessionSnapshot(serverId: ServerId): Pair<ServerRecordDto, String?>? =
+        sidebarStorageMutex.withLock {
+            consistencyGuard.readConsistent {
+                val record = readRecords().find { it.id == serverId.value }
+                    ?: return@readConsistent null
+                val token = if (consistencyGuard.isSessionUnconfirmed(serverId)) {
+                    null
+                } else {
+                    tokenStore.read(tokenKey(serverId))
+                }
+                record to token
+            }
+        }
 
     private suspend fun readRecords(): List<ServerRecordDto> = recordStore.read()
 

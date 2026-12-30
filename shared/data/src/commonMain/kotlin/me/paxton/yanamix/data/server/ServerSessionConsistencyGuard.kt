@@ -36,6 +36,12 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
  *   local storage commits/rollbacks inside [RealServerRepository].
  */
 internal class ServerSessionConsistencyGuard {
+    /**
+     * Per-[SettingsStore] local storage serialization lock shared by all [RealServerRepository]
+     * instances backed by the same [SettingsStore], preventing cross-instance interleaved mutations
+     * while keeping all network calls outside the lock.
+     */
+    val storageMutex = Mutex()
     private val stateMutex = Mutex()
     private var activeDepth = 0
 

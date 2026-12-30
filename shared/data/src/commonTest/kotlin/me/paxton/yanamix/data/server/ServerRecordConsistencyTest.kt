@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerializationException
@@ -1068,6 +1069,427 @@ class ServerRecordConsistencyTest {
                 assertEquals(setOf(server1, server2), freshResolver.resolveAll().map { it.serverId }.toSet())
             }
         } finally {
+            cachingTokens.close()
+        }
+    }
+
+    @Test
+    fun deleteServerAfterQuarantineSkipsRemoteLogoutAndPreservesQuarantineOnRollbackFailure() = runTest {
+        var failNextServersWrite = false
+        val settings = object : SettingsStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun readString(key: String): String? = values[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == ServerRecordStore.serversKey && failNextServersWrite) {
+                    failNextServersWrite = false
+                    throw IllegalStateException("simulated emby.servers write failure during delete")
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        var failFirstWriteAfterMutation = false
+        var failRollbackBeforeMutation = false
+        val backingTokens = object : TokenStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String): String? = values[key]
+            override suspend fun write(key: String, value: String?) {
+                if (failFirstWriteAfterMutation && value == "synthetic-token-b") {
+                    failFirstWriteAfterMutation = false
+                    values[key] = value
+                    throw IllegalStateException("simulated first token write failure after mutation")
+                }
+                if (failRollbackBeforeMutation && value == "synthetic-token-a") {
+                    failRollbackBeforeMutation = false
+                    throw IllegalStateException("simulated rollback failure before mutation")
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+        }
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens)
+        var logoutCallCount = 0
+        var mixedPairObserved = false
+        val datasource = object : FakeAuthDatasourceForRecords() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                val (uid, tok) = when (request.username) {
+                    "ua" -> "user-a" to "synthetic-token-a"
+                    "ub" -> "user-b" to "synthetic-token-b"
+                    else -> "user-other" to "synthetic-token-other"
+                }
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "synthetic-session-$uid",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(uid), "User $uid"),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = tok,
+                    ),
+                )
+            }
+
+            override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> {
+                logoutCallCount += 1
+                val expectedToken = when (session.user.id.value) {
+                    "user-a" -> "synthetic-token-a"
+                    "user-b" -> "synthetic-token-b"
+                    "user-other" -> "synthetic-token-other"
+                    else -> null
+                }
+                if (expectedToken == null || session.accessToken != expectedToken) {
+                    mixedPairObserved = true
+                }
+                return DatasourceResult.Success(Unit)
+            }
+        }
+        val repository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        val resolver = ServerTokenResolver(
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            cpuDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+            ownershipPrefix = ::urlOwnershipPrefix,
+        )
+        try {
+            val loginA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ua", "pwa")),
+            ).value
+            val loginOther = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://two.test", "uother", "pwother")),
+            ).value
+            val server1 = loginA.server.id
+            val server2 = loginOther.server.id
+            val tokenKey1 = RealServerRepository.tokenKey(server1)
+
+            // Trigger first-write B side-effect + throw AND rollback A failing before mutating backing store.
+            failFirstWriteAfterMutation = true
+            failRollbackBeforeMutation = true
+            assertIs<DomainResult.Failure>(
+                repository.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ub", "pwb")),
+            )
+            assertEquals("synthetic-token-b", backingTokens.values[tokenKey1])
+
+            // Confirm standard reads all treat server1 as unavailable.
+            cachingTokens.invalidate(tokenKey1)
+            kotlin.test.assertNull(readStoredSession(server1, settings, cachingTokens))
+            assertIs<ServerImageRequestResolution.Unavailable>(
+                resolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+            )
+            assertEquals(listOf(server2), resolver.resolveAll().map { it.serverId })
+            kotlin.test.assertNull(
+                assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                    repository.currentUser(server1),
+                ).value,
+            )
+
+            // 1. Failed deleteServer + rollback while quarantined must keep quarantine and make 0 remote logouts.
+            failNextServersWrite = true
+            assertIs<DomainResult.Failure>(repository.deleteServer(server1))
+            assertEquals(0, logoutCallCount, "Failed delete of quarantined server must not call remote logout")
+            kotlin.test.assertFalse(mixedPairObserved, "Mixed pair must never be passed to remote logout")
+            kotlin.test.assertNull(readStoredSession(server1, settings, cachingTokens))
+            assertIs<ServerImageRequestResolution.Unavailable>(
+                resolver.resolveRequest("https://one.test/Items/1/Images/Primary"),
+            )
+            assertEquals(listOf(server2), resolver.resolveAll().map { it.serverId })
+            kotlin.test.assertNull(
+                assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                    repository.currentUser(server1),
+                ).value,
+            )
+
+            // 2. Local deleteServer while quarantined succeeds locally, but MUST NOT send unconfirmed pair to network.
+            assertIs<DomainResult.Success<Unit>>(repository.deleteServer(server1))
+            assertEquals(0, logoutCallCount, "Deleting quarantined server must not call remote logout with unconfirmed credentials")
+            kotlin.test.assertFalse(mixedPairObserved, "Mixed pair must never be passed to remote logout")
+            assertEquals(
+                listOf(server2),
+                assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                    repository.servers(),
+                ).value.map { it.id },
+            )
+            kotlin.test.assertNull(backingTokens.values[tokenKey1])
+
+            // 3. Normal (confirmed) deleteServer still calls remote logout per existing contract.
+            assertIs<DomainResult.Success<Unit>>(repository.deleteServer(server2))
+            assertEquals(1, logoutCallCount, "Normal deleteServer must still call remote logout once")
+            kotlin.test.assertFalse(mixedPairObserved, "Normal deleteServer must pass paired credentials to remote logout")
+        } finally {
+            cachingTokens.close()
+        }
+    }
+
+    @Test
+    fun secondRepositoryInstanceSharingSameStoreRespectsInFlightWriteBarrierAndSerializesMutations() = runTest {
+        var pauseNextServersWrite = false
+        var publishPaused = CompletableDeferred<Unit>()
+        var releasePublish = CompletableDeferred<Unit>()
+        val settings = object : SettingsStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun readString(key: String): String? = values[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == ServerRecordStore.serversKey && pauseNextServersWrite) {
+                    pauseNextServersWrite = false
+                    publishPaused.complete(Unit)
+                    releasePublish.await()
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val backingTokens = MemoryTokenStore()
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens)
+        var restoreCallCount = 0
+        var logoutCallCount = 0
+        var mixedPairObserved = false
+        val datasource = object : FakeAuthDatasourceForRecords() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                val (uid, tok) = when (request.username) {
+                    "ua" -> "user-a" to "synthetic-token-a"
+                    "ub" -> "user-b" to "synthetic-token-b"
+                    "uc" -> "user-c" to "synthetic-token-c"
+                    else -> "user-d" to "synthetic-token-d"
+                }
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "synthetic-session-$uid",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(uid), "User $uid"),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = tok,
+                    ),
+                )
+            }
+
+            override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> {
+                restoreCallCount += 1
+                val expectedToken = when (session.user.id.value) {
+                    "user-a" -> "synthetic-token-a"
+                    "user-b" -> "synthetic-token-b"
+                    "user-c" -> "synthetic-token-c"
+                    else -> null
+                }
+                if (expectedToken == null || session.accessToken != expectedToken) {
+                    mixedPairObserved = true
+                }
+                return DatasourceResult.Success(session)
+            }
+
+            override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> {
+                logoutCallCount += 1
+                val expectedToken = when (session.user.id.value) {
+                    "user-a" -> "synthetic-token-a"
+                    "user-b" -> "synthetic-token-b"
+                    "user-c" -> "synthetic-token-c"
+                    else -> null
+                }
+                if (expectedToken == null || session.accessToken != expectedToken) {
+                    mixedPairObserved = true
+                }
+                return DatasourceResult.Success(Unit)
+            }
+        }
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val repo1 = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+            cpuDispatcher = dispatcher,
+        )
+        val repo2 = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+            cpuDispatcher = dispatcher,
+        )
+        try {
+            val loginA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repo1.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ua", "pwa")),
+            ).value
+            val server1 = loginA.server.id
+
+            // 1. repo1 logs in B; token B is written, paused before emby.servers is updated.
+            pauseNextServersWrite = true
+            val loginBDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repo1.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ub", "pwb"))
+            }
+            publishPaused.await()
+
+            // repo2 calls currentUser(server1) during repo1's in-flight mutation.
+            val currentUserDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repo2.currentUser(server1)
+            }
+            testScheduler.runCurrent()
+            assertEquals(
+                0,
+                restoreCallCount,
+                "Second repository instance must wait for in-flight write barrier before calling restoreSession",
+            )
+            kotlin.test.assertFalse(mixedPairObserved, "restoreSession must never receive mixed A record + B token")
+
+            releasePublish.complete(Unit)
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(loginBDeferred.await())
+            val currentUserResult = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+                currentUserDeferred.await(),
+            ).value
+            assertEquals("user-b", currentUserResult?.profile?.id?.value)
+            assertEquals(1, restoreCallCount)
+            kotlin.test.assertFalse(mixedPairObserved, "restoreSession must only receive paired credentials")
+
+            // 2. repo1 logs in C paused mid-mutation; repo2 calls logout(server1) and deleteServer(server1).
+            publishPaused = CompletableDeferred()
+            releasePublish = CompletableDeferred()
+            pauseNextServersWrite = true
+            val loginCDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repo1.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "uc", "pwc"))
+            }
+            publishPaused.await()
+
+            val logoutDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repo2.logout(server1)
+            }
+            val deleteDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repo2.deleteServer(server1)
+            }
+            testScheduler.runCurrent()
+            assertEquals(
+                0,
+                logoutCallCount,
+                "Second repository instance logout/deleteServer must wait for in-flight write barrier",
+            )
+            kotlin.test.assertFalse(mixedPairObserved, "logout must never receive mixed B record + C token")
+
+            releasePublish.complete(Unit)
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(loginCDeferred.await())
+            assertIs<DomainResult.Success<Unit>>(logoutDeferred.await())
+            assertIs<DomainResult.Success<Unit>>(deleteDeferred.await())
+            kotlin.test.assertFalse(mixedPairObserved, "All cross-instance operations must only see paired credentials")
+        } finally {
+            releasePublish.complete(Unit)
+            cachingTokens.close()
+        }
+    }
+
+    @Test
+    fun crossInstanceConcurrentLoginsDoNotInterleaveHalfStatesAndKeepNetworkOutsideLock() = runTest {
+        var pauseNextServersWrite = false
+        val publishPaused = CompletableDeferred<Unit>()
+        val releasePublish = CompletableDeferred<Unit>()
+        val authDStarted = CompletableDeferred<Unit>()
+        val releaseAuthD = CompletableDeferred<Unit>()
+        val settings = object : SettingsStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun readString(key: String): String? = values[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == ServerRecordStore.serversKey && pauseNextServersWrite) {
+                    pauseNextServersWrite = false
+                    publishPaused.complete(Unit)
+                    releasePublish.await()
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val backingTokens = MemoryTokenStore()
+        val cachingTokens = me.paxton.yanamix.platform.api.storage.CachingTokenStore(backingTokens)
+        val datasource = object : FakeAuthDatasourceForRecords() {
+            override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
+                if (request.username == "ud") {
+                    authDStarted.complete(Unit)
+                    releaseAuthD.await()
+                }
+                val (uid, tok) = when (request.username) {
+                    "ua" -> "user-a" to "synthetic-token-a"
+                    "ub" -> "user-b" to "synthetic-token-b"
+                    "uc" -> "user-c" to "synthetic-token-c"
+                    else -> "user-d" to "synthetic-token-d"
+                }
+                return DatasourceResult.Success(
+                    DatasourceAuthSession(
+                        sessionId = "synthetic-session-$uid",
+                        serverId = request.serverId,
+                        serverUrl = request.serverUrl,
+                        user = DatasourceUser(UserId(uid), "User $uid"),
+                        authState = DatasourceAuthState.Authenticated,
+                        accessToken = tok,
+                    ),
+                )
+            }
+        }
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val repo1 = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+            cpuDispatcher = dispatcher,
+        )
+        val repo2 = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = cachingTokens,
+            invalidateServerCache = {},
+            cpuDispatcher = dispatcher,
+        )
+        try {
+            val loginA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+                repo1.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ua", "pwa")),
+            ).value
+            val server1 = loginA.server.id
+            val tokenKey1 = RealServerRepository.tokenKey(server1)
+
+            // 1. repo1 starts login B and pauses after writing synthetic-token-b, before writing emby.servers.
+            pauseNextServersWrite = true
+            val loginBDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repo1.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ub", "pwb"))
+            }
+            publishPaused.await()
+
+            // 2. repo2 concurrently starts login C on the same server; it must NOT overwrite synthetic-token-b
+            //    while repo1's mutation is in progress.
+            val loginCDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repo2.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "uc", "pwc"))
+            }
+            testScheduler.runCurrent()
+            assertEquals(
+                "synthetic-token-b",
+                backingTokens.values[tokenKey1],
+                "Cross-instance login C must not interleave token write while repo1 login B is mid-mutation",
+            )
+
+            releasePublish.complete(Unit)
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(loginBDeferred.await())
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(loginCDeferred.await())
+
+            val finalSession = kotlin.test.assertNotNull(readStoredSession(server1, settings, cachingTokens))
+            assertEquals("user-c", finalSession.user.id.value)
+            assertEquals("synthetic-token-c", finalSession.accessToken)
+
+            // 3. Network authenticate wait on repo2 stays outside the storage lock: repo1.servers() succeeds while repo2 is awaiting network.
+            val loginDDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                repo2.login(me.paxton.yanamix.domain.repository.ServerLoginRequest("https://one.test", "ud", "pwd"))
+            }
+            authDStarted.await()
+            val serversWhileAuthenticating = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repo1.servers(),
+            ).value
+            assertEquals(listOf(server1), serversWhileAuthenticating.map { it.id })
+            releaseAuthD.complete(Unit)
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(loginDDeferred.await())
+        } finally {
+            releasePublish.complete(Unit)
+            releaseAuthD.complete(Unit)
             cachingTokens.close()
         }
     }
