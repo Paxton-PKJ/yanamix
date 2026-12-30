@@ -57,11 +57,11 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.platform.api.system.formatLocalDateTime
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.ui.mediaselect.versionTitle
 
@@ -85,7 +85,7 @@ internal fun MediaInfoSection(
     SectionTitle(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.SectionTitle), modifier = titleModifier)
     Spacer(Modifier.height(spacingS))
 
-    val formattedDateAdded = dateCreated?.let(::formatDateAdded)
+    val formattedDateAdded = dateCreated?.let { formatDateAdded(it, appDisplayLanguage) }
     orderedSources.forEachIndexed { index, source ->
         if (index > 0) Spacer(Modifier.height(spacingL))
         MediaInfoVersionBlock(
@@ -117,7 +117,7 @@ private fun MediaInfoVersionBlock(
     )
     val metaLine = mediaInfoMetaLine(
         container = source.container,
-        formattedSize = source.sizeBytes?.let(::formatSize),
+        formattedSize = source.sizeBytes?.let { formatSize(it, appDisplayLanguage) },
         formattedDateAdded = formattedDateAdded,
     )
     if (metaLine != null) {
@@ -551,18 +551,9 @@ private fun mediaInfoLabel(appDisplayLanguage: AppDisplayLanguage, key: MediaInf
         }
     }
 
-// 大小：字节 → 人类可读 GB/MB/KB，保留两位小数（GB）/一位（MB）。1024 进制。
-private fun formatSize(bytes: Long): String {
-    val kb = bytes / 1024.0
-    val mb = kb / 1024.0
-    val gb = mb / 1024.0
-    return when {
-        gb >= 1.0 -> "${roundTo(gb, 2)} GB"
-        mb >= 1.0 -> "${roundTo(mb, 1)} MB"
-        kb >= 1.0 -> "${roundTo(kb, 0)} KB"
-        else -> "$bytes B"
-    }
-}
+// 大小：字节 → 人类可读 GB/MB/KB/B，经 LocaleFormatters 遵循当前应用语言小数点与分组格式。
+private fun formatSize(bytes: Long, language: AppDisplayLanguage): String =
+    LocaleFormatters.formatFileSize(bytes, language)
 
 // 比特率：bps → kbps（整数）。与 buildTags 中 "${it / 1000} kbps" 保持一致口径。
 internal fun formatBitrate(bitrate: Long): String = "${bitrate / 1000} kbps"
@@ -571,14 +562,7 @@ internal fun formatBitrate(bitrate: Long): String = "${bitrate / 1000} kbps"
 internal fun formatNumber(value: Double): String =
     if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
 
-// 添加日期：Emby DateCreated 是 UTC 时间，必须按用户当前系统时区展示，否则小时会与本地时间错位。
-// 走平台 expect/actual（formatLocalDateTime）做 UTC→本地时区换算并格式化为「年-月-日 时:分:秒」，
+// 添加日期：Emby DateCreated 是 UTC 时间，按用户当前系统时区与所选应用语言格式化；
 // 失败（无法解析）返回 null，由调用方按缺失处理——不伪造时间、不静默吞错。
-private fun formatDateAdded(instant: Instant): String? = instant.formatLocalDateTime()
-
-private fun roundTo(value: Double, decimals: Int): String {
-    var factor = 1.0
-    repeat(decimals) { factor *= 10 }
-    val rounded = kotlin.math.round(value * factor) / factor
-    return if (decimals == 0) rounded.toLong().toString() else rounded.toString()
-}
+private fun formatDateAdded(instant: Instant, language: AppDisplayLanguage): String? =
+    LocaleFormatters.formatDateTime(instant, language)

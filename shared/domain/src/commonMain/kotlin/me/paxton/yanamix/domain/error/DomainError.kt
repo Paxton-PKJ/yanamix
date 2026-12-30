@@ -35,6 +35,11 @@ sealed interface DomainError {
     data class ExternalFailure(
         override val message: String,
         val cause: String? = null,
+        /**
+         * 标记该失败源于会话切换或并发代际更替导致的在途结果失效（而非普通网络/服务端故障）。
+         * 消费端应据此显式放弃旧批次提交，不得通过匹配错误文案判断。
+         */
+        val superseded: Boolean = false,
     ) : DomainError
 
     data class NetworkFailure(
@@ -52,3 +57,10 @@ sealed interface DomainError {
         val cause: String? = null,
     ) : DomainError
 }
+
+/**
+ * 该错误是否表示在途结果因会话切换或并发代际更替而失效。
+ * 供消费端与普通网络/服务端故障区分，避免旧会话整批内容覆盖当前会话状态。
+ */
+val DomainError.isSuperseded: Boolean
+    get() = this is DomainError.ExternalFailure && superseded

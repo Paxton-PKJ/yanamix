@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.library
 
 import androidx.compose.animation.AnimatedVisibility
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.i18n.appStringResource
 import yanamix.shared.ui.foundation.generated.resources.Res
 import yanamix.shared.ui.foundation.generated.resources.pager_go_to_page
@@ -2297,7 +2298,7 @@ internal fun recommendationSettleDurationMillis(
 // 新增用户可见文案经 AppDisplayLanguage 分支（i18n）。
 internal fun recommendationMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
     val parts = buildList {
-        media.communityRating?.let { add("★ ${formatRating(it)}") }
+        media.communityRating?.let { add("★ ${LocaleFormatters.formatRating(it, language)}") }
         media.productionYear?.let { add(it.toString()) }
         if (media.type != MediaType.Unknown) add(media.type.toMediaCardTypeLabel(language))
         media.genres
@@ -2937,11 +2938,6 @@ private fun mediaPrimaryImageUrl(media: MediaItem): String? =
 private fun libraryPrimaryImageUrl(library: LibrarySummary): String? =
     library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
         ?: library.images.firstOrNull()?.url
-
-private fun formatRating(value: Double): String {
-    val rounded = (value * 10).toLong() / 10.0
-    return rounded.toString()
-}
 
 private class NoHoverInteractionSource : MutableInteractionSource {
     override val interactions = kotlinx.coroutines.flow.MutableSharedFlow<androidx.compose.foundation.interaction.Interaction>()

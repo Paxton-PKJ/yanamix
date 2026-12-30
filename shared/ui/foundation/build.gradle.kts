@@ -9,6 +9,7 @@ kotlin {
         // AGP 9 + com.android.kotlin.multiplatform.library 默认关闭 Android 资源处理，
         // 显式开启以确保 composeResources（字体与多语言字符串/复数 XML）被打进 Android APK。
         androidResources.enable = true
+        withHostTest {}
     }
 
     sourceSets {
