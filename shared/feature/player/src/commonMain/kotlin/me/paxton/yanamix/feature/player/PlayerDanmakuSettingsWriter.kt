@@ -66,6 +66,9 @@ internal class PlayerDanmakuSettingsWriter(
     }
 }
 
+/** 手动选集绑定持久化的写入操作名（同时供壳层区分绑定保存失败的 Snackbar 展示与其余设置）。 */
+const val DanmakuBindingSaveOperation: String = "弹幕选集绑定"
+
 internal fun reportDanmakuSettingsWriteFailure(
     logger: AppLogger?,
     onFailure: ((String, Throwable) -> Unit)?,

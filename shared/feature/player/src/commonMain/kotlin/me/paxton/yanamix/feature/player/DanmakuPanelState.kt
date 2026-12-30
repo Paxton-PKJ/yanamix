@@ -126,6 +126,8 @@ internal class DanmakuPanelState {
 
     fun manualFetchSuccess() {
         manualFetchLoading = false
+        manualFetchError = null
+        manualFetchDomainError = null
     }
 
     fun manualFetchFailure(message: String) {

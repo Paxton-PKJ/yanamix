@@ -10,6 +10,8 @@ import me.paxton.yanamix.danmaku.ui.DanmakuHostState
 import me.paxton.yanamix.data.danmaku.DanmakuResolveOutcome
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -220,8 +222,19 @@ internal class PlayerDanmakuLoader(
                                 throw cancellation
                             } catch (error: Throwable) {
                                 if (isCurrent(token)) {
-                                    panelState.manualFetchFailure(error.message ?: error.toString())
-                                    reportDanmakuSettingsWriteFailure(logger, onSettingsWriteFailure, "弹幕选集绑定", error)
+                                    val diagnosticMessage = error.message ?: error.toString()
+                                    val domainError = DomainError.StorageFailure(
+                                        message = diagnosticMessage,
+                                        cause = error::class.simpleName,
+                                        code = DomainErrorCode.DanmakuBindingSaveFailed,
+                                    )
+                                    panelState.manualFetchFailure(domainError, diagnosticMessage)
+                                    reportDanmakuSettingsWriteFailure(
+                                        logger = logger,
+                                        onFailure = onSettingsWriteFailure,
+                                        operation = DanmakuBindingSaveOperation,
+                                        error = error,
+                                    )
                                 }
                                 return@withNewTrace
                             }

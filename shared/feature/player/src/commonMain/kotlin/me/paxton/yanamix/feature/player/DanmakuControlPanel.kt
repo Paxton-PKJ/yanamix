@@ -71,6 +71,8 @@ import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
@@ -831,7 +833,7 @@ private class CenterInViewportPositionProvider(
 }
 
 @Composable
-private fun ManualSelectionSection(
+internal fun ManualSelectionSection(
     state: DanmakuPanelState,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
@@ -988,11 +990,16 @@ private fun ManualSelectionSection(
         }
     }
 
-    val manualFetchErrorText = state.manualFetchDomainError?.let { presentDomainError(it) } ?: state.manualFetchError
+    val manualFetchErrorText = resolveManualFetchErrorText(state)
     manualFetchErrorText?.let { error ->
         ManualSelectionHint(text = error, isError = true)
     }
 }
+
+internal fun resolveManualFetchErrorText(
+    state: DanmakuPanelState,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String? = state.manualFetchDomainError?.let { presentDomainError(it, language) } ?: state.manualFetchError
 
 /**
  * 单条搜索结果行：左侧标题 + 弹幕数量小徽标 + 匹配度百分比小徽标，整行可点选。
