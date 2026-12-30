@@ -14,6 +14,9 @@ CREATE TABLE CachedMediaImage (
     PRIMARY KEY (server_id, user_id, owner_kind, owner_id, source_key, kind)
 );
 
+CREATE INDEX CachedMediaImage_scope_source_idx
+ON CachedMediaImage(server_id, user_id, source_key, owner_kind, owner_id);
+
 selectByOwnerIds:
 SELECT * FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND owner_kind = ? AND owner_id IN ?;
 

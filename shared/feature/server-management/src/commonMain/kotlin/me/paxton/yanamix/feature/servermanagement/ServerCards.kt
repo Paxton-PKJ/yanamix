@@ -58,6 +58,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.component.toLocalImageModel
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
@@ -101,9 +102,9 @@ internal fun ServerCardItem(
         // and ellipsized so long legal names/usernames cannot resize one card and break the grid.
         Modifier.fillMaxWidth().height(ServerGridCardHeight)
     } else {
-        // Background icons are 96dp and participate in Box measurement. Keep List cards at the
-        // same established height so switching to a 40dp leading icon cannot shrink and clip content.
-        Modifier.fillMaxWidth().height(ServerListCardHeight)
+        // Background icons are 96dp and participate in Box measurement. Keep List cards at least at the
+        // established 96dp height while allowing vertical expansion under large font scales.
+        Modifier.fillMaxWidth().heightIn(min = ServerListCardHeight)
     }
     YanamixCard(
         onClick = onClick,
@@ -374,12 +375,12 @@ private fun ServerCardOptionsButton(
     Box {
         YanamixIconButton(
             onClick = { expanded = true },
-            contentDescription = "服务器选项",
+            contentDescription = localizedAppText("服务器选项", "Server options"),
             modifier = Modifier.size(36.dp),
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
-                contentDescription = "服务器选项",
+                contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
         }

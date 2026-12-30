@@ -1,0 +1,515 @@
+package me.paxton.yanamix.data.media
+
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
+import java.lang.reflect.Proxy
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.CachedImageOwnerKind
+import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.ItemCacheSource
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
+import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.cachedMediaJson
+import me.paxton.yanamix.data.cache.createDesktopCacheDriver
+import me.paxton.yanamix.data.cache.toPayload
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+
+class MediaCacheDetailRefIndexTest {
+
+    @Test
+    fun writeCachedItemsWithFiftySeriesDetailsExecutesZeroFullDetailReadsAndConstantGcSql() {
+        val gcCountForOneSeries = measureGcStatementCountAndAssertNoFullDetailSelect(seriesCount = 1, episodesPerSeries = 100)
+        val gcCountForFiftySeries = measureGcStatementCountAndAssertNoFullDetailSelect(seriesCount = 50, episodesPerSeries = 100)
+
+        assertEquals(
+            EXPECTED_CONSTANT_GC_STATEMENTS,
+            gcCountForOneSeries,
+            "SharedScopeMediaGc must execute a constant number of SQL statements for 1 cached series",
+        )
+        assertEquals(
+            EXPECTED_CONSTANT_GC_STATEMENTS,
+            gcCountForFiftySeries,
+            "SharedScopeMediaGc must execute the exact same constant number of SQL statements for 50 cached series (5,000+ protected IDs)",
+        )
+    }
+
+    private fun measureGcStatementCountAndAssertNoFullDetailSelect(seriesCount: Int, episodesPerSeries: Int): Int {
+        val directory = Files.createTempDirectory("detail-ref-reg-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val measured = MeasuringDriver(driver)
+            val cache = YanamixCache(measured)
+            val writes = newWrites(cache, measured)
+
+            cache.transaction {
+                for (s in 0 until seriesCount) {
+                    val detail = seriesDetail(s, episodesPerSeries)
+                    val payload = cachedMediaJson.encodeToString(detail.toPayload())
+                    writes.writeCachedDetailRows(SCOPE, detail.ref, detail, payload, 1_000L + s)
+                }
+            }
+
+            // Seed a protected episode and an unreferenced garbage item to verify GC protection works end-to-end.
+            val protectedEpisodeId = "series-0-ep-0"
+            val garbageId = "unreferenced-garbage"
+            val browseKey = "browse:v8:${SCOPE.serverId.value}:${SCOPE.userId.value}:lib-1"
+            writes.writeCachedItems(
+                scope = SCOPE,
+                cacheKey = browseKey,
+                items = listOf(mediaItem(protectedEpisodeId, MediaType.Episode), mediaItem(garbageId, MediaType.Movie)),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = 2_000L,
+                replaceSnapshot = true,
+            )
+
+            // Now refresh Browse with a completely different item so both protectedEpisodeId and garbageId leave the snapshot.
+            measured.reset()
+            val timing = CacheCommitTiming.begin(
+                nanoTime = ::currentMonotonicNanos,
+                path = CommitWritePath.Items,
+                kindName = "browse",
+                intentName = "regression",
+            )
+            writes.writeCachedItems(
+                scope = SCOPE,
+                cacheKey = browseKey,
+                items = listOf(mediaItem("browse-current", MediaType.Movie)),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = 3_000L,
+                replaceSnapshot = true,
+                timing = timing,
+            )
+
+            val snapshot = timing.snapshot(CommitAttemptOutcome.Completed, null)
+            assertFalse(snapshot.measurementInvalid, "Timing invalid: ${snapshot.invalidReason}")
+            val expectedProtectedIds = seriesCount.toLong() * (1L + 1L + episodesPerSeries.toLong())
+            assertEquals(
+                expectedProtectedIds,
+                snapshot.sizes[LogContext.CACHE_TIMING_DETAIL_PROTECTED_MEDIA_IDS_SIZE],
+                "CacheCommitTiming must record exact detail_protected_media_ids_size",
+            )
+
+            val fullDetailSelects = measured.queries.filter { sql ->
+                val normalized = sql.normalized()
+                CACHED_MEDIA_DETAIL_SELECT_REGEX.containsMatchIn(normalized) &&
+                    !normalized.contains("NOT EXISTS")
+            }
+            assertTrue(
+                fullDetailSelects.isEmpty(),
+                "writeCachedItems must execute zero full-scope CachedMediaDetail SELECT queries, found: $fullDetailSelects",
+            )
+
+            val gcStart = measured.executes.indexOfFirst { it.contains("CREATE TEMP TABLE YanamixScopeGcRoots") }
+            val gcEnd = measured.executes.indexOfFirst { it.contains("DROP TABLE temp.YanamixScopeGcRoots") }
+            assertTrue(gcStart >= 0 && gcEnd >= gcStart, "Expected SharedScopeMediaGc CREATE..DROP lifecycle in executes")
+            val gcStatements = measured.executes.subList(gcStart, gcEnd + 1)
+
+            // Verify GC protected the episode from the cached series detail and deleted the unreferenced garbage item.
+            val remainingIds = cache.cachedMediaItemQueries
+                .selectByIds(SCOPE.serverId.value, SCOPE.userId.value, listOf(protectedEpisodeId, garbageId, "browse-current"))
+                .executeAsList()
+                .map { it.media_id }
+                .toSet()
+            assertEquals(setOf(protectedEpisodeId, "browse-current"), remainingIds)
+
+            return gcStatements.size
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    @Test
+    fun materializeEpisodeSummaryFromCachedSeriesDecodesOnlyMatchingSeriesViaRefIndex() {
+        val directory = Files.createTempDirectory("detail-ref-materialize-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val measured = MeasuringDriver(driver)
+            val cache = YanamixCache(measured)
+            val writes = newWrites(cache, measured)
+
+            cache.transaction {
+                for (s in 0 until 20) {
+                    val detail = seriesDetail(s, episodesPerSeries = 10)
+                    val payload = cachedMediaJson.encodeToString(detail.toPayload())
+                    writes.writeCachedDetailRows(SCOPE, detail.ref, detail, payload, 1_000L + s)
+                }
+            }
+
+            measured.reset()
+            val targetEpisodeId = MediaId("series-13-ep-7")
+            val materialized = cache.transactionWithResult {
+                writes.materializeEpisodeSummaryFromCachedSeries(SCOPE, targetEpisodeId)
+            }
+            assertTrue(materialized, "Expected episode summary to materialize from cached series #13")
+
+            val detailSelects = measured.queries.filter { sql ->
+                val normalized = sql.normalized()
+                CACHED_MEDIA_DETAIL_SELECT_REGEX.containsMatchIn(normalized) &&
+                    !normalized.contains("NOT EXISTS")
+            }
+            assertEquals(
+                1,
+                detailSelects.size,
+                "Expected exactly one point lookup on CachedMediaDetail for the matching series, got: $detailSelects",
+            )
+            assertTrue(
+                detailSelects.single().normalized().contains("media_id = ?"),
+                "Lookup must be keyed by media_id, got: ${detailSelects.single()}",
+            )
+
+            val row = cache.cachedMediaItemQueries
+                .selectByIds(SCOPE.serverId.value, SCOPE.userId.value, listOf(targetEpisodeId.value))
+                .executeAsOneOrNull()
+            assertEquals("Episode 7 of Series 13", row?.title)
+            assertEquals("series-13", row?.series_id)
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    @Test
+    fun watchHistorySnapshotRetirementDeletesExactSameContributionsAndImages() {
+        val directory = Files.createTempDirectory("detail-ref-watch-history-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val cache = YanamixCache(driver)
+            val writes = newWrites(cache, driver)
+            val watchHistoryKey = "watch-history:v8:${SCOPE.serverId.value}:${SCOPE.userId.value}"
+
+            // Protect "wh-detail-protected" via a cached series detail and "wh-local-owned" via local membership intent.
+            val detail = MediaDetail(
+                ref = MediaRef(SCOPE.serverId, MediaId("series-wh")),
+                title = "Series WH",
+                type = MediaType.Series,
+                libraryId = LIBRARY_ID,
+                episodes = listOf(EpisodeSummary(id = MediaId("wh-detail-protected"), title = "Protected Ep")),
+            )
+            cache.transaction {
+                writes.writeCachedDetailRows(
+                    SCOPE,
+                    detail.ref,
+                    detail,
+                    cachedMediaJson.encodeToString(detail.toPayload()),
+                    1_000L,
+                )
+                cache.cachedMediaLibraryMembershipQueries.insertOrReplaceLocal(
+                    server_id = SCOPE.serverId.value,
+                    user_id = SCOPE.userId.value,
+                    media_id = "wh-local-owned",
+                )
+            }
+
+            val initial = listOf(
+                mediaItem("wh-retained", MediaType.Episode),
+                mediaItem("wh-retired-1", MediaType.Episode),
+                mediaItem("wh-retired-2", MediaType.Episode),
+                mediaItem("wh-local-owned", MediaType.Episode),
+                mediaItem("wh-detail-protected", MediaType.Episode),
+            )
+            writes.writeCachedItems(
+                scope = SCOPE,
+                cacheKey = watchHistoryKey,
+                items = initial,
+                source = ItemCacheSource.WatchHistory,
+                responseReceivedAtEpochMs = 2_000L,
+                replaceSnapshot = true,
+            )
+
+            val next = listOf(
+                mediaItem("wh-retained", MediaType.Episode),
+                mediaItem("wh-new", MediaType.Episode),
+            )
+            writes.writeCachedItems(
+                scope = SCOPE,
+                cacheKey = watchHistoryKey,
+                items = next,
+                source = ItemCacheSource.WatchHistory,
+                responseReceivedAtEpochMs = 3_000L,
+                replaceSnapshot = true,
+            )
+
+            val remainingContributions = cache.cachedMediaItemContributionQueries
+                .selectMediaIdsBySource(SCOPE.serverId.value, SCOPE.userId.value, watchHistoryKey)
+                .executeAsList()
+                .toSet()
+            assertEquals(
+                setOf("wh-retained", "wh-new", "wh-local-owned", "wh-detail-protected"),
+                remainingContributions,
+                "WatchHistory retirement must drop only unprotected retired contributions",
+            )
+
+            val allCandidateIds = listOf("wh-retained", "wh-new", "wh-retired-1", "wh-retired-2", "wh-local-owned", "wh-detail-protected")
+            val remainingImageOwners = cache.cachedMediaImageQueries
+                .selectBySourceOwnerIds(
+                    SCOPE.serverId.value,
+                    SCOPE.userId.value,
+                    CachedImageOwnerKind.Media.name,
+                    watchHistoryKey,
+                    allCandidateIds,
+                )
+                .executeAsList()
+                .map { it.owner_id }
+                .toSet()
+            assertEquals(
+                setOf("wh-retained", "wh-new", "wh-local-owned", "wh-detail-protected"),
+                remainingImageOwners,
+                "WatchHistory retirement must drop only unprotected retired images",
+            )
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    @Test
+    fun updatingCachedDetailAtomicallyReplacesRefIndexRows() {
+        val directory = Files.createTempDirectory("detail-ref-replace-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val cache = YanamixCache(driver)
+            val writes = newWrites(cache, driver)
+
+            val seriesRef = MediaRef(SCOPE.serverId, MediaId("series-replace"))
+            val initialDetail = MediaDetail(
+                ref = seriesRef,
+                title = "Series Replace",
+                type = MediaType.Series,
+                libraryId = LIBRARY_ID,
+                seasons = listOf(SeasonSummary(id = MediaId("season-old"), title = "Old Season")),
+                episodes = listOf(
+                    EpisodeSummary(id = MediaId("ep-1"), title = "Ep 1"),
+                    EpisodeSummary(id = MediaId("ep-2"), title = "Ep 2"),
+                ),
+            )
+            cache.transaction {
+                writes.writeCachedDetailRows(
+                    SCOPE,
+                    seriesRef,
+                    initialDetail,
+                    cachedMediaJson.encodeToString(initialDetail.toPayload()),
+                    1_000L,
+                )
+            }
+            assertEquals(
+                setOf("series-replace", "season-old", "ep-1", "ep-2"),
+                cache.cachedMediaDetailRefQueries
+                    .selectDistinctRefMediaIdsByScopeAndVersion(
+                        SCOPE.serverId.value,
+                        SCOPE.userId.value,
+                        CachedMediaDetailPayload.VERSION,
+                    )
+                    .executeAsList()
+                    .toSet(),
+            )
+
+            val updatedDetail = initialDetail.copy(
+                seasons = listOf(SeasonSummary(id = MediaId("season-new"), title = "New Season")),
+                episodes = listOf(
+                    EpisodeSummary(id = MediaId("ep-2"), title = "Ep 2"),
+                    EpisodeSummary(id = MediaId("ep-3"), title = "Ep 3"),
+                ),
+            )
+            cache.transaction {
+                writes.writeCachedDetailRows(
+                    SCOPE,
+                    seriesRef,
+                    updatedDetail,
+                    cachedMediaJson.encodeToString(updatedDetail.toPayload()),
+                    2_000L,
+                )
+            }
+            assertEquals(
+                setOf("series-replace", "season-new", "ep-2", "ep-3"),
+                cache.cachedMediaDetailRefQueries
+                    .selectDistinctRefMediaIdsByScopeAndVersion(
+                        SCOPE.serverId.value,
+                        SCOPE.userId.value,
+                        CachedMediaDetailPayload.VERSION,
+                    )
+                    .executeAsList()
+                    .toSet(),
+            )
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    @Test
+    fun cachedMediaDetailRefQueriesUseSecondaryIndexWithoutTableScan() {
+        val directory = Files.createTempDirectory("detail-ref-plan-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val distinctPlan = driver.explainQueryPlan(
+                "SELECT DISTINCT ref_media_id FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ?",
+                {
+                    bindString(0, SCOPE.serverId.value)
+                    bindString(1, SCOPE.userId.value)
+                    bindLong(2, CachedMediaDetailPayload.VERSION)
+                },
+                3,
+            )
+            assertTrue(
+                distinctPlan.any { it.contains("CachedMediaDetailRef_scope_version_ref_idx") },
+                "selectDistinctRefMediaIdsByScopeAndVersion must use secondary index: $distinctPlan",
+            )
+            assertFalse(distinctPlan.any { it.contains("SCAN CachedMediaDetailRef") }, "$distinctPlan")
+
+            val reverseEpisodePlan = driver.explainQueryPlan(
+                "SELECT DISTINCT detail_media_id FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_media_id = ? AND ref_kind = ?",
+                {
+                    bindString(0, SCOPE.serverId.value)
+                    bindString(1, SCOPE.userId.value)
+                    bindLong(2, CachedMediaDetailPayload.VERSION)
+                    bindString(3, "ep-1")
+                    bindString(4, "Episode")
+                },
+                5,
+            )
+            assertTrue(
+                reverseEpisodePlan.any { it.contains("SEARCH CachedMediaDetailRef") },
+                "selectDetailMediaIdsByRef must use an index SEARCH on CachedMediaDetailRef: $reverseEpisodePlan",
+            )
+            assertFalse(reverseEpisodePlan.any { it.contains("SCAN CachedMediaDetailRef") }, "$reverseEpisodePlan")
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    private fun SqlDriver.explainQueryPlan(
+        sql: String,
+        bind: SqlPreparedStatement.() -> Unit,
+        parameters: Int,
+    ): List<String> = executeQuery(
+        identifier = null,
+        sql = "EXPLAIN QUERY PLAN $sql",
+        mapper = { cursor ->
+            val details = mutableListOf<String>()
+            while (cursor.next().value) details += cursor.getString(3).orEmpty()
+            QueryResult.Value(details)
+        },
+        parameters = parameters,
+        binders = bind,
+    ).value
+
+    private fun newWrites(cache: YanamixCache, driver: SqlDriver): MediaCacheWrites {
+        val commits = MediaCacheCommitPipeline(
+            inFlightCoordinator = CacheInFlightCoordinator(),
+            monotonicClock = ::currentMonotonicNanos,
+            logger = null,
+            readSession = { null },
+        )
+        return MediaCacheWrites(
+            sqlCacheLifecycle = SqlCacheLifecycle(cache),
+            sharedScopeMediaGc = SharedScopeMediaGc(driver),
+            clock = { 10_000L },
+            logger = null,
+            commits = commits,
+            readSession = { null },
+        )
+    }
+
+    private fun seriesDetail(seriesIndex: Int, episodesPerSeries: Int): MediaDetail {
+        val episodes = (0 until episodesPerSeries).map { ep ->
+            EpisodeSummary(
+                id = MediaId("series-$seriesIndex-ep-$ep"),
+                title = "Episode $ep of Series $seriesIndex",
+                seasonNumber = 1,
+                episodeNumber = ep + 1,
+                runtime = 42.minutes,
+                images = listOf(MediaImage("https://example.test/s$seriesIndex/e$ep.jpg", kind = MediaImageKind.Primary)),
+            )
+        }
+        return MediaDetail(
+            ref = MediaRef(SCOPE.serverId, MediaId("series-$seriesIndex")),
+            title = "Series $seriesIndex",
+            type = MediaType.Series,
+            libraryId = LIBRARY_ID,
+            seasons = listOf(SeasonSummary(id = MediaId("series-$seriesIndex-season-1"), title = "Season 1", seasonNumber = 1)),
+            episodes = episodes,
+        )
+    }
+
+    private fun mediaItem(id: String, type: MediaType): MediaItem = MediaItem(
+        ref = MediaRef(SCOPE.serverId, MediaId(id)),
+        title = "Item $id",
+        type = type,
+        libraryId = LIBRARY_ID,
+        images = listOf(MediaImage("https://example.test/$id.jpg", kind = MediaImageKind.Primary)),
+        isFavorite = false,
+    )
+
+    private fun silentLogger(): AppLogger =
+        Proxy.newProxyInstance(AppLogger::class.java.classLoader, arrayOf(AppLogger::class.java)) { _, _, _ -> null } as AppLogger
+
+    private class MeasuringDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+        val executes = CopyOnWriteArrayList<String>()
+        val queries = CopyOnWriteArrayList<String>()
+
+        fun reset() {
+            executes.clear()
+            queries.clear()
+        }
+
+        override fun execute(
+            identifier: Int?,
+            sql: String,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<Long> {
+            executes += sql
+            return delegate.execute(identifier, sql, parameters, binders)
+        }
+
+        override fun <R> executeQuery(
+            identifier: Int?,
+            sql: String,
+            mapper: (SqlCursor) -> QueryResult<R>,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<R> {
+            queries += sql
+            return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+        }
+    }
+
+    private companion object {
+        // CREATE TEMP TABLE + FILL_DATABASE_ROOTS + 3 DELETEs + DROP TABLE = 6 constant SQL statements.
+        const val EXPECTED_CONSTANT_GC_STATEMENTS = 6
+        val CACHED_MEDIA_DETAIL_SELECT_REGEX = Regex("""FROM\s+CachedMediaDetail\b""")
+        val SCOPE = CacheScope(ServerId("reg-server"), UserId("reg-user"))
+        val LIBRARY_ID = LibraryId("reg-lib")
+    }
+}
+
+private fun String.normalized(): String = trim().replace(Regex("\\s+"), " ")

@@ -1,8 +1,19 @@
 package me.paxton.yanamix.data.danmaku
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
+import me.paxton.yanamix.danmaku.api.DanmakuProvider
+import me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities
+import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.danmaku.testing.FakeDanmakuProvider
 import me.paxton.yanamix.danmaku.testing.danmakuFixture
@@ -16,6 +27,7 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -804,8 +816,517 @@ class DanmakuUseCaseTest {
         }
     }
 
+    // ---- 并发 fan-out 与优先级取消回归测试 ----
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun search_runsThreeDelayedSourcesInParallel_andPreservesSourceOrder() = runTest {
+        val providerA = DelayedDanmakuProvider(
+            id = "source-a",
+            searchDelayMs = 100L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("a-1", animeTitle = "Test Anime", episode = 1, providerId = "source-a"))
+            ),
+        )
+        val providerB = DelayedDanmakuProvider(
+            id = "source-b",
+            searchDelayMs = 100L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("b-1", animeTitle = "Test Anime", episode = 1, providerId = "source-b"))
+            ),
+        )
+        val providerC = DelayedDanmakuProvider(
+            id = "source-c",
+            searchDelayMs = 100L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("c-1", animeTitle = "Test Anime", episode = 1, providerId = "source-c"))
+            ),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(providerA, providerB, providerC),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-a"),
+                    defaultSource("source-b"),
+                    defaultSource("source-c"),
+                ),
+            ),
+        )
+
+        val startTime = currentTime
+        val result = useCase.search(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Success<List<DanmakuSourceSearchResult>>>(result)
+        assertEquals(listOf("source-a", "source-b", "source-c"), result.value.map { it.providerId })
+        assertEquals(100L, elapsed, "3 个 100ms 延迟源并发搜索总耗时应约为 100ms 而非 300ms")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun search_slowestSourceDeterminesDuration_andErrorIsIsolatedInParallel() = runTest {
+        val fastOk = DelayedDanmakuProvider(
+            id = "fast-ok",
+            searchDelayMs = 50L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("f-1", providerId = "fast-ok"))
+            ),
+        )
+        val failProvider = DelayedDanmakuProvider(
+            id = "fail-src",
+            searchDelayMs = 80L,
+            searchResult = DanmakuProviderResult.Error("HTTP 502"),
+        )
+        val slowOk = DelayedDanmakuProvider(
+            id = "slow-ok",
+            searchDelayMs = 150L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s-1", providerId = "slow-ok"))
+            ),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(fastOk, failProvider, slowOk),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("slow-ok"),
+                    defaultSource("fail-src"),
+                    defaultSource("fast-ok"),
+                ),
+            ),
+        )
+
+        val startTime = currentTime
+        val result = useCase.search(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Success<List<DanmakuSourceSearchResult>>>(result)
+        assertEquals(listOf("slow-ok", "fail-src", "fast-ok"), result.value.map { it.providerId })
+        assertEquals(null, result.value[0].error)
+        assertEquals(1, result.value[0].matches.size)
+        assertEquals("HTTP 502", result.value[1].error)
+        assertTrue(result.value[1].matches.isEmpty())
+        assertEquals(null, result.value[2].error)
+        assertEquals(1, result.value[2].matches.size)
+        assertEquals(150L, elapsed, "总耗时应等于最慢源（150ms），而非各源之和（280ms）")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_source1FailsSource2Matches_runsInParallelAndCancelsSource3() = runTest {
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 100L,
+            searchResult = DanmakuProviderResult.Error("timeout"),
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 150L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s2-1", providerId = "source-2"))
+            ),
+            fetchResult = DanmakuProviderResult.Success(
+                listOf(danmakuFixture(id = "d-2", providerId = "source-2"))
+            ),
+        )
+        val source3 = DelayedDanmakuProvider(
+            id = "source-3",
+            searchDelayMs = 500L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s3-1", providerId = "source-3"))
+            ),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2, source3),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-1"),
+                    defaultSource("source-2"),
+                    defaultSource("source-3"),
+                ),
+            ),
+        )
+
+        val startTime = currentTime
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals("source-2", result.value.providerId)
+        assertEquals(150L, elapsed, "source1(100ms) 失败后回退 source2(150ms) 应耗时 max(100,150)=150ms 而非 250ms")
+        assertTrue(source3.wasCancelled, "source2 胜出后应立即取消低优先级的 source3")
+        assertTrue(source3.fetchCalls.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_preservesPriorityOrderWhenFasterLowerPriorityFinishesFirst_andCancelsSlowerLowerPriority() = runTest {
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 120L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s1-1", providerId = "source-1"))
+            ),
+            fetchResult = DanmakuProviderResult.Success(
+                listOf(danmakuFixture(id = "d-1", providerId = "source-1"))
+            ),
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 40L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s2-1", providerId = "source-2"))
+            ),
+            fetchResult = DanmakuProviderResult.Success(
+                listOf(danmakuFixture(id = "d-2", providerId = "source-2"))
+            ),
+        )
+        val source3 = DelayedDanmakuProvider(
+            id = "source-3",
+            searchDelayMs = 500L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s3-1", providerId = "source-3"))
+            ),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2, source3),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-1"),
+                    defaultSource("source-2"),
+                    defaultSource("source-3"),
+                ),
+            ),
+        )
+
+        val startTime = currentTime
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals("source-1", result.value.providerId)
+        assertEquals(120L, elapsed)
+        assertTrue(source2.fetchCalls.isEmpty(), "仅应对胜出的 source-1 调用 fetch")
+        assertTrue(source3.wasCancelled, "source-1 胜出后应立即取消未完成的 source-3")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_parentCancellationCancelsAllInFlightProviders() = runTest {
+        val started1 = CompletableDeferred<Unit>()
+        val started2 = CompletableDeferred<Unit>()
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 1_000L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            onSearchStarted = { started1.complete(Unit) },
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 1_000L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            onSearchStarted = { started2.complete(Unit) },
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("source-1"), defaultSource("source-2")),
+            ),
+        )
+
+        val job = launch {
+            useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        }
+        started1.await()
+        started2.await()
+        advanceTimeBy(50L)
+        runCurrent()
+
+        job.cancel()
+        job.join()
+
+        assertTrue(source1.wasCancelled, "父协程取消时应取消在途的 source-1")
+        assertTrue(source2.wasCancelled, "父协程取消时应取消在途的 source-2")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun search_parentCancellationCancelsAllInFlightProviders() = runTest {
+        val started1 = CompletableDeferred<Unit>()
+        val started2 = CompletableDeferred<Unit>()
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 1_000L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            onSearchStarted = { started1.complete(Unit) },
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 1_000L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            onSearchStarted = { started2.complete(Unit) },
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("source-1"), defaultSource("source-2")),
+            ),
+        )
+
+        val job = launch {
+            useCase.search(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        }
+        started1.await()
+        started2.await()
+        advanceTimeBy(50L)
+        runCurrent()
+
+        job.cancel()
+        job.join()
+
+        assertTrue(source1.wasCancelled, "父协程取消时应取消在途的 source-1")
+        assertTrue(source2.wasCancelled, "父协程取消时应取消在途的 source-2")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_higherPrioritySourceThrowsDirectException_siblingContinuesAndReturnsBestMatch() = runTest {
+        val boom = IllegalStateException("source-1 crashed")
+        val recorder = RecordingLogger()
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 50L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = boom,
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 150L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s2-1", providerId = "source-2"))
+            ),
+            fetchResult = DanmakuProviderResult.Success(
+                listOf(danmakuFixture(id = "d-2", providerId = "source-2"))
+            ),
+        )
+        val source3 = DelayedDanmakuProvider(
+            id = "source-3",
+            searchDelayMs = 500L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s3-1", providerId = "source-3"))
+            ),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2, source3),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-1"),
+                    defaultSource("source-2"),
+                    defaultSource("source-3"),
+                ),
+            ),
+            logger = recorder,
+        )
+
+        val startTime = currentTime
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals("source-2", result.value.providerId)
+        assertEquals(listOf("d-2"), result.value.danmaku.map { it.id })
+        assertEquals(150L, elapsed, "高优先级源直接抛异常后兄弟源应继续并发完成，总耗时应为 150ms")
+        assertFalse(source2.wasCancelled, "source-1 直接抛异常不得取消兄弟源 source-2")
+        assertTrue(source3.wasCancelled, "source-2 胜出后应取消更低优先级的 source-3")
+        assertTrue(source3.fetchCalls.isEmpty())
+        assertTrue(
+            recorder.messages().any { it.contains("source-1") && it.contains("IllegalStateException") },
+            "直接抛出的异常应以 Warning 日志保留脱敏异常类型，不得静默吞掉: ${recorder.messages()}",
+        )
+        assertTrue(recorder.messages().none { it.contains("source-1 crashed") }, "日志不得泄露原始异常 message")
+        assertTrue(recorder.causes().isEmpty(), "provider 异常日志不得携带原始 cause 以免泄露敏感信息")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_allSourcesThrowDirectExceptions_doesNotCancelSiblingsAndReturnsFailure() = runTest {
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 40L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = IllegalStateException("boom-1"),
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 100L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = RuntimeException("boom-2"),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(defaultSource("source-1"), defaultSource("source-2")),
+            ),
+        )
+
+        val startTime = currentTime
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Failure>(result)
+        assertIs<DomainError.ExternalFailure>(result.error)
+        assertFalse(source2.wasCancelled, "source-1 在 40ms 抛异常不得取消在途的 source-2")
+        assertEquals(100L, elapsed)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun search_siblingSourceThrowsDirectException_otherSourcesContinueAndReturnMatches() = runTest {
+        val boom = IllegalStateException("source-1 crashed")
+        val recorder = RecordingLogger()
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 50L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = boom,
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 150L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s2-1", providerId = "source-2"))
+            ),
+        )
+        val source3 = DelayedDanmakuProvider(
+            id = "source-3",
+            searchDelayMs = 80L,
+            searchResult = DanmakuProviderResult.Success(
+                listOf(strongMatch("s3-1", providerId = "source-3"))
+            ),
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2, source3),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-1"),
+                    defaultSource("source-2"),
+                    defaultSource("source-3"),
+                ),
+            ),
+            logger = recorder,
+        )
+
+        val startTime = currentTime
+        val result = useCase.search(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        val elapsed = currentTime - startTime
+
+        assertIs<DomainResult.Success<List<DanmakuSourceSearchResult>>>(result)
+        assertEquals(listOf("source-1", "source-2", "source-3"), result.value.map { it.providerId })
+        assertEquals("Provider failed (IllegalStateException)", result.value[0].error)
+        assertTrue(result.value[0].matches.isEmpty())
+        assertEquals(null, result.value[1].error)
+        assertEquals(listOf("s2-1"), result.value[1].matches.map { it.episodeId })
+        assertEquals(null, result.value[2].error)
+        assertEquals(listOf("s3-1"), result.value[2].matches.map { it.episodeId })
+        assertFalse(source2.wasCancelled, "source-1 抛异常不得取消兄弟源 source-2")
+        assertFalse(source3.wasCancelled, "source-1 抛异常不得取消兄弟源 source-3")
+        assertEquals(150L, elapsed)
+        assertTrue(
+            recorder.messages().any { it.contains("source-1") && it.contains("IllegalStateException") },
+            "直接抛出的异常应以 Warning 日志保留脱敏异常类型: ${recorder.messages()}",
+        )
+        assertTrue(recorder.messages().none { it.contains("source-1 crashed") }, "日志不得泄露原始异常 message")
+        assertTrue(recorder.causes().isEmpty(), "provider 异常日志不得携带原始 cause 以免泄露敏感信息")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolve_afterSiblingThrowsDirectException_externalCancellationStillCancelsRemainingInFlightSources() = runTest {
+        val started2 = CompletableDeferred<Unit>()
+        val started3 = CompletableDeferred<Unit>()
+        val source1 = DelayedDanmakuProvider(
+            id = "source-1",
+            searchDelayMs = 30L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            searchException = IllegalStateException("source-1 boom"),
+        )
+        val source2 = DelayedDanmakuProvider(
+            id = "source-2",
+            searchDelayMs = 1_000L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            onSearchStarted = { started2.complete(Unit) },
+        )
+        val source3 = DelayedDanmakuProvider(
+            id = "source-3",
+            searchDelayMs = 1_000L,
+            searchResult = DanmakuProviderResult.Success(emptyList()),
+            onSearchStarted = { started3.complete(Unit) },
+        )
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(source1, source2, source3),
+            settingsRepository = FakeDanmakuSettingsRepository(
+                initialSources = listOf(
+                    defaultSource("source-1"),
+                    defaultSource("source-2"),
+                    defaultSource("source-3"),
+                ),
+            ),
+        )
+
+        val job = launch {
+            useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        }
+        started2.await()
+        started3.await()
+        advanceTimeBy(50L)
+        runCurrent()
+
+        assertFalse(source2.wasCancelled, "source-1 抛异常后、外部取消前，source-2 应仍在运行")
+        assertFalse(source3.wasCancelled, "source-1 抛异常后、外部取消前，source-3 应仍在运行")
+
+        job.cancel()
+        job.join()
+
+        assertTrue(source2.wasCancelled, "外部取消应取消仍在运行的 source-2")
+        assertTrue(source3.wasCancelled, "外部取消应取消仍在运行的 source-3")
+    }
+
+    private class DelayedDanmakuProvider(
+        override val id: String,
+        private val searchDelayMs: Long,
+        private val searchResult: DanmakuProviderResult<List<DanmakuMatch>>,
+        private val fetchResult: DanmakuProviderResult<List<Danmaku>> = DanmakuProviderResult.Success(emptyList()),
+        private val onSearchStarted: () -> Unit = {},
+        private val searchException: Throwable? = null,
+    ) : DanmakuProvider {
+        override val capabilities: DanmakuProviderCapabilities = DanmakuProviderCapabilities()
+        var wasCancelled: Boolean = false
+            private set
+        val fetchCalls = mutableListOf<String>()
+
+        override suspend fun search(
+            query: DanmakuSearchQuery,
+            address: String?,
+        ): DanmakuProviderResult<List<DanmakuMatch>> {
+            onSearchStarted()
+            try {
+                delay(searchDelayMs)
+                searchException?.let { throw it }
+                return searchResult
+            } catch (e: CancellationException) {
+                wasCancelled = true
+                throw e
+            }
+        }
+
+        override suspend fun fetch(episodeId: String): DanmakuProviderResult<List<Danmaku>> {
+            fetchCalls += episodeId
+            return fetchResult
+        }
+    }
+
     private class RecordingLogger : AppLogger {
         private val entries = mutableListOf<Pair<String, LogContext?>>()
+        private val loggedCauses = mutableListOf<Throwable?>()
 
         override fun log(
             level: LogLevel,
@@ -815,11 +1336,15 @@ class DanmakuUseCaseTest {
             context: LogContext?,
         ) {
             entries += ("$message | ${cause?.message.orEmpty()}" to context)
+            loggedCauses += cause
         }
 
         /** 本次记录到的全部非空 operation，按记录顺序。 */
         fun operations(): List<String> = entries.mapNotNull { it.second?.operation }
 
         fun messages(): List<String> = entries.map { it.first }
+
+        /** 本次记录到的全部非空 cause，按记录顺序。 */
+        fun causes(): List<Throwable> = loggedCauses.filterNotNull()
     }
 }

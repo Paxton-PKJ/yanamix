@@ -1,6 +1,9 @@
 package me.paxton.yanamix.data.danmaku
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
@@ -53,74 +56,11 @@ class RealDanmakuUseCase(
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
         }
 
-        var attemptedCount = 0
-        var searchFailCount = 0
-        for (entry in enabledEntries) {
-            val provider = providers.find { it.id == entry.providerId } ?: continue
-            attemptedCount++
-            when (val result = safeProviderCall { provider.search(query, entry.address) }) {
-                is DanmakuProviderResult.Success -> {
-                    if (result.data.isEmpty()) continue
-                    val scored = result.data
-                        .map { it to DanmakuMatcher.scoreMatch(query, it) }
-                        .sortedByDescending { it.second }
-                    val (best, bestScore) = scored.first()
-                    if (bestScore < MATCH_ACCEPT_THRESHOLD) {
-                        // 该源有候选但都不够像（如只搜到无关番剧），不在此源硬选，让位下一个源。
-                        logger?.log(
-                            LogLevel.Info,
-                            TAG,
-                            "源=${entry.name} 最佳候选分数 ${"%.2f".format(bestScore)} 低于阈值 " +
-                                "$MATCH_ACCEPT_THRESHOLD，跳过该源。best='${best.title}'",
-                            context = LogContext(
-                                domain = LogDomain.Danmaku,
-                                operation = OPERATION_AUTO_MATCH,
-                            ),
-                        )
-                        continue
-                    }
-                    logger?.log(
-                        LogLevel.Info,
-                        TAG,
-                        "源=${entry.name} 命中: '${best.title}' 分数=${"%.2f".format(bestScore)} " +
-                            "(query.title='${query.title}', season=${query.season}, episode=${query.episode})",
-                        context = LogContext(
-                            domain = LogDomain.Danmaku,
-                            operation = OPERATION_AUTO_MATCH,
-                        ),
-                    )
-                    val outcome = fetchFromProvider(provider, best, entry.name)
-                    if (outcome is DomainResult.Success) {
-                        logger?.log(
-                            LogLevel.Info,
-                            TAG,
-                            "自动匹配成功: source='${entry.name}', anime='${best.animeTitle ?: best.title}', " +
-                                "episode=${query.episode}",
-                            context = LogContext(
-                                domain = LogDomain.Danmaku,
-                                operation = OPERATION_AUTO_MATCH,
-                            ),
-                        )
-                    }
-                    return outcome
-                }
-                is DanmakuProviderResult.Error -> {
-                    searchFailCount++
-                    logger?.log(
-                        LogLevel.Warning,
-                        TAG,
-                        "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
-                        cause = null,
-                        context = LogContext(
-                            domain = LogDomain.Danmaku,
-                            operation = OPERATION_AUTO_MATCH,
-                        ),
-                    )
-                }
-            }
+        val targets = enabledEntries.mapNotNull { entry ->
+            val provider = providers.find { it.id == entry.providerId } ?: return@mapNotNull null
+            entry to provider
         }
-
-        if (attemptedCount == 0) {
+        if (targets.isEmpty()) {
             logger?.log(
                 LogLevel.Warning,
                 TAG,
@@ -132,7 +72,94 @@ class RealDanmakuUseCase(
             )
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
         }
-        if (searchFailCount == attemptedCount) {
+
+        // 并发启动所有启用源搜索，仍严格按 enabledEntries 优先级顺序检查结果：高优先级源命中阈值即立刻取消
+        // 剩余低优先级源任务并只对胜出源 fetch，兼顾多源回退延迟与单源优先级契约。
+        // 使用 supervisorScope + safeProviderCall 做单源异常隔离与错误脱敏：某个 provider 直接抛出非取消异常
+        // 或返回带敏感信息的 Error 时均仅视为该源失败并记录脱敏日志，不取消仍在运行的兄弟源，同时继续向上传播
+        // CancellationException。
+        var searchFailCount = 0
+        val winner: WinningCandidate? = supervisorScope {
+            val deferreds = targets.map { (entry, provider) ->
+                async { safeProviderCall { provider.search(query, entry.address) } }
+            }
+            try {
+                var found: WinningCandidate? = null
+                for (index in targets.indices) {
+                    val (entry, provider) = targets[index]
+                    when (val result = deferreds[index].await()) {
+                        is DanmakuProviderResult.Success -> {
+                            if (result.data.isEmpty()) continue
+                            val scored = result.data
+                                .map { it to DanmakuMatcher.scoreMatch(query, it) }
+                                .sortedByDescending { it.second }
+                            val (best, bestScore) = scored.first()
+                            if (bestScore < MATCH_ACCEPT_THRESHOLD) {
+                                // 该源有候选但都不够像（如只搜到无关番剧），不在此源硬选，让位下一个源。
+                                logger?.log(
+                                    LogLevel.Info,
+                                    TAG,
+                                    "源=${entry.name} 最佳候选分数 ${"%.2f".format(bestScore)} 低于阈值 " +
+                                        "$MATCH_ACCEPT_THRESHOLD，跳过该源。best='${best.title}'",
+                                    context = LogContext(
+                                        domain = LogDomain.Danmaku,
+                                        operation = OPERATION_AUTO_MATCH,
+                                    ),
+                                )
+                                continue
+                            }
+                            logger?.log(
+                                LogLevel.Info,
+                                TAG,
+                                "源=${entry.name} 命中: '${best.title}' 分数=${"%.2f".format(bestScore)} " +
+                                    "(query.title='${query.title}', season=${query.season}, episode=${query.episode})",
+                                context = LogContext(
+                                    domain = LogDomain.Danmaku,
+                                    operation = OPERATION_AUTO_MATCH,
+                                ),
+                            )
+                            found = WinningCandidate(entry, provider, best)
+                            break
+                        }
+                        is DanmakuProviderResult.Error -> {
+                            searchFailCount++
+                            logger?.log(
+                                LogLevel.Warning,
+                                TAG,
+                                "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
+                                cause = null,
+                                context = LogContext(
+                                    domain = LogDomain.Danmaku,
+                                    operation = OPERATION_AUTO_MATCH,
+                                ),
+                            )
+                        }
+                    }
+                }
+                found
+            } finally {
+                deferreds.forEach { it.cancel() }
+            }
+        }
+
+        if (winner != null) {
+            val outcome = fetchFromProvider(winner.provider, winner.best, winner.entry.name)
+            if (outcome is DomainResult.Success) {
+                logger?.log(
+                    LogLevel.Info,
+                    TAG,
+                    "自动匹配成功: source='${winner.entry.name}', anime='${winner.best.animeTitle ?: winner.best.title}', " +
+                        "episode=${query.episode}",
+                    context = LogContext(
+                        domain = LogDomain.Danmaku,
+                        operation = OPERATION_AUTO_MATCH,
+                    ),
+                )
+            }
+            return outcome
+        }
+
+        if (searchFailCount == targets.size) {
             logger?.log(
                 LogLevel.Warning,
                 TAG,
@@ -156,6 +183,12 @@ class RealDanmakuUseCase(
         return DomainResult.Success(DanmakuResolveOutcome.Empty)
     }
 
+    private data class WinningCandidate(
+        val entry: DanmakuSourceEntry,
+        val provider: DanmakuProvider,
+        val best: DanmakuMatch,
+    )
+
     /**
      * 手动选集搜索：对所有启用源 fan-out search，保留每源各自结果和状态，返回按源分组的结果
      * （驱动播放器内按源分 Tab 展示）。
@@ -172,57 +205,68 @@ class RealDanmakuUseCase(
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
         }
 
-        val results = mutableListOf<DanmakuSourceSearchResult>()
-        for (entry in enabledEntries) {
-            val provider = providers.find { it.id == entry.providerId } ?: continue
-            when (val result = safeProviderCall { provider.search(query, entry.address) }) {
-                is DanmakuProviderResult.Success -> {
-                    // 用综合打分(标题相似度 + 季号 + 集号),而非仅标题相似度:仅标题会让同一番剧的
-                    // 每一集都因 animeTitle 相同而得分恒为 100%,无法区分「哪一集更贴近当前播放集」。
-                    // query 的季/集来自当前播放媒体(手动搜索时经 controller 注入),据此让贴合集浮到前面。
-                    val scored = result.data.map { it.copy(score = DanmakuMatcher.scoreMatch(query, it)) }
-                        .sortedByDescending { it.score }
-                    logger?.log(
-                        LogLevel.Debug,
-                        TAG,
-                        "源=${entry.name} 搜索成功: 找到 ${scored.size} 个候选",
-                        context = LogContext(
-                            domain = LogDomain.Danmaku,
-                            operation = OPERATION_MANUAL_SEARCH,
-                        ),
-                    )
-                    results.add(
-                        DanmakuSourceSearchResult(
-                            providerId = entry.providerId,
-                            sourceName = entry.name,
-                            matches = scored,
-                            error = null,
-                        )
-                    )
+        val targets = enabledEntries.mapNotNull { entry ->
+            val provider = providers.find { it.id == entry.providerId } ?: return@mapNotNull null
+            entry to provider
+        }
+
+        val results = supervisorScope {
+            targets.map { (entry, provider) ->
+                async {
+                    searchSource(entry, provider, query)
                 }
-                is DanmakuProviderResult.Error -> {
-                    results.add(
-                        DanmakuSourceSearchResult(
-                            providerId = entry.providerId,
-                            sourceName = entry.name,
-                            matches = emptyList(),
-                            error = result.message,
-                        )
-                    )
-                    logger?.log(
-                        LogLevel.Warning,
-                        TAG,
-                        "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
-                        cause = null,
-                        context = LogContext(
-                            domain = LogDomain.Danmaku,
-                            operation = OPERATION_MANUAL_SEARCH,
-                        ),
-                    )
-                }
-            }
+            }.awaitAll()
         }
         return DomainResult.Success(results)
+    }
+
+    private suspend fun searchSource(
+        entry: DanmakuSourceEntry,
+        provider: DanmakuProvider,
+        query: DanmakuSearchQuery,
+    ): DanmakuSourceSearchResult {
+        return when (val result = safeProviderCall { provider.search(query, entry.address) }) {
+            is DanmakuProviderResult.Success -> {
+                // 用综合打分(标题相似度 + 季号 + 集号),而非仅标题相似度:仅标题会让同一番剧的
+                // 每一集都因 animeTitle 相同而得分恒为 100%,无法区分「哪一集更贴近当前播放集」。
+                // query 的季/集来自当前播放媒体(手动搜索时经 controller 注入),据此让贴合集浮到前面。
+                val scored = result.data.map { it.copy(score = DanmakuMatcher.scoreMatch(query, it)) }
+                    .sortedByDescending { it.score }
+                logger?.log(
+                    LogLevel.Debug,
+                    TAG,
+                    "源=${entry.name} 搜索成功: 找到 ${scored.size} 个候选",
+                    context = LogContext(
+                        domain = LogDomain.Danmaku,
+                        operation = OPERATION_MANUAL_SEARCH,
+                    ),
+                )
+                DanmakuSourceSearchResult(
+                    providerId = entry.providerId,
+                    sourceName = entry.name,
+                    matches = scored,
+                    error = null,
+                )
+            }
+            is DanmakuProviderResult.Error -> {
+                logger?.log(
+                    LogLevel.Warning,
+                    TAG,
+                    "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
+                    cause = null,
+                    context = LogContext(
+                        domain = LogDomain.Danmaku,
+                        operation = OPERATION_MANUAL_SEARCH,
+                    ),
+                )
+                DanmakuSourceSearchResult(
+                    providerId = entry.providerId,
+                    sourceName = entry.name,
+                    matches = emptyList(),
+                    error = result.message,
+                )
+            }
+        }
     }
 
     /**
