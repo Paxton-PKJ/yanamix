@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -16,6 +18,7 @@ import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import org.junit.Rule
 import org.junit.Test
 
@@ -96,7 +99,12 @@ class ServerCardOptionsMenuDesktopTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("服务器选项").performClick()
+        val serverOptionsDescription = localizedAppText("服务器选项", "Server options")
+        composeRule.onAllNodesWithContentDescription(
+            serverOptionsDescription,
+            useUnmergedTree = true,
+        ).assertCountEquals(1)
+        composeRule.onNodeWithContentDescription(serverOptionsDescription).performClick()
 
         composeRule.onNodeWithText("钉在侧边栏").performClick()
         composeRule.onNodeWithText("删除").assertExists()

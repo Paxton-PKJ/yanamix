@@ -33,7 +33,7 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  * 位置事件随后端时间推进持续到达；若 overlay 函数体在组合期读位置，控件自动隐藏后每个事件仍会重跑整个
  * overlay 顶层。这里用 [Composer.setTracer] 计数编译器只在函数体真正执行时发出的 traceEventStart：
  * - 控件隐藏时位置变化：overlay 与控件条函数体都不得执行；
- * - 控件可见时位置变化：控件条重跑并显示新时间，overlay 顶层函数体仍不执行。
+ * - 控件可见时位置变化：时间轴更新并显示新时间，overlay 顶层与控件条函数体都不重跑。
  *
  * 只验证组合作用域与显示值，不测帧率、绘制成本或顿挫观感。
  */
@@ -83,6 +83,8 @@ class PlayerOverlayPositionReadTest {
             setContent { Harness(PlayerState.Paused, position) }
             advanceFrame()
             onNodeWithText("00:10").assertExists()
+            assertTrue(overlayBodies.count > 0, "前提失效：overlay 函数体从未执行，计数无法判别")
+            assertTrue(controlsBodies.count > 0, "前提失效：控件条函数体从未执行，计数无法判别")
 
             val overlayBaseline = overlayBodies.count
             val controlsBaseline = controlsBodies.count
@@ -90,8 +92,8 @@ class PlayerOverlayPositionReadTest {
             advanceFrame()
 
             onNodeWithText("00:20").assertExists()
-            assertTrue(controlsBodies.count > controlsBaseline, "正对照失败：可见控件条没有随位置重跑")
-            assertEquals(overlayBaseline, overlayBodies.count, "位置变化只重跑控件条读取作用域，不重跑 overlay 函数体")
+            assertEquals(controlsBaseline, controlsBodies.count, "位置变化只重跑时间轴读取作用域，不重跑控件条函数体")
+            assertEquals(overlayBaseline, overlayBodies.count, "位置变化只重跑时间轴读取作用域，不重跑 overlay 函数体")
         }
     }
 

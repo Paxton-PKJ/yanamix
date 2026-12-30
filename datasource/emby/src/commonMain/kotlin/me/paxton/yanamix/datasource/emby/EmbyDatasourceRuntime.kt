@@ -77,3 +77,4 @@ internal fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes():
 
 internal const val embyLogTag = "EmbyDatasource"
 internal const val embyImageTypes = "Primary,Backdrop,Logo,Thumb,Banner"
+internal const val embyPrimaryImageType = "Primary"

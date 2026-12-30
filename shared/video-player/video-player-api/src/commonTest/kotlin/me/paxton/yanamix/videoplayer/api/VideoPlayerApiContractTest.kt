@@ -24,6 +24,14 @@ class VideoPlayerApiContractTest {
     }
 
     @Test
+    fun resolveCapabilitiesDefaultsToSynchronousCapabilities() {
+        val factory = FakeMediaPlayerFactory()
+        val resolved = runSuspend { factory.resolveCapabilities() }
+
+        assertEquals(factory.capabilities, resolved)
+    }
+
+    @Test
     fun playerStateTransitionsThroughLifecycle() {
         val player = FakeMediaPlayer()
         val media = fakeMedia()
