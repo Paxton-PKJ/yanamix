@@ -310,20 +310,28 @@ class RealPlaybackUseCase(
         authVersion: Long,
         prepareSequence: Long,
     ): MediaDetail? {
-        val cached = seriesDetailCache?.readFresh(seriesRef, session.user.id)
+        val cache = seriesDetailCache
+        if (cache == null) {
+            // No local series detail cache is configured; use the lightweight playback-only series
+            // context query (which skips detail-screen-only fields like overview/cast/chapters).
+            return when (val result = datasource.playbackSeriesContext(session, seriesRef)) {
+                is DatasourceResult.Success -> result.value
+                is DatasourceResult.Failure -> null
+            }
+        }
+        val cached = cache.readFresh(seriesRef, session.user.id)
         if (cached != null && isReusableSeriesDetail(cached, seriesRef, episodeRef, episodeDetail)) {
             return cached
         }
         // Only a full series detail fetched via `datasource.details` may be written back to
-        // `CachedMediaDetail` (which is shared with the series detail screen). When coordinating
-        // with lightweight playback-only queries (e.g. PR #17's `playbackSeriesContext`), keep
-        // lightweight results out of `writeFullSeriesDetailIfSessionMatches`.
+        // `CachedMediaDetail` (which is shared with the series detail screen). Keep lightweight
+        // `playbackSeriesContext` results out of `writeFullSeriesDetailIfSessionMatches`.
         val fullSeriesDetail = when (val result = datasource.details(session, seriesRef)) {
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> return null
         }
         if (isLatestPrepareSequence(prepareSequence) && authSessionLifecycle.isCurrent(seriesRef.serverId, authVersion)) {
-            seriesDetailCache?.writeFullSeriesDetailIfSessionMatches(
+            cache.writeFullSeriesDetailIfSessionMatches(
                 session = session,
                 seriesRef = seriesRef,
                 fullDetail = fullSeriesDetail,
