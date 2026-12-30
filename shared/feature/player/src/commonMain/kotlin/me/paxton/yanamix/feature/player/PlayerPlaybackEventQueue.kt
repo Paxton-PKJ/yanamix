@@ -59,6 +59,8 @@ internal class PlayerPlaybackEventQueue(
     private var latestPosition: Duration? = null
     private var pendingUserTrackSelection: PlayerEvent.TracksChanged? = null
     private var lastCompletedUserTrackSelection: PlayerEvent.TracksChanged? = null
+    private var userTrackWriteUncertain: Boolean = false
+    private var userTrackVerificationTarget: PlayerEvent.TracksChanged? = null
     private var pendingUserTrackCount: Int = 0
     private var pendingRedundantPlayingCount: Int = 0
     private var hasPlayingInCurrentPendingSegment: Boolean = false
@@ -80,19 +82,16 @@ internal class PlayerPlaybackEventQueue(
             val event = pollNext()
             if (event != null) {
                 ensureActive()
-                if (
-                    event is PlayerEvent.TracksChanged &&
-                    event.origin == TrackChangeOrigin.User &&
-                    isSupersededUserTrackSelection(event)
-                ) {
+                val isUserTrackEvent =
+                    event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User
+                if (isUserTrackEvent && isSupersededUserTrackSelection(event)) {
                     continue
                 }
+                if (isUserTrackEvent) {
+                    markUserTrackWriteStarted()
+                }
                 val result = bridge.onEvent(event)
-                if (
-                    event is PlayerEvent.TracksChanged &&
-                    event.origin == TrackChangeOrigin.User &&
-                    result is DomainResult.Success
-                ) {
+                if (isUserTrackEvent && result is DomainResult.Success) {
                     markUserTrackSelectionCompleted(event)
                 }
                 ensureActive()
@@ -204,10 +203,48 @@ internal class PlayerPlaybackEventQueue(
             absorbSessionSnapshot(sessionSnapshot)
         }
 
-        val trackToFlush = withPlayerEventQueueLock(lock) { pendingUserTrackSelection }
         var trackFailure: DomainResult.Failure? = null
         var trackException: Throwable? = null
+
+        val verifyTarget = withPlayerEventQueueLock(lock) {
+            if (pendingUserTrackSelection == null) userTrackVerificationTarget else null
+        }
+        if (verifyTarget != null) {
+            try {
+                when (val readResult = bridge.readPersistedUserTrackSelection()) {
+                    is DomainResult.Success -> {
+                        val persisted = readResult.value
+                        val matchesPersisted = persisted != null &&
+                            persisted.videoTrackId == verifyTarget.selected.videoTrackId &&
+                            persisted.audioTrackId == verifyTarget.selected.audioTrackId &&
+                            persisted.subtitleTrackId == verifyTarget.selected.subtitleTrackId
+                        withPlayerEventQueueLock(lock) {
+                            if (matchesPersisted) {
+                                lastCompletedUserTrackSelection = verifyTarget
+                                userTrackWriteUncertain = false
+                                userTrackVerificationTarget = null
+                            } else {
+                                pendingUserTrackSelection = verifyTarget
+                                userTrackVerificationTarget = null
+                            }
+                        }
+                    }
+                    is DomainResult.Failure -> trackFailure = readResult
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                trackException = error
+            }
+        }
+
+        val trackToFlush = if (trackFailure == null && trackException == null) {
+            withPlayerEventQueueLock(lock) { pendingUserTrackSelection }
+        } else {
+            null
+        }
         if (trackToFlush != null) {
+            markUserTrackWriteStarted()
             try {
                 when (val result = bridge.onEvent(trackToFlush)) {
                     is DomainResult.Success -> markUserTrackSelectionCompleted(trackToFlush)
@@ -305,10 +342,20 @@ internal class PlayerPlaybackEventQueue(
             }
             val snapshotTrack = snapshot.latestUserTrackSelection
             if (snapshotTrack != null) {
-                pendingUserTrackSelection = if (lastCompletedUserTrackSelection?.selected == snapshotTrack.selected) {
-                    null
+                if (lastCompletedUserTrackSelection?.selected == snapshotTrack.selected) {
+                    if (userTrackWriteUncertain) {
+                        // 上次成功落盘虽然也是同一选轨，但之后已发起过结果不确定的写入（例如平台 IO
+                        // 可能已落盘 B 但在返回原调度器前被取消），不能把取消等同于写入未发生；
+                        // 先撤销过期 pending，再由 close() 读回核实实际持久化状态，不一致则补写快照选轨。
+                        pendingUserTrackSelection = null
+                        userTrackVerificationTarget = snapshotTrack
+                    } else {
+                        pendingUserTrackSelection = null
+                        userTrackVerificationTarget = null
+                    }
                 } else {
-                    snapshotTrack
+                    pendingUserTrackSelection = snapshotTrack
+                    userTrackVerificationTarget = null
                 }
             }
             true
@@ -344,11 +391,21 @@ internal class PlayerPlaybackEventQueue(
             latest != null && latest !== event
         }
 
+    private fun markUserTrackWriteStarted() {
+        withPlayerEventQueueLock(lock) {
+            userTrackWriteUncertain = true
+        }
+    }
+
     private fun markUserTrackSelectionCompleted(event: PlayerEvent.TracksChanged) {
         withPlayerEventQueueLock(lock) {
             lastCompletedUserTrackSelection = event
+            userTrackWriteUncertain = false
             if (pendingUserTrackSelection === event) {
                 pendingUserTrackSelection = null
+            }
+            if (userTrackVerificationTarget === event) {
+                userTrackVerificationTarget = null
             }
         }
     }

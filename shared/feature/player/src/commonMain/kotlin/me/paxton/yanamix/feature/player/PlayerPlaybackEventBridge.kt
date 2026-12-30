@@ -132,6 +132,15 @@ class PlayerPlaybackEventBridge(
         )
     }
 
+    /**
+     * 读取当前媒体在原账号归属（[ref]）下已持久化的选轨状态，用于在在途写入结果不确定（例如被取消）
+     * 时核实磁盘实际状态，避免把取消等同于写入未发生。
+     */
+    internal suspend fun readPersistedUserTrackSelection(): DomainResult<UserTrackSelection?> =
+        withPageScope(PlayerPageScope) {
+            trackSelectionRepository.get(ref)
+        }
+
     private suspend fun reportStartedOnce(): DomainResult<Unit> {
         if (started || terminalReported) return DomainResult.Success(Unit)
         return when (val result = playbackUseCase.reportStarted(session, currentPosition)) {

@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -19,6 +20,7 @@ import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.PreparedPlayback
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaId
@@ -1470,6 +1472,274 @@ class PlayerPlaybackEventQueueTest {
     }
 
     @Test
+    fun inFlightTrackWritePersistedBeforeCancellationDoesNotLoseLatestSnapshotTrackAndCoversReadWriteFailures() = runTest {
+        val trackA = PlayerEvent.TracksChanged(
+            tracks = PlayerTracks(),
+            selected = SelectedTrackState(audioTrackId = "a1"),
+            origin = TrackChangeOrigin.User,
+        )
+        val trackB = PlayerEvent.TracksChanged(
+            tracks = PlayerTracks(),
+            selected = SelectedTrackState(audioTrackId = "b2"),
+            origin = TrackChangeOrigin.User,
+        )
+        val trackAAgain = PlayerEvent.TracksChanged(
+            tracks = PlayerTracks(),
+            selected = SelectedTrackState(audioTrackId = "a1"),
+            origin = TrackChangeOrigin.User,
+        )
+
+        // 场景 1：A 成功，B 已写入 persisted=b2 后挂起 awaitCancellation() 被 cancelPending 取消；
+        // 用同 epoch、最终位置 62s、选轨 A 的权威快照 close，必须核实实际落盘状态并补写 A，最终读回 a1。
+        run {
+            val useCase = GatedPlaybackUseCase()
+            val trackRepo = RecordingTrackSelectionRepository()
+            val bridge = PlayerPlaybackEventBridge(
+                playbackUseCase = useCase,
+                session = session,
+                ref = ref,
+                trackSelectionRepository = trackRepo,
+            )
+            val queue = PlayerPlaybackEventQueue(
+                bridge = bridge,
+                scope = this,
+                expectedSessionEpoch = 3L,
+            )
+            assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+            assertTrue(queue.enqueue(trackA))
+            advanceUntilIdle()
+            assertEquals(
+                DomainResult.Success(UserTrackSelection(audioTrackId = "a1")),
+                trackRepo.get(ref),
+            )
+
+            val written = CompletableDeferred<Unit>()
+            trackRepo.onSet = { targetRef, selection ->
+                trackRepo.writes += targetRef to selection
+                written.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+            assertTrue(queue.enqueue(trackB))
+            written.await()
+            assertEquals(
+                DomainResult.Success(UserTrackSelection(audioTrackId = "b2")),
+                trackRepo.get(ref),
+                "B 的底层写入在取消返回前已生效",
+            )
+
+            trackRepo.onSet = null
+            val snapshotA = me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot(
+                sessionEpoch = 3L,
+                playingObserved = true,
+                latestPosition = 62.seconds,
+                latestUserTrackSelection = trackAAgain,
+            )
+            assertIs<DomainResult.Success<Unit>>(queue.close(sessionSnapshot = snapshotA))
+            assertEquals(
+                DomainResult.Success(UserTrackSelection(audioTrackId = "a1")),
+                trackRepo.get(ref),
+                "B 写入已生效后在返回前被取消，权威快照回到 A 时最终读回必须是 a1",
+            )
+            assertEquals(listOf("start:0s", "stopped:62s"), useCase.calls, "终态位置必须独立交接一次")
+        }
+
+        // 场景 2：不确定写入后核实读盘返回 Failure 时，明确透出读失败、终态位置仍独立交接一次，且不假报成功；
+        // 故障恢复后再次 close 可完成核实与补写，且终态位置不重复上报。
+        run {
+            val useCase = GatedPlaybackUseCase()
+            val trackRepo = RecordingTrackSelectionRepository()
+            val bridge = PlayerPlaybackEventBridge(
+                playbackUseCase = useCase,
+                session = session,
+                ref = ref,
+                trackSelectionRepository = trackRepo,
+            )
+            val queue = PlayerPlaybackEventQueue(
+                bridge = bridge,
+                scope = this,
+                expectedSessionEpoch = 4L,
+            )
+            assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+            assertTrue(queue.enqueue(trackA))
+            advanceUntilIdle()
+
+            val written = CompletableDeferred<Unit>()
+            trackRepo.onSet = { targetRef, selection ->
+                trackRepo.writes += targetRef to selection
+                written.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+            assertTrue(queue.enqueue(trackB))
+            written.await()
+
+            trackRepo.onSet = null
+            trackRepo.getFailResult = DomainResult.Failure(DomainError.ExternalFailure("track read failed"))
+            val snapshotA = me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot(
+                sessionEpoch = 4L,
+                playingObserved = true,
+                latestPosition = 62.seconds,
+                latestUserTrackSelection = trackAAgain,
+            )
+            val firstClose = queue.close(sessionSnapshot = snapshotA)
+            assertIs<DomainResult.Failure>(firstClose, "核实选轨读盘失败必须明确透出，不得假报成功")
+            assertEquals(listOf("start:0s", "stopped:62s"), useCase.calls, "读失败时终态位置仍须独立交接一次")
+
+            trackRepo.getFailResult = null
+            assertIs<DomainResult.Success<Unit>>(queue.close())
+            assertEquals(
+                DomainResult.Success(UserTrackSelection(audioTrackId = "a1")),
+                trackRepo.get(ref),
+            )
+            assertEquals(listOf("start:0s", "stopped:62s"), useCase.calls, "重试关闭不得重复上报终态位置")
+        }
+
+        // 场景 3：核实读盘发现是 b2 后补写 A 返回 Failure 时，明确透出写失败、终态位置仍独立交接一次，且重试可补齐。
+        run {
+            val useCase = GatedPlaybackUseCase()
+            val trackRepo = RecordingTrackSelectionRepository()
+            val bridge = PlayerPlaybackEventBridge(
+                playbackUseCase = useCase,
+                session = session,
+                ref = ref,
+                trackSelectionRepository = trackRepo,
+            )
+            val queue = PlayerPlaybackEventQueue(
+                bridge = bridge,
+                scope = this,
+                expectedSessionEpoch = 5L,
+            )
+            assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+            assertTrue(queue.enqueue(trackA))
+            advanceUntilIdle()
+
+            val written = CompletableDeferred<Unit>()
+            trackRepo.onSet = { targetRef, selection ->
+                trackRepo.writes += targetRef to selection
+                written.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+            assertTrue(queue.enqueue(trackB))
+            written.await()
+
+            trackRepo.onSet = null
+            trackRepo.failResult = DomainResult.Failure(DomainError.ExternalFailure("track write failed"))
+            val snapshotA = me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot(
+                sessionEpoch = 5L,
+                playingObserved = true,
+                latestPosition = 62.seconds,
+                latestUserTrackSelection = trackAAgain,
+            )
+            val firstClose = queue.close(sessionSnapshot = snapshotA)
+            assertIs<DomainResult.Failure>(firstClose, "补写 A 返回 Failure 必须明确透出")
+            assertEquals(listOf("start:0s", "stopped:62s"), useCase.calls, "写失败时终态位置仍须独立交接一次")
+
+            trackRepo.failResult = null
+            assertIs<DomainResult.Success<Unit>>(queue.close())
+            assertEquals(
+                DomainResult.Success(UserTrackSelection(audioTrackId = "a1")),
+                trackRepo.get(ref),
+            )
+            assertEquals(listOf("start:0s", "stopped:62s"), useCase.calls)
+        }
+
+        // 场景 4：核实读盘直接抛非取消异常时，仍独立交接终态位置一次并透出异常，重试可补写 A。
+        run {
+            val useCase = GatedPlaybackUseCase()
+            val trackRepo = RecordingTrackSelectionRepository()
+            val bridge = PlayerPlaybackEventBridge(
+                playbackUseCase = useCase,
+                session = session,
+                ref = ref,
+                trackSelectionRepository = trackRepo,
+            )
+            val queue = PlayerPlaybackEventQueue(
+                bridge = bridge,
+                scope = this,
+                expectedSessionEpoch = 6L,
+            )
+            assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+            assertTrue(queue.enqueue(trackA))
+            advanceUntilIdle()
+
+            val written = CompletableDeferred<Unit>()
+            trackRepo.onSet = { targetRef, selection ->
+                trackRepo.writes += targetRef to selection
+                written.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+            assertTrue(queue.enqueue(trackB))
+            written.await()
+
+            trackRepo.onSet = null
+            trackRepo.throwOnGet = IllegalStateException("track read exploded")
+            val snapshotA = me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot(
+                sessionEpoch = 6L,
+                playingObserved = true,
+                latestPosition = 62.seconds,
+                latestUserTrackSelection = trackAAgain,
+            )
+            val thrown = assertFailsWith<IllegalStateException> {
+                queue.close(sessionSnapshot = snapshotA)
+            }
+            assertEquals("track read exploded", thrown.message)
+            assertEquals(listOf("start:0s", "stopped:62s"), useCase.calls, "读盘抛异常时终态位置仍须独立交接一次")
+
+            trackRepo.throwOnGet = null
+            assertIs<DomainResult.Success<Unit>>(queue.close())
+            assertEquals(
+                DomainResult.Success(UserTrackSelection(audioTrackId = "a1")),
+                trackRepo.get(ref),
+            )
+            assertEquals(listOf("start:0s", "stopped:62s"), useCase.calls)
+        }
+
+        // 场景 5：B 写入不确定时收到错误代际快照（携带 A 和错误位置 999s），不得覆盖当前会话选轨 B 或最终位置。
+        run {
+            val useCase = GatedPlaybackUseCase()
+            val trackRepo = RecordingTrackSelectionRepository()
+            val bridge = PlayerPlaybackEventBridge(
+                playbackUseCase = useCase,
+                session = session,
+                ref = ref,
+                trackSelectionRepository = trackRepo,
+            )
+            val queue = PlayerPlaybackEventQueue(
+                bridge = bridge,
+                scope = this,
+                expectedSessionEpoch = 7L,
+            )
+            assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+            assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(44.seconds))))
+            assertTrue(queue.enqueue(trackA))
+            advanceUntilIdle()
+
+            val written = CompletableDeferred<Unit>()
+            trackRepo.onSet = { targetRef, selection ->
+                trackRepo.writes += targetRef to selection
+                written.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+            assertTrue(queue.enqueue(trackB))
+            written.await()
+
+            trackRepo.onSet = null
+            val wrongEpochSnapshot = me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot(
+                sessionEpoch = 8L,
+                playingObserved = true,
+                latestPosition = 999.seconds,
+                latestUserTrackSelection = trackAAgain,
+            )
+            assertIs<DomainResult.Success<Unit>>(queue.close(sessionSnapshot = wrongEpochSnapshot))
+            assertEquals(
+                DomainResult.Success(UserTrackSelection(audioTrackId = "b2")),
+                trackRepo.get(ref),
+                "错误代际快照不得覆盖当前会话选轨 B",
+            )
+            assertEquals(listOf("start:0s", "progress:44s:Periodic:paused=false", "stopped:44s"), useCase.calls)
+        }
+    }
+
+    @Test
     fun resumePlayingRetryAndAssociatedPositionSurviveCompactionAfterInitialStartFailure() = runTest {
         val useCase = GatedPlaybackUseCase().apply {
             startGate = CompletableDeferred()
@@ -1685,10 +1955,22 @@ class PlayerPlaybackEventQueueTest {
         var failResult: DomainResult.Failure? = null
         var throwOnSet: Throwable? = null
         var setGate: CompletableDeferred<Unit>? = null
+        var onSet: (suspend (MediaRef, UserTrackSelection) -> Unit)? = null
+        var getFailResult: DomainResult.Failure? = null
+        var throwOnGet: Throwable? = null
 
-        override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> = DomainResult.Success(null)
+        override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> {
+            throwOnGet?.let { throw it }
+            getFailResult?.let { return it }
+            return DomainResult.Success(writes.lastOrNull { it.first == ref }?.second)
+        }
+
         override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
             attempts++
+            onSet?.let { hook ->
+                hook(ref, selection)
+                return DomainResult.Success(Unit)
+            }
             setGate?.await()
             throwOnSet?.let { throw it }
             failResult?.let { return it }
