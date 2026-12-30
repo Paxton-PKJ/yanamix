@@ -117,9 +117,34 @@ class PendingOperationSynchronizer(
         worker?.let { return it }
         return scope.launch {
             coroutineScope {
+                var deferredRetriesRescheduled = false
+                var deferredRetryRecoveryAttempts = 0L
+                var deferredRetryRecoveryJob: Job? = null
+                val recoveryWakeupScheduled = MutableStateFlow(false)
+
+                fun scheduleDeferredRetryRecovery() {
+                    if (!recoveryWakeupScheduled.compareAndSet(expect = false, update = true)) return
+                    deferredRetryRecoveryAttempts += 1L
+                    val delayDuration = RetryBackoffSpec.delayFor(deferredRetryRecoveryAttempts)
+                    logDeferredRetryRecoveryScheduled(delayDuration, deferredRetryRecoveryAttempts)
+                    deferredRetryRecoveryJob = launch {
+                        try {
+                            backoffDelay(delayDuration)
+                        } finally {
+                            // Clear strictly before wakeups.send(Unit) so an immediate re-failure on
+                            // wakeup cannot observe a stale true flag and drop the next recovery timer.
+                            recoveryWakeupScheduled.value = false
+                        }
+                        wakeups.send(Unit)
+                    }
+                }
+
                 runStartupRecoveryStep("recoverInFlight") { store.recoverInFlight() }
                 runStartupRecoveryStep("restoreBlockedServers") { restoreBlockedServers() }
-                runStartupRecoveryStep("rescheduleDeferredRetries") { rescheduleDeferredRetries() }
+                runStartupRecoveryStep("rescheduleDeferredRetries") {
+                    rescheduleDeferredRetries()
+                    deferredRetriesRescheduled = true
+                }
                 launch {
                     store.enqueueEvents.collect { wakeups.send(Unit) }
                 }
@@ -132,11 +157,24 @@ class PendingOperationSynchronizer(
                     // P5p.5a（ADR-0068 v1.13）：排空层兜底——单条操作边界之外的一切异常
                     // （restoreBlockedServers、读队列、网络门读取等）不得杀死消费循环。
                     try {
-                        drainIfOnline()
+                        drainIfOnline(
+                            onBeforeDrain = {
+                                if (!deferredRetriesRescheduled) {
+                                    rescheduleDeferredRetries()
+                                    deferredRetriesRescheduled = true
+                                    deferredRetryRecoveryAttempts = 0L
+                                    deferredRetryRecoveryJob?.cancel()
+                                    deferredRetryRecoveryJob = null
+                                }
+                            },
+                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
                         logDrainFailed(e)
+                        if (!deferredRetriesRescheduled) {
+                            scheduleDeferredRetryRecovery()
+                        }
                     }
                 }
             }
@@ -195,12 +233,13 @@ class PendingOperationSynchronizer(
         drainIfOnline()
     }
 
-    private suspend fun drainIfOnline() {
+    private suspend fun drainIfOnline(onBeforeDrain: (suspend () -> Unit)? = null) {
         // P5p.5a（ADR-0068 v1.13）：每次排空前重置上一轮遗留的 InFlight 行。单消费者下
         // （只有本循环与 drainOnce 顺序调用），InFlight 行只可能是上一轮 commit 失败或进程
         // 中断留下的，重置为 Pending 后本次排空即重发；不为此加轮询或定时器。
         store.recoverInFlight()
         restoreBlockedServers()
+        onBeforeDrain?.invoke()
         refreshBlockedServers()
         val networkState = networkMonitor.currentState
         if (networkState.isOnline) {
@@ -836,6 +875,24 @@ class PendingOperationSynchronizer(
                     LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS to LogContext.PENDING_OPERATION_STATUS_DRAIN_FAILED,
                     LogContext.EXTRA_PENDING_OPERATION_ERROR_KIND to (error::class.simpleName ?: "Unknown"),
                     LogContext.EXTRA_PENDING_OPERATION_ERROR_DETAIL to detail,
+                ),
+            ),
+        )
+    }
+
+    private fun logDeferredRetryRecoveryScheduled(delayDuration: Duration, attempt: Long) {
+        val delayMs = delayDuration.inWholeMilliseconds
+        val message = localized(
+            simplifiedChinese = "待同步队列延迟重试恢复失败，已按退避曲线排定下次恢复唤醒：attempt=$attempt; delayMs=$delayMs",
+            fallback = "Deferred retry recovery failed; scheduled next recovery wakeup via backoff: attempt=$attempt; delayMs=$delayMs",
+        )
+        logger?.log(
+            level = LogLevel.Warning,
+            tag = logTag,
+            message = message,
+            context = LogContext(
+                extras = mapOf(
+                    LogContext.EXTRA_PENDING_OPERATION_SYNC_STATUS to LogContext.PENDING_OPERATION_STATUS_DRAIN_FAILED,
                 ),
             ),
         )
