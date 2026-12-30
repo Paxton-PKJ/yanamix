@@ -351,6 +351,58 @@ class ServerTokenResolverTest {
         assertEquals(0, tokenReads)
     }
 
+    @Test
+    fun reusesDecodedRecordsAndNormalizedPrefixesWhenRawIsUnchangedAndInvalidatesOnOutOfBandMutation() = runTest {
+        me.paxton.yanamix.data.server.ServerRecordStore.resetDecodeCacheForTest()
+        val initialRaw = serversJson(
+            server("first", "https://first.test:443", "user-1", "First"),
+            server("second", "https://second.test/emby", "user-2", "Second"),
+        )
+        val stores = stores(
+            initialRaw,
+            mapOf("emby.token.first" to "token-1", "emby.token.second" to "token-2"),
+        )
+        val normalizedUrls = mutableListOf<String>()
+        val resolver = ServerTokenResolver(
+            settingsStore = stores.settings,
+            tokenStore = stores.tokens,
+            cpuDispatcher = StandardTestDispatcher(testScheduler),
+            ownershipPrefix = { url ->
+                normalizedUrls += url
+                urlOwnershipPrefix(url)
+            },
+        )
+
+        repeat(5) { idx ->
+            val resolved = assertIs<ServerImageRequestResolution.Authenticated>(
+                resolver.resolveRequest("https://first.test/Items/$idx/Images/Primary"),
+            )
+            assertEquals("first", resolved.auth.serverId.value)
+        }
+        assertEquals(1, me.paxton.yanamix.data.server.ServerRecordStore.jsonDecodeCountForTest())
+        assertEquals(1, normalizedUrls.count { it == "https://first.test:443" })
+        assertEquals(1, normalizedUrls.count { it == "https://second.test/emby" })
+
+        // Out-of-band mutation to raw JSON immediately invalidates both decoded records and normalized prefixes.
+        stores.settings.strings["emby.servers"] = serversJson(
+            server("first", "https://first.test:443", "user-1-updated", "First Updated"),
+        )
+        val updated = assertIs<ServerImageRequestResolution.Authenticated>(
+            resolver.resolveRequest("https://first.test/Items/99/Images/Primary"),
+        )
+        assertEquals("user-1-updated", updated.auth.userId.value)
+        assertEquals("First Updated", updated.auth.serverName)
+        assertEquals(2, me.paxton.yanamix.data.server.ServerRecordStore.jsonDecodeCountForTest())
+        assertEquals(2, normalizedUrls.count { it == "https://first.test:443" })
+
+        // Corrupt JSON is never cached and still throws SerializationException on every call.
+        stores.settings.strings["emby.servers"] = "{corrupt-json"
+        assertFailsWith<SerializationException> { resolver.resolveRequest("https://first.test/Items/1") }
+        assertFailsWith<SerializationException> { resolver.resolveRequest("https://first.test/Items/1") }
+        stores.settings.strings["emby.servers"] = initialRaw
+        assertIs<ServerImageRequestResolution.Authenticated>(resolver.resolveRequest("https://first.test/Items/1"))
+    }
+
     // 字段集与写入方 RealServerRepository 一致（name/type/session.userName 必填，分支 2 第 9 项）。
     private fun server(id: String, baseUrl: String, userId: String, name: String = id): String =
         """{"id":"$id","name":"$name","baseUrl":"$baseUrl","type":"Emby","session":{"sessionId":"session-$id","userId":"$userId","userName":"$userId"}}"""

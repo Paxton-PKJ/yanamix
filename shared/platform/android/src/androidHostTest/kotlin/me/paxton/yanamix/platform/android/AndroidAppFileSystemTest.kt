@@ -7,8 +7,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import me.paxton.yanamix.platform.api.storage.CachingTokenStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import org.koin.core.annotation.KoinInternalApi
 
 class AndroidAppFileSystemTest {
+    @OptIn(KoinInternalApi::class)
     @Test
     fun productionPlatformLifecycleRootIsCreatedAtApplicationStart() {
         // PlatformServices resolves Android appearance/network callbacks, persistent logging and the
@@ -16,6 +20,13 @@ class AndroidAppFileSystemTest {
         val root = createTempDirectory("yanamix-android-module").toFile()
         val module = androidPlatformModule(TestContext(root.resolve("files"), root.resolve("cache")))
         assertTrue(module.eagerInstances.any { it.beanDefinition.primaryType == AndroidPlatformServices::class })
+        assertTrue(
+            module.mappings.values.any { factory ->
+                factory.beanDefinition.primaryType == CachingTokenStore::class &&
+                    TokenStore::class in factory.beanDefinition.secondaryTypes
+            },
+            "androidPlatformModule must wrap AndroidTokenStore with CachingTokenStore",
+        )
     }
 
     @Test

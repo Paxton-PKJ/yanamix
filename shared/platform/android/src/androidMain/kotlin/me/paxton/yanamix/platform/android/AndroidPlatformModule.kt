@@ -31,6 +31,7 @@ import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.network.NetworkType
+import me.paxton.yanamix.platform.api.storage.CachingTokenStore
 import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -45,7 +46,7 @@ fun androidPlatformModule(context: Context): Module {
     val appContext = context.applicationContext
     return module {
         single { appContext }
-        single { AndroidTokenStore(appContext) } bind TokenStore::class
+        single { CachingTokenStore(AndroidTokenStore(appContext)) } bind TokenStore::class
         single { AndroidSettingsStore(appContext) } bind SettingsStore::class
         single { AndroidSystemLanguageProvider } bind SystemLanguageProvider::class
         single { AndroidSystemAppearanceProvider(appContext) }.onClose { it?.close() } bind SystemAppearanceProvider::class

@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.image
 
 import io.ktor.http.Url
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,6 +45,19 @@ class ServerTokenResolver internal constructor(
     private val cpuDispatcher: CoroutineDispatcher,
     private val ownershipPrefix: (String) -> String?,
 ) {
+    private data class IndexedServer(
+        val ownerPrefix: String,
+        val record: ServerRecordDto,
+    )
+
+    private data class IndexedSnapshot(
+        val raw: String,
+        val owners: List<IndexedServer>,
+    )
+
+    @Volatile
+    private var indexedSnapshot: IndexedSnapshot? = null
+
     constructor(settingsStore: SettingsStore, tokenStore: TokenStore) : this(
         settingsStore, tokenStore, Dispatchers.Default, ::urlOwnershipPrefix,
     )
@@ -68,7 +82,7 @@ class ServerTokenResolver internal constructor(
         // returns immediately (for example after an in-memory read); suspend alone does not do that.
         val raw = settingsStore.readString(ServerRecordStore.serversKey)
         val record = withContext(cpuDispatcher) {
-            selectOwner(url, decodeRecords(raw))
+            selectOwner(url, raw)
         } ?: return ServerImageRequestResolution.Public
         val serverId = ServerId(record.id)
         val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
@@ -104,17 +118,34 @@ class ServerTokenResolver internal constructor(
     // 与服务器仓储共用同一份记录契约（分支 2 第 9 项）：仓储判为损坏的记录，这里同样解码失败而不交出 token。
     private fun decodeRecords(raw: String?): List<ServerRecordDto> = ServerRecordStore.decode(raw)
 
-    private fun selectOwner(url: String, records: List<ServerRecordDto>): ServerRecordDto? {
-        if (records.isEmpty()) return null
+    private fun resolveIndexedSnapshot(raw: String): IndexedSnapshot {
+        val cached = indexedSnapshot
+        if (cached != null && cached.raw == raw) {
+            return cached
+        }
+        val records = decodeRecords(raw)
+        val owners = records.mapNotNull { record ->
+            val owner = ownershipPrefix(record.normalizedBaseUrl()) ?: return@mapNotNull null
+            IndexedServer(ownerPrefix = owner, record = record)
+        }
+        return IndexedSnapshot(raw = raw, owners = owners).also {
+            indexedSnapshot = it
+        }
+    }
+
+    private fun selectOwner(url: String, raw: String?): ServerRecordDto? {
+        if (raw == null) return null
+        val snapshot = resolveIndexedSnapshot(raw)
+        if (snapshot.owners.isEmpty()) return null
         val candidate = ownershipPrefix(url) ?: return null
         var selected: ServerRecordDto? = null
         var longestPrefix = -1
-        for (record in records) {
-            val owner = ownershipPrefix(record.normalizedBaseUrl()) ?: continue
+        for (entry in snapshot.owners) {
+            val owner = entry.ownerPrefix
             if (owner.length > longestPrefix && (candidate == owner || candidate.startsWith("$owner/"))) {
                 // Compare normalized lengths, retain the first equal-length match, and return the
                 // original record: explicit default ports must neither win ties nor alter baseUrl.
-                selected = record
+                selected = entry.record
                 longestPrefix = owner.length
             }
         }

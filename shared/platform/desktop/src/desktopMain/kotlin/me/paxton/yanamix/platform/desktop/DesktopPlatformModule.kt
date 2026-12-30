@@ -41,6 +41,7 @@ import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.network.NetworkType
+import me.paxton.yanamix.platform.api.storage.CachingTokenStore
 import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -54,7 +55,7 @@ import org.koin.dsl.onClose
 fun desktopPlatformModule(): Module = module {
 	single { DesktopAppPaths() }
 	single { DesktopSystemSecureStorage() } bind SecureStorage::class
-	single { DesktopTokenStore(get()) } bind TokenStore::class
+	single { CachingTokenStore(DesktopTokenStore(get())) } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
 	single { DesktopSystemAppearanceProvider() }.onClose { it?.close() } bind SystemAppearanceProvider::class
@@ -414,42 +415,55 @@ private fun isWindows(): Boolean = System.getProperty("os.name").lowercase().con
 
 private fun isLinux(): Boolean = System.getProperty("os.name").lowercase().contains("linux")
 
-private class DesktopStringFileStore(
+internal class DesktopStringFileStore(
 	private val file: File,
 ) {
-	private val mutex = Mutex()
-	private var cachedProperties: Properties? = null
+	private val writeMutex = Mutex()
 
-	suspend fun read(key: String): String? = withContext(Dispatchers.IO) {
-		mutex.withLock {
-			loadCachedProperties().getProperty(key)
-		}
+	@Volatile
+	private var snapshot: Map<String, String>? = null
+
+	suspend fun read(key: String): String? {
+		snapshot?.let { return it[key] }
+		return loadSnapshot()[key]
 	}
 
 	suspend fun write(key: String, value: String?) = withContext(Dispatchers.IO) {
-		mutex.withLock {
+		writeMutex.withLock {
 			file.parentFile?.ensureDirectory()
-			val properties = loadCachedProperties()
-			if (value != null) {
-				properties.setProperty(key, value)
+			val current = snapshot ?: loadPropertiesMap()
+			val updated = if (value != null) {
+				current + (key to value)
 			} else {
-				properties.remove(key)
+				current - key
+			}
+			val properties = Properties().apply {
+				updated.forEach { (k, v) -> setProperty(k, v) }
 			}
 			file.outputStream().use { output ->
 				properties.store(output, "Yanamix desktop platform store")
 			}
+			snapshot = updated
 		}
 	}
 
-	private fun loadCachedProperties(): Properties {
-		val cached = cachedProperties
-		if (cached != null) return cached
-		return loadProperties().also { cachedProperties = it }
+	private suspend fun loadSnapshot(): Map<String, String> = withContext(Dispatchers.IO) {
+		writeMutex.withLock {
+			snapshot?.let { return@withLock it }
+			loadPropertiesMap().also { snapshot = it }
+		}
 	}
 
-	private fun loadProperties(): Properties = Properties().apply {
-		if (file.exists()) {
-			file.inputStream().use(::load)
+	private fun loadPropertiesMap(): Map<String, String> {
+		val properties = Properties().apply {
+			if (file.exists()) {
+				file.inputStream().use(::load)
+			}
+		}
+		return buildMap(properties.size) {
+			for (name in properties.stringPropertyNames()) {
+				put(name, properties.getProperty(name))
+			}
 		}
 	}
 }
