@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.player
 
 import kotlin.time.Duration
+import kotlinx.coroutines.CancellationException
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
@@ -134,7 +135,12 @@ class PlayerPlaybackEventBridge(
     private suspend fun reportStoppedOnce(): DomainResult<Unit> {
         if (terminalReported) return DomainResult.Success(Unit)
         terminalReported = true
-        return playbackUseCase.reportStopped(session, currentPosition)
+        return try {
+            playbackUseCase.reportStopped(session, currentPosition)
+        } catch (error: CancellationException) {
+            terminalReported = false
+            throw error
+        }
     }
 
     private suspend fun reportProgressCheckpoint(isPaused: Boolean): DomainResult<Unit> {
@@ -158,6 +164,11 @@ class PlayerPlaybackEventBridge(
     private suspend fun reportCompletedOnce(): DomainResult<Unit> {
         if (terminalReported) return DomainResult.Success(Unit)
         terminalReported = true
-        return playbackUseCase.reportCompleted(session, currentPosition)
+        return try {
+            playbackUseCase.reportCompleted(session, currentPosition)
+        } catch (error: CancellationException) {
+            terminalReported = false
+            throw error
+        }
     }
 }

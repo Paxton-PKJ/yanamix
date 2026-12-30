@@ -1,7 +1,5 @@
 package me.paxton.yanamix.feature.player
 
-import kotlin.concurrent.atomics.AtomicReference
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -14,37 +12,40 @@ import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 /**
  * 单个播放会话桥（[PlayerPlaybackEventBridge]）的可靠有序上报队列。
  *
- * 1. **高频位置合并 + 关键事件可靠送达 + 因果序**：使用纯多平台无锁状态机维护待处理队列与
- *    `Channel.CONFLATED` 唤醒信号（无 `Channel.UNLIMITED` 无界积压，也无固定容量 `DROP_OLDEST`）。
- *    相邻的 [PlayerEvent.PositionChanged] 原地替换尾部（O(1)），关键事件（`Playing`/`Paused`/
- *    `Stopped`/`PlaybackCompleted`/`SeekCompleted`/`PauseCheckpoint`/`TracksChanged`/`ErrorOccurred` 等）
- *    绝不丢弃，且严格保持同一会话内位置与关键事件的因果顺序。
+ * 1. **O(1) 因果区间合并 + 积压受控**：使用轻量互斥锁保护的 `ArrayDeque` + `Channel.CONFLATED`
+ *    唤醒信号（无 `Channel.UNLIMITED` 无界积压，无不可变 `List` 的 O(N) 反复拷贝，也无固定容量
+ *    `DROP_OLDEST` 丢关键事件）。对桥无副作用的高频快照（如 [PlayerEvent.BufferingChanged]）在通过
+ *    会话门控后不入待处理队列，因此与 [PlayerEvent.PositionChanged] 交替到达时不会打断位置合并；
+ *    同一因果区间内相邻的 `PositionChanged` 与连续的 `StateChanged(to=Playing)` 均原地 O(1) 尾替换，
+ *    而关键事件（`Playing`/`Paused`/`Stopped`/`PlaybackCompleted`/`SeekCompleted`/`PauseCheckpoint`/
+ *    `TracksChanged(User)`）绝不丢弃并严格按所属会话因果顺序处理。
  * 2. **会话隔离**：换集构造新队列时开启 [awaitingSessionStart]，在新会话的装载/起播边界到达前拒绝
- *    旧会话迟到事件，防止旧集位置或终态污染新集会话。
- * 3. **最终播放位置持久化与非阻塞释放**：同步记录本会话最新播放位置与起播标记；退出或换集调用
- *    [cancelPending] / [close] 会立即取消在途慢请求、等待 worker 退出，再通过
- *    [PlayerPlaybackEventBridge.close] 显式持久化最终播放位置。
+ *    旧会话迟到事件，防止旧集位置、选轨、错误或终态污染新集会话。
+ * 3. **已接收关键动作保全与非阻塞释放**：同步记录本会话最新有效位置、起播标记以及尚未落盘的用户选轨
+ *    [PlayerEvent.TracksChanged]（`origin == TrackChangeOrigin.User`）。退出或换集调用
+ *    [cancelPending] 会非阻塞停止接收新事件并取消在途慢 HTTP 上报（绝不阻塞原生 `release()`），
+ *    随后 [close] 等待 worker 退出，先补齐尚未完成的用户选轨持久化，再经
+ *    [PlayerPlaybackEventBridge.close] 显式持久化最终有效播放位置；且绝不把本地保存成功当作自动续播许可。
  */
-@OptIn(ExperimentalAtomicApi::class)
 internal class PlayerPlaybackEventQueue(
     val bridge: PlayerPlaybackEventBridge,
     scope: CoroutineScope,
     awaitingSessionStart: Boolean = false,
     private val onEventResult: (bridge: PlayerPlaybackEventBridge, event: PlayerEvent, result: DomainResult<Unit>) -> Unit = { _, _, _ -> },
 ) {
-    private data class QueueState(
-        val pending: List<PlayerEvent> = emptyList(),
-        val awaitingSessionStart: Boolean = false,
-        val closed: Boolean = false,
-        val playingObserved: Boolean = false,
-        val latestPosition: Duration? = null,
-    )
+    private val lock = Any()
+    private val pending = ArrayDeque<PlayerEvent>()
+    private var awaitingSessionStartState: Boolean = awaitingSessionStart
+    private var closed: Boolean = false
+    private var playingObserved: Boolean = false
+    private var latestPosition: Duration? = null
+    private var pendingUserTrackSelection: PlayerEvent.TracksChanged? = null
 
-    private val state = AtomicReference(QueueState(awaitingSessionStart = awaitingSessionStart))
     private val wakeup = Channel<Unit>(Channel.CONFLATED)
     private val closeMutex = Mutex()
     private var bridgeClosed = false
@@ -55,8 +56,12 @@ internal class PlayerPlaybackEventQueue(
             if (event != null) {
                 ensureActive()
                 val result = bridge.onEvent(event)
+                if (event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User) {
+                    markUserTrackSelectionCompleted(event)
+                }
                 ensureActive()
-                if (!state.load().closed) {
+                val isClosed = withPlayerEventQueueLock(lock) { closed }
+                if (!isClosed) {
                     onEventResult(bridge, event, result)
                 }
             } else {
@@ -69,45 +74,45 @@ internal class PlayerPlaybackEventQueue(
     /**
      * 非挂起入队。
      *
-     * 返回 `true` 表示事件已归属并进入本会话队列；返回 `false` 表示队列已关闭，或该事件是在换集边界前
+     * 返回 `true` 表示事件已归属本会话；返回 `false` 表示队列已关闭，或该事件是在换集边界前
      * 到达的旧会话迟到事件而被隔离丢弃。
      */
     fun enqueue(event: PlayerEvent): Boolean {
-        while (true) {
-            val current = state.load()
-            if (current.closed) return false
-            if (current.awaitingSessionStart && !event.startsPlaybackSession()) {
+        val shouldWake = withPlayerEventQueueLock(lock) {
+            if (closed) return false
+            if (awaitingSessionStartState && !event.startsPlaybackSession()) {
                 return false
             }
-            val nextPending = if (
-                event is PlayerEvent.PositionChanged &&
-                current.pending.lastOrNull() is PlayerEvent.PositionChanged
-            ) {
-                current.pending.dropLast(1) + event
-            } else {
-                current.pending + event
+            awaitingSessionStartState = false
+            if (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing) {
+                playingObserved = true
             }
-            val next = current.copy(
-                pending = nextPending,
-                awaitingSessionStart = false,
-                playingObserved = current.playingObserved ||
-                    (event is PlayerEvent.StateChanged && event.to == PlayerState.Playing),
-                latestPosition = event.observedPosition() ?: current.latestPosition,
-            )
-            if (state.compareAndSet(current, next)) {
-                wakeup.trySend(Unit)
+            event.observedPosition()?.let { latestPosition = it }
+            if (event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User) {
+                pendingUserTrackSelection = event
+            }
+            if (!event.requiresBridgeDispatch()) {
                 return true
             }
+            enqueueBridgeEventLocked(event)
+            true
         }
+        if (shouldWake) {
+            wakeup.trySend(Unit)
+        }
+        return true
     }
 
-    /** 非阻塞停止接收新事件、清空排队项并取消在途上报，供退出路径在 release() 前立即调用。 */
+    /**
+     * 非阻塞停止接收新事件并取消在途慢上报，供退出路径在 `release()` 前立即调用。
+     *
+     * 已同步记录的 [latestPosition]、[playingObserved] 与尚未落盘的 [pendingUserTrackSelection]
+     * 会保留至 [close] 执行，保证退出/换集时不丢失最终有效位置与已接收的用户选轨。
+     */
     fun cancelPending() {
-        while (true) {
-            val current = state.load()
-            if (current.closed && current.pending.isEmpty()) break
-            val next = current.copy(pending = emptyList(), closed = true)
-            if (state.compareAndSet(current, next)) break
+        withPlayerEventQueueLock(lock) {
+            closed = true
+            pending.clear()
         }
         wakeup.close()
         workerJob.cancel()
@@ -115,7 +120,8 @@ internal class PlayerPlaybackEventQueue(
 
     /**
      * 幂等关闭：停止并等待 worker 退出（避免与 [PlayerPlaybackEventBridge.onEvent] 并发访问桥状态），
-     * 然后携带本会话同步记录的最新播放位置与起播状态调用 [PlayerPlaybackEventBridge.close]。
+     * 补齐尚未完成的已接收用户选轨持久化，再携带本会话同步记录的最新有效位置与起播状态调用
+     * [PlayerPlaybackEventBridge.close]。
      */
     suspend fun close(): DomainResult<Unit> = closeMutex.withLock {
         if (bridgeClosed) return@withLock DomainResult.Success(Unit)
@@ -124,25 +130,72 @@ internal class PlayerPlaybackEventQueue(
         if (currentCoroutineContext()[Job] != workerJob) {
             workerJob.join()
         }
-        val snapshot = state.load()
+        val trackToFlush = withPlayerEventQueueLock(lock) {
+            val pendingTrack = pendingUserTrackSelection
+            pendingUserTrackSelection = null
+            pendingTrack
+        }
+        if (trackToFlush != null) {
+            // 用户选轨写入本地 TrackSelectionRepository；即使此前 HTTP 进度上报停滞被取消，
+            // 仍须在此补齐已接收的选轨动作，且不因选轨写失败而跳过下方最终播放位置持久化。
+            bridge.onEvent(trackToFlush)
+        }
+        val (finalPosition, startedObserved) = withPlayerEventQueueLock(lock) { latestPosition to playingObserved }
         bridge.close(
-            finalPosition = snapshot.latestPosition,
-            playbackStarted = snapshot.playingObserved,
+            finalPosition = finalPosition,
+            playbackStarted = startedObserved,
         )
     }
 
-    internal fun pendingCountForTest(): Int = state.load().pending.size
+    internal fun pendingCountForTest(): Int = withPlayerEventQueueLock(lock) { pending.size }
 
-    private fun pollNext(): PlayerEvent? {
-        while (true) {
-            val current = state.load()
-            if (current.closed) return null
-            val head = current.pending.firstOrNull() ?: return null
-            val next = current.copy(pending = current.pending.drop(1))
-            if (state.compareAndSet(current, next)) {
-                return head
+    private fun pollNext(): PlayerEvent? = withPlayerEventQueueLock(lock) {
+        if (closed) return null
+        pending.removeFirstOrNull()
+    }
+
+    private fun markUserTrackSelectionCompleted(event: PlayerEvent.TracksChanged) {
+        withPlayerEventQueueLock(lock) {
+            if (pendingUserTrackSelection === event) {
+                pendingUserTrackSelection = null
             }
         }
+    }
+
+    private fun enqueueBridgeEventLocked(event: PlayerEvent) {
+        val tail = pending.lastOrNull()
+        when {
+            event is PlayerEvent.PositionChanged && tail is PlayerEvent.PositionChanged -> {
+                pending[pending.lastIndex] = event
+            }
+            event is PlayerEvent.StateChanged &&
+                event.to == PlayerState.Playing &&
+                tail is PlayerEvent.StateChanged &&
+                tail.to == PlayerState.Playing -> {
+                pending[pending.lastIndex] = event
+            }
+            else -> pending.addLast(event)
+        }
+    }
+
+    private fun PlayerEvent.requiresBridgeDispatch(): Boolean = when (this) {
+        is PlayerEvent.PositionChanged,
+        is PlayerEvent.SeekCompleted,
+        is PlayerEvent.PauseCheckpoint,
+        PlayerEvent.PlaybackCompleted,
+        -> true
+        is PlayerEvent.StateChanged -> to == PlayerState.Playing ||
+            to == PlayerState.Paused ||
+            to == PlayerState.Stopped
+        is PlayerEvent.TracksChanged -> origin == TrackChangeOrigin.User
+        is PlayerEvent.BufferingChanged,
+        is PlayerEvent.SourceChanged,
+        is PlayerEvent.SurfaceChanged,
+        is PlayerEvent.SpeedChanged,
+        PlayerEvent.FirstFrameRendered,
+        is PlayerEvent.ErrorOccurred,
+        is PlayerEvent.ActionFailed,
+        -> false
     }
 
     private fun PlayerEvent.startsPlaybackSession(): Boolean = when (this) {

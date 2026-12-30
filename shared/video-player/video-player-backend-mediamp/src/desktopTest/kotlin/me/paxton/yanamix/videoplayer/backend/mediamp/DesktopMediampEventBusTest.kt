@@ -11,10 +11,15 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 /**
  * [DesktopMediampEventBus] 并发与可靠性回归测试：
@@ -204,5 +209,116 @@ class DesktopMediampEventBusTest {
         fastCollector.cancel()
 
         assertEquals(fastReceived, slowReceived)
+    }
+
+    @Test
+    fun alternatingPositionAndBufferingCoalesceWithinEachCausalIntervalAndProtectReplay() = runTest {
+        val bus = DesktopMediampEventBus(replayCapacity = 32)
+        val firstSeen = CompletableDeferred<Unit>()
+        val releaseCollector = CompletableDeferred<Unit>()
+        val received = mutableListOf<PlayerEvent>()
+
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { event ->
+                received += event
+                if (received.size == 1) {
+                    firstSeen.complete(Unit)
+                    releaseCollector.await()
+                }
+            }
+        }
+
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
+        firstSeen.await()
+        bus.emit(PlayerEvent.FirstFrameRendered)
+
+        // 第一因果区间：PositionChanged 与 BufferingChanged 交替 500 轮（共 1,000 条高频事件）。
+        for (sec in 1..500) {
+            bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
+            bus.emit(
+                PlayerEvent.BufferingChanged(
+                    PlayerBufferingState(isBuffering = sec % 2 == 0, downloadRateBytesPerSec = sec * 1024L),
+                ),
+            )
+        }
+        val userTracks = PlayerEvent.TracksChanged(
+            tracks = PlayerTracks(),
+            selected = SelectedTrackState(audioTrackId = "2", subtitleTrackId = "5"),
+            origin = TrackChangeOrigin.User,
+        )
+        bus.emit(PlayerEvent.SeekCompleted(PlayerPosition(600.seconds)))
+        bus.emit(userTracks)
+
+        // 第二因果区间：再次交替 500 轮 PositionChanged 与 BufferingChanged，再暂停、自然完成。
+        for (sec in 601..1_100) {
+            bus.emit(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds)))
+            bus.emit(
+                PlayerEvent.BufferingChanged(
+                    PlayerBufferingState(isBuffering = false, downloadRateBytesPerSec = sec * 1024L),
+                ),
+            )
+        }
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
+        bus.emit(PlayerEvent.PlaybackCompleted)
+
+        // 订阅队列：FirstFrameRendered(1) + 区间1(Pos+Buf=2) + Seek(1) + Tracks(1) + 区间2(Pos+Buf=2) + Paused(1) + Completed(1) = 9。
+        assertEquals(
+            9,
+            bus.maxPendingQueueSizeForTest(),
+            "交替 PositionChanged 与 BufferingChanged 应在同一因果区间内合并，不得随轮次线性增长",
+        )
+        // 重放窗口同样按因果区间合并，不得因交替高频事件挤出 FirstFrameRendered（1 + 9 = 10 <= 32）。
+        assertEquals(
+            10,
+            bus.replaySizeForTest(),
+            "重放窗口内交替高频事件应合并，FirstFrameRendered 不得被挤出",
+        )
+
+        releaseCollector.complete(Unit)
+        advanceUntilIdle()
+        collector.cancel()
+
+        assertEquals(
+            listOf(
+                PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing),
+                PlayerEvent.FirstFrameRendered,
+                PlayerEvent.PositionChanged(PlayerPosition(500.seconds)),
+                PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = true, downloadRateBytesPerSec = 500 * 1024L)),
+                PlayerEvent.SeekCompleted(PlayerPosition(600.seconds)),
+                userTracks,
+                PlayerEvent.PositionChanged(PlayerPosition(1_100.seconds)),
+                PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false, downloadRateBytesPerSec = 1_100 * 1024L)),
+                PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused),
+                PlayerEvent.PlaybackCompleted,
+            ),
+            received,
+        )
+    }
+
+    @Test
+    fun beginSessionClearsPriorSessionReplayWhilePreservingSurfaceChanged() = runTest {
+        val bus = DesktopMediampEventBus(replayCapacity = 32)
+        val surface = PlayerSurfaceHandle("surface-1")
+
+        bus.emit(PlayerEvent.SurfaceChanged(surface))
+        bus.emit(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+        bus.emit(PlayerEvent.FirstFrameRendered)
+        bus.emit(PlayerEvent.PositionChanged(PlayerPosition(45.seconds)))
+        bus.emit(PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false)))
+        assertEquals(5, bus.replaySizeForTest())
+
+        // 换集开启新会话：旧集的 FirstFrameRendered / Position / Buffering 不得留在 replay 中，
+        // 但播放器生命周期级的 SurfaceChanged 必须保留，供晚挂 UI 触发首次起播。
+        bus.beginSession()
+        assertEquals(1, bus.replaySizeForTest())
+
+        val lateReceived = mutableListOf<PlayerEvent>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            bus.events.collect { lateReceived += it }
+        }
+        advanceUntilIdle()
+        collector.cancel()
+
+        assertEquals(listOf<PlayerEvent>(PlayerEvent.SurfaceChanged(surface)), lateReceived)
     }
 }

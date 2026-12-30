@@ -320,6 +320,7 @@ internal class DesktopMediampMediaPlayer(
         // 放在最前面（transitionTo(Loading) 之前）：mpv 在 loadfile 早期就会发解析类日志，晚打点会把
         // 它们记到上一次会话里。
         logSink.beginSession(media.title ?: media.id)
+        eventBus.beginSession()
         currentMedia = null
         session = null
         firstFrameEmitted = false

@@ -28,11 +28,15 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerPlaybackEventQueueTest {
@@ -344,9 +348,272 @@ class PlayerPlaybackEventQueueTest {
         assertIs<DomainResult.Success<Unit>>(queue.close())
     }
 
+    @Test
+    fun alternatingPositionAndBufferingStayBoundedAndDeliverSeekPauseUserTracksAndCompletionInOrder() = runTest {
+        val useCase = GatedPlaybackUseCase().apply {
+            startGate = CompletableDeferred()
+        }
+        val trackRepo = RecordingTrackSelectionRepository()
+        val bridge = PlayerPlaybackEventBridge(
+            playbackUseCase = useCase,
+            session = session,
+            ref = ref,
+            trackSelectionRepository = trackRepo,
+        )
+        val queue = PlayerPlaybackEventQueue(bridge = bridge, scope = this)
+
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        advanceUntilIdle()
+        assertEquals(listOf("start:0s"), useCase.calls)
+
+        // 上报端停滞期间：PositionChanged 与 BufferingChanged 交替 500 轮，穿插 seek、暂停、用户选轨、自然完成。
+        for (sec in 1..500) {
+            assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds))))
+            assertTrue(
+                queue.enqueue(
+                    PlayerEvent.BufferingChanged(
+                        PlayerBufferingState(isBuffering = sec % 2 == 0, downloadRateBytesPerSec = sec * 1024L),
+                    ),
+                ),
+            )
+        }
+        assertTrue(queue.enqueue(PlayerEvent.SeekCompleted(PlayerPosition(600.seconds))))
+        assertTrue(
+            queue.enqueue(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = SelectedTrackState(audioTrackId = "2", subtitleTrackId = "5"),
+                    origin = TrackChangeOrigin.User,
+                ),
+            ),
+        )
+        for (sec in 601..900) {
+            assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds))))
+            assertTrue(
+                queue.enqueue(
+                    PlayerEvent.BufferingChanged(
+                        PlayerBufferingState(isBuffering = false, downloadRateBytesPerSec = sec * 1024L),
+                    ),
+                ),
+            )
+        }
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted))
+
+        // 交替 PositionChanged + BufferingChanged 不得破坏合并，队列长度只等于 6 个有效桥事件。
+        assertEquals(
+            6,
+            queue.pendingCountForTest(),
+            "BufferingChanged 不得打断 PositionChanged 合并或导致队列随交替轮次增长",
+        )
+
+        useCase.startGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "start:0s",
+                "progress:500s:Periodic:paused=false",
+                "progress:600s:Checkpoint:paused=false",
+                "progress:900s:Periodic:paused=false",
+                "progress:900s:Checkpoint:paused=true",
+                "completed:900s",
+            ),
+            useCase.calls,
+        )
+        assertEquals(
+            listOf(ref to UserTrackSelection(audioTrackId = "2", subtitleTrackId = "5")),
+            trackRepo.writes,
+        )
+        assertIs<DomainResult.Success<Unit>>(queue.close())
+    }
+
+    @Test
+    fun cancelPendingAndClosePreservesReceivedUserTrackSelectionAndFinalPositionOnExitAndSwitch() = runTest {
+        val useCase = GatedPlaybackUseCase().apply {
+            progressGate = CompletableDeferred()
+        }
+        val trackRepo = RecordingTrackSelectionRepository()
+        val bridge = PlayerPlaybackEventBridge(
+            playbackUseCase = useCase,
+            session = session,
+            ref = ref,
+            trackSelectionRepository = trackRepo,
+        )
+        val queue = PlayerPlaybackEventQueue(bridge = bridge, scope = this)
+
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(15.seconds))))
+        advanceUntilIdle()
+        assertEquals(listOf("start:0s", "progress:15s:Periodic:paused=false"), useCase.calls)
+
+        // progress:15s 停滞期间：用户 seek、暂停并切换音轨/字幕轨，随后立即退出（cancelPending → release → close）。
+        assertTrue(queue.enqueue(PlayerEvent.SeekCompleted(PlayerPosition(120.seconds))))
+        assertTrue(queue.enqueue(PlayerEvent.PauseCheckpoint(PlayerPosition(125.seconds))))
+        assertTrue(
+            queue.enqueue(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = SelectedTrackState(audioTrackId = "3", subtitleTrackId = "7"),
+                    origin = TrackChangeOrigin.User,
+                ),
+            ),
+        )
+
+        queue.cancelPending()
+        assertIs<DomainResult.Success<Unit>>(queue.close())
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(ref to UserTrackSelection(audioTrackId = "3", subtitleTrackId = "7")),
+            trackRepo.writes,
+            "cancelPending 后 close() 仍必须完成已接收的用户选轨持久化",
+        )
+        assertEquals(
+            listOf(
+                "start:0s",
+                "progress:15s:Periodic:paused=false",
+                "stopped:125s",
+            ),
+            useCase.calls,
+            "退出必须保留最后有效位置 125s",
+        )
+    }
+
+    @Test
+    fun exitCancellingInFlightReportCompletedStillPersistsFinalPositionWithoutAutoNext() = runTest {
+        val completedGate = CompletableDeferred<Unit>()
+        val useCase = GatedPlaybackUseCase().apply {
+            this.completedGate = completedGate
+        }
+        val bridge = PlayerPlaybackEventBridge(
+            playbackUseCase = useCase,
+            session = session,
+            ref = ref,
+            trackSelectionRepository = NoopTrackSelectionRepository,
+        )
+        val autoNextController = PlayerAutoNextController()
+        autoNextController.beginSession(identity = bridge, ref = ref, next = nextRef)
+        var claimedNext: MediaRef? = null
+
+        val queue = PlayerPlaybackEventQueue(
+            bridge = bridge,
+            scope = this,
+            onEventResult = { resultBridge, event, result ->
+                if (result is DomainResult.Success && event is PlayerEvent.PlaybackCompleted) {
+                    claimedNext = autoNextController.claimCompletion(resultBridge, ref)
+                }
+            },
+        )
+
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        autoNextController.markPlaying(bridge)
+        assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(300.seconds))))
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted))
+        advanceUntilIdle()
+        // worker 正停在等待服务端确认的 reportCompleted 上。
+        assertEquals(
+            listOf("start:0s", "progress:300s:Periodic:paused=false", "completed:300s"),
+            useCase.calls,
+        )
+
+        // 用户在等待完成确认期间退出：cancelPending 取消在途 reportCompleted，close() 仍须落盘 stopped:300s 且不触发续播。
+        queue.cancelPending()
+        assertIs<DomainResult.Success<Unit>>(queue.close())
+        advanceUntilIdle()
+
+        assertNull(claimedNext, "退出取消在途完成上报后不得触发自动续播")
+        assertEquals(
+            "stopped:300s",
+            useCase.calls.last(),
+            "在途 reportCompleted 被取消后，close() 仍必须持久化最后有效位置",
+        )
+    }
+
+    @Test
+    fun episodeSwitchFlushesOutgoingUserTrackSelectionAndBlocksStaleUserTracksOnIncomingSession() = runTest {
+        val ep1UseCase = GatedPlaybackUseCase().apply {
+            progressGate = CompletableDeferred()
+        }
+        val trackRepo = RecordingTrackSelectionRepository()
+        val bridge1 = PlayerPlaybackEventBridge(
+            playbackUseCase = ep1UseCase,
+            session = session,
+            ref = ref,
+            trackSelectionRepository = trackRepo,
+        )
+        val queue1 = PlayerPlaybackEventQueue(bridge = bridge1, scope = this)
+
+        assertTrue(queue1.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertTrue(queue1.enqueue(PlayerEvent.PositionChanged(PlayerPosition(20.seconds))))
+        advanceUntilIdle()
+
+        // 旧集 progress 停滞期间：交替高频事件 + 用户选轨，随后立即换集。
+        for (sec in 21..40) {
+            assertTrue(queue1.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds))))
+            assertTrue(queue1.enqueue(PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false))))
+        }
+        assertTrue(
+            queue1.enqueue(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = SelectedTrackState(audioTrackId = "1", subtitleTrackId = "4"),
+                    origin = TrackChangeOrigin.User,
+                ),
+            ),
+        )
+        assertIs<DomainResult.Success<Unit>>(queue1.close())
+        assertEquals("stopped:40s", ep1UseCase.calls.last())
+        assertEquals(
+            listOf(ref to UserTrackSelection(audioTrackId = "1", subtitleTrackId = "4")),
+            trackRepo.writes,
+            "换集关闭旧会话时不得丢失已接收的用户选轨",
+        )
+
+        // 新集开启会话隔离门：旧集迟到的位置、缓冲、用户选轨与完成事件均必须拒绝。
+        val ep2UseCase = GatedPlaybackUseCase()
+        val bridge2 = PlayerPlaybackEventBridge(
+            playbackUseCase = ep2UseCase,
+            session = session2,
+            ref = nextRef,
+            trackSelectionRepository = trackRepo,
+            initialPosition = 0.seconds,
+        )
+        val queue2 = PlayerPlaybackEventQueue(
+            bridge = bridge2,
+            scope = this,
+            awaitingSessionStart = true,
+        )
+        assertFalse(
+            queue2.enqueue(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = SelectedTrackState(audioTrackId = "99"),
+                    origin = TrackChangeOrigin.User,
+                ),
+            ),
+        )
+        assertFalse(queue2.enqueue(PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = true))))
+        assertFalse(queue2.enqueue(PlayerEvent.PositionChanged(PlayerPosition(40.seconds))))
+        assertFalse(queue2.enqueue(PlayerEvent.PlaybackCompleted))
+
+        assertTrue(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading)))
+        assertTrue(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        advanceUntilIdle()
+
+        assertEquals(listOf("start:0s"), ep2UseCase.calls)
+        assertEquals(
+            1,
+            trackRepo.writes.size,
+            "旧集迟到的 TracksChanged(User) 不得污染新集轨道记录",
+        )
+        assertIs<DomainResult.Success<Unit>>(queue2.close())
+    }
+
     private class GatedPlaybackUseCase : PlaybackUseCase {
         var startGate: CompletableDeferred<Unit>? = null
         var progressGate: CompletableDeferred<Unit>? = null
+        var completedGate: CompletableDeferred<Unit>? = null
         var stopGate: CompletableDeferred<Unit>? = null
         var failCompleted: Boolean = false
         val calls = mutableListOf<String>()
@@ -387,6 +654,7 @@ class PlayerPlaybackEventQueueTest {
 
         override suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
             track("completed:${position.inWholeSeconds}s") {
+                completedGate?.await()
                 if (failCompleted) {
                     DomainResult.Failure(PlaybackError.NetworkFailure("completed failed"))
                 } else {
@@ -404,6 +672,17 @@ class PlayerPlaybackEventQueueTest {
             track("close") {
                 DomainResult.Success(Unit)
             }
+    }
+
+    private class RecordingTrackSelectionRepository : TrackSelectionRepository {
+        val writes = mutableListOf<Pair<MediaRef, UserTrackSelection>>()
+
+        override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> = DomainResult.Success(null)
+        override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
+            writes += ref to selection
+            return DomainResult.Success(Unit)
+        }
+        override fun observe(ref: MediaRef): Flow<UserTrackSelection?> = flowOf(null)
     }
 
     private object NoopTrackSelectionRepository : TrackSelectionRepository {
