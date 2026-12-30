@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import me.paxton.yanamix.data.sync.PendingOperationState
+import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
@@ -212,7 +213,7 @@ private fun RowItem(
 private fun rowStatusText(row: RowUi): String? = when (row.state) {
     PendingOperationState.Pending -> if (row.backoffUntilEpochMs != null) waitingRetryText else null
     PendingOperationState.InFlight -> inFlightStatusText
-    PendingOperationState.Failed -> row.lastErrorKind?.let { presentSyncFailure(it) }
+    PendingOperationState.Failed -> presentSyncFailure(row.lastErrorKind ?: SyncErrorKind.Unknown)
 }
 
 /** 行内动作：用户能做什么**只由行状态决定**（Pending 可取消 / Failed 可重试丢弃 / InFlight 只读）。 */

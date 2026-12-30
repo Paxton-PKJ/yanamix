@@ -218,8 +218,9 @@ class UiErrorPresenterTest {
     }
 
     @Test
-    fun presentSyncErrorKindCoversAllTwelveWireValuesInChineseAndEnglish() {
-        assertEquals(12, SyncErrorKind.entries.size)
+    fun presentSyncErrorKindCoversAllTwelveWireValuesAndUnknownFallbackInChineseAndEnglish() {
+        assertEquals(12, SyncErrorKind.knownWireNames.size)
+        assertEquals(13, SyncErrorKind.entries.size)
         SyncErrorKind.entries.forEach { kind ->
             assertEquals(kind, SyncErrorKind.fromWireName(kind.wireName))
             val zh = presentSyncFailure(kind, AppDisplayLanguage.SimplifiedChinese)
@@ -231,7 +232,24 @@ class UiErrorPresenterTest {
         assertEquals("同步失败：本地存储失败", presentSyncFailure(SyncErrorKind.StorageFailure, AppDisplayLanguage.SimplifiedChinese))
         assertEquals("Sync failed: Local storage error", presentSyncFailure(SyncErrorKind.StorageFailure, AppDisplayLanguage.English))
         assertNull(SyncErrorKind.fromWireName(null))
-        assertNull(SyncErrorKind.fromWireName("UnknownWireKind"))
+        assertNull(SyncErrorKind.fromWireName(""))
+        assertNull(SyncErrorKind.fromWireName("   "))
+
+        val legacyCodes = listOf(
+            "http_500",
+            "LegacySyncTimeout",
+            "UnknownWireKind?sig=synth-sig-123&path=/home/alice/sync.db",
+        )
+        legacyCodes.forEach { rawCode ->
+            val mapped = SyncErrorKind.fromWireName(rawCode)
+            assertEquals(SyncErrorKind.Unknown, mapped, "Unrecognized non-blank wire code should map to Unknown: $rawCode")
+            val zh = presentSyncFailure(mapped!!, AppDisplayLanguage.SimplifiedChinese)
+            val en = presentSyncFailure(mapped, AppDisplayLanguage.English)
+            assertEquals("同步失败：未知错误", zh)
+            assertEquals("Sync failed: Unknown error", en)
+            assertFalse(zh.contains(rawCode), "Chinese output must not expose raw wire code: $zh")
+            assertFalse(en.contains(rawCode), "English output must not expose raw wire code: $en")
+        }
     }
 
     @Test

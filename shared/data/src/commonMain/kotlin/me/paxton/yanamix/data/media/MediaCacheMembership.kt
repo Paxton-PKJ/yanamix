@@ -41,6 +41,8 @@ import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.CachedContentKind
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -325,7 +327,10 @@ internal class MediaCacheMembership(
     )
 
     private fun membershipSyncMessage(status: String, serverId: ServerId): String =
-        "成员投影同步$status"
+        when (AppLanguageSettings.lockedDisplayLanguage) {
+            AppDisplayLanguage.SimplifiedChinese -> "成员投影同步$status"
+            else -> "Membership projection sync $status"
+        }
 
     internal suspend fun isMembershipProjectionInitialized(scope: CacheScope): Boolean {
         initializedMembershipScopes

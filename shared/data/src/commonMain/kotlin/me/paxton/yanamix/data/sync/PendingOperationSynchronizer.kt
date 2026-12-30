@@ -31,6 +31,8 @@ import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.retry.RetryBackoffSpec
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -855,13 +857,23 @@ class PendingOperationSynchronizer(
         PendingOperationKind.SetWatched, PendingOperationKind.SetProgress -> LogDomain.Playback
     }
 
-    private fun PendingOperationKind.operationLabel(): String = when (this) {
-        PendingOperationKind.SetFavorite -> "同步收藏队列操作"
-        PendingOperationKind.SetWatched -> "同步已看队列操作"
-        PendingOperationKind.SetProgress -> "同步播放进度队列操作"
+    private fun PendingOperationKind.operationLabel(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when (this) {
+            PendingOperationKind.SetFavorite -> "同步收藏队列操作"
+            PendingOperationKind.SetWatched -> "同步已看队列操作"
+            PendingOperationKind.SetProgress -> "同步播放进度队列操作"
+        }
+        else -> when (this) {
+            PendingOperationKind.SetFavorite -> "Sync queued favorite operation"
+            PendingOperationKind.SetWatched -> "Sync queued watched operation"
+            PendingOperationKind.SetProgress -> "Sync queued playback progress"
+        }
     }
 
-    private fun localized(simplifiedChinese: String, @Suppress("UNUSED_PARAMETER") fallback: String) = simplifiedChinese
+    private fun localized(simplifiedChinese: String, fallback: String) = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> simplifiedChinese
+        else -> fallback
+    }
 
     private suspend fun restoreBlockedServers() {
         // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存。

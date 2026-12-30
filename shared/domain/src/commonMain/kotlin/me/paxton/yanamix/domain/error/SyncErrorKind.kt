@@ -16,10 +16,21 @@ enum class SyncErrorKind(val wireName: String) {
     NotFound("NotFound"),
     ExternalFailure("ExternalFailure"),
     SupersededAuthenticationFailure("SupersededAuthenticationFailure"),
+    /**
+     * Fallback classification for persisted non-blank `last_error_kind` values that do not match
+     * one of the 12 known wire names (for example legacy or future schema values).
+     */
+    Unknown("Unknown"),
     ;
 
     companion object {
-        fun fromWireName(value: String?): SyncErrorKind? =
-            entries.firstOrNull { it.wireName == value }
+        val knownWireNames: Set<String> = entries
+            .filter { it != Unknown }
+            .mapTo(linkedSetOf()) { it.wireName }
+
+        fun fromWireName(value: String?): SyncErrorKind? {
+            val normalized = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull { it != Unknown && it.wireName == normalized } ?: Unknown
+        }
     }
 }

@@ -75,6 +75,8 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -1401,7 +1403,12 @@ class CachingMediaRepository internal constructor(
         logger?.log(
             LogLevel.Error,
             tag = cacheLogTag,
-            message = "后台刷新异常终止，继续使用陈旧数据: $operation, $reason",
+            // 文案经当前应用展示语言分支提供（同 membershipSyncMessage 的既有范式）：新增文案一律走这个
+            // 唯一入口，为后续多语言解锁预留，不硬编码单一语言。
+            message = when (AppLanguageSettings.lockedDisplayLanguage) {
+                AppDisplayLanguage.SimplifiedChinese -> "后台刷新异常终止，继续使用陈旧数据: $operation, $reason"
+                else -> "Background refresh aborted by an unexpected error; continuing with stale data: $operation, $reason"
+            },
             cause = error,
             context = LogContext(
                 domain = LogDomain.Library,

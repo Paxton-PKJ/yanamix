@@ -10,6 +10,8 @@ import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -142,10 +144,20 @@ internal class MediaCacheCommitPipeline(
             logger?.log(
                 LogLevel.Verbose,
                 tag = cacheLogTag,
-                message = when (totalMs) {
-                    // total 不可得时显式说明，不显示 0ms——0 是一个真的测到的零耗时。
-                    null -> "缓存协调器参与耗时：${snapshot.kindName} ${snapshot.outcome.logValue}（${snapshot.intentName}），耗时不可得"
-                    else -> "缓存协调器参与耗时：${snapshot.kindName} ${snapshot.outcome.logValue}（${snapshot.intentName}），共 ${totalMs}ms"
+                message = when (AppLanguageSettings.lockedDisplayLanguage) {
+                    AppDisplayLanguage.SimplifiedChinese -> when (totalMs) {
+                        // total 不可得时显式说明，不显示 0ms——0 是一个真的测到的零耗时。
+                        null -> "缓存协调器参与耗时：${snapshot.kindName} ${snapshot.outcome.logValue}（${snapshot.intentName}），耗时不可得"
+                        else -> "缓存协调器参与耗时：${snapshot.kindName} ${snapshot.outcome.logValue}（${snapshot.intentName}），共 ${totalMs}ms"
+                    }
+                    else -> when (totalMs) {
+                        null ->
+                            "Cache coordinator participation timing: ${snapshot.kindName} ${snapshot.outcome.logValue} " +
+                                "(${snapshot.intentName}), duration unavailable"
+                        else ->
+                            "Cache coordinator participation timing: ${snapshot.kindName} ${snapshot.outcome.logValue} " +
+                                "(${snapshot.intentName}), ${totalMs}ms total"
+                    }
                 },
                 context = LogContext(
                     // operation 留空：参与记录不引入新的操作身份，与同 trace 内既有业务操作节点共处。
@@ -223,7 +235,12 @@ internal class MediaCacheCommitPipeline(
             logger?.log(
                 LogLevel.Verbose,
                 tag = cacheLogTag,
-                message = "后台刷新已取得服务器数据，进入缓存提交: ${context.kind.name}",
+                // 同 logBackgroundRefreshCrashed：新文案经当前应用展示语言分支，不硬编码单一语言。
+                message = when (AppLanguageSettings.lockedDisplayLanguage) {
+                    AppDisplayLanguage.SimplifiedChinese ->
+                        "后台刷新已取得服务器数据，进入缓存提交: ${context.kind.name}"
+                    else -> "Background refresh obtained server data; entering cache commit: ${context.kind.name}"
+                },
                 context = LogContext(
                     domain = LogDomain.Library,
                     operation = null,
@@ -368,7 +385,12 @@ internal class MediaCacheCommitPipeline(
             logger?.log(
                 LogLevel.Verbose,
                 tag = cacheLogTag,
-                message = "缓存提交阶段耗时：${context.kind.name} ${outcome.logValue}（${context.intent.name}），共 ${snapshot.totalMs}ms",
+                message = when (AppLanguageSettings.lockedDisplayLanguage) {
+                    AppDisplayLanguage.SimplifiedChinese ->
+                        "缓存提交阶段耗时：${context.kind.name} ${outcome.logValue}（${context.intent.name}），共 ${snapshot.totalMs}ms"
+                    else ->
+                        "Cache commit phase timing: ${context.kind.name} ${outcome.logValue} (${context.intent.name}), ${snapshot.totalMs}ms total"
+                },
                 context = LogContext(
                     // operation 留空：耗时记录不引入新的操作身份，与同 trace 内既有业务操作节点共处。
                     domain = LogDomain.Library,
@@ -494,11 +516,20 @@ internal class MediaCacheCommitPipeline(
             logger?.log(
                 LogLevel.Verbose,
                 tag = cacheLogTag,
-                message = if (snapshot.entered) {
-                    "缓存业务写锁：${snapshot.operation.logValue}，等待 ${waited ?: "不可得"}，锁内 ${inLock ?: "不可得"}"
-                } else {
-                    // 未进入锁内时不存在「获取锁前区间」的终点：只报整次尝试（等待到取消/失败）。
-                    "缓存业务写锁：${snapshot.operation.logValue}（未进入锁内），本次尝试 ${attempt ?: "不可得"}"
+                message = when (AppLanguageSettings.lockedDisplayLanguage) {
+                    AppDisplayLanguage.SimplifiedChinese -> if (snapshot.entered) {
+                        "缓存业务写锁：${snapshot.operation.logValue}，等待 ${waited ?: "不可得"}，锁内 ${inLock ?: "不可得"}"
+                    } else {
+                        // 未进入锁内时不存在「获取锁前区间」的终点：只报整次尝试（等待到取消/失败）。
+                        "缓存业务写锁：${snapshot.operation.logValue}（未进入锁内），本次尝试 ${attempt ?: "不可得"}"
+                    }
+                    else -> if (snapshot.entered) {
+                        "Cache write lock: ${snapshot.operation.logValue}, waited ${waited ?: "unavailable"}, " +
+                            "in lock ${inLock ?: "unavailable"}"
+                    } else {
+                        "Cache write lock: ${snapshot.operation.logValue} (lock not entered), " +
+                            "attempt ${attempt ?: "unavailable"}"
+                    }
                 },
                 context = LogContext(
                     // operation 留空：耗时记录不引入新的操作身份，与同 trace 内既有业务操作节点共处。

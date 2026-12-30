@@ -158,6 +158,7 @@ fun presentSyncErrorKind(
         SyncErrorKind.ExternalFailure -> if (isChinese) "外部服务异常" else "External service error"
         SyncErrorKind.SupersededAuthenticationFailure ->
             if (isChinese) "认证状态已变更，等待重试" else "Authentication changed, retrying"
+        SyncErrorKind.Unknown -> if (isChinese) "未知错误" else "Unknown error"
     }
 }
 
