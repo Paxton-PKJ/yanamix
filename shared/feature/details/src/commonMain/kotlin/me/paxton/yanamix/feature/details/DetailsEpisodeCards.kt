@@ -47,7 +47,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
-import me.paxton.yanamix.ui.foundation.media.toMinuteSecondLabel
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
@@ -150,12 +150,12 @@ internal fun EpisodeCard(
                             progress = fraction,
                             selected = selected,
                             positionLabel = if (position != null && duration != null) {
-                                "${position.toMinuteSecondLabel()} / ${duration.toMinuteSecondLabel()}"
+                                "${LocaleFormatters.formatDuration(position)} / ${LocaleFormatters.formatDuration(duration)}"
                             } else {
                                 null
                             },
                             remainingLabel = if (position != null && duration != null) {
-                                (duration - position).coerceAtLeast(Duration.ZERO).toMinuteSecondLabel()
+                                LocaleFormatters.formatDuration((duration - position).coerceAtLeast(Duration.ZERO))
                             } else {
                                 null
                             },

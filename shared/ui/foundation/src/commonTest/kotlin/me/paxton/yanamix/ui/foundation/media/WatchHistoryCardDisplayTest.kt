@@ -76,8 +76,24 @@ class WatchHistoryCardDisplayTest {
         assertEquals("Example Movie", display.title)
         assertEquals(null, display.subtitle)
         assertEquals(0.75f, display.progressFraction)
-        assertEquals("75:00 / 100:00", display.progressTimeLabel)
+        assertEquals("1:15:00 / 1:40:00", display.progressTimeLabel)
         assertEquals("25:00", display.remainingLabel)
+    }
+
+    @Test
+    fun longMovieRendersHourMinuteSecondFormat() {
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-long")),
+            title = "Epic Movie",
+            type = MediaType.Movie,
+            runtime = 148.minutes,
+            watchedState = watchedState("movie-long", 45.minutes, 148.minutes),
+        )
+
+        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+
+        assertEquals("45:00 / 2:28:00", display.progressTimeLabel)
+        assertEquals("1:43:00", display.remainingLabel)
     }
 
     @Test

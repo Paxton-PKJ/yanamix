@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.search
 
 import androidx.compose.animation.core.Animatable
+import me.paxton.yanamix.ui.foundation.media.productionYearRangeLabel
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -1846,20 +1847,8 @@ private fun SearchResult.subtitle(strings: SearchStrings): String = when (this) 
     is SearchResult.Person -> strings.actorResult
 }
 
-internal fun MediaItem.searchYearRangeLabel(language: AppDisplayLanguage): String? {
-    val startYear = productionYear
-    val endYear = productionEndYear
-    return when {
-        startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
-        startYear != null -> startYear.toString()
-        endYear != null -> endYear.toString()
-        else -> null
-    }
-}
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String =
-    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
+internal fun MediaItem.searchYearRangeLabel(language: AppDisplayLanguage): String? =
+    productionYearRangeLabel(language)
 
 private fun SearchResult.images(): List<MediaImage> = when (this) {
     is SearchResult.Media -> item.images

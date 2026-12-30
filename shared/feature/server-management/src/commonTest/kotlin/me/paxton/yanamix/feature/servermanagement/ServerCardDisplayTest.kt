@@ -13,6 +13,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 
 class ServerCardDisplayTest {
     private val strings = ServerCardStatusStrings(
@@ -22,7 +23,7 @@ class ServerCardDisplayTest {
         showLastPlayed = "显示上次观看时间",
         signedOut = "未登录",
         loginExpired = "登录失效",
-        lastPlayedDays = { "${it}天前" },
+        lastPlayedDays = serverCardStatusStrings(AppDisplayLanguage.SimplifiedChinese).lastPlayedDays,
         movies = "电影数量",
         series = "剧集数量",
         type = { type -> when (type) { ServerType.Emby -> "Emby"; ServerType.Jellyfin -> "Jellyfin"; else -> "未知" } },
@@ -116,7 +117,7 @@ class ServerCardDisplayTest {
             ),
         )
         assertEquals(
-            "0天前",
+            "今天",
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-12T11:00:00Z")),
                 now,
@@ -124,15 +125,43 @@ class ServerCardDisplayTest {
             ),
         )
         assertEquals(
-            "0天前",
+            "今天",
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-13T12:00:00Z")),
                 now,
                 strings,
             ),
         )
+        val englishStrings = serverCardStatusStrings(AppDisplayLanguage.English)
+        assertEquals(
+            "Today",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-12T11:00:00Z")),
+                now,
+                englishStrings,
+            ),
+        )
+        assertEquals(
+            "3d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-09T11:59:59Z")),
+                now,
+                englishStrings,
+            ),
+        )
         assertEquals(null, serverCardLastPlayedText(ServerCardFieldState.Ready(null), now, strings))
         assertEquals(null, serverCardLastPlayedText(ServerCardFieldState.Loading, now, strings))
+    }
+
+    @Test
+    fun collectionCountsFormatLargeNumbersWithLocaleGrouping() {
+        val counts = ServerCardFieldState.Ready(
+            ServerCardCollectionCounts(movieCount = 1234, seriesCount = 56789),
+        )
+        assertEquals("1,234", serverCardMovieCountText(counts, AppDisplayLanguage.English))
+        assertEquals("56,789", serverCardSeriesCountText(counts, AppDisplayLanguage.English))
+        assertEquals("1.234", serverCardMovieCountText(counts, AppDisplayLanguage.German))
+        assertEquals("56.789", serverCardSeriesCountText(counts, AppDisplayLanguage.German))
     }
 
     @Test

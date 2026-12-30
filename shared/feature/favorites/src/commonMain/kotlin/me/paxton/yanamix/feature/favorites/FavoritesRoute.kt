@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.favorites
 
 import androidx.compose.animation.core.animateFloatAsState
+import me.paxton.yanamix.ui.foundation.media.productionYearRangeLabel
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -1413,7 +1414,7 @@ private fun SearchResult.open(
 }
 
 private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (this) {
-    is SearchResult.Media -> item.yearRangeLabel(strings.language)
+    is SearchResult.Media -> item.productionYearRangeLabel(strings.language)
     is SearchResult.Person -> null
 }
 
@@ -1429,21 +1430,6 @@ private fun BoxScope.posterBadges(result: SearchResult) {
 
 private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
     if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
-
-private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
-    val startYear = productionYear
-    val endYear = productionEndYear
-    return when {
-        startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
-        startYear != null -> startYear.toString()
-        endYear != null -> endYear.toString()
-        else -> null
-    }
-}
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String =
-    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
 
 // 「集」主标题=剧名（无剧名时回退到集自身标题，避免空标题）。
 private fun MediaItem.episodeMainTitle(): String = seriesTitle ?: title
