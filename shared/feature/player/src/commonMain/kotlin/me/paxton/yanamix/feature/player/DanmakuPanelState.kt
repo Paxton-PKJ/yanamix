@@ -41,6 +41,9 @@ internal class DanmakuPanelState {
     var manualSearchLoading: Boolean by mutableStateOf(false)
         private set
 
+    var manualSearchError: String? by mutableStateOf(null)
+        private set
+
     // 按源分组的搜索结果（ADR-0032），驱动手动选集分 Tab 展示。
     var manualSearchResults: List<DanmakuSourceSearchResult> by mutableStateOf(emptyList())
         private set
@@ -74,9 +77,36 @@ internal class DanmakuPanelState {
     var loadFailure: String? by mutableStateOf(null)
         private set
 
+    /** 持久化弹幕设置读取失败时的显式提示：非空表示至少有一个设置源当前使用默认占位，不写回存储。 */
+    private var settingsLoadFailures: Map<DanmakuSettingsSource, String> by mutableStateOf(emptyMap())
+
+    val settingsLoadError: String?
+        get() = settingsLoadFailures.values.firstOrNull()
+
+    internal val failedSettingsSources: Set<DanmakuSettingsSource>
+        get() = settingsLoadFailures.keys
+
+    /** 显式重新加载弹幕设置观察流的代数；递增后由 PlayerDanmakuEffect 重建订阅以从失败态恢复。 */
+    var settingsReloadGeneration: Int by mutableStateOf(0)
+        private set
+
     fun recordLoadFailure(reason: String) {
         updateMatchInfo(null, null)
         loadFailure = reason
+    }
+
+    fun recordSettingsLoadFailure(source: DanmakuSettingsSource, reason: String) {
+        settingsLoadFailures = settingsLoadFailures + (source to reason)
+    }
+
+    fun clearSettingsLoadFailure(source: DanmakuSettingsSource) {
+        if (source in settingsLoadFailures) {
+            settingsLoadFailures = settingsLoadFailures - source
+        }
+    }
+
+    fun requestSettingsReload() {
+        settingsReloadGeneration += 1
     }
 
     fun updateSuggestedSearchTitle(title: String?) {
@@ -87,16 +117,23 @@ internal class DanmakuPanelState {
         // 不清空既有结果/数量：清空会让弹窗瞬间塌回占位态再随新结果撑开（视觉「收缩」）。
         // 加载态只由 manualSearchLoading 表达（搜索按钮转圈），旧结果保留到新结果就位再整体替换。
         manualSearchLoading = true
+        manualSearchError = null
     }
 
     fun manualSearchSuccess(results: List<DanmakuSourceSearchResult>) {
         manualSearchLoading = false
+        manualSearchError = null
         manualSearchResults = results
         // 新一批结果对应新的条目集合，重置数量缓存，切到某源 Tab 时按需重新拉取。
         manualCounts = emptyMap()
     }
 
     fun manualSearchFailure(message: String) {
+        manualSearchLoading = false
+        manualSearchError = message
+    }
+
+    fun cancelManualSearch() {
         manualSearchLoading = false
     }
 
@@ -133,6 +170,7 @@ internal class DanmakuPanelState {
         manualSearchResults = emptyList()
         manualCounts = emptyMap()
         manualSearchLoading = false
+        manualSearchError = null
     }
 
     companion object {
@@ -154,3 +192,9 @@ internal data class ManualSelectItem(
     val episodeId: String,
     val title: String,
 )
+
+internal enum class DanmakuSettingsSource {
+    Config,
+    Fonts,
+    Blocklist,
+}

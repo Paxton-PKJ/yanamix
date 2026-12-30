@@ -1026,7 +1026,7 @@ internal class DesktopMediampMediaPlayer(
                 when (event) {
                     is PlaybackEvent.MediaEnded -> {
                         if (event.mediaData === activeMediaData) {
-                            emitForEpoch(epochId, PlayerEvent.PlaybackCompleted)
+                            emitForEpoch(epochId, PlayerEvent.PlaybackCompleted())
                         }
                     }
                     is PlaybackEvent.SeekCompleted -> {
@@ -1091,7 +1091,7 @@ internal class DesktopMediampMediaPlayer(
                 // 可能触发远程 URL 请求，不能阻塞首帧门控。它仍在 file-loaded 后执行，与 backend-mpv 同序。
                 if (!firstFrameEmitted && loadEpoch.ownsActive(epochId)) {
                     firstFrameEmitted = true
-                    emitForEpoch(epochId, PlayerEvent.FirstFrameRendered)
+                    emitForEpoch(epochId, PlayerEvent.FirstFrameRendered())
                     applyExternalSubtitlesForSession(epochId, activeSession)
                 }
             }

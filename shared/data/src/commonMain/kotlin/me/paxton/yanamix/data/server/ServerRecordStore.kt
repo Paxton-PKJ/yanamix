@@ -1,5 +1,8 @@
 package me.paxton.yanamix.data.server
 
+import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -15,8 +18,8 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
  * 现在所有读取方共用写入方 [RealServerRepository] 的字段契约，解码失败一律以同一个 SerializationException
  * 抛给调用方，各自按既有错误边界处理。
  *
- * 只做编解码，不持锁、不缓存：并发写的串行化与多存储回滚仍由 [RealServerRepository] 的存储锁负责；
- * 不缓存是为了让每次读取都看到最新登录/登出（与各读取方此前的行为一致）。字段名与默认值保持对已发布数据兼容。
+ * 并发写的串行化与多存储回滚仍由 [RealServerRepository] 的存储锁负责；解码结果按精确的原始 JSON 字符串
+ * 缓存快照，原始字符串未变时直接复用解码列表，变化时立即重解，且绝不缓存解码失败异常。
  */
 internal class ServerRecordStore(
     private val settingsStore: SettingsStore,
@@ -37,14 +40,46 @@ internal class ServerRecordStore(
         val encode = { json.encodeToString(ServerRecordsDto.serializer(), ServerRecordsDto(records)) }
         val raw = codecContext?.let { withContext(it) { encode() } } ?: encode()
         settingsStore.writeString(serversKey, raw)
+        cacheDecoded(raw, records.toList())
     }
 
+    @OptIn(ExperimentalAtomicApi::class)
     internal companion object {
         const val serversKey = "emby.servers"
 
+        private data class DecodedSnapshot(
+            val raw: String,
+            val records: List<ServerRecordDto>,
+        )
+
+        @Volatile
+        private var cachedDecode: DecodedSnapshot? = null
+
+        private val decodeCount = AtomicInt(0)
+
         /** 供已在自己的 CPU 上下文里解析的调用方（图片 token 解析）使用；规则与 [read] 相同。 */
-        fun decode(raw: String?): List<ServerRecordDto> =
-            raw?.let { json.decodeFromString(ServerRecordsDto.serializer(), it).servers } ?: emptyList()
+        fun decode(raw: String?): List<ServerRecordDto> {
+            if (raw == null) return emptyList()
+            val cached = cachedDecode
+            if (cached != null && cached.raw == raw) {
+                return cached.records
+            }
+            decodeCount.addAndFetch(1)
+            val decoded = json.decodeFromString(ServerRecordsDto.serializer(), raw).servers
+            cachedDecode = DecodedSnapshot(raw, decoded)
+            return decoded
+        }
+
+        private fun cacheDecoded(raw: String, records: List<ServerRecordDto>) {
+            cachedDecode = DecodedSnapshot(raw, records)
+        }
+
+        internal fun jsonDecodeCountForTest(): Int = decodeCount.load()
+
+        internal fun resetDecodeCacheForTest() {
+            cachedDecode = null
+            decodeCount.store(0)
+        }
 
         // 与此前 RealServerRepository 的配置一致：忽略未知键以兼容新旧版本互读；不写默认值，使旧算法字段
         // 在迁移写回时从 JSON 中清除（见 [ServerRecordDto.usageCount]）。

@@ -38,7 +38,10 @@ class RealDanmakuUseCase(
         withNewTrace { resolveInner(query) }
 
     private suspend fun resolveInner(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> {
-        val enabledEntries = getEnabledSourceEntries()
+        val enabledEntries = when (val sourcesResult = readEnabledSourceEntries(OPERATION_AUTO_MATCH)) {
+            is DomainResult.Success -> sourcesResult.value
+            is DomainResult.Failure -> return sourcesResult
+        }
         if (enabledEntries.isEmpty()) {
             logger?.log(
                 LogLevel.Warning,
@@ -72,12 +75,13 @@ class RealDanmakuUseCase(
 
         // 并发启动所有启用源搜索，仍严格按 enabledEntries 优先级顺序检查结果：高优先级源命中阈值即立刻取消
         // 剩余低优先级源任务并只对胜出源 fetch，兼顾多源回退延迟与单源优先级契约。
-        // 使用 supervisorScope + safeProviderSearch 做单源异常隔离：某个 provider 直接抛出非取消异常时
-        // 仅视为该源失败并记录日志，不取消仍在运行的兄弟源，同时继续向上传播 CancellationException。
+        // 使用 supervisorScope + safeProviderCall 做单源异常隔离与错误脱敏：某个 provider 直接抛出非取消异常
+        // 或返回带敏感信息的 Error 时均仅视为该源失败并记录脱敏日志，不取消仍在运行的兄弟源，同时继续向上传播
+        // CancellationException。
         var searchFailCount = 0
         val winner: WinningCandidate? = supervisorScope {
             val deferreds = targets.map { (entry, provider) ->
-                async { safeProviderSearch(provider, query, entry.address) }
+                async { safeProviderCall { provider.search(query, entry.address) } }
             }
             try {
                 var found: WinningCandidate? = null
@@ -123,8 +127,8 @@ class RealDanmakuUseCase(
                                 LogLevel.Warning,
                                 TAG,
                                 "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
-                                result.cause,
-                                LogContext(
+                                cause = null,
+                                context = LogContext(
                                     domain = LogDomain.Danmaku,
                                     operation = OPERATION_AUTO_MATCH,
                                 ),
@@ -193,7 +197,10 @@ class RealDanmakuUseCase(
         withNewTrace { searchInner(query) }
 
     private suspend fun searchInner(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> {
-        val enabledEntries = getEnabledSourceEntries()
+        val enabledEntries = when (val sourcesResult = readEnabledSourceEntries(OPERATION_MANUAL_SEARCH)) {
+            is DomainResult.Success -> sourcesResult.value
+            is DomainResult.Failure -> return sourcesResult
+        }
         if (enabledEntries.isEmpty()) {
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
         }
@@ -213,29 +220,12 @@ class RealDanmakuUseCase(
         return DomainResult.Success(results)
     }
 
-    private suspend fun safeProviderSearch(
-        provider: DanmakuProvider,
-        query: DanmakuSearchQuery,
-        address: String?,
-    ): DanmakuProviderResult<List<DanmakuMatch>> {
-        return try {
-            provider.search(query, address)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            DanmakuProviderResult.Error(
-                message = e.message ?: e::class.simpleName ?: "Provider search failed",
-                cause = e,
-            )
-        }
-    }
-
     private suspend fun searchSource(
         entry: DanmakuSourceEntry,
         provider: DanmakuProvider,
         query: DanmakuSearchQuery,
     ): DanmakuSourceSearchResult {
-        return when (val result = safeProviderSearch(provider, query, entry.address)) {
+        return when (val result = safeProviderCall { provider.search(query, entry.address) }) {
             is DanmakuProviderResult.Success -> {
                 // 用综合打分(标题相似度 + 季号 + 集号),而非仅标题相似度:仅标题会让同一番剧的
                 // 每一集都因 animeTitle 相同而得分恒为 100%,无法区分「哪一集更贴近当前播放集」。
@@ -263,8 +253,8 @@ class RealDanmakuUseCase(
                     LogLevel.Warning,
                     TAG,
                     "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
-                    result.cause,
-                    LogContext(
+                    cause = null,
+                    context = LogContext(
                         domain = LogDomain.Danmaku,
                         operation = OPERATION_MANUAL_SEARCH,
                     ),
@@ -298,11 +288,18 @@ class RealDanmakuUseCase(
                 )
                 return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
             }
-        val sourceName = settingsRepository.getSources().find { it.providerId == providerId }?.name ?: providerId
+        val sources = when (val sourcesResult = readSettingsOrFailure(OPERATION_LOAD, "sources") { settingsRepository.getSources() }) {
+            is DomainResult.Success -> sourcesResult.value
+            is DomainResult.Failure -> return sourcesResult
+        }
+        val sourceName = sources.find { it.providerId == providerId }?.name ?: providerId
 
-        return when (val result = provider.fetch(episodeId)) {
+        return when (val result = safeProviderCall { provider.fetch(episodeId) }) {
             is DanmakuProviderResult.Success -> {
-                val filtered = applyFilters(result.data)
+                val filtered = when (val filteredResult = applyFilters(result.data, OPERATION_LOAD)) {
+                    is DomainResult.Success -> filteredResult.value
+                    is DomainResult.Failure -> return filteredResult
+                }
                 // 与自动匹配路径（fetchFromProvider）同操作名「加载弹幕」：对用户是同一件事——把某一集的
                 // 弹幕装上，差别只在怎么选中的；节点上已有「播放器」页面标签，无需再靠标题区分入口。
                 // 此前手动路径在用例层一条日志都不写，节点标题只能取到 client 的「获取弹幕」，多条并发
@@ -310,7 +307,7 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Info,
                     TAG,
-                    "手动选集弹幕加载成功: source='$sourceName', episodeId=$episodeId, " +
+                    "手动选集弹幕加载成功: source='$sourceName', episodeId=${redactDanmakuEpisodeIdForLog(episodeId)}, " +
                         "合并=${result.data.size}, 过滤后=${filtered.size}",
                     context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
                 )
@@ -326,9 +323,9 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Warning,
                     TAG,
-                    "手动选集弹幕加载失败: source='$sourceName', episodeId=$episodeId, ${result.message}",
-                    result.cause,
-                    LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
+                    "手动选集弹幕加载失败: source='$sourceName', episodeId=${redactDanmakuEpisodeIdForLog(episodeId)}, ${result.message}",
+                    cause = null,
+                    context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
                 )
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
             }
@@ -353,15 +350,18 @@ class RealDanmakuUseCase(
                 )
                 return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
             }
-        return when (val result = provider.fetch(episodeId)) {
+        return when (val result = safeProviderCall { provider.fetch(episodeId) }) {
             is DanmakuProviderResult.Success -> {
-                val count = applyFilters(result.data).size
+                val count = when (val filteredResult = applyFilters(result.data, OPERATION_COUNT)) {
+                    is DomainResult.Success -> filteredResult.value.size
+                    is DomainResult.Failure -> return filteredResult
+                }
                 // 数量查询与真正加载分列不同操作名：切到某源 Tab 会对该源全部条目并发触发，若与「加载弹幕」
                 // 同名，会在查看器里与用户真正选中的那一集混作一片同名节点。
                 logger?.log(
                     LogLevel.Debug,
                     TAG,
-                    "查询弹幕数量成功: episodeId=$episodeId, 过滤后=$count",
+                    "查询弹幕数量成功: episodeId=${redactDanmakuEpisodeIdForLog(episodeId)}, 过滤后=$count",
                     context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
                 )
                 DomainResult.Success(count)
@@ -370,9 +370,9 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Warning,
                     TAG,
-                    "查询弹幕数量失败: episodeId=$episodeId, ${result.message}",
-                    result.cause,
-                    LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
+                    "查询弹幕数量失败: episodeId=${redactDanmakuEpisodeIdForLog(episodeId)}, ${result.message}",
+                    cause = null,
+                    context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
                 )
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
             }
@@ -384,9 +384,12 @@ class RealDanmakuUseCase(
         match: DanmakuMatch,
         sourceName: String,
     ): DomainResult<DanmakuResolveOutcome> {
-        return when (val result = provider.fetch(match.episodeId)) {
+        return when (val result = safeProviderCall { provider.fetch(match.episodeId) }) {
             is DanmakuProviderResult.Success -> {
-                val filtered = applyFilters(result.data)
+                val filtered = when (val filteredResult = applyFilters(result.data, OPERATION_LOAD)) {
+                    is DomainResult.Success -> filteredResult.value
+                    is DomainResult.Failure -> return filteredResult
+                }
                 logger?.log(
                     LogLevel.Info,
                     TAG,
@@ -411,9 +414,9 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Warning,
                     TAG,
-                    "源=$sourceName 拉取弹幕失败(episodeId=${match.episodeId}): ${result.message}",
-                    result.cause,
-                    LogContext(
+                    "源=$sourceName 拉取弹幕失败(episodeId=${redactDanmakuEpisodeIdForLog(match.episodeId)}): ${result.message}",
+                    cause = null,
+                    context = LogContext(
                         domain = LogDomain.Danmaku,
                         operation = OPERATION_LOAD,
                     ),
@@ -423,12 +426,20 @@ class RealDanmakuUseCase(
         }
     }
 
-    private suspend fun getEnabledSourceEntries(): List<DanmakuSourceEntry> {
-        return settingsRepository.getSources().filter { it.enabled }
-    }
+    private suspend fun readEnabledSourceEntries(operation: String): DomainResult<List<DanmakuSourceEntry>> =
+        when (val result = readSettingsOrFailure(operation, "sources") { settingsRepository.getSources() }) {
+            is DomainResult.Success -> DomainResult.Success(result.value.filter { it.enabled })
+            is DomainResult.Failure -> result
+        }
 
-    private suspend fun applyFilters(danmakuList: List<Danmaku>): List<Danmaku> {
-        val config = settingsRepository.getConfig()
+    private suspend fun applyFilters(
+        danmakuList: List<Danmaku>,
+        operation: String,
+    ): DomainResult<List<Danmaku>> {
+        val config = when (val configResult = readSettingsOrFailure(operation, "config") { settingsRepository.getConfig() }) {
+            is DomainResult.Success -> configResult.value
+            is DomainResult.Failure -> return configResult
+        }
 
         var filtered = danmakuList
 
@@ -443,14 +454,14 @@ class RealDanmakuUseCase(
         }
 
         // 屏蔽词过滤已下移到渲染层（DanmakuHostState 的注入谓词），不在拉取时执行：这样在 overlay 面板
-        // 增删屏蔽词能即时作用于已显示/后续弹幕、且删词能恢复（原始弹幕仍在渲染层，不因拉取时过滤而丢失）。
+        // 增删屏蔽词能即时作用于已显示/后续弹幕、且删词可恢复（原始弹幕仍在渲染层，不因拉取时过滤而丢失）。
         // 见 fix report danmaku-blocklist-overlay-panel。类型开关与 mergeDuplicates 仍在此处（拉取口径）。
 
         if (config.mergeDuplicates) {
             filtered = mergeDuplicates(filtered)
         }
 
-        return filtered
+        return DomainResult.Success(filtered)
     }
 
     private fun mergeDuplicates(danmakuList: List<Danmaku>): List<Danmaku> {
@@ -469,7 +480,78 @@ class RealDanmakuUseCase(
         return result
     }
 
+    /**
+     * 仅包裹持久化设置读取边界：取消原样传播，其余失败记录脱敏日志并转为 [DomainResult.Failure]，
+     * 绝不把原始异常 message（可能含地址、查询参数或原始存储内容）泄露给调用方。
+     */
+    private suspend fun <T> readSettingsOrFailure(
+        operation: String,
+        settingName: String,
+        read: suspend () -> T,
+    ): DomainResult<T> = try {
+        DomainResult.Success(read())
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        val errorType = error::class.simpleName ?: "Throwable"
+        logger?.log(
+            LogLevel.Warning,
+            TAG,
+            "读取弹幕设置失败，操作中止: operation=$operation, setting=$settingName, type=$errorType",
+            cause = null,
+            context = LogContext(domain = LogDomain.Danmaku, operation = operation),
+        )
+        DomainResult.Failure(
+            DomainError.StorageFailure("Failed to read danmaku settings ($settingName: $errorType)"),
+        )
+    }
+
+    /**
+     * 包裹 provider 直接调用边界：取消原样传播，意外抛错与返回的 [DanmakuProviderResult.Error] 均按单源错误
+     * 隔离并脱敏（保留 HTTP 状态码、结构化错误码与异常分类，不透传可能含私有地址、查询参数、签名或
+     * 响应原文的原始 message 或 cause），避免被误归因于设置读取失败或经日志/面板泄露敏感内容。
+     */
+    private suspend fun <T> safeProviderCall(
+        call: suspend () -> DanmakuProviderResult<T>,
+    ): DanmakuProviderResult<T> = try {
+        when (val result = call()) {
+            is DanmakuProviderResult.Success -> result
+            is DanmakuProviderResult.Error -> DanmakuProviderResult.Error(
+                message = sanitizeProviderErrorMessage(result.message, result.cause),
+                cause = null,
+            )
+        }
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Throwable) {
+        val errorType = error::class.simpleName ?: "Throwable"
+        DanmakuProviderResult.Error("Provider failed ($errorType)", cause = null)
+    }
+
     private companion object {
+        private val HTTP_STATUS_REGEX = Regex("""\bHTTP\s+(\d{3})\b""", RegexOption.IGNORE_CASE)
+        private val BUSINESS_ERROR_CODE_REGEX = Regex("""\berrorCode\s*=\s*(\d+)\b""", RegexOption.IGNORE_CASE)
+
+        fun sanitizeProviderErrorMessage(message: String, cause: Throwable?): String {
+            HTTP_STATUS_REGEX.find(message)?.let { match ->
+                return "HTTP ${match.groupValues[1]}"
+            }
+            BUSINESS_ERROR_CODE_REGEX.find(message)?.let { match ->
+                val code = match.groupValues[1]
+                return if (code != "0") "Provider error (code=$code)" else "Provider error"
+            }
+            if (cause != null) {
+                val errorType = cause::class.simpleName ?: "Throwable"
+                return "Provider failed ($errorType)"
+            }
+            if ("未配置地址" in message) {
+                return "弹幕源未配置地址"
+            }
+            if (message.contains("timeout", ignoreCase = true)) {
+                return "Provider timeout"
+            }
+            return "Provider error"
+        }
         // 弹幕业务操作名（日志查看器的操作节点标题）。集中此处而非散在各调用点：同一条链路上的多条日志
         // 必须写同一个名字才能聚成一个节点、标题才稳定；散字面量下改一处漏一处会让节点标题漂移。
         // 弹幕源 client 一律不写 operation，操作名的唯一来源就是这里（见两个 Dandanplay*Client 的说明）。
@@ -485,4 +567,20 @@ class RealDanmakuUseCase(
         // 按真机表现调整。
         const val MATCH_ACCEPT_THRESHOLD = 0.5
     }
+}
+
+/**
+ * 日志用弹幕 episodeId 脱敏：兼容源（`dandanplay-compatible`）的真实 ID 为 `address|realId`，
+ * 其中 `address` 可能包含自建服务器地址与查询参数；仅用于日志展示，不得用于修改真实请求或持久化绑定 ID。
+ */
+fun redactDanmakuEpisodeIdForLog(episodeId: String): String {
+    val sepIdx = episodeId.indexOf('|')
+    val candidate = if (sepIdx >= 0) {
+        val realId = episodeId.substring(sepIdx + 1)
+        if (realId.isBlank()) return "<redacted>"
+        "<redacted-source>|$realId"
+    } else {
+        episodeId
+    }
+    return if ("://" in candidate || "?" in candidate) "<redacted>" else candidate
 }
