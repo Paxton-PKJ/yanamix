@@ -463,13 +463,20 @@ class RealDanmakuUseCase(
     }
 
     /**
-     * 包裹 provider 直接调用边界：取消原样传播，其余意外抛错按单源错误隔离并脱敏（仅保留异常类型名，
-     * 不透传可能含 URL/查询参数/原始响应体的异常 message 或 cause），避免被误归因于设置读取失败。
+     * 包裹 provider 直接调用边界：取消原样传播，意外抛错与返回的 [DanmakuProviderResult.Error] 均按单源错误
+     * 隔离并脱敏（保留 HTTP 状态码、结构化错误码与异常分类，不透传可能含私有地址、查询参数、签名或
+     * 响应原文的原始 message 或 cause），避免被误归因于设置读取失败或经日志/面板泄露敏感内容。
      */
     private suspend fun <T> safeProviderCall(
         call: suspend () -> DanmakuProviderResult<T>,
     ): DanmakuProviderResult<T> = try {
-        call()
+        when (val result = call()) {
+            is DanmakuProviderResult.Success -> result
+            is DanmakuProviderResult.Error -> DanmakuProviderResult.Error(
+                message = sanitizeProviderErrorMessage(result.message, result.cause),
+                cause = null,
+            )
+        }
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (error: Throwable) {
@@ -478,6 +485,29 @@ class RealDanmakuUseCase(
     }
 
     private companion object {
+        private val HTTP_STATUS_REGEX = Regex("""\bHTTP\s+(\d{3})\b""", RegexOption.IGNORE_CASE)
+        private val BUSINESS_ERROR_CODE_REGEX = Regex("""\berrorCode\s*=\s*(\d+)\b""", RegexOption.IGNORE_CASE)
+
+        fun sanitizeProviderErrorMessage(message: String, cause: Throwable?): String {
+            HTTP_STATUS_REGEX.find(message)?.let { match ->
+                return "HTTP ${match.groupValues[1]}"
+            }
+            BUSINESS_ERROR_CODE_REGEX.find(message)?.let { match ->
+                val code = match.groupValues[1]
+                return if (code != "0") "Provider error (code=$code)" else "Provider error"
+            }
+            if (cause != null) {
+                val errorType = cause::class.simpleName ?: "Throwable"
+                return "Provider failed ($errorType)"
+            }
+            if ("未配置地址" in message) {
+                return "弹幕源未配置地址"
+            }
+            if (message.contains("timeout", ignoreCase = true)) {
+                return "Provider timeout"
+            }
+            return "Provider error"
+        }
         // 弹幕业务操作名（日志查看器的操作节点标题）。集中此处而非散在各调用点：同一条链路上的多条日志
         // 必须写同一个名字才能聚成一个节点、标题才稳定；散字面量下改一处漏一处会让节点标题漂移。
         // 弹幕源 client 一律不写 operation，操作名的唯一来源就是这里（见两个 Dandanplay*Client 的说明）。

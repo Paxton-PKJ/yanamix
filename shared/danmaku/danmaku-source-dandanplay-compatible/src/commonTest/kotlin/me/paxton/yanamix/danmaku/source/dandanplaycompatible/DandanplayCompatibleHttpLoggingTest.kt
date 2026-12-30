@@ -10,13 +10,19 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlin.coroutines.cancellation.CancellationException
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogSink
+import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
+import me.paxton.yanamix.platform.api.logging.withNewTrace
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -131,6 +137,135 @@ class DandanplayCompatibleHttpLoggingTest {
             assertTrue(recorder.records.any { it.level == LogLevel.Warning && it.message.contains("connection failed") })
         } finally {
             client.close()
+        }
+    }
+
+    @Test
+    fun privateAddressWithQueryParams_redactedAcrossSuccessNon2xxAndTransportFailure() = runTest {
+        val secretHost = "private.invalid"
+        val secretMarker = "review_marker_33"
+        val privateAddress = "https://$secretHost/danmu?token=$secretMarker"
+        val capturedRequestUrls = mutableListOf<String>()
+        val capturedKeywords = mutableListOf<String?>()
+        var mode = "ok"
+
+        val client = HttpClient(MockEngine) {
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; isLenient = true }) }
+            engine {
+                addHandler { request ->
+                    capturedRequestUrls += request.url.toString()
+                    capturedKeywords += request.url.parameters["keyword"]
+                    when (mode) {
+                        "ok" -> respond(
+                            content = """{"animes":[{"animeId":1,"animeTitle":"Test","type":"tv","episodes":[]}]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        "bad_gateway" -> respond(
+                            content = "{}",
+                            status = HttpStatusCode.BadGateway,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        else -> throw IllegalStateException("Connect failed for $privateAddress/api/v2/search/anime")
+                    }
+                }
+            }
+        }
+
+        val entriesMutex = Mutex()
+        val entries = mutableListOf<LogEntry>()
+        val sink = object : LogSink {
+            override suspend fun append(entry: LogEntry) {
+                entriesMutex.withLock { entries += entry }
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val storageLogger = StorageBackedLogger(noopDelegate, sink, this)
+        val danmakuClient = DandanplayCompatibleClient(logger = storageLogger, httpClient = client)
+
+        try {
+            val okResult = withNewTrace {
+                mode = "ok"
+                danmakuClient.searchAnime(privateAddress, "Test")
+            }
+            assertTrue(okResult is DanmakuProviderResult.Success, "成功路径应返回 Success")
+
+            val badGatewayResult = withNewTrace {
+                mode = "bad_gateway"
+                danmakuClient.searchAnime(privateAddress, "Test")
+            }
+            assertTrue(badGatewayResult is DanmakuProviderResult.Error, "502 应返回 Error")
+            assertEquals("HTTP 502", badGatewayResult.message)
+
+            val transportResult = withNewTrace {
+                mode = "transport"
+                danmakuClient.searchAnime(privateAddress, "Test")
+            }
+            assertTrue(transportResult is DanmakuProviderResult.Error, "传输失败应返回 Error")
+            assertTrue(
+                transportResult.message.contains("Connect failed for"),
+                "传输失败应保留无敏感内容的失败原因: ${transportResult.message}",
+            )
+            assertTrue(secretHost !in transportResult.message, "返回 Error.message 不得泄露地址: ${transportResult.message}")
+            assertTrue(secretMarker !in transportResult.message, "返回 Error.message 不得泄露查询参数: ${transportResult.message}")
+            assertTrue(
+                secretHost !in transportResult.cause?.message.orEmpty() &&
+                    secretMarker !in transportResult.cause?.message.orEmpty(),
+                "返回 Error.cause 不得携带原始敏感地址或参数",
+            )
+        } finally {
+            storageLogger.close()
+            client.close()
+        }
+
+        // 1. 实际请求参数保持不变
+        assertEquals(3, capturedRequestUrls.size, "三次请求均应发出")
+        assertTrue(capturedRequestUrls.all { secretHost in it && secretMarker in it }, "实际 HTTP 请求不得改变地址或查询参数")
+        assertEquals(listOf<String?>("Test", "Test", "Test"), capturedKeywords, "实际 keyword 参数不得改变")
+
+        val snapshot = entriesMutex.withLock { entries.toList() }
+
+        // 2. HTTP 日志与业务日志均保留，且共享 traceId / requestId 分组、状态码与 requestKind
+        val http200 = snapshot.firstOrNull { it.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS) == "200" }
+        val http502 = snapshot.firstOrNull { it.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS) == "502" }
+        val httpTransportFail = snapshot.firstOrNull {
+            it.level == LogLevel.Warning &&
+                it.context?.extras?.containsKey(LogContext.EXTRA_HTTP_STATUS) != true &&
+                it.message.contains("→ 请求失败:")
+        }
+        assertNotNull(http200, "成功路径应保留 HTTP 200 日志")
+        assertNotNull(http502, "非 2xx 路径应保留 HTTP 502 日志")
+        assertNotNull(httpTransportFail, "传输失败路径应保留 HTTP 失败警告日志")
+        assertTrue(
+            httpTransportFail.message.contains("Connect failed for"),
+            "传输失败 HTTP 日志应保留无敏感内容的失败原因: ${httpTransportFail.message}",
+        )
+
+        val businessLogs = snapshot.filter {
+            it.context?.extras?.get(LogContext.EXTRA_REQUEST_KIND) == LogContext.REQUEST_KIND_DANMAKU_SEARCH
+        }
+        assertEquals(3, businessLogs.size, "三次请求应各有 1 条业务日志")
+        for (httpLog in listOf(http200, http502, httpTransportFail)) {
+            assertNotNull(httpLog.traceId, "HTTP 日志应保留 traceId")
+            assertNotNull(httpLog.requestId, "HTTP 日志应保留 requestId")
+            val pairedBusiness = businessLogs.firstOrNull {
+                it.requestId == httpLog.requestId && it.traceId == httpLog.traceId
+            }
+            assertNotNull(pairedBusiness, "HTTP 日志与业务日志应共享 traceId 与 requestId")
+        }
+
+        // 3. 所有日志的 message、throwableMessage、extras 均不得泄露私有地址或查询参数
+        val sensitiveMarkers = listOf(secretHost, secretMarker, "token=$secretMarker")
+        snapshot.forEach { entry ->
+            val throwable = entry.throwableMessage.orEmpty()
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            for (marker in sensitiveMarkers) {
+                assertTrue(marker !in entry.message, "日志 message 不得泄露 $marker: ${entry.message}")
+                assertTrue(marker !in throwable, "日志 throwableMessage 不得泄露 $marker: $throwable")
+                assertTrue(marker !in extrasText, "日志 extras 不得泄露 $marker: $extrasText")
+            }
         }
     }
 }

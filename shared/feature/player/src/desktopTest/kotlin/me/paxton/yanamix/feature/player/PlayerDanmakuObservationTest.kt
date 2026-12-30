@@ -638,6 +638,98 @@ class PlayerDanmakuObservationTest {
         assertTrue(secretUrl !in responseError, "面板错误不得透传原始 URL: $responseError")
     }
 
+    @Test
+    fun sourceLevelSearchErrorWithPrivateAddress_panelDisplaysSanitizedStatusWithoutLeaking() = runComposeUiTest {
+        val secretHost = "private.invalid"
+        val secretQuery = "token=panel_marker_33"
+        val secretSignature = "X-Signature=panel_sig_33"
+        val rawBody = """{"secret":"raw-panel-body-33"}"""
+        val privateAddress = "https://$secretHost/danmu?$secretQuery"
+        val provider = object : DanmakuProvider {
+            override val id: String = "dandanplay-compatible"
+            override val capabilities = DanmakuProviderCapabilities()
+            override suspend fun search(query: DanmakuSearchQuery, address: String?) =
+                DanmakuProviderResult.Error(
+                    message = "HTTP 502 while fetching $privateAddress $secretSignature body=$rawBody",
+                    cause = IllegalStateException("GET $privateAddress failed"),
+                )
+            override suspend fun fetch(episodeId: String) =
+                DanmakuProviderResult.Error("HTTP 502 while fetching $privateAddress")
+        }
+        val repo = FakeDanmakuSettingsRepository(
+            initialSources = listOf(
+                me.paxton.yanamix.data.danmaku.DanmakuSourceEntry(
+                    providerId = "dandanplay-compatible",
+                    name = "私有兼容源",
+                    enabled = true,
+                    address = privateAddress,
+                ),
+            ),
+        )
+        val entries = mutableListOf<LogEntry>()
+        val sink = object : LogSink {
+            override suspend fun append(entry: LogEntry) {
+                synchronized(entries) { entries += entry }
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val loggerScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val storageLogger = StorageBackedLogger(noopDelegate, sink, loggerScope)
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(provider),
+            settingsRepository = repo,
+            logger = storageLogger,
+        )
+        val media = testMedia(id = "ep-panel-33", title = "Frieren")
+        lateinit var capturedPanelState: DanmakuPanelState
+
+        setContent {
+            val controller = rememberPlayerDanmakuController(
+                player = FakeMediaPlayer(),
+                media = media,
+                mediaRef = testRef("srv-1", "ep-panel-33"),
+                danmakuUseCase = useCase,
+                settingsRepository = repo,
+                danmakuFontStore = FontStore,
+                logger = storageLogger,
+            )
+            capturedPanelState = controller.panelState
+            controller.panelContent()
+        }
+        waitForIdle()
+
+        onNodeWithText("手动选择").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("搜索").performClick()
+        waitForIdle()
+
+        onNodeWithText("HTTP 502", substring = true).assertExists()
+        onNodeWithText(secretHost, substring = true).assertDoesNotExist()
+        onNodeWithText("panel_marker_33", substring = true).assertDoesNotExist()
+        onNodeWithText("panel_sig_33", substring = true).assertDoesNotExist()
+        onNodeWithText("raw-panel-body-33", substring = true).assertDoesNotExist()
+
+        runOnIdle {
+            val sourceError = requireNotNull(capturedPanelState.manualSearchResults.single().error)
+            assertEquals("HTTP 502", sourceError)
+        }
+
+        kotlinx.coroutines.runBlocking { storageLogger.close() }
+        val snapshot = synchronized(entries) { entries.toList() }
+        val sensitiveMarkers = listOf(secretHost, secretQuery, "panel_sig_33", "raw-panel-body-33")
+        snapshot.forEach { entry ->
+            val throwable = entry.throwableMessage.orEmpty()
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            for (marker in sensitiveMarkers) {
+                assertTrue(marker !in entry.message, "日志 message 不得泄露 $marker: ${entry.message}")
+                assertTrue(marker !in throwable, "日志 throwableMessage 不得泄露 $marker: $throwable")
+                assertTrue(marker !in extrasText, "日志 extras 不得泄露 $marker: $extrasText")
+            }
+        }
+    }
+
     private class CountingRepository : DanmakuSettingsRepository by FakeDanmakuSettingsRepository() {
         val config = MutableStateFlow(DanmakuConfig(enabled = false))
         val fonts = MutableStateFlow<List<DanmakuFontEntry>>(emptyList())
