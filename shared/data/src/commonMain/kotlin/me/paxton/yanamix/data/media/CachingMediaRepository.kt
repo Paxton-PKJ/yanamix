@@ -1112,15 +1112,6 @@ class CachingMediaRepository internal constructor(
         )
         suspend fun coordinatedRefresh(intent: CacheRefreshIntent): DomainResult<T> =
             commits.measuredExecute(CacheParticipationSite.Load, identity, intent) { commitIfCurrent, participation ->
-                // 并发陈旧命中可能各自向 refreshScope 投递后台刷新；若前一个刷新在后一个进入协调器之前
-                // 已完成并提交，后一个会以新生产者身份进入本回调。此处在互斥的 produce 临界区内复核新鲜度，
-                // 已由前序刷新更新为新鲜快照时直接复用，避免同一 cacheKey 发出多余的回源网络请求。
-                if (intent == CacheRefreshIntent.StaleRevalidate) {
-                    val current = readCached(snapshot.scope, key)
-                    if (current is CacheRead.Hit && !isStale(current.lastLoadedAtEpochMs, maxAgeMs)) {
-                        return@measuredExecute DomainResult.Success(current.value)
-                    }
-                }
                 refresh(
                     CacheRefreshContext(
                         snapshot = snapshot,
