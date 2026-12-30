@@ -27,8 +27,6 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.WatchStatus
-import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
-import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.PlaybackPreference
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
@@ -61,8 +59,7 @@ class RealPlaybackUseCase(
      */
     private val playbackTracksCache: PlaybackTracksCache? = null,
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
-    private val cachedMediaSummarySource: CachedMediaSummarySource? = null,
-    private val mediaRepository: MediaRepository? = null,
+    private val seriesDetailCache: PlaybackSeriesDetailCache? = null,
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
@@ -229,10 +226,11 @@ class RealPlaybackUseCase(
                 ?: DomainResult.Failure(DomainError.NotFound("No cached playback tracks for this item"))
         }
 
-    // Builds the sibling-episode context for an episode by reusing CachedMediaDetail when available
-    // and falling back to MediaRepository.details (or datasource.details) on cache miss or stale
-    // episode list. Returns null for movies, when the series id is unknown, or when the series
-    // fetch fails — episode navigation degrades to absent rather than blocking playback.
+    // Builds the sibling-episode context for an episode by reusing a fresh, session-bound
+    // CachedMediaDetail when available and falling back to datasource.details (with session-verified
+    // cache write-back) on cache miss, expiration, or stale episode/progress state. Returns null
+    // for movies, when the series id is unknown, or when the series fetch fails — episode navigation
+    // degrades to absent rather than blocking playback.
     private suspend fun resolveEpisodeContext(
         session: DatasourceAuthSession,
         ref: MediaRef,
@@ -241,7 +239,7 @@ class RealPlaybackUseCase(
         if (detail.type != MediaType.Episode) return null
         val seriesId = detail.seriesId ?: return null
         val seriesRef = MediaRef(ref.serverId, seriesId)
-        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef) ?: return null
+        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef, detail) ?: return null
         val episodes = seriesDetail.episodes
         if (episodes.isEmpty()) return null
         val currentIndex = episodes.indexOfFirst { it.id == ref.mediaId }
@@ -283,22 +281,29 @@ class RealPlaybackUseCase(
         session: DatasourceAuthSession,
         episodeRef: MediaRef,
         seriesRef: MediaRef,
+        episodeDetail: MediaDetail,
     ): MediaDetail? {
-        val cached = (cachedMediaSummarySource?.cachedDetail(seriesRef) as? DomainResult.Success)?.value
-        if (cached != null && cached.episodes.any { it.id == episodeRef.mediaId }) {
+        val cached = seriesDetailCache?.readFresh(seriesRef, session.user.id)
+        if (cached != null && isReusableSeriesDetail(cached, seriesRef, episodeRef, episodeDetail)) {
             return cached
         }
-        return if (mediaRepository != null) {
-            when (val result = mediaRepository.details(seriesRef)) {
-                is DomainResult.Success -> result.value
-                is DomainResult.Failure -> null
-            }
-        } else {
-            when (val result = datasource.details(session, seriesRef)) {
-                is DatasourceResult.Success -> result.value
-                is DatasourceResult.Failure -> null
-            }
+        val fetched = when (val result = datasource.details(session, seriesRef)) {
+            is DatasourceResult.Success -> result.value
+            is DatasourceResult.Failure -> return null
         }
+        seriesDetailCache?.writeIfSessionMatches(session, seriesRef, fetched)
+        return fetched
+    }
+
+    private fun isReusableSeriesDetail(
+        cached: MediaDetail,
+        seriesRef: MediaRef,
+        episodeRef: MediaRef,
+        episodeDetail: MediaDetail,
+    ): Boolean {
+        if (cached.ref != seriesRef || cached.type != MediaType.Series) return false
+        val cachedEpisode = cached.episodes.firstOrNull { it.id == episodeRef.mediaId } ?: return false
+        return cachedEpisode.watchedState == episodeDetail.watchedState
     }
 
     override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =

@@ -36,6 +36,7 @@ import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.currentEpochMs
+import me.paxton.yanamix.data.playback.PlaybackSeriesDetailCache
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
@@ -50,6 +51,7 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.CachePolicy
@@ -130,7 +132,7 @@ class CachingMediaRepository internal constructor(
      * 的替身牵着走。做成可注入是为了让测试能用**可控**时间源造出确定的阶段时长，而不靠 sleep。
      */
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
-) : MediaRepository, CachedMediaSummarySource {
+) : MediaRepository, CachedMediaSummarySource, PlaybackSeriesDetailCache {
     private val cache = sqlCacheLifecycle.sqlCache
     private val commits = MediaCacheCommitPipeline(inFlightCoordinator, monotonicClock, logger, ::readSession)
     private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
@@ -841,6 +843,63 @@ class CachingMediaRepository internal constructor(
                 }
             }
         }
+    }
+
+    override suspend fun readFresh(seriesRef: MediaRef, userId: UserId): MediaDetail? =
+        withContext(storageContext) {
+            val scope = CacheScope(seriesRef.serverId, userId)
+            when (val read = cacheSnapshots.readCachedDetail(scope, seriesRef)) {
+                is CacheRead.Hit -> {
+                    if (isStale(read.lastLoadedAtEpochMs, cacheMaxAgeMs)) {
+                        logCacheResult(
+                            operation = cachedDetailOperation,
+                            serverId = seriesRef.serverId,
+                            cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+                        )
+                        null
+                    } else {
+                        logCacheResult(
+                            operation = cachedDetailOperation,
+                            serverId = seriesRef.serverId,
+                            cacheResult = LogContext.CACHE_RESULT_HIT_FRESH,
+                        )
+                        read.value
+                    }
+                }
+                is CacheRead.Corrupt -> {
+                    logCacheResult(
+                        operation = cachedDetailOperation,
+                        serverId = seriesRef.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                        corruptReason = read.reason,
+                    )
+                    null
+                }
+                CacheRead.Miss -> {
+                    logCacheResult(
+                        operation = cachedDetailOperation,
+                        serverId = seriesRef.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                    )
+                    null
+                }
+            }
+        }
+
+    override suspend fun writeIfSessionMatches(
+        session: DatasourceAuthSession,
+        seriesRef: MediaRef,
+        detail: MediaDetail,
+    ): Boolean = withContext(storageContext) {
+        val scope = CacheScope(seriesRef.serverId, session.user.id)
+        val responseReceivedAtEpochMs = clock()
+        writes.writeCachedDetail(
+            scope = scope,
+            expectedFingerprint = session.fingerprint(),
+            ref = seriesRef,
+            detail = detail,
+            responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+        ) == CacheWriteOutcome.Committed
     }
 
     /**

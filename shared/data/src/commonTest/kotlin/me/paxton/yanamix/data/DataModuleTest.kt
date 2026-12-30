@@ -194,7 +194,7 @@ class DataModuleTest {
     }
 
     @Test
-    fun realPlaybackUseCaseReceivesCachedMediaSummarySourceAndMediaRepositoryFromKoin() = runTest {
+    fun realPlaybackUseCaseReceivesPlaybackSeriesDetailCacheFromKoin() = runTest {
         val serverId = ServerId("server-1")
         val seriesId = MediaId("series-1")
         val ep1Ref = MediaRef(serverId, MediaId("ep-1"))
@@ -242,14 +242,14 @@ class DataModuleTest {
             ).value
             assertEquals(0, first.media.episodeContext?.currentIndex)
             assertEquals(1, datasource.detailRefs.count { it == seriesRef })
-            // Cold-cache prepare fetched series through MediaRepository.details, populating CachedMediaDetail.
+            // Cold-cache prepare fetched series and wrote it back through PlaybackSeriesDetailCache.
             assertIs<DomainResult.Success<MediaDetail>>(koin.get<CachedMediaSummarySource>().cachedDetail(seriesRef))
 
             val second = assertIs<DomainResult.Success<PreparedPlayback>>(
                 playbackUseCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
             ).value
             assertEquals(1, second.media.episodeContext?.currentIndex)
-            // Warm-cache switch reused CachedMediaSummarySource with zero additional series fetches.
+            // Warm-cache switch reused PlaybackSeriesDetailCache with zero additional series fetches.
             assertEquals(1, datasource.detailRefs.count { it == seriesRef })
         } finally {
             koin.get<PendingOperationSynchronizer>().stop()
