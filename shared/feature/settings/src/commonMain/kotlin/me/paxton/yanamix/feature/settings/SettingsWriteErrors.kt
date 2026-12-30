@@ -24,9 +24,10 @@ class SettingsWriteErrors(
         onFailure(error)
     }
 
-    /** 持久化设置读取失败日志出口：与写入失败区分，不标为「设置写入失败」。 */
+    /** 持久化设置读取失败日志出口：与写入失败区分，不标为「设置写入失败」，且不透传原始异常消息以防泄露路径或私有配置。 */
     fun reportRead(tag: String, operation: String, error: Throwable) {
-        logger?.log(LogLevel.Error, tag, "设置读取失败: $operation", cause = error)
+        val errorType = error::class.simpleName ?: "Throwable"
+        logger?.log(LogLevel.Error, tag, "设置读取失败: $operation (type=$errorType)", cause = null)
     }
 }
 

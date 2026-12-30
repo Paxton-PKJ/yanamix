@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -12,17 +15,27 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.SerializationException
+import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.danmaku.api.DanmakuMatch
+import me.paxton.yanamix.danmaku.api.DanmakuProvider
+import me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities
+import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
+import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.FakeDanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.RealDanmakuUseCase
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogSink
+import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
 import kotlin.test.Test
@@ -333,6 +346,296 @@ class PlayerDanmakuObservationTest {
             assertTrue(capturedPanelState.failedSettingsSources.isEmpty())
             assertNull(capturedPanelState.settingsLoadError, "所有源均恢复后应清除旧错误")
         }
+    }
+
+    @Test
+    fun corruptSourcesOnly_manualSearchShowsLocalizedFailureWithoutOverwritingAndRecoversAfterRepair() = runComposeUiTest {
+        val secretUrl = "https://private.danmaku.example/api?token=corrupt-source-secret"
+        val rawCorruptSources = """[{"providerId":"dandanplay-compatible","name":"私有源","address":"$secretUrl"""
+        val compatibleEpisodeId = "$secretUrl|ep-77"
+        val repairedSourcesJson = """[{"providerId":"dandanplay-compatible","name":"自建源","enabled":true,"address":"$secretUrl"}]"""
+        val store = object : SettingsStore {
+            val values = mutableMapOf(
+                "danmaku.sources" to rawCorruptSources,
+            )
+            val writes = mutableListOf<Pair<String, String?>>()
+            override suspend fun readString(key: String): String? = values[key]
+            override suspend fun writeString(key: String, value: String?) {
+                writes += key to value
+                if (value == null) values.remove(key) else values[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val entries = mutableListOf<LogEntry>()
+        val sink = object : LogSink {
+            override suspend fun append(entry: LogEntry) {
+                synchronized(entries) { entries += entry }
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val loggerScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val storageLogger = StorageBackedLogger(noopDelegate, sink, loggerScope)
+        val repository = RealDanmakuSettingsRepository(settingsStore = store, logger = storageLogger)
+        val provider = object : DanmakuProvider {
+            override val id: String = "dandanplay-compatible"
+            override val capabilities = DanmakuProviderCapabilities()
+            override suspend fun search(query: DanmakuSearchQuery, address: String?): DanmakuProviderResult<List<DanmakuMatch>> =
+                DanmakuProviderResult.Success(
+                    listOf(
+                        DanmakuMatch(
+                            episodeId = compatibleEpisodeId,
+                            title = "Frieren - 第1集",
+                            score = 0.95,
+                            providerId = id,
+                            animeTitle = "Frieren",
+                            episodeNumber = 1,
+                        ),
+                    ),
+                )
+
+            override suspend fun fetch(episodeId: String): DanmakuProviderResult<List<Danmaku>> =
+                DanmakuProviderResult.Error("HTTP 503", cause = IllegalStateException("GET $secretUrl failed"))
+        }
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(provider),
+            settingsRepository = repository,
+            logger = storageLogger,
+        )
+        val media = testMedia(id = "ep-1", title = "Frieren")
+        lateinit var capturedPanelState: DanmakuPanelState
+
+        setContent {
+            val controller = rememberPlayerDanmakuController(
+                player = FakeMediaPlayer(),
+                media = media,
+                mediaRef = testRef("srv", "ep-1"),
+                danmakuUseCase = useCase,
+                settingsRepository = repository,
+                danmakuFontStore = FontStore,
+                logger = storageLogger,
+            )
+            capturedPanelState = controller.panelState
+            controller.panelContent()
+        }
+        waitForIdle()
+
+        // config/fonts/blocklist 均健康，仅 danmaku.sources 损坏。
+        runOnIdle {
+            assertNull(capturedPanelState.settingsLoadError)
+            assertEquals("Frieren", capturedPanelState.suggestedSearchTitle)
+            assertTrue(store.writes.isEmpty(), "仅 sources 损坏时不得补写默认源")
+            assertEquals(rawCorruptSources, store.values["danmaku.sources"])
+        }
+
+        // 打开手动选择弹窗并首次搜索：应展示安全的本地化设置读取失败提示，而不是回到空占位。
+        onNodeWithText("手动选择").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("搜索").performClick()
+        waitForIdle()
+
+        onNodeWithText("弹幕源设置读取失败", substring = true).assertExists()
+        runOnIdle {
+            assertTrue(store.writes.isEmpty(), "手动搜索失败后不得补写或覆盖原始 sources 配置")
+            assertEquals(rawCorruptSources, store.values["danmaku.sources"])
+        }
+
+        // 用户修复 sources 后重试：应清除旧错误并正常展示搜索结果（同时触发 onLoadCounts 失败以验证 episodeId 脱敏）。
+        runOnIdle {
+            store.values["danmaku.sources"] = repairedSourcesJson
+        }
+        onNodeWithContentDescription("搜索").performClick()
+        waitForIdle()
+
+        onNodeWithText("弹幕源设置读取失败", substring = true).assertDoesNotExist()
+        onNodeWithText("Frieren - 第1集").assertExists()
+
+        // 存在历史结果时再次损坏 sources 并搜索：仍须显式展示失败提示，不能只静默显示旧结果。
+        runOnIdle {
+            store.values["danmaku.sources"] = rawCorruptSources
+        }
+        onNodeWithContentDescription("搜索").performClick()
+        waitForIdle()
+
+        onNodeWithText("弹幕源设置读取失败", substring = true).assertExists()
+        runOnIdle {
+            assertEquals(rawCorruptSources, store.values["danmaku.sources"])
+        }
+
+        kotlinx.coroutines.runBlocking { storageLogger.close() }
+        val snapshot = synchronized(entries) { entries.toList() }
+        assertTrue(snapshot.isNotEmpty())
+        snapshot.forEach { entry ->
+            assertTrue("private.danmaku.example" !in entry.message, "message 不得暴露兼容源地址: ${entry.message}")
+            assertTrue("corrupt-source-secret" !in entry.message, "message 不得暴露查询参数: ${entry.message}")
+            val throwable = entry.throwableMessage.orEmpty()
+            assertTrue("private.danmaku.example" !in throwable, "throwableMessage 不得暴露兼容源地址: $throwable")
+            assertTrue("corrupt-source-secret" !in throwable, "throwableMessage 不得暴露查询参数: $throwable")
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            assertTrue("private.danmaku.example" !in extrasText, "extras 不得暴露兼容源地址: $extrasText")
+            assertTrue("corrupt-source-secret" !in extrasText, "extras 不得暴露查询参数: $extrasText")
+        }
+    }
+
+    @Test
+    fun storageReadFailureWithPath_redactsStorageBackedLoggerThrowableMessageAndPreservesCallback() = runComposeUiTest {
+        val secretPath = "/Users/alice/private/yanamix/danmaku-config.json"
+        val secretQuery = "token=player-read-secret"
+        val storageError = IllegalStateException("Cannot open $secretPath?$secretQuery")
+        val delegate = FakeDanmakuSettingsRepository()
+        val failingRepo = object : DanmakuSettingsRepository by delegate {
+            override fun observeConfig(): Flow<DanmakuConfig> = flow {
+                throw storageError
+            }
+        }
+        val entries = mutableListOf<LogEntry>()
+        val sink = object : LogSink {
+            override suspend fun append(entry: LogEntry) {
+                synchronized(entries) { entries += entry }
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val loggerScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val storageLogger = StorageBackedLogger(noopDelegate, sink, loggerScope)
+        val callbackReceived = mutableListOf<Pair<String, Throwable>>()
+        lateinit var capturedPanelState: DanmakuPanelState
+
+        setContent {
+            val controllerNoCallback = rememberPlayerDanmakuController(
+                player = FakeMediaPlayer(),
+                media = null,
+                mediaRef = null,
+                danmakuUseCase = FakeDanmakuUseCase(),
+                settingsRepository = failingRepo,
+                danmakuFontStore = FontStore,
+                logger = storageLogger,
+            )
+            capturedPanelState = controllerNoCallback.panelState
+            rememberPlayerDanmakuController(
+                player = FakeMediaPlayer(),
+                media = null,
+                mediaRef = null,
+                danmakuUseCase = FakeDanmakuUseCase(),
+                settingsRepository = failingRepo,
+                danmakuFontStore = FontStore,
+                logger = storageLogger,
+                onSettingsReadFailure = { op, err -> callbackReceived += op to err },
+            )
+            Text(controllerNoCallback.panelState.settingsLoadError ?: "ok")
+        }
+        waitForIdle()
+        kotlinx.coroutines.runBlocking { storageLogger.close() }
+
+        val panelError = assertNotNull(capturedPanelState.settingsLoadError)
+        assertTrue(secretPath !in panelError, "面板错误不得暴露路径")
+        assertTrue(secretQuery !in panelError, "面板错误不得暴露查询参数")
+        assertEquals(1, callbackReceived.size, "诊断回调应保留")
+        assertEquals(storageError, callbackReceived.single().second, "诊断回调应收到原异常以保留错误分类")
+
+        val snapshot = synchronized(entries) { entries.toList() }
+        assertTrue(snapshot.any { "设置读取失败" in it.message && "IllegalStateException" in it.message })
+        snapshot.forEach { entry ->
+            assertTrue(secretPath !in entry.message, "message 不得暴露路径: ${entry.message}")
+            assertTrue(secretQuery !in entry.message, "message 不得暴露查询参数: ${entry.message}")
+            val throwable = entry.throwableMessage.orEmpty()
+            assertTrue(secretPath !in throwable, "throwableMessage 不得暴露路径: $throwable")
+            assertTrue(secretQuery !in throwable, "throwableMessage 不得暴露查询参数: $throwable")
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            assertTrue(secretPath !in extrasText, "extras 不得暴露路径: $extrasText")
+            assertTrue(secretQuery !in extrasText, "extras 不得暴露查询参数: $extrasText")
+        }
+    }
+
+    @Test
+    fun manualSearchCancellationDoesNotReportFailure() = runComposeUiTest {
+        val cancellingUseCase = object : me.paxton.yanamix.data.danmaku.DanmakuUseCase by FakeDanmakuUseCase() {
+            override suspend fun search(query: DanmakuSearchQuery) =
+                throw CancellationException("manual search cancelled")
+        }
+        val logged = mutableListOf<String>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logged += message
+            }
+        }
+        lateinit var capturedPanelState: DanmakuPanelState
+
+        setContent {
+            val controller = rememberPlayerDanmakuController(
+                player = FakeMediaPlayer(),
+                media = testMedia(id = "ep-2", title = "Frieren"),
+                mediaRef = testRef("srv", "ep-2"),
+                danmakuUseCase = cancellingUseCase,
+                settingsRepository = FakeDanmakuSettingsRepository(),
+                danmakuFontStore = FontStore,
+                logger = logger,
+            )
+            capturedPanelState = controller.panelState
+            controller.panelContent()
+        }
+        waitForIdle()
+
+        onNodeWithText("手动选择").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("搜索").performClick()
+        waitForIdle()
+
+        runOnIdle {
+            assertEquals(false, capturedPanelState.manualSearchLoading, "取消后应结束加载态")
+            assertNull(capturedPanelState.manualSearchError, "手动搜索取消不得误报失败")
+            assertNull(capturedPanelState.settingsLoadError)
+            assertTrue(logged.none { "手动搜索弹幕失败" in it }, "手动搜索取消不得记失败日志")
+        }
+    }
+
+    @Test
+    fun manualSearchNetworkAndResponseFailuresAreNotLabeledAsSettingsReadFailure() = runComposeUiTest {
+        val secretUrl = "https://private.danmaku.example/search?token=net-secret"
+        var nextFailure: me.paxton.yanamix.domain.error.DomainError =
+            me.paxton.yanamix.domain.error.DomainError.NetworkFailure("connect $secretUrl timed out")
+        val failingUseCase = object : me.paxton.yanamix.data.danmaku.DanmakuUseCase by FakeDanmakuUseCase() {
+            override suspend fun search(query: DanmakuSearchQuery) =
+                me.paxton.yanamix.domain.error.DomainResult.Failure(nextFailure)
+        }
+        lateinit var capturedPanelState: DanmakuPanelState
+
+        setContent {
+            val controller = rememberPlayerDanmakuController(
+                player = FakeMediaPlayer(),
+                media = testMedia(id = "ep-3", title = "Frieren"),
+                mediaRef = testRef("srv", "ep-3"),
+                danmakuUseCase = failingUseCase,
+                settingsRepository = FakeDanmakuSettingsRepository(),
+                danmakuFontStore = FontStore,
+            )
+            capturedPanelState = controller.panelState
+            controller.panelContent()
+        }
+        waitForIdle()
+
+        onNodeWithText("手动选择").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("搜索").performClick()
+        waitForIdle()
+
+        val netError = assertNotNull(capturedPanelState.manualSearchError)
+        assertTrue("网络" in netError, "网络失败应展示网络异常提示: $netError")
+        assertTrue("设置读取失败" !in netError, "网络失败不得统一标为设置读取失败: $netError")
+        assertTrue(secretUrl !in netError, "面板错误不得透传原始 URL: $netError")
+        onNodeWithText("网络异常", substring = true).assertExists()
+
+        nextFailure = me.paxton.yanamix.domain.error.DomainError.ResponseFailure("bad gateway $secretUrl", statusCode = 502)
+        onNodeWithContentDescription("搜索").performClick()
+        waitForIdle()
+
+        val responseError = assertNotNull(capturedPanelState.manualSearchError)
+        assertTrue("502" in responseError, "响应异常应保留必要状态码: $responseError")
+        assertTrue("设置读取失败" !in responseError, "响应异常不得标为设置读取失败: $responseError")
+        assertTrue(secretUrl !in responseError, "面板错误不得透传原始 URL: $responseError")
     }
 
     private class CountingRepository : DanmakuSettingsRepository by FakeDanmakuSettingsRepository() {

@@ -83,11 +83,14 @@ internal fun reportDanmakuSettingsReadFailure(
     error: Throwable,
 ) {
     if (onFailure != null) onFailure.invoke(operation, error)
-    else logger?.log(
-        LogLevel.Error,
-        "PlayerDanmakuEffect",
-        "设置读取失败: $operation",
-        cause = error,
-        context = danmakuUiLogContext(),
-    )
+    else {
+        val errorType = error::class.simpleName ?: "Throwable"
+        logger?.log(
+            LogLevel.Error,
+            "PlayerDanmakuEffect",
+            "设置读取失败: $operation (type=$errorType)",
+            cause = null,
+            context = danmakuUiLogContext(),
+        )
+    }
 }

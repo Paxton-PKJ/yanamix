@@ -110,8 +110,8 @@ class RealDanmakuUseCase(
                         LogLevel.Warning,
                         TAG,
                         "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
-                        result.cause,
-                        LogContext(
+                        cause = null,
+                        context = LogContext(
                             domain = LogDomain.Danmaku,
                             operation = OPERATION_AUTO_MATCH,
                         ),
@@ -213,8 +213,8 @@ class RealDanmakuUseCase(
                         LogLevel.Warning,
                         TAG,
                         "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
-                        result.cause,
-                        LogContext(
+                        cause = null,
+                        context = LogContext(
                             domain = LogDomain.Danmaku,
                             operation = OPERATION_MANUAL_SEARCH,
                         ),
@@ -263,7 +263,7 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Info,
                     TAG,
-                    "手动选集弹幕加载成功: source='$sourceName', episodeId=$episodeId, " +
+                    "手动选集弹幕加载成功: source='$sourceName', episodeId=${redactDanmakuEpisodeIdForLog(episodeId)}, " +
                         "合并=${result.data.size}, 过滤后=${filtered.size}",
                     context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
                 )
@@ -279,9 +279,9 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Warning,
                     TAG,
-                    "手动选集弹幕加载失败: source='$sourceName', episodeId=$episodeId, ${result.message}",
-                    result.cause,
-                    LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
+                    "手动选集弹幕加载失败: source='$sourceName', episodeId=${redactDanmakuEpisodeIdForLog(episodeId)}, ${result.message}",
+                    cause = null,
+                    context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
                 )
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
             }
@@ -317,7 +317,7 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Debug,
                     TAG,
-                    "查询弹幕数量成功: episodeId=$episodeId, 过滤后=$count",
+                    "查询弹幕数量成功: episodeId=${redactDanmakuEpisodeIdForLog(episodeId)}, 过滤后=$count",
                     context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
                 )
                 DomainResult.Success(count)
@@ -326,9 +326,9 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Warning,
                     TAG,
-                    "查询弹幕数量失败: episodeId=$episodeId, ${result.message}",
-                    result.cause,
-                    LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
+                    "查询弹幕数量失败: episodeId=${redactDanmakuEpisodeIdForLog(episodeId)}, ${result.message}",
+                    cause = null,
+                    context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
                 )
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
             }
@@ -370,9 +370,9 @@ class RealDanmakuUseCase(
                 logger?.log(
                     LogLevel.Warning,
                     TAG,
-                    "源=$sourceName 拉取弹幕失败(episodeId=${match.episodeId}): ${result.message}",
-                    result.cause,
-                    LogContext(
+                    "源=$sourceName 拉取弹幕失败(episodeId=${redactDanmakuEpisodeIdForLog(match.episodeId)}): ${result.message}",
+                    cause = null,
+                    context = LogContext(
                         domain = LogDomain.Danmaku,
                         operation = OPERATION_LOAD,
                     ),
@@ -458,7 +458,7 @@ class RealDanmakuUseCase(
             context = LogContext(domain = LogDomain.Danmaku, operation = operation),
         )
         DomainResult.Failure(
-            DomainError.ExternalFailure("Failed to read danmaku settings ($settingName: $errorType)"),
+            DomainError.StorageFailure("Failed to read danmaku settings ($settingName: $errorType)"),
         )
     }
 
@@ -493,4 +493,20 @@ class RealDanmakuUseCase(
         // 按真机表现调整。
         const val MATCH_ACCEPT_THRESHOLD = 0.5
     }
+}
+
+/**
+ * 日志用弹幕 episodeId 脱敏：兼容源（`dandanplay-compatible`）的真实 ID 为 `address|realId`，
+ * 其中 `address` 可能包含自建服务器地址与查询参数；仅用于日志展示，不得用于修改真实请求或持久化绑定 ID。
+ */
+fun redactDanmakuEpisodeIdForLog(episodeId: String): String {
+    val sepIdx = episodeId.indexOf('|')
+    val candidate = if (sepIdx >= 0) {
+        val realId = episodeId.substring(sepIdx + 1)
+        if (realId.isBlank()) return "<redacted>"
+        "<redacted-source>|$realId"
+    } else {
+        episodeId
+    }
+    return if ("://" in candidate || "?" in candidate) "<redacted>" else candidate
 }

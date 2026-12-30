@@ -41,6 +41,9 @@ internal class DanmakuPanelState {
     var manualSearchLoading: Boolean by mutableStateOf(false)
         private set
 
+    var manualSearchError: String? by mutableStateOf(null)
+        private set
+
     // 按源分组的搜索结果（ADR-0032），驱动手动选集分 Tab 展示。
     var manualSearchResults: List<DanmakuSourceSearchResult> by mutableStateOf(emptyList())
         private set
@@ -114,16 +117,23 @@ internal class DanmakuPanelState {
         // 不清空既有结果/数量：清空会让弹窗瞬间塌回占位态再随新结果撑开（视觉「收缩」）。
         // 加载态只由 manualSearchLoading 表达（搜索按钮转圈），旧结果保留到新结果就位再整体替换。
         manualSearchLoading = true
+        manualSearchError = null
     }
 
     fun manualSearchSuccess(results: List<DanmakuSourceSearchResult>) {
         manualSearchLoading = false
+        manualSearchError = null
         manualSearchResults = results
         // 新一批结果对应新的条目集合，重置数量缓存，切到某源 Tab 时按需重新拉取。
         manualCounts = emptyMap()
     }
 
     fun manualSearchFailure(message: String) {
+        manualSearchLoading = false
+        manualSearchError = message
+    }
+
+    fun cancelManualSearch() {
         manualSearchLoading = false
     }
 
@@ -160,6 +170,7 @@ internal class DanmakuPanelState {
         manualSearchResults = emptyList()
         manualCounts = emptyMap()
         manualSearchLoading = false
+        manualSearchError = null
     }
 
     companion object {

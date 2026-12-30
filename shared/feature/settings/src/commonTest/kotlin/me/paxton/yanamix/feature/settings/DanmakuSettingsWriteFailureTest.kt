@@ -230,6 +230,47 @@ class DanmakuSettingsWriteFailureTest {
         assertTrue(reported.isEmpty())
     }
 
+    @Test
+    fun storageReadExceptionWithPath_doesNotLeakIntoStorageBackedLoggerThrowableMessage() = runTest {
+        val secretPath = "/Users/alice/private/yanamix/settings.json"
+        val secretQuery = "token=storage-secret-77"
+        val delegate = FakeDanmakuSettingsRepository()
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override suspend fun getConfig(): DanmakuConfig =
+                throw IllegalStateException("Cannot read $secretPath?$secretQuery")
+        }
+        val entries = mutableListOf<me.paxton.yanamix.platform.api.logging.LogEntry>()
+        val sink = object : me.paxton.yanamix.platform.api.logging.LogSink {
+            override suspend fun append(entry: me.paxton.yanamix.platform.api.logging.LogEntry) {
+                synchronized(entries) { entries += entry }
+            }
+        }
+        val noopDelegate = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
+        }
+        val storageLogger = me.paxton.yanamix.platform.api.logging.StorageBackedLogger(noopDelegate, sink, this)
+        val reported = mutableListOf<Throwable>()
+        val holder = holder(repository, this, SettingsWriteErrors(storageLogger) { reported += it })
+        advanceUntilIdle()
+        storageLogger.close()
+
+        val loadError = assertNotNull(holder.state.value.loadError)
+        assertTrue(secretPath !in loadError, "面板错误不得暴露路径")
+        assertTrue(secretQuery !in loadError, "面板错误不得暴露查询参数")
+        assertTrue(reported.isEmpty(), "读取失败不得走写入失败回调")
+        assertTrue(entries.any { "设置读取失败" in it.message && "IllegalStateException" in it.message })
+        entries.forEach { entry ->
+            assertTrue(secretPath !in entry.message, "message 不得暴露路径: ${entry.message}")
+            assertTrue(secretQuery !in entry.message, "message 不得暴露查询参数: ${entry.message}")
+            val throwable = entry.throwableMessage.orEmpty()
+            assertTrue(secretPath !in throwable, "throwableMessage 不得暴露路径: $throwable")
+            assertTrue(secretQuery !in throwable, "throwableMessage 不得暴露查询参数: $throwable")
+            val extrasText = entry.context?.extras?.entries?.joinToString { "${it.key}=${it.value}" }.orEmpty()
+            assertTrue(secretPath !in extrasText, "extras 不得暴露路径: $extrasText")
+            assertTrue(secretQuery !in extrasText, "extras 不得暴露查询参数: $extrasText")
+        }
+    }
+
     private fun holder(
         repository: DanmakuSettingsRepository,
         scope: CoroutineScope,
