@@ -56,8 +56,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -393,7 +395,19 @@ class FavoritesStateHolder(
         }
         if (hiddenContext.hiddenIds.isEmpty()) return DomainResult.Success(results)
 
-        val resolutionCache = mutableMapOf<MediaRef, DomainResult<LibraryId?>>()
+        val unresolvedIds = linkedSetOf<MediaId>()
+        for (result in results) {
+            val item = (result as? SearchResult.Media)?.item ?: continue
+            unresolvedMediaId(item, hiddenContext.knownLibraryIds)?.let { unresolvedIds += it }
+        }
+        val resolvedById = if (unresolvedIds.isEmpty()) {
+            emptyMap()
+        } else {
+            when (val batch = mediaRepo.resolveItemLibraryIds(serverId, unresolvedIds)) {
+                is DomainResult.Success -> batch.value
+                is DomainResult.Failure -> return batch
+            }
+        }
         val visible = mutableListOf<SearchResult>()
         for (result in results) {
             val item = (result as? SearchResult.Media)?.item
@@ -402,10 +416,10 @@ class FavoritesStateHolder(
                 continue
             }
             when (
-                val resolved = resolveTopLevelLibraryId(
+                val resolved = resolvedTopLevelLibraryId(
                     item = item,
                     knownLibraryIds = hiddenContext.knownLibraryIds,
-                    resolutionCache = resolutionCache,
+                    resolvedById = resolvedById,
                 )
             ) {
                 is DomainResult.Success -> {
@@ -443,21 +457,35 @@ class FavoritesStateHolder(
         )
     }
 
-    private suspend fun resolveTopLevelLibraryId(
+    private fun unresolvedMediaId(
         item: MediaItem,
         knownLibraryIds: Set<LibraryId>,
-        resolutionCache: MutableMap<MediaRef, DomainResult<LibraryId?>>,
+    ): MediaId? {
+        val own = item.libraryId
+        if (item.type != MediaType.Episode && own != null && own in knownLibraryIds) {
+            return null
+        }
+        return when (item.type) {
+            MediaType.Episode -> item.seriesRef?.mediaId
+            else -> item.ref.mediaId
+        }
+    }
+
+    private fun resolvedTopLevelLibraryId(
+        item: MediaItem,
+        knownLibraryIds: Set<LibraryId>,
+        resolvedById: Map<MediaId, DomainResult<LibraryId?>>,
     ): DomainResult<LibraryId?> {
         val own = item.libraryId
         if (item.type != MediaType.Episode && own != null && own in knownLibraryIds) {
             return DomainResult.Success(own)
         }
-        val refToResolve = when (item.type) {
-            MediaType.Episode -> item.seriesRef ?: return DomainResult.Success(null)
-            else -> item.ref
+        val idToResolve = when (item.type) {
+            MediaType.Episode -> item.seriesRef?.mediaId ?: return DomainResult.Success(null)
+            else -> item.ref.mediaId
         }
-        resolutionCache[refToResolve]?.let { return it }
-        return mediaRepo.resolveItemLibraryId(refToResolve).also { resolutionCache[refToResolve] = it }
+        return resolvedById[idToResolve]
+            ?: DomainResult.Failure(DomainError.StorageFailure("Missing attribution result for ${idToResolve.value}."))
     }
 }
 

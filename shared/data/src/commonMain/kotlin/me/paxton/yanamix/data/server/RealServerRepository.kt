@@ -50,6 +50,7 @@ class RealServerRepository(
     private val cpuDispatcher: CoroutineDispatcher,
     private val onSessionCleared: suspend (ServerId) -> Unit = {},
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
+    private val onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
     // Keep the original function-last signature for positional and trailing-lambda callers.
     constructor(
@@ -70,6 +71,7 @@ class RealServerRepository(
         cpuDispatcher = Dispatchers.Default,
         onSessionCleared = {},
         onSessionUpdated = onSessionUpdated,
+        onSessionIdentityChanged = {},
     )
 
     private val recordStore = ServerRecordStore(settingsStore, cpuDispatcher)
@@ -185,6 +187,7 @@ class RealServerRepository(
             is DatasourceResult.Success -> {
                 val user = restored.value.user
                 var persisted = false
+                var sessionIdentityChanged = false
                 val result = sidebarStorageMutex.withLock {
                     val currentRecords = readRecords()
                     val currentRecord = currentRecords.find { it.id == serverId.value }
@@ -220,6 +223,8 @@ class RealServerRepository(
                             userName = user.displayName,
                         ),
                     )
+                    sessionIdentityChanged = currentSession.userId != user.id.value ||
+                        currentSession.sessionIdExcluding(token) != restored.value.sessionId
                     consistencyGuard.withMutation {
                         writeRecords(currentRecords.map { item ->
                             if (item.id == serverId.value) nextRecord else item
@@ -236,7 +241,10 @@ class RealServerRepository(
                     // 与「启动成员同步」，是恢复本地一致性的必要后续。区间内没有网络请求，也不含登录
                     // 流程；唯一可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句
                     // （PendingOperationStore.drainBucket 的锁段），故等待不是无限期的。
-                    runNonCancellableLocalTransaction { onSessionUpdated(serverId) }
+                    runNonCancellableLocalTransaction {
+                        if (sessionIdentityChanged) onSessionIdentityChanged(serverId)
+                        onSessionUpdated(serverId)
+                    }
                 }
                 result
             }
@@ -340,7 +348,10 @@ class RealServerRepository(
                 if (persisted is DomainResult.Success) {
                     // ── 最小不可取消区（同 currentUser）──：登录结果已持久化，钩子是恢复本地一致性的
                     // 必要后续；区间内没有网络请求、也没有整个登录流程。
-                    runNonCancellableLocalTransaction { onSessionUpdated(serverId) }
+                    runNonCancellableLocalTransaction {
+                        onSessionIdentityChanged(serverId)
+                        onSessionUpdated(serverId)
+                    }
                 } else {
                     currentCoroutineContext().ensureActive()
                 }
@@ -389,8 +400,8 @@ class RealServerRepository(
         // logout 保留磁盘缓存，但旧会话发起的在途请求不得在本地登录态清除后继续写入或广播。
         invalidateInFlightCache(serverId)
 
-        var cleared = false
-        val localResult = sidebarStorageMutex.withLock {
+        var clearedLocalSession = false
+        val logoutResult = sidebarStorageMutex.withLock {
             val currentRecords = readRecords()
             val currentRecord = currentRecords.find { it.id == serverId.value }
                 ?: return@withLock DomainResult.Success(Unit)
@@ -407,7 +418,8 @@ class RealServerRepository(
             }
             // ── 最小不可取消区（同 deleteServer）──
             // token 与服务器记录中的 session 共同表示同一份本地登录状态；清空 token 后若被取消，
-            // 必须让记录写回（或失败时的完整回滚）在 NonCancellable 中跑完，随后再向调用方传播取消。
+            // 必须让记录写回（或失败时的完整回滚）在 NonCancellable 中跑完，随后再在锁外完成
+            // 会话失效通知并向调用方传播取消。
             runNonCancellableLocalTransaction(ensureActiveAfter = false) {
                 consistencyGuard.withMutation {
                     var tokenWriteAttempted = false
@@ -441,19 +453,22 @@ class RealServerRepository(
                         )
                     }
                     consistencyGuard.markSessionConfirmed(serverId)
-                    cleared = true
+                    clearedLocalSession = session != null || currentToken != null
                     DomainResult.Success(Unit)
                 }
             }
         }
-        if (cleared) {
+        if (clearedLocalSession) {
             // ── 最小不可取消区（同 login / currentUser）──：登出已在本地提交，及时撤销同步器中的
-            // 活跃登录身份与旧停止确认等待资格，但不删除待同步队列、也不持锁等网络。
-            runNonCancellableLocalTransaction { onSessionCleared(serverId) }
+            // 活跃登录身份与旧停止确认等待资格，并通知缓存层会话身份变更，但不删除待同步队列、也不持锁等网络。
+            runNonCancellableLocalTransaction {
+                onSessionCleared(serverId)
+                onSessionIdentityChanged(serverId)
+            }
         } else {
             currentCoroutineContext().ensureActive()
         }
-        localResult
+        logoutResult
     }
 
     override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
@@ -461,6 +476,7 @@ class RealServerRepository(
         // 不会丢失持久数据；反过来若延后，旧请求可能在 SQL 清空之后把已删除服务器的数据写回来。
         invalidateInFlightCache(serverId)
         var remoteLogoutSession: DatasourceAuthSession? = null
+        var deletedLocalServer = false
         val localResult = sidebarStorageMutex.withLock {
             val initialRecords = readRecords()
             if (initialRecords.none { it.id == serverId.value }) {
@@ -490,7 +506,7 @@ class RealServerRepository(
             // records → token）若被打断，都会留下半套本地状态——最典型的是「服务器还在，它的待同步
             // 意图却没了」，或「记录还在、token 已清」。区间内没有网络请求，也不含登录流程；唯一
             // 可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句，故等待不是无限期的。
-            runNonCancellableLocalTransaction {
+            runNonCancellableLocalTransaction(ensureActiveAfter = false) {
                 // Cache invalidation precedes account-storage mutation: if it fails, the server, token,
                 // active selection, and sidebar pins remain untouched. Losing cache before a later storage
                 // rollback is safe because cache data is disposable and can be fetched again.
@@ -551,8 +567,14 @@ class RealServerRepository(
                 } else {
                     null
                 }
+                deletedLocalServer = true
                 DomainResult.Success(Unit)
             }
+        }
+        if (deletedLocalServer) {
+            runNonCancellableLocalTransaction { onSessionIdentityChanged(serverId) }
+        } else {
+            currentCoroutineContext().ensureActive()
         }
         if (localResult is DomainResult.Failure) return@withStorageErrorMapping localResult
 
