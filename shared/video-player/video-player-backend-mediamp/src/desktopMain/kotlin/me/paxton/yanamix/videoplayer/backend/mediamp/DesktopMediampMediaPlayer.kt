@@ -287,6 +287,11 @@ internal class DesktopMediampMediaPlayer(
         enhancementCommandScope.launch {
             if (!isReleased()) enhancementController.setMode(enhancementMode)
         }
+        enhancementCommandScope.launch {
+            if (!isReleased() && loadEpoch.current == null && !loadEpoch.loading) {
+                enhancementController.setVideoSize(null, null)
+            }
+        }
         scope.launch {
             enhancementSettings.collectLatest { settings ->
                 if (!isReleased()) {

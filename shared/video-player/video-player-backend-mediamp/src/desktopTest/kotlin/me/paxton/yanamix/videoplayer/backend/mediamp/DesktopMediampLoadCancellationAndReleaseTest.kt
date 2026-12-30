@@ -1,5 +1,6 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -39,6 +40,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import org.junit.Test
 import org.openani.mediamp.InternalForInheritanceMediampApi
 import org.openani.mediamp.MediaStatus
@@ -722,6 +725,102 @@ class DesktopMediampLoadCancellationAndReleaseTest {
         }
     }
 
+    @Test(timeout = 30_000)
+    fun initWithoutLoadEmitsInitialUnknownVideoSizeAndAllowsSubsequentEnhancementChanges() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val enhancementProperties = listOf(
+                "correct-downscaling",
+                "linear-downscaling",
+                "sigmoid-upscaling",
+                "scale",
+                "dscale",
+                "cscale",
+                "scale-antiring",
+                "dscale-antiring",
+                "deband",
+                "deband-iterations",
+                "deband-threshold",
+                "deband-range",
+                "deband-grain",
+            )
+            enhancementProperties.forEach { name -> fake.fakeHandle.properties[name] = "no" }
+
+            val recordedLogs = CopyOnWriteArrayList<Pair<String, String>>()
+            val initialUnknownProcessed = CompletableDeferred<Unit>()
+            val shaderAppended = CompletableDeferred<Unit>()
+            val shaderRemoved = CompletableDeferred<Unit>()
+            val logSink = object : MpvLogSink {
+                override fun beginSession(label: String?) = Unit
+
+                override fun write(rawLevel: Int, prefix: String, line: String, instanceHandle: Long) {
+                    recordedLogs.add(prefix to line)
+                    if (prefix != "yanamix/anime4k") return
+                    when {
+                        line == "trigger=video requested=Off effective=Off video=nullxnull viewport=0x0" ->
+                            initialUnknownProcessed.complete(Unit)
+                        line.startsWith("shader-append accepted=true path=") &&
+                            line.endsWith("Anime4K_Restore_CNN_S.glsl") ->
+                            shaderAppended.complete(Unit)
+                        line.startsWith("shader-remove accepted=true path=") &&
+                            line.endsWith("Anime4K_Restore_CNN_S.glsl") ->
+                            shaderRemoved.complete(Unit)
+                    }
+                }
+            }
+
+            val player = DesktopMediampMediaPlayer(
+                mediamp = fake,
+                capabilities = mediampWindowsCapabilities(),
+                logSink = logSink,
+            )
+            try {
+                withTimeout(5_000) { initialUnknownProcessed.await() }
+                assertTrue(
+                    fake.fakeHandle.getPropertyCalls.isEmpty(),
+                    "init without load() must not read handle properties",
+                )
+                assertTrue(
+                    recordedLogs.any { (prefix, line) ->
+                        prefix == "yanamix/anime4k" &&
+                            line == "trigger=video requested=Off effective=Off video=nullxnull viewport=0x0"
+                    },
+                )
+
+                player.setVideoEnhancementVideoSize(640, 360)
+                player.setVideoEnhancementViewport(1920, 1080)
+                player.setVideoEnhancementMode(VideoEnhancementMode.Performance)
+                withTimeout(5_000) { shaderAppended.await() }
+                assertEquals(VideoEnhancementMode.Performance, player.videoEnhancementMode)
+                assertTrue(
+                    fake.fakeHandle.commandCalls.any { args ->
+                        args.size == 4 &&
+                            args[0] == "change-list" &&
+                            args[1] == "glsl-shaders" &&
+                            args[2] == "append" &&
+                            args[3].endsWith("Anime4K_Restore_CNN_S.glsl")
+                    },
+                )
+
+                player.setVideoEnhancementMode(VideoEnhancementMode.Off)
+                withTimeout(5_000) { shaderRemoved.await() }
+                assertEquals(VideoEnhancementMode.Off, player.videoEnhancementMode)
+                assertTrue(
+                    fake.fakeHandle.commandCalls.any { args ->
+                        args.size == 4 &&
+                            args[0] == "change-list" &&
+                            args[1] == "glsl-shaders" &&
+                            args[2] == "remove" &&
+                            args[3].endsWith("Anime4K_Restore_CNN_S.glsl")
+                    },
+                )
+            } finally {
+                player.release()
+                fake.shutdown()
+            }
+        }
+    }
+
     private fun sampleMedia(id: String, sourceId: String): PlayerMedia = PlayerMedia(
         id = id,
         title = id,
@@ -731,13 +830,14 @@ class DesktopMediampLoadCancellationAndReleaseTest {
 }
 
 private class FakeDesktopMpvHandle : DesktopMpvHandle {
+    val properties = ConcurrentHashMap<String, String>()
     val getPropertyCalls = CopyOnWriteArrayList<String>()
     val setPropertyCalls = CopyOnWriteArrayList<Pair<String, String>>()
     val commandCalls = CopyOnWriteArrayList<List<String>>()
 
     override fun getPropertyString(name: String): String? {
         getPropertyCalls.add(name)
-        return null
+        return properties[name]
     }
 
     override fun setPropertyString(name: String, value: String): Boolean {
