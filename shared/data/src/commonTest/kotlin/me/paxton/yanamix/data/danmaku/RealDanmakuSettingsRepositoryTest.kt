@@ -2,13 +2,16 @@ package me.paxton.yanamix.data.danmaku
 
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -146,36 +149,40 @@ class RealDanmakuSettingsRepositoryTest {
     }
 
     @Test
-    fun corruptConfig_getAndUpdateRecoverWithWarningLog() = runTest {
+    fun corruptConfig_updatePropagatesAndPreservesOriginalWithWarningLog() = runTest {
         val store = MemorySettingsStore()
-        store.writeString("danmaku.config", "{corrupt")
-        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val raw = "{corrupt"
+        store.writeString("danmaku.config", raw)
+        val logs = mutableListOf<Triple<LogLevel, Throwable?, LogContext?>>()
         val logger = object : AppLogger {
             override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-                logs += level to cause
+                logs += Triple(level, cause, context)
             }
         }
         val repo = RealDanmakuSettingsRepository(settingsStore = store, logger = logger)
 
         assertEquals(DanmakuConfig(), repo.getConfig())
-        assertEquals("{corrupt", store.readString("danmaku.config"))
+        assertEquals(raw, store.readString("danmaku.config"))
 
-        val updated = repo.updateConfig { it.copy(opacity = 0.6f, bold = true) }
-        assertEquals(0.6f, updated.opacity)
-        assertEquals(true, updated.bold)
-        assertEquals(updated, repo.getConfig())
+        assertFailsWith<SerializationException> {
+            repo.updateConfig { it.copy(opacity = 0.6f, bold = true) }
+        }
+        assertEquals(raw, store.readString("danmaku.config"))
         assertEquals(2, logs.size)
-        assertTrue(logs.all { (level, cause) -> level == LogLevel.Warning && cause is kotlinx.serialization.SerializationException })
+        assertTrue(logs.all { (level, cause, context) ->
+            level == LogLevel.Warning && cause is SerializationException && context?.domain == LogDomain.Danmaku
+        })
     }
 
     @Test
-    fun corruptSources_updateRecoversFromBuiltinAndLogsWarning() = runTest {
+    fun corruptSources_updatePropagatesAndPreservesOriginalWithWarningLog() = runTest {
         val store = MemorySettingsStore()
-        store.writeString("danmaku.sources", "{corrupt")
-        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val raw = "{corrupt"
+        store.writeString("danmaku.sources", raw)
+        val logs = mutableListOf<Triple<LogLevel, Throwable?, LogContext?>>()
         val logger = object : AppLogger {
             override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-                logs += level to cause
+                logs += Triple(level, cause, context)
             }
         }
         val repo = RealDanmakuSettingsRepository(settingsStore = store, logger = logger)
@@ -186,57 +193,68 @@ class RealDanmakuSettingsRepositoryTest {
             address = "https://custom.example",
         )
 
-        val updated = repo.updateSources { it + custom }
-
-        assertEquals(listOf("dandanplay", "custom-1"), updated.map { it.providerId })
-        assertEquals(updated, repo.getSources())
+        assertFailsWith<SerializationException> {
+            repo.updateSources { it + custom }
+        }
+        assertEquals(raw, store.readString("danmaku.sources"))
         assertEquals(1, logs.size)
         assertEquals(LogLevel.Warning, logs.single().first)
-        assertTrue(logs.single().second is kotlinx.serialization.SerializationException)
+        assertTrue(logs.single().second is SerializationException)
+        assertEquals(LogDomain.Danmaku, logs.single().third?.domain)
     }
 
     @Test
-    fun corruptBlocklist_getAndUpdateRecoverWithWarningLog() = runTest {
+    fun corruptBlocklist_updatePropagatesAndPreservesOriginalWithWarningLog() = runTest {
         val store = MemorySettingsStore()
-        store.writeString("danmaku.blocklist", "[invalid")
-        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val raw = "[invalid"
+        store.writeString("danmaku.blocklist", raw)
+        val logs = mutableListOf<Triple<LogLevel, Throwable?, LogContext?>>()
         val logger = object : AppLogger {
             override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-                logs += level to cause
+                logs += Triple(level, cause, context)
             }
         }
         val repo = RealDanmakuSettingsRepository(settingsStore = store, logger = logger)
 
         assertTrue(repo.getBlocklist().isEmpty())
-        val entry = BlocklistEntry(pattern = "剧透", isRegex = false, enabled = true)
-        val updated = repo.updateBlocklist { it + entry }
+        assertEquals(raw, store.readString("danmaku.blocklist"))
 
-        assertEquals(listOf(entry), updated)
-        assertEquals(listOf(entry), repo.getBlocklist())
+        val entry = BlocklistEntry(pattern = "剧透", isRegex = false, enabled = true)
+        assertFailsWith<SerializationException> {
+            repo.updateBlocklist { it + entry }
+        }
+        assertEquals(raw, store.readString("danmaku.blocklist"))
         assertEquals(2, logs.size)
-        assertTrue(logs.all { (level, cause) -> level == LogLevel.Warning && cause is kotlinx.serialization.SerializationException })
+        assertTrue(logs.all { (level, cause, context) ->
+            level == LogLevel.Warning && cause is SerializationException && context?.domain == LogDomain.Danmaku
+        })
     }
 
     @Test
-    fun corruptFonts_getAndUpdateRecoverWithWarningLog() = runTest {
+    fun corruptFonts_updatePropagatesAndPreservesOriginalWithWarningLog() = runTest {
         val store = MemorySettingsStore()
-        store.writeString("danmaku.fonts", "not-json")
-        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val raw = "not-json"
+        store.writeString("danmaku.fonts", raw)
+        val logs = mutableListOf<Triple<LogLevel, Throwable?, LogContext?>>()
         val logger = object : AppLogger {
             override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-                logs += level to cause
+                logs += Triple(level, cause, context)
             }
         }
         val repo = RealDanmakuSettingsRepository(settingsStore = store, logger = logger)
 
         assertTrue(repo.getFonts().isEmpty())
-        val font = DanmakuFontEntry(id = "f1", displayName = "思源黑体", fileName = "noto.ttf")
-        val updated = repo.updateFonts { it + font }
+        assertEquals(raw, store.readString("danmaku.fonts"))
 
-        assertEquals(listOf(font), updated)
-        assertEquals(listOf(font), repo.getFonts())
+        val font = DanmakuFontEntry(id = "f1", displayName = "思源黑体", fileName = "noto.ttf")
+        assertFailsWith<SerializationException> {
+            repo.updateFonts { it + font }
+        }
+        assertEquals(raw, store.readString("danmaku.fonts"))
         assertEquals(2, logs.size)
-        assertTrue(logs.all { (level, cause) -> level == LogLevel.Warning && cause is kotlinx.serialization.SerializationException })
+        assertTrue(logs.all { (level, cause, context) ->
+            level == LogLevel.Warning && cause is SerializationException && context?.domain == LogDomain.Danmaku
+        })
     }
 
     private class MemorySettingsStore : SettingsStore {

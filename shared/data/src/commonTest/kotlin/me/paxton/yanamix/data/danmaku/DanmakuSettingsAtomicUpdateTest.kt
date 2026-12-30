@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
@@ -65,32 +66,19 @@ class DanmakuSettingsAtomicUpdateTest {
     }
 
     @Test
-    fun undecodableStoredValuesArePreservedOnReadsAndRecoveredOnExplicitUpdates() = runTest {
+    fun undecodableStoredValuesCannotBeReplacedByDisplayDefaultsDuringAnUpdate() = runTest {
         val store = ControlledStore()
         val raw = "{damaged original"
         listOf("config", "sources", "blocklist", "fonts").forEach { store.values["danmaku.$it"] = raw }
         val repository = RealDanmakuSettingsRepository(store)
 
-        // Reads return defaults without overwriting the stored raw values.
-        assertEquals(DanmakuConfig(), repository.getConfig())
-        assertEquals(listOf(RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID), repository.getSources().map { it.providerId })
-        assertTrue(repository.getBlocklist().isEmpty())
-        assertTrue(repository.getFonts().isEmpty())
+        assertFailsWith<SerializationException> { repository.updateConfig { it.copy(enabled = false) } }
+        assertFailsWith<SerializationException> { repository.updateSources { it + DanmakuSourceEntry("custom", "Custom") } }
+        assertFailsWith<SerializationException> { repository.updateBlocklist { it + BlocklistEntry("new") } }
+        assertFailsWith<SerializationException> { repository.updateFonts { it + DanmakuFontEntry("id", "Font", "font.ttf") } }
+
         assertTrue(store.writes.isEmpty())
         assertTrue(store.values.values.all { it == raw })
-
-        // Explicit updates recover from defaults and persist the user's edit.
-        assertEquals(DanmakuConfig(enabled = false), repository.updateConfig { it.copy(enabled = false) })
-        assertEquals(
-            listOf(RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID, "custom"),
-            repository.updateSources { it + DanmakuSourceEntry("custom", "Custom") }.map { it.providerId },
-        )
-        assertEquals(listOf(BlocklistEntry("new")), repository.updateBlocklist { it + BlocklistEntry("new") })
-        assertEquals(
-            listOf(DanmakuFontEntry("id", "Font", "font.ttf")),
-            repository.updateFonts { it + DanmakuFontEntry("id", "Font", "font.ttf") },
-        )
-        assertEquals(4, store.writes.size)
     }
 
     @Test

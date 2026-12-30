@@ -1,28 +1,7 @@
 package me.paxton.yanamix.data.cache
 
 import app.cash.sqldelight.Query
-import kotlinx.serialization.SerializationException
-import me.paxton.yanamix.data.sync.PendingProgressPayload
 import me.paxton.yanamix.data.sync.decodePendingProgressPayload
-
-/**
- * Decodes a pending SetProgress overlay payload safely.
- *
- * Returns `null` when the payload is missing, malformed JSON, or contains no playback values,
- * allowing callers to fall back to the confirmed cached row instead of failing every media query.
- * Matches the validation rules in `PendingOperationSynchronizer.processProgress()`.
- */
-internal fun decodePendingProgressOverlay(progressPayload: String?): PendingProgressPayload? {
-    if (progressPayload == null) return null
-    val payload = try {
-        decodePendingProgressPayload(progressPayload)
-    } catch (_: SerializationException) {
-        return null
-    }
-    return payload.takeIf {
-        it.positionMs != null || it.durationMs != null || it.lastPlayedEpochMs != null
-    }
-}
 
 /**
  * Reads the effective user state: the confirmed row with Pending/InFlight favorite and watched
@@ -52,7 +31,13 @@ internal fun CachedMediaUserStateQueries.selectEffectiveUserStates(
         progressPayload,
         ->
         val progress = if (progressId != null && (watchedId == null || progressId > watchedId)) {
-            decodePendingProgressOverlay(progressPayload)
+            requireNotNull(progressPayload) { "SetProgress payload is missing." }
+                .let(::decodePendingProgressPayload)
+                .also { payload ->
+                    require(payload.positionMs != null || payload.durationMs != null || payload.lastPlayedEpochMs != null) {
+                        "SetProgress payload must contain at least one playback value."
+                    }
+                }
         } else {
             null
         }

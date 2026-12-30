@@ -207,7 +207,8 @@ class SettingsRepositoryTest {
     @Test
     fun corruptRecommendationPreferencesFallsBackToDefaultAndContinuesLoadingMediaImageQuality() = runTest {
         val store = MemorySettingsStore()
-        store.writeString(SettingsRepository.KeyCrossServerRecommendationPreferences, "{corrupt json")
+        val raw = "{corrupt json"
+        store.writeString(SettingsRepository.KeyCrossServerRecommendationPreferences, raw)
         store.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.High.name)
         val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
         val logger = object : AppLogger {
@@ -224,9 +225,37 @@ class SettingsRepositoryTest {
 
         assertEquals(CrossServerRecommendationPreferences(), repository.crossServerRecommendationPreferences.value)
         assertEquals(MediaImageQuality.High, repository.mediaImageQuality.value)
+        assertEquals(raw, store.readString(SettingsRepository.KeyCrossServerRecommendationPreferences))
         assertEquals(1, logs.size)
         assertEquals(LogLevel.Warning, logs.single().first)
         assertTrue(logs.single().second is SerializationException)
+    }
+
+    @Test
+    fun invalidEnumInRecommendationPreferencesFallsBackToDefaultWithoutOverwritingStoredValue() = runTest {
+        val store = MemorySettingsStore()
+        val raw = """{"mode":"UNKNOWN_MODE"}"""
+        store.writeString(SettingsRepository.KeyCrossServerRecommendationPreferences, raw)
+        store.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.High.name)
+        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logs += level to cause
+            }
+        }
+
+        val repository = SettingsRepository(
+            store = store,
+            scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+            logger = logger,
+        )
+
+        assertEquals(CrossServerRecommendationPreferences(), repository.crossServerRecommendationPreferences.value)
+        assertEquals(MediaImageQuality.High, repository.mediaImageQuality.value)
+        assertEquals(raw, store.readString(SettingsRepository.KeyCrossServerRecommendationPreferences))
+        assertEquals(1, logs.size)
+        assertEquals(LogLevel.Warning, logs.single().first)
+        assertTrue(logs.single().second is IllegalArgumentException)
     }
 
     private class MemorySettingsStore : SettingsStore {
