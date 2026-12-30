@@ -81,6 +81,39 @@ class WatchHistoryCardDisplayTest {
     }
 
     @Test
+    fun cumulativeMinuteSecondFormatCoversBoundaryMinutesAndRemainingTime() {
+        val fiftyNineMin = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-59")),
+            title = "59m Boundary",
+            type = MediaType.Movie,
+            runtime = 100.minutes,
+            watchedState = watchedState("movie-59", 59.minutes, 100.minutes),
+        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        assertEquals("59:00 / 100:00", fiftyNineMin.progressTimeLabel)
+        assertEquals("41:00", fiftyNineMin.remainingLabel)
+
+        val sixtyMin = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-60")),
+            title = "60m Boundary",
+            type = MediaType.Movie,
+            runtime = 100.minutes,
+            watchedState = watchedState("movie-60", 60.minutes, 100.minutes),
+        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        assertEquals("60:00 / 100:00", sixtyMin.progressTimeLabel)
+        assertEquals("40:00", sixtyMin.remainingLabel)
+
+        val overHourRemaining = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-long")),
+            title = "Long Movie",
+            type = MediaType.Movie,
+            runtime = 148.minutes,
+            watchedState = watchedState("movie-long", 45.minutes, 148.minutes),
+        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        assertEquals("45:00 / 148:00", overHourRemaining.progressTimeLabel)
+        assertEquals("103:00", overHourRemaining.remainingLabel)
+    }
+
+    @Test
     fun minuteSecondLabelsPadBothMinutesAndSeconds() {
         val item = MediaItem(
             ref = MediaRef(serverId, MediaId("movie-2")),

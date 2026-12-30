@@ -13,6 +13,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 
 class ServerCardDisplayTest {
     private val strings = ServerCardStatusStrings(
@@ -22,7 +23,7 @@ class ServerCardDisplayTest {
         showLastPlayed = "显示上次观看时间",
         signedOut = "未登录",
         loginExpired = "登录失效",
-        lastPlayedDays = { "${it}天前" },
+        lastPlayedDays = serverCardStatusStrings(AppDisplayLanguage.SimplifiedChinese).lastPlayedDays,
         movies = "电影数量",
         series = "剧集数量",
         type = { type -> when (type) { ServerType.Emby -> "Emby"; ServerType.Jellyfin -> "Jellyfin"; else -> "未知" } },
@@ -106,6 +107,7 @@ class ServerCardDisplayTest {
     @Test
     fun lastPlayedTextOnlyUsesWholeDaysAndHidesUnavailableValues() {
         val now = kotlin.time.Instant.parse("2026-07-12T12:00:00Z")
+        val englishStrings = serverCardStatusStrings(AppDisplayLanguage.English)
 
         assertEquals(
             "3天前",
@@ -123,6 +125,7 @@ class ServerCardDisplayTest {
                 strings,
             ),
         )
+        // 未来时间（服务端/客户端时钟偏差）按 0 天显示（ADR-0042 v1.4）。
         assertEquals(
             "0天前",
             serverCardLastPlayedText(
@@ -131,8 +134,79 @@ class ServerCardDisplayTest {
                 strings,
             ),
         )
+        // 跨午夜未满一天（昨天 23:55 到今天 00:05）：仍按整天数显示 0天前 / 0d ago，不误标为「今天」。
+        val afterMidnight = kotlin.time.Instant.parse("2026-07-12T00:05:00Z")
+        val beforeMidnight = kotlin.time.Instant.parse("2026-07-11T23:55:00Z")
+        assertEquals(
+            "0天前",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(beforeMidnight),
+                afterMidnight,
+                strings,
+            ),
+        )
+        assertEquals(
+            "0d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(beforeMidnight),
+                afterMidnight,
+                englishStrings,
+            ),
+        )
+        // 恰满一天（整 24 小时）：显示 1天前 / 1d ago。
+        assertEquals(
+            "1天前",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-11T12:00:00Z")),
+                now,
+                strings,
+            ),
+        )
+        assertEquals(
+            "1d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-11T12:00:00Z")),
+                now,
+                englishStrings,
+            ),
+        )
+        assertEquals(
+            "0d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-12T11:00:00Z")),
+                now,
+                englishStrings,
+            ),
+        )
+        assertEquals(
+            "0d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-13T12:00:00Z")),
+                now,
+                englishStrings,
+            ),
+        )
+        assertEquals(
+            "3d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-09T11:59:59Z")),
+                now,
+                englishStrings,
+            ),
+        )
         assertEquals(null, serverCardLastPlayedText(ServerCardFieldState.Ready(null), now, strings))
         assertEquals(null, serverCardLastPlayedText(ServerCardFieldState.Loading, now, strings))
+    }
+
+    @Test
+    fun collectionCountsFormatLargeNumbersWithLocaleGrouping() {
+        val counts = ServerCardFieldState.Ready(
+            ServerCardCollectionCounts(movieCount = 1234, seriesCount = 56789),
+        )
+        assertEquals("1,234", serverCardMovieCountText(counts, AppDisplayLanguage.English))
+        assertEquals("56,789", serverCardSeriesCountText(counts, AppDisplayLanguage.English))
+        assertEquals("1.234", serverCardMovieCountText(counts, AppDisplayLanguage.German))
+        assertEquals("56.789", serverCardSeriesCountText(counts, AppDisplayLanguage.German))
     }
 
     @Test

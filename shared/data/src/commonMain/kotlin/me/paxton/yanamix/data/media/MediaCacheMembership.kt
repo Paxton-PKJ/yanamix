@@ -121,6 +121,7 @@ internal class MediaCacheMembership(
                     commitIfCurrent = commitIfCurrent,
                     kind = CachedContentKind.Browse,
                     intent = CacheRefreshIntent.ForceRefresh,
+                    writeEpoch = writeEpoch,
                     participationTiming = participation,
                 ),
                 value = Unit,

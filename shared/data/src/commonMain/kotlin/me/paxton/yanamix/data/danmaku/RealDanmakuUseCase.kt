@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.danmaku
 
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -111,7 +112,7 @@ class RealDanmakuUseCase(
                                 logger?.log(
                                     LogLevel.Info,
                                     TAG,
-                                    "源=${entry.name} 最佳候选分数 ${"%.2f".format(bestScore)} 低于阈值 " +
+                                    "源=${entry.name} 最佳候选分数 ${String.format(Locale.ROOT, "%.2f", bestScore)} 低于阈值 " +
                                         "$MATCH_ACCEPT_THRESHOLD，跳过该源。best='${best.title}'",
                                     context = LogContext(
                                         domain = LogDomain.Danmaku,
@@ -123,7 +124,7 @@ class RealDanmakuUseCase(
                             logger?.log(
                                 LogLevel.Info,
                                 TAG,
-                                "源=${entry.name} 命中: '${best.title}' 分数=${"%.2f".format(bestScore)} " +
+                                "源=${entry.name} 命中: '${best.title}' 分数=${String.format(Locale.ROOT, "%.2f", bestScore)} " +
                                     "(query.title='${query.title}', season=${query.season}, episode=${query.episode})",
                                 context = LogContext(
                                     domain = LogDomain.Danmaku,

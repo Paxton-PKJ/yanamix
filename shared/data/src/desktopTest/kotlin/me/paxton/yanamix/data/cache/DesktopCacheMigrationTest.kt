@@ -801,14 +801,16 @@ class DesktopCacheMigrationTest {
                 }
             }
             val cache = YanamixCache(driver)
+            val sqlCacheLifecycle = SqlCacheLifecycle(cache)
             val commits = me.paxton.yanamix.data.media.MediaCacheCommitPipeline(
+                sqlCacheLifecycle = sqlCacheLifecycle,
                 inFlightCoordinator = me.paxton.yanamix.data.media.CacheInFlightCoordinator(),
                 monotonicClock = { 0L },
                 logger = logger,
                 readSession = { null },
             )
             val writes = me.paxton.yanamix.data.media.MediaCacheWrites(
-                sqlCacheLifecycle = SqlCacheLifecycle(cache),
+                sqlCacheLifecycle = sqlCacheLifecycle,
                 sharedScopeMediaGc = me.paxton.yanamix.data.media.SharedScopeMediaGc(driver),
                 clock = { 2_000L },
                 logger = logger,
@@ -1519,14 +1521,16 @@ class DesktopCacheMigrationTest {
         driver: SqlDriver,
         logger: AppLogger,
     ): me.paxton.yanamix.data.media.MediaCacheWrites {
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
         val commits = me.paxton.yanamix.data.media.MediaCacheCommitPipeline(
+            sqlCacheLifecycle = sqlCacheLifecycle,
             inFlightCoordinator = me.paxton.yanamix.data.media.CacheInFlightCoordinator(),
             monotonicClock = { 0L },
             logger = logger,
             readSession = { null },
         )
         return me.paxton.yanamix.data.media.MediaCacheWrites(
-            sqlCacheLifecycle = SqlCacheLifecycle(cache),
+            sqlCacheLifecycle = sqlCacheLifecycle,
             sharedScopeMediaGc = me.paxton.yanamix.data.media.SharedScopeMediaGc(driver),
             clock = { 2_000L },
             logger = logger,

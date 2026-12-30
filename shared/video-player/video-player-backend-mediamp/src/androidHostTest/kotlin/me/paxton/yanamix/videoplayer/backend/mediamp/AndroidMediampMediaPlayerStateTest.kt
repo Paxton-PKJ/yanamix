@@ -366,7 +366,7 @@ class AndroidMediampMediaPlayerStateTest {
         }
         val completedState = PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed)
         assertTrue(dispatcher.emitForSession(sessionEpoch, completedState))
-        assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PlaybackCompleted))
+        assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PlaybackCompleted()))
 
         // Unblock the slow collector and drain all events.
         gate.complete(Unit)
@@ -387,7 +387,7 @@ class AndroidMediampMediaPlayerStateTest {
                 resumeEvent,
                 PlayerEvent.PositionChanged(PlayerPosition(3_000.milliseconds)),
                 completedState,
-                PlayerEvent.PlaybackCompleted,
+                PlayerEvent.PlaybackCompleted(),
             ),
             collected,
         )
@@ -475,7 +475,7 @@ class AndroidMediampMediaPlayerStateTest {
         epoch.invalidate()
         dispatcher.endSession()
         assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(PlayerPosition(11_000.milliseconds))))
-        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted))
+        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted()))
         dispatcher.emitLifecycle(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped))
         // Drain Session 1 + Stopped on the caught-up live collector before switching to Session 2.
         testScheduler.advanceUntilIdle()
@@ -490,7 +490,7 @@ class AndroidMediampMediaPlayerStateTest {
         // Late callbacks from superseded Session 1 must be rejected and never reach live or late collectors.
         assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(PlayerPosition(99_000.milliseconds))))
         assertFalse(dispatcher.emitForSession(session1, PlayerEvent.SeekCompleted(PlayerPosition(50_000.milliseconds))))
-        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted))
+        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted()))
         assertFalse(
             dispatcher.emitForSession(
                 session1,
@@ -657,13 +657,13 @@ class AndroidMediampMediaPlayerStateTest {
         assertTrue(dispatcher.emitForSession(session1, PlayerEvent.SeekCompleted(PlayerPosition(15_000.milliseconds))))
         assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(PlayerPosition(20_000.milliseconds))))
         assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed)))
-        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted))
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted()))
 
         // End session 1 and emit session 1's terminal error/stopped callbacks before switching.
         epoch.invalidate()
         val endedBeforeError = dispatcher.endSession()
         assertEquals(20_000.milliseconds, endedBeforeError.latestPosition)
-        assertEquals(PlayerEvent.PlaybackCompleted, endedBeforeError.terminalEvent)
+        assertEquals(PlayerEvent.PlaybackCompleted(), endedBeforeError.terminalEvent)
         assertTrue(endedBeforeError.playingObserved)
         assertTrue(dispatcher.emitTerminalForSession(session1, PlayerEvent.StateChanged(PlayerState.Completed, PlayerState.Error)))
         assertTrue(dispatcher.emitTerminalForSession(session1, PlayerEvent.ErrorOccurred(oldError)))
@@ -741,7 +741,7 @@ class AndroidMediampMediaPlayerStateTest {
         val completedState = PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed)
         assertTrue(dispatcher.emitForSession(session1, finalPos))
         assertTrue(dispatcher.emitForSession(session1, completedState))
-        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted))
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted()))
         dispatcher.endSession()
         val stoppedState = PlayerEvent.StateChanged(PlayerState.Completed, PlayerState.Stopped)
         assertTrue(dispatcher.emitTerminalForSession(session1, stoppedState))
@@ -755,7 +755,7 @@ class AndroidMediampMediaPlayerStateTest {
                 PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing),
                 finalPos,
                 completedState,
-                PlayerEvent.PlaybackCompleted,
+                PlayerEvent.PlaybackCompleted(),
                 stoppedState,
             ),
             collected,
@@ -818,7 +818,7 @@ class AndroidMediampMediaPlayerStateTest {
         val terminalError = PlayerError.PlaybackFailed("terminal io failure")
         assertTrue(dispatcher.emitForSession(sessionEpoch, finalPosition))
         assertTrue(dispatcher.emitForSession(sessionEpoch, completedState))
-        assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PlaybackCompleted))
+        assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PlaybackCompleted()))
         assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.ErrorOccurred(terminalError)))
 
         assertTrue(
@@ -838,7 +838,7 @@ class AndroidMediampMediaPlayerStateTest {
         // Irreplaceable critical & terminal facts must still be delivered in causal order (never DROP_OLDEST).
         assertTrue(collected.contains(PlayerEvent.TracksChanged(tracks, userSelection, TrackChangeOrigin.User)))
         assertTrue(collected.contains(seekCheckpoint))
-        assertTrue(collected.contains(PlayerEvent.PlaybackCompleted))
+        assertTrue(collected.contains(PlayerEvent.PlaybackCompleted()))
         assertTrue(collected.contains(PlayerEvent.ErrorOccurred(terminalError)))
         val completedIndex = collected.indexOf(completedState)
         assertTrue(completedIndex > 0)
@@ -855,7 +855,7 @@ class AndroidMediampMediaPlayerStateTest {
         assertTrue(lateCollected.size <= AndroidMediampEventDispatcher.MAX_REPLAY_SLOTS)
         assertTrue(lateCollected.contains(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
         assertTrue(lateCollected.contains(PlayerEvent.TracksChanged(tracks, userSelection, TrackChangeOrigin.User)))
-        assertTrue(lateCollected.contains(PlayerEvent.PlaybackCompleted))
+        assertTrue(lateCollected.contains(PlayerEvent.PlaybackCompleted()))
         assertTrue(lateCollected.contains(PlayerEvent.ErrorOccurred(terminalError)))
     }
 
@@ -1058,7 +1058,7 @@ class AndroidMediampMediaPlayerStateTest {
             ),
         )
         assertTrue(dispatcherA.emitForSession(1L, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed)))
-        assertTrue(dispatcherA.emitForSession(1L, PlayerEvent.PlaybackCompleted))
+        assertTrue(dispatcherA.emitForSession(1L, PlayerEvent.PlaybackCompleted()))
         assertTrue(dispatcherA.totalSubscriberCompactionCount() > 0)
 
         gateA.complete(Unit)
@@ -1072,7 +1072,7 @@ class AndroidMediampMediaPlayerStateTest {
             when (event) {
                 is PlayerEvent.PositionChanged -> posA = event.position
                 is PlayerEvent.StateChanged -> if (event.to == PlayerState.Paused) consumedPausesA += posA
-                PlayerEvent.PlaybackCompleted -> consumedCompletedPos = posA
+                is PlayerEvent.PlaybackCompleted -> consumedCompletedPos = posA
                 else -> Unit
             }
         }
@@ -1301,14 +1301,14 @@ class AndroidMediampMediaPlayerStateTest {
         // 2. Completion path
         assertTrue(dispatcher.emitForSession(sessionA, PlayerEvent.PositionChanged(PlayerPosition(90_000.milliseconds))))
         assertTrue(dispatcher.emitForSession(sessionA, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed)))
-        assertTrue(dispatcher.emitForSession(sessionA, PlayerEvent.PlaybackCompleted))
+        assertTrue(dispatcher.emitForSession(sessionA, PlayerEvent.PlaybackCompleted()))
         assertEquals(
             PlayerSessionSnapshot(
                 sessionEpoch = sessionA,
                 playingObserved = true,
                 latestPosition = 90_000.milliseconds,
                 latestUserTrackSelection = userTrackEvent,
-                terminalEvent = PlayerEvent.PlaybackCompleted,
+                terminalEvent = PlayerEvent.PlaybackCompleted(),
             ),
             dispatcher.currentSessionSnapshot(),
         )
