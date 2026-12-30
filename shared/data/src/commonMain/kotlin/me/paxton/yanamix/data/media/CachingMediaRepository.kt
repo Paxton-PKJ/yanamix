@@ -8,6 +8,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,6 +27,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlin.coroutines.CoroutineContext
@@ -130,7 +135,17 @@ class CachingMediaRepository internal constructor(
      * 的替身牵着走。做成可注入是为了让测试能用**可控**时间源造出确定的阶段时长，而不靠 sleep。
      */
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
+    /**
+     * 批量归属解析（[resolveItemLibraryIds]）未命中缓存时并发回源 `GET /Items/{Id}/Ancestors` 的并发上限。
+     * 必须设限：避免冷缓存 100+ 条目同时扇出压垮媒体服务端或耗尽连接池；做成可注入参数便于测试与调优。
+     */
+    private val attributionResolveConcurrency: Int = DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY,
 ) : MediaRepository, CachedMediaSummarySource {
+    init {
+        require(attributionResolveConcurrency > 0) {
+            "attributionResolveConcurrency must be positive, got $attributionResolveConcurrency"
+        }
+    }
     private val cache = sqlCacheLifecycle.sqlCache
     private val commits = MediaCacheCommitPipeline(inFlightCoordinator, monotonicClock, logger, ::readSession)
     private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
@@ -1027,12 +1042,18 @@ class CachingMediaRepository internal constructor(
             try {
                 commits.runObservedCacheWriteLock(writeLock) {
                     cache.transaction {
+                        // 分批查询已有归属以去重（每批 <= 500 避开 SQLite 999 参数上限），单次事务内完成写入。
+                        val existingByItemId = buildMap<String, String> {
+                            entries.keys.map { it.value }.chunked(ATTRIBUTION_QUERY_CHUNK_SIZE).forEach { chunk ->
+                                cache.itemLibraryAttributionQueries
+                                    .selectLibraryIdByItemIds(scope.serverId.value, scope.userId.value, chunk)
+                                    .executeAsList()
+                                    .forEach { row -> put(row.item_id, row.library_id) }
+                            }
+                        }
                         entries.forEach { (itemId, libraryId) ->
-                            val existing = cache.itemLibraryAttributionQueries
-                                .selectByServerAndItem(scope.serverId.value, scope.userId.value, itemId.value)
-                                .executeAsOneOrNull()
                             // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
-                            if (existing == libraryId.value) return@forEach
+                            if (existingByItemId[itemId.value] == libraryId.value) return@forEach
                             cache.itemLibraryAttributionQueries.insertOrReplace(
                                 server_id = scope.serverId.value,
                                 user_id = scope.userId.value,
@@ -1071,6 +1092,73 @@ class CachingMediaRepository internal constructor(
                 DomainResult.Success(libraryId)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    // 批量解析条目所属顶层库（ADR-0035）：单次读会话 + 分块批量读本地归属缓存 + 仅对未命中条目做有界并发回源
+    // + 单次写锁事务落库。单条语义与 [resolveItemLibraryId] 完全等价。
+    override suspend fun resolveItemLibraryIds(
+        serverId: ServerId,
+        itemIds: Set<MediaId>,
+    ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+        if (itemIds.isEmpty()) return DomainResult.Success(emptyMap())
+        return withStorageErrorMapping(storageContext) {
+            val session = readSession(serverId)
+                ?: return@withStorageErrorMapping unauthorized(serverId)
+            val scope = CacheScope(serverId, session.user.id)
+            val cachedById = LinkedHashMap<MediaId, LibraryId>()
+            // 按 500 分块：SQLite 旧版本（Android < 3.32）单条语句绑定参数上限为 999，
+            // 叠加 server_id/user_id 后 500 留足安全余量，且分块不截断、不改变语义。
+            itemIds.map { it.value }.chunked(ATTRIBUTION_QUERY_CHUNK_SIZE).forEach { chunk ->
+                cache.itemLibraryAttributionQueries
+                    .selectLibraryIdByItemIds(scope.serverId.value, scope.userId.value, chunk)
+                    .executeAsList()
+                    .forEach { row -> cachedById[MediaId(row.item_id)] = LibraryId(row.library_id) }
+            }
+
+            val results = LinkedHashMap<MediaId, DomainResult<LibraryId?>>(itemIds.size)
+            val missedIds = ArrayList<MediaId>()
+            for (itemId in itemIds) {
+                val cached = cachedById[itemId]
+                if (cached != null) {
+                    results[itemId] = DomainResult.Success(cached)
+                } else {
+                    missedIds += itemId
+                }
+            }
+
+            if (missedIds.isNotEmpty()) {
+                val semaphore = Semaphore(attributionResolveConcurrency)
+                val resolvedFromDatasource = coroutineScope {
+                    missedIds.map { itemId ->
+                        async {
+                            semaphore.withPermit {
+                                val ref = MediaRef(serverId, itemId)
+                                val resolved = when (val dsResult = datasource.resolveLibraryId(session, ref)) {
+                                    is DatasourceResult.Success -> DomainResult.Success(dsResult.value)
+                                    is DatasourceResult.Failure -> DomainResult.Failure(dsResult.error.toDomainError())
+                                }
+                                itemId to resolved
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val toCache = LinkedHashMap<MediaId, LibraryId>()
+                for ((itemId, resolved) in resolvedFromDatasource) {
+                    results[itemId] = resolved
+                    if (resolved is DomainResult.Success) {
+                        val libraryId = resolved.value
+                        if (libraryId != null) {
+                            toCache[itemId] = libraryId
+                        }
+                    }
+                }
+                if (toCache.isNotEmpty()) {
+                    cacheItemLibraryAttribution(serverId, toCache)
+                }
+            }
+
+            DomainResult.Success(results)
         }
     }
 
@@ -1715,5 +1803,10 @@ class CachingMediaRepository internal constructor(
         val cacheCommitted: Boolean,
     )
 
-
+    companion object {
+        // 单条 selectLibraryIdByItemIds 语句的 item_id 分块上限（远低于 SQLite 999 参数上限）。
+        internal const val ATTRIBUTION_QUERY_CHUNK_SIZE = 500
+        // 冷缓存归属回源的默认并发上限（6~8 区间，避免压垮媒体服务器连接池）。
+        internal const val DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY = 8
+    }
 }

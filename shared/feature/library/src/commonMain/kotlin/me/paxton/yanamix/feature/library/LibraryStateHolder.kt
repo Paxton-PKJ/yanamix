@@ -930,23 +930,28 @@ class LibraryStateHolder(
         items: List<MediaItem>,
         topLevelLibraryIds: Set<LibraryId> = knownLibraryIds,
     ): Map<MediaId, LibraryId> {
-        val resolved = mutableMapOf<MediaId, LibraryId>()
+        val idsToResolve = linkedSetOf<MediaId>()
         for (item in items) {
-            val (refToResolve, key) = when (item.type) {
-                MediaType.Episode -> {
-                    val seriesRef = item.seriesRef ?: continue
-                    seriesRef to seriesRef.mediaId
-                }
+            val key = when (item.type) {
+                MediaType.Episode -> item.seriesRef?.mediaId ?: continue
                 else -> {
                     val own = item.libraryId
                     if (own != null && own in topLevelLibraryIds) continue
-                    item.ref to item.ref.mediaId
+                    item.ref.mediaId
                 }
             }
-            if (itemLibraryById.containsKey(key) || resolved.containsKey(key)) continue
-            when (val result = mediaRepo.resolveItemLibraryId(refToResolve)) {
-                is DomainResult.Success -> result.value?.let { resolved[key] = it }
-                is DomainResult.Failure -> Unit // 解析失败不入表 -> 保留该条目
+            if (itemLibraryById.containsKey(key)) continue
+            idsToResolve += key
+        }
+        if (idsToResolve.isEmpty()) return emptyMap()
+        val batchResult = when (val result = mediaRepo.resolveItemLibraryIds(serverId, idsToResolve)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return emptyMap() // 解析失败不入表 -> 保留该条目
+        }
+        val resolved = mutableMapOf<MediaId, LibraryId>()
+        for ((key, entry) in batchResult) {
+            if (entry is DomainResult.Success) {
+                entry.value?.let { resolved[key] = it }
             }
         }
         return resolved

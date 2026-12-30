@@ -72,6 +72,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -352,9 +353,15 @@ class SearchStateHolder(
     private suspend fun filterByVisibleCategories(results: List<SearchResult>): List<SearchResult> {
         val hiddenContext = loadHiddenLibraryContext() ?: return results
         if (hiddenContext.hiddenIds.isEmpty()) return results
+        val unresolvedIds = linkedSetOf<MediaId>()
+        for (result in results) {
+            val media = (result as? SearchResult.Media)?.item ?: continue
+            unresolvedMediaId(media, hiddenContext.knownLibraryIds)?.let { unresolvedIds += it }
+        }
+        val resolvedById = resolveBatchOrEmpty(unresolvedIds)
         return results.filter { result ->
             val media = (result as? SearchResult.Media)?.item ?: return@filter true
-            val resolved = resolveTopLevelLibraryId(media, hiddenContext.knownLibraryIds)
+            val resolved = resolvedTopLevelLibraryId(media, hiddenContext.knownLibraryIds, resolvedById)
             resolved == null || resolved !in hiddenContext.hiddenIds
         }
     }
@@ -378,15 +385,20 @@ class SearchStateHolder(
 
     /**
      * 搜索建议同样套用可见分类过滤（ADR-0034）。
-     * 有顶层库 id 直接判；否则用 mediaId 走 resolveItemLibraryId；仍无归属则保留。
+     * 有顶层库 id 直接判；否则按 mediaId 批量走 resolveItemLibraryIds；仍无归属则保留。
      */
     private suspend fun filterSuggestionsByVisibleCategories(
         suggestions: List<SearchSuggestion>,
     ): List<SearchSuggestion> {
         val hiddenContext = loadHiddenLibraryContext() ?: return suggestions
         if (hiddenContext.hiddenIds.isEmpty()) return suggestions
+        val unresolvedIds = linkedSetOf<MediaId>()
+        for (suggestion in suggestions) {
+            unresolvedSuggestionMediaId(suggestion, hiddenContext.knownLibraryIds)?.let { unresolvedIds += it }
+        }
+        val resolvedById = resolveBatchOrEmpty(unresolvedIds)
         return suggestions.filter { suggestion ->
-            val resolved = resolveSuggestionLibraryId(suggestion, hiddenContext.knownLibraryIds)
+            val resolved = resolvedSuggestionLibraryId(suggestion, hiddenContext.knownLibraryIds, resolvedById)
             resolved == null || resolved !in hiddenContext.hiddenIds
         }
     }
@@ -413,34 +425,65 @@ class SearchStateHolder(
         return HiddenLibraryContext(hiddenIds = hiddenIds, knownLibraryIds = knownLibraryIds)
     }
 
-    private suspend fun resolveTopLevelLibraryId(
-        item: MediaItem,
-        knownLibraryIds: Set<LibraryId>,
-    ): LibraryId? {
-        val own = item.libraryId
-        if (own != null && own in knownLibraryIds) return own
-        val refToResolve = when (item.type) {
-            MediaType.Episode -> item.seriesRef ?: return null
-            else -> item.ref
-        }
-        return when (val result = mediaRepo.resolveItemLibraryId(refToResolve)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> null
+    private suspend fun resolveBatchOrEmpty(
+        unresolvedIds: Set<MediaId>,
+    ): Map<MediaId, DomainResult<LibraryId?>> {
+        if (unresolvedIds.isEmpty()) return emptyMap()
+        return when (val batch = mediaRepo.resolveItemLibraryIds(serverId, unresolvedIds)) {
+            is DomainResult.Success -> batch.value
+            is DomainResult.Failure -> emptyMap()
         }
     }
 
-    private suspend fun resolveSuggestionLibraryId(
+    private fun unresolvedMediaId(
+        item: MediaItem,
+        knownLibraryIds: Set<LibraryId>,
+    ): MediaId? {
+        val own = item.libraryId
+        if (own != null && own in knownLibraryIds) return null
+        return when (item.type) {
+            MediaType.Episode -> item.seriesRef?.mediaId
+            else -> item.ref.mediaId
+        }
+    }
+
+    private fun resolvedTopLevelLibraryId(
+        item: MediaItem,
+        knownLibraryIds: Set<LibraryId>,
+        resolvedById: Map<MediaId, DomainResult<LibraryId?>>,
+    ): LibraryId? {
+        val own = item.libraryId
+        if (own != null && own in knownLibraryIds) return own
+        val idToResolve = when (item.type) {
+            MediaType.Episode -> item.seriesRef?.mediaId ?: return null
+            else -> item.ref.mediaId
+        }
+        return when (val result = resolvedById[idToResolve]) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure, null -> null
+        }
+    }
+
+    private fun unresolvedSuggestionMediaId(
         suggestion: SearchSuggestion,
         knownLibraryIds: Set<LibraryId>,
+    ): MediaId? {
+        val own = suggestion.libraryId
+        if (own != null && own in knownLibraryIds) return null
+        return suggestion.mediaId
+    }
+
+    private fun resolvedSuggestionLibraryId(
+        suggestion: SearchSuggestion,
+        knownLibraryIds: Set<LibraryId>,
+        resolvedById: Map<MediaId, DomainResult<LibraryId?>>,
     ): LibraryId? {
         val own = suggestion.libraryId
         if (own != null && own in knownLibraryIds) return own
         val mediaId = suggestion.mediaId ?: return null
-        return when (
-            val result = mediaRepo.resolveItemLibraryId(MediaRef(serverId, mediaId))
-        ) {
+        return when (val result = resolvedById[mediaId]) {
             is DomainResult.Success -> result.value
-            is DomainResult.Failure -> null
+            is DomainResult.Failure, null -> null
         }
     }
 

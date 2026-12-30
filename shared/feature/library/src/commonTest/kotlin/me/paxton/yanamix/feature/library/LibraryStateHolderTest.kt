@@ -9,6 +9,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -100,6 +106,11 @@ class LibraryStateHolderTest {
                 attributionRelease.await()
                 return DomainResult.Success(library.id)
             }
+            override suspend fun resolveItemLibraryIds(
+                serverId: ServerId,
+                itemIds: Set<MediaId>,
+            ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> =
+                DomainResult.Success(itemIds.associateWith { resolveItemLibraryId(MediaRef(serverId, it)) })
         }
         try {
             val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, owner, TestDataChangeBus())
@@ -615,6 +626,193 @@ class LibraryStateHolderTest {
         owner.advanceUntilIdle()
         assertTrue(holder.categories.value.isEmpty())
         assertIs<LibraryUiState.Loading>(holder.state.value)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun resolveAttributionUsesSingleBatchCallSkipsKnownIdsAndIgnoresFailures() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libVisible = lib("lib-visible", "电影")
+        val libHidden = lib("lib-hidden", "番剧")
+        val watchHistory = listOf(
+            movie("m-direct", libVisible.id.value),
+            episode("ep-vis-1", seriesId = "series-vis"),
+            episode("ep-vis-2", seriesId = "series-vis"),
+            episode("ep-hid", seriesId = "series-hid"),
+            episode("ep-fail", seriesId = "series-fail"),
+            movie("m-sub-hid", libraryId = "subfolder-1"),
+        )
+        var singleCalls = 0
+        val batchCalls = mutableListOf<Set<MediaId>>()
+        val base = FakeMediaRepository(
+            libraries = listOf(libVisible, libHidden),
+            watchHistory = watchHistory,
+            sectionsByLibrary = mapOf(
+                libVisible.id to listOf(movie("rail-v", libVisible.id.value)),
+                libHidden.id to listOf(movie("rail-h", libHidden.id.value)),
+            ),
+        )
+        val repo = object : MediaRepository by base {
+            override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> {
+                singleCalls++
+                return DomainResult.Success(null)
+            }
+
+            override suspend fun resolveItemLibraryIds(
+                serverId: ServerId,
+                itemIds: Set<MediaId>,
+            ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+                batchCalls += itemIds.toSet()
+                return DomainResult.Success(
+                    itemIds.associateWith { id ->
+                        when (id.value) {
+                            "series-vis" -> DomainResult.Success(libVisible.id)
+                            "series-hid", "m-sub-hid" -> DomainResult.Success(libHidden.id)
+                            "series-fail" -> DomainResult.Failure(
+                                me.paxton.yanamix.domain.error.DomainError.ExternalFailure("attribution failed"),
+                            )
+                            else -> DomainResult.Success(null)
+                        }
+                    },
+                )
+            }
+        }
+        val prefRepo = MemoryCategoryPreferenceRepository(
+            mapOf(
+                serverId to LibraryCategoryPreference(
+                    entries = listOf(
+                        me.paxton.yanamix.domain.settings.LibraryCategoryVisibility(libVisible.id, visible = true),
+                        me.paxton.yanamix.domain.settings.LibraryCategoryVisibility(libHidden.id, visible = false),
+                    ),
+                ),
+            ),
+        )
+        val holder = LibraryStateHolder(repo, prefRepo, serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+
+        val content = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(
+            listOf("m-direct", "ep-vis-1", "ep-vis-2", "ep-fail"),
+            content.watchHistoryItems.map { it.ref.mediaId.value },
+        )
+        assertEquals(0, singleCalls, "LibraryStateHolder must not call sequential resolveItemLibraryId")
+        assertEquals(
+            listOf(setOf(MediaId("series-vis"), MediaId("series-hid"), MediaId("series-fail"), MediaId("m-sub-hid"))),
+            batchCalls,
+        )
+
+        // Second refresh with same items plus one new series: already-attributed IDs in itemLibraryById are skipped.
+        base.watchHistoryOverride = watchHistory + episode("ep-new", seriesId = "series-new")
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(0, singleCalls)
+        assertEquals(
+            listOf(
+                setOf(MediaId("series-vis"), MediaId("series-hid"), MediaId("series-fail"), MediaId("m-sub-hid")),
+                setOf(MediaId("series-fail"), MediaId("series-new")),
+            ),
+            batchCalls,
+        )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun benchmarkLibraryAttributionPhaseBeforeAndAfterFor100WarmAnd100ColdItems() = runTest {
+        val libA = lib("lib-a", "电影")
+        val libB = lib("lib-b", "剧集")
+        val items = (1..100).map { idx -> episode("ep-$idx", seriesId = "series-$idx") }
+
+        suspend fun runAttributionPhase(
+            coldDelayMs: Long,
+            boundedParallelConcurrency: Int?,
+        ): Triple<Long, Int, Int> {
+            val scope = TestScope(StandardTestDispatcher(testScheduler))
+            var inFlight = 0
+            var peak = 0
+            var batchCalls = 0
+            val base = FakeMediaRepository(
+                libraries = listOf(libA, libB),
+                watchHistory = items,
+                sectionsByLibrary = mapOf(
+                    libA.id to listOf(movie("rail-a", libA.id.value)),
+                    libB.id to listOf(movie("rail-b", libB.id.value)),
+                ),
+            )
+            val repo = object : MediaRepository by base {
+                override suspend fun resolveItemLibraryIds(
+                    serverId: ServerId,
+                    itemIds: Set<MediaId>,
+                ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+                    batchCalls++
+                    if (coldDelayMs == 0L) {
+                        return DomainResult.Success(itemIds.associateWith { DomainResult.Success(libA.id) })
+                    }
+                    val concurrency = boundedParallelConcurrency ?: 1
+                    val semaphore = Semaphore(concurrency)
+                    val entries = coroutineScope {
+                        itemIds.map { id ->
+                            async {
+                                semaphore.withPermit {
+                                    inFlight++
+                                    if (inFlight > peak) peak = inFlight
+                                    try {
+                                        delay(coldDelayMs)
+                                        id to DomainResult.Success<LibraryId?>(libA.id)
+                                    } finally {
+                                        inFlight--
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    return DomainResult.Success(entries.toMap())
+                }
+            }
+            var attributionPhaseDurationMs = -1L
+            val diagnostics = LibraryWorkloadDiagnostics(
+                clock = { testScheduler.currentTime },
+                sink = { phase, start, end ->
+                    if (phase == LibraryWorkloadPhases.Attribution) {
+                        attributionPhaseDurationMs = end - start
+                    }
+                },
+            )
+            try {
+                LibraryStateHolder(
+                    mediaRepo = repo,
+                    categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+                    serverId = serverId,
+                    scope = scope,
+                    dataChangeBus = TestDataChangeBus(),
+                    diagnostics = diagnostics,
+                )
+                scope.advanceUntilIdle()
+            } finally {
+                scope.coroutineContext[Job]?.cancel()
+                scope.advanceUntilIdle()
+            }
+            return Triple(attributionPhaseDurationMs, peak, batchCalls)
+        }
+
+        val (warmMs, warmPeak, warmBatchCalls) = runAttributionPhase(coldDelayMs = 0L, boundedParallelConcurrency = 8)
+        val (coldSeqMs, coldSeqPeak, coldSeqBatchCalls) = runAttributionPhase(coldDelayMs = 10L, boundedParallelConcurrency = 1)
+        val (coldBatchMs, coldBatchPeak, coldBatchCalls) = runAttributionPhase(coldDelayMs = 10L, boundedParallelConcurrency = 8)
+
+        println(
+            "LIBRARY_ATTRIBUTION_BENCHMARK warm_ms=$warmMs warm_batch_calls=$warmBatchCalls " +
+                "cold_seq_ms=$coldSeqMs cold_seq_peak=$coldSeqPeak cold_batch_ms=$coldBatchMs " +
+                "cold_batch_peak=$coldBatchPeak cold_batch_calls=$coldBatchCalls",
+        )
+
+        assertEquals(0L, warmMs)
+        assertEquals(0, warmPeak)
+        assertEquals(1, warmBatchCalls)
+        assertEquals(1, coldSeqBatchCalls)
+        assertEquals(1, coldBatchCalls)
+        assertEquals(1, coldSeqPeak)
+        assertEquals(8, coldBatchPeak)
+        assertEquals(1000L, coldSeqMs)
+        assertEquals(130L, coldBatchMs)
     }
 
     @Test

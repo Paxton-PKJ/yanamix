@@ -380,6 +380,173 @@ class SearchStateTest {
         )
     }
 
+    @Test
+    fun searchResultsAndSuggestionsUseSingleBatchAttributionCallPerList() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val libVisible = LibraryId("lib-visible")
+        val libHidden = LibraryId("lib-hidden")
+        val subFolder = LibraryId("subfolder-1")
+        val repo = BatchAttributionSearchRepository(
+            libraries = listOf(
+                LibrarySummary(libVisible, serverId, "Visible", setOf(MediaType.Movie, MediaType.Series)),
+                LibrarySummary(libHidden, serverId, "Hidden", setOf(MediaType.Movie, MediaType.Series)),
+            ),
+            searchResults = listOf(
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("m-direct-visible")),
+                        title = "Direct Visible Movie",
+                        type = MediaType.Movie,
+                        libraryId = libVisible,
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("m-sub-visible")),
+                        title = "Subfolder Visible Movie",
+                        type = MediaType.Movie,
+                        libraryId = subFolder,
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("m-sub-hidden")),
+                        title = "Subfolder Hidden Movie",
+                        type = MediaType.Movie,
+                        libraryId = subFolder,
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("ep-visible-1")),
+                        title = "Visible Episode 1",
+                        type = MediaType.Episode,
+                        libraryId = subFolder,
+                        seriesRef = MediaRef(serverId, MediaId("series-visible")),
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("ep-visible-2")),
+                        title = "Visible Episode 2",
+                        type = MediaType.Episode,
+                        libraryId = subFolder,
+                        seriesRef = MediaRef(serverId, MediaId("series-visible")),
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("ep-hidden")),
+                        title = "Hidden Episode",
+                        type = MediaType.Episode,
+                        libraryId = subFolder,
+                        seriesRef = MediaRef(serverId, MediaId("series-hidden")),
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("m-unresolvable")),
+                        title = "Unresolvable Movie",
+                        type = MediaType.Movie,
+                        libraryId = null,
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("m-failed")),
+                        title = "Failed Lookup Movie",
+                        type = MediaType.Movie,
+                        libraryId = null,
+                    ),
+                ),
+                SearchResult.Person(
+                    PersonSearchItem(
+                        ref = PersonRef(serverId, PersonId("p1"), "Actor"),
+                        name = "Actor",
+                    ),
+                ),
+            ),
+            suggestions = listOf(
+                SearchSuggestion(text = "Direct Visible Hint", libraryId = libVisible, mediaId = MediaId("s-direct")),
+                SearchSuggestion(text = "Resolved Visible Hint", libraryId = subFolder, mediaId = MediaId("s-vis")),
+                SearchSuggestion(text = "Resolved Hidden Hint", libraryId = subFolder, mediaId = MediaId("s-hid")),
+                SearchSuggestion(text = "Unresolvable Hint", libraryId = null, mediaId = MediaId("s-null")),
+                SearchSuggestion(text = "Failed Hint", libraryId = null, mediaId = MediaId("s-fail")),
+                SearchSuggestion(text = "No Id Hint", libraryId = null, mediaId = null),
+            ),
+            attribution = mapOf(
+                MediaId("m-sub-visible") to DomainResult.Success(libVisible),
+                MediaId("m-sub-hidden") to DomainResult.Success(libHidden),
+                MediaId("series-visible") to DomainResult.Success(libVisible),
+                MediaId("series-hidden") to DomainResult.Success(libHidden),
+                MediaId("m-unresolvable") to DomainResult.Success(null),
+                MediaId("m-failed") to DomainResult.Failure(DomainError.ExternalFailure("lookup failed")),
+                MediaId("s-vis") to DomainResult.Success(libVisible),
+                MediaId("s-hid") to DomainResult.Success(libHidden),
+                MediaId("s-null") to DomainResult.Success(null),
+                MediaId("s-fail") to DomainResult.Failure(DomainError.ExternalFailure("suggestion lookup failed")),
+            ),
+        )
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(
+                LibraryCategoryPreference(
+                    entries = listOf(
+                        LibraryCategoryVisibility(libVisible, visible = true),
+                        LibraryCategoryVisibility(libHidden, visible = false),
+                    ),
+                ),
+            ),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+
+        val idle = assertIs<SearchUiState.Idle>(holder.state.value)
+        val suggestions = assertIs<SearchSuggestionUiState.Content>(idle.suggestions)
+        assertEquals(
+            listOf("Direct Visible Hint", "Resolved Visible Hint", "Unresolvable Hint", "Failed Hint", "No Id Hint"),
+            suggestions.suggestions,
+        )
+        assertEquals(0, repo.singleResolveCalls, "suggestions must not use sequential resolveItemLibraryId")
+        assertEquals(
+            listOf(setOf(MediaId("s-vis"), MediaId("s-hid"), MediaId("s-null"), MediaId("s-fail"))),
+            repo.batchResolveCalls,
+        )
+
+        holder.updateQuery("test")
+        holder.search()
+        scope.advanceUntilIdle()
+
+        val content = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(
+            listOf(
+                "Direct Visible Movie",
+                "Subfolder Visible Movie",
+                "Visible Episode 1",
+                "Visible Episode 2",
+                "Unresolvable Movie",
+                "Failed Lookup Movie",
+                "Actor",
+            ),
+            content.rawResults.mapTitle(),
+        )
+        assertEquals(0, repo.singleResolveCalls, "search results must not use sequential resolveItemLibraryId")
+        assertEquals(2, repo.batchResolveCalls.size)
+        assertEquals(
+            setOf(
+                MediaId("m-sub-visible"),
+                MediaId("m-sub-hidden"),
+                MediaId("series-visible"),
+                MediaId("series-hidden"),
+                MediaId("m-unresolvable"),
+                MediaId("m-failed"),
+            ),
+            repo.batchResolveCalls[1],
+        )
+    }
+
     private fun sampleResults(): List<SearchResult> = listOf(
         SearchResult.Media(
             MediaItem(
@@ -578,5 +745,52 @@ class SearchStateTest {
 
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
             DomainResult.Success(Unit)
+    }
+
+    private class BatchAttributionSearchRepository(
+        private val libraries: List<LibrarySummary>,
+        private val searchResults: List<SearchResult>,
+        private val suggestions: List<SearchSuggestion>,
+        private val attribution: Map<MediaId, DomainResult<LibraryId?>>,
+    ) : MediaRepository {
+        var singleResolveCalls = 0
+        val batchResolveCalls = mutableListOf<Set<MediaId>>()
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+            DomainResult.Success(libraries)
+
+        override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+            DomainResult.Success(searchResults)
+
+        override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+            DomainResult.Success(suggestions)
+
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+            DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+
+        override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+            DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+            DomainResult.Success(Unit)
+
+        override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> {
+            singleResolveCalls++
+            return attribution[ref.mediaId] ?: DomainResult.Success(null)
+        }
+
+        override suspend fun resolveItemLibraryIds(
+            serverId: ServerId,
+            itemIds: Set<MediaId>,
+        ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+            batchResolveCalls += itemIds.toSet()
+            return DomainResult.Success(itemIds.associateWith { attribution[it] ?: DomainResult.Success(null) })
+        }
     }
 }

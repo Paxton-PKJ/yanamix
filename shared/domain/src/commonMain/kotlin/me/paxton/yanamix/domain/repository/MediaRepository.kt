@@ -127,6 +127,24 @@ interface MediaRepository {
      */
     suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
         DomainResult.Success(null)
+
+    /**
+     * 批量解析同一服务器上多个条目所属的顶层库 libraryId（ADR-0035）。
+     * 外层 [DomainResult] 承载会话缺失或本地存储故障；内层按 [MediaId] 保留逐条解析结果，
+     * 使各调用方（搜索 / 收藏 / 首页 / 多服聚合）维持各自既有错误处理语义。
+     * 默认实现逐条委托给 [resolveItemLibraryId]，便于测试桩沿用。
+     */
+    suspend fun resolveItemLibraryIds(
+        serverId: ServerId,
+        itemIds: Set<MediaId>,
+    ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+        if (itemIds.isEmpty()) return DomainResult.Success(emptyMap())
+        val results = LinkedHashMap<MediaId, DomainResult<LibraryId?>>(itemIds.size)
+        for (itemId in itemIds) {
+            results[itemId] = resolveItemLibraryId(MediaRef(serverId, itemId))
+        }
+        return DomainResult.Success(results)
+    }
 }
 
 private fun <T> unsupportedResourceFlow(message: String): Flow<Resource<T>> =

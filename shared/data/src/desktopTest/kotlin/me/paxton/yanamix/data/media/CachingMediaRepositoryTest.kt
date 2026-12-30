@@ -30,6 +30,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
@@ -9774,6 +9775,7 @@ class CachingMediaRepositoryTest {
         // CT.1：协调器可由用例持有，才能在飞请求期间作废 generation（生产由 DataModule 接线）。
         inFlightCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
         initializedDriver: SqlDriver? = null,
+        attributionResolveConcurrency: Int = CachingMediaRepository.DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY,
     ): Fixture {
         val driver = initializedDriver ?: driverFactory().also { YanamixCache.Schema.create(it) }
         // 缓存与共享根清理组件共用同一个（被记录器包装后的）driver：绕过包装器会让 GC SQL
@@ -9805,6 +9807,7 @@ class CachingMediaRepositoryTest {
                 storageContext = storageContext,
                 monotonicClock = monotonicClock,
                 inFlightCoordinator = inFlightCoordinator,
+                attributionResolveConcurrency = attributionResolveConcurrency,
             ),
             cache = cache,
             sqlCacheLifecycle = sqlCacheLifecycle,
@@ -14014,6 +14017,280 @@ class CachingMediaRepositoryTest {
         }
     }
 
+
+    @Test
+    fun resolveItemLibraryIdsWarmCachePerformsSingleBatchReadAndZeroWrites() = runTest {
+        val recorder = SqlStatementRecorder()
+        val logger = RecordingAppLogger()
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            statementRecorder = recorder,
+            logger = logger,
+        )
+        val ids = (1..100).map { MediaId("warm-item-$it") }
+        fixture.repository.cacheItemLibraryAttribution(
+            serverId,
+            ids.associateWith { LibraryId("lib-${it.value.substringAfterLast('-').toInt() % 3}") },
+        )
+
+        recorder.reset()
+        logger.entries.clear()
+
+        val result = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, ids.toSet()))
+        assertEquals(100, result.size)
+        ids.forEach { id ->
+            val expected = LibraryId("lib-${id.value.substringAfterLast('-').toInt() % 3}")
+            assertEquals(DomainResult.Success(expected), result[id])
+        }
+        val attributionQueries = recorder.statements.filter {
+            it.isQuery && it.sql.contains("ItemLibraryAttribution")
+        }
+        val attributionWrites = recorder.statements.filter {
+            !it.isQuery && it.sql.contains("ItemLibraryAttribution")
+        }
+        assertEquals(1, attributionQueries.size, "100 warm IDs must execute exactly one batch SQLite read")
+        assertEquals(0, attributionWrites.size, "warm cache hits must perform zero SQLite writes")
+        assertEquals(0, datasource.resolveLibraryCalls, "warm cache hits must perform zero datasource calls")
+        assertEquals(0, writeLockRecords(logger).size, "warm cache hits must acquire zero cache write locks")
+    }
+
+    @Test
+    fun resolveItemLibraryIdsColdCacheBoundsConcurrencyAndUsesSingleWriteTransaction() = runTest {
+        val recorder = SqlStatementRecorder()
+        val logger = RecordingAppLogger()
+        val inFlight = AtomicInteger(0)
+        val peakConcurrency = AtomicInteger(0)
+        val concurrencyCap = 6
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, ref ->
+                val current = inFlight.incrementAndGet()
+                peakConcurrency.accumulateAndGet(current, ::maxOf)
+                try {
+                    delay(10)
+                    DatasourceResult.Success(libraryId)
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            statementRecorder = recorder,
+            logger = logger,
+            attributionResolveConcurrency = concurrencyCap,
+        )
+        val ids = (1..100).map { MediaId("cold-item-$it") }.toSet()
+
+        recorder.reset()
+        logger.entries.clear()
+
+        val result = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, ids))
+        assertEquals(100, result.size)
+        ids.forEach { id ->
+            assertEquals(DomainResult.Success(libraryId), result[id])
+        }
+        assertEquals(100, datasource.resolveLibraryCalls)
+        assertTrue(
+            peakConcurrency.get() in 2..concurrencyCap,
+            "expected bounded parallel peak concurrency in 2..$concurrencyCap, got ${peakConcurrency.get()}",
+        )
+        val writeLocks = writeLockRecords(logger)
+        assertEquals(1, writeLocks.size, "100 cold items must persist in exactly one cache write-lock transaction")
+        assertEquals(
+            LogContext.CACHE_WRITE_LOCK_OP_ITEM_LIBRARY_ATTRIBUTION,
+            writeLockExtras(writeLocks.single()).writeLockOperation(),
+        )
+        val cachedCount = fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne()
+        assertEquals(100L, cachedCount)
+    }
+
+    @Test
+    fun resolveItemLibraryIdsChunksQueriesAt500IdsAndPreservesMixedResults() = runTest {
+        val recorder = SqlStatementRecorder()
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, ref ->
+                when (ref.mediaId.value) {
+                    "miss-ok" -> DatasourceResult.Success(LibraryId("lib-remote"))
+                    "miss-null" -> DatasourceResult.Success(null)
+                    "miss-fail" -> DatasourceResult.Failure(DatasourceError.NetworkFailure("ancestors failed"))
+                    else -> DatasourceResult.Success(null)
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            statementRecorder = recorder,
+        )
+
+        // Chunking check: 1,001 cached IDs -> 3 selectLibraryIdByItemIds queries (500, 500, 1).
+        val manyIds = (1..1001).map { MediaId("chunk-$it") }.toSet()
+        fixture.repository.cacheItemLibraryAttribution(serverId, manyIds.associateWith { libraryId })
+        recorder.reset()
+        val chunkedResult = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, manyIds))
+        assertEquals(1001, chunkedResult.size)
+        val selectQueries = recorder.statements.filter {
+            it.isQuery && it.sql.contains("ItemLibraryAttribution")
+        }
+        assertEquals(3, selectQueries.size, "1001 IDs must be chunked into 3 queries of <= 500 IDs")
+        assertEquals(listOf(1, 500, 500), selectQueries.map { it.parameters - 2 }.sorted())
+        assertEquals(0, datasource.resolveLibraryCalls)
+
+        // Mixed hit + cold success + null + per-item failure.
+        val hitId = MediaId("chunk-1")
+        val missOk = MediaId("miss-ok")
+        val missNull = MediaId("miss-null")
+        val missFail = MediaId("miss-fail")
+        val mixed = assertSuccess(
+            fixture.repository.resolveItemLibraryIds(serverId, setOf(hitId, missOk, missNull, missFail)),
+        )
+        assertEquals(DomainResult.Success(libraryId), mixed[hitId])
+        assertEquals(DomainResult.Success(LibraryId("lib-remote")), mixed[missOk])
+        assertEquals(DomainResult.Success(null), mixed[missNull])
+        assertIs<DomainError.NetworkFailure>(assertIs<DomainResult.Failure>(mixed[missFail]).error)
+        assertEquals(3, datasource.resolveLibraryCalls)
+
+        // Missing session returns outer Unauthorized failure.
+        val noSessionFixture = fixture(withSession = false)
+        val unauthorized = assertIs<DomainResult.Failure>(
+            noSessionFixture.repository.resolveItemLibraryIds(serverId, setOf(hitId)),
+        )
+        assertIs<DomainError.Unauthorized>(unauthorized.error)
+    }
+
+    @Test
+    fun benchmarkSequentialVsBatchAttributionFor100WarmAnd100ColdItems() = runTest {
+        val warmIds = (1..100).map { MediaId("bench-warm-$it") }
+        val coldIds = (1..100).map { MediaId("bench-cold-$it") }
+
+        // --- Warm-cache BEFORE (sequential resolveItemLibraryId) ---
+        val warmBeforeRecorder = SqlStatementRecorder()
+        val warmBeforeLogger = RecordingAppLogger()
+        val warmBeforeFixture = fixture(
+            withSession = true,
+            statementRecorder = warmBeforeRecorder,
+            logger = warmBeforeLogger,
+        )
+        warmBeforeFixture.repository.cacheItemLibraryAttribution(serverId, warmIds.associateWith { libraryId })
+        warmBeforeRecorder.reset()
+        warmBeforeLogger.entries.clear()
+        val warmBeforeStartNs = System.nanoTime()
+        for (id in warmIds) {
+            assertEquals(libraryId, assertSuccess(warmBeforeFixture.repository.resolveItemLibraryId(MediaRef(serverId, id))))
+        }
+        val warmBeforeElapsedNs = System.nanoTime() - warmBeforeStartNs
+        val warmBeforeQueries = warmBeforeRecorder.statements.count { it.isQuery && it.sql.contains("ItemLibraryAttribution") }
+        val warmBeforeWriteLocks = writeLockRecords(warmBeforeLogger).size
+
+        // --- Warm-cache AFTER (batch resolveItemLibraryIds) ---
+        val warmAfterRecorder = SqlStatementRecorder()
+        val warmAfterLogger = RecordingAppLogger()
+        val warmAfterFixture = fixture(
+            withSession = true,
+            statementRecorder = warmAfterRecorder,
+            logger = warmAfterLogger,
+        )
+        warmAfterFixture.repository.cacheItemLibraryAttribution(serverId, warmIds.associateWith { libraryId })
+        warmAfterRecorder.reset()
+        warmAfterLogger.entries.clear()
+        val warmAfterStartNs = System.nanoTime()
+        val warmBatch = assertSuccess(warmAfterFixture.repository.resolveItemLibraryIds(serverId, warmIds.toSet()))
+        val warmAfterElapsedNs = System.nanoTime() - warmAfterStartNs
+        assertEquals(100, warmBatch.size)
+        val warmAfterQueries = warmAfterRecorder.statements.count { it.isQuery && it.sql.contains("ItemLibraryAttribution") }
+        val warmAfterWriteLocks = writeLockRecords(warmAfterLogger).size
+
+        // --- Cold-cache BEFORE (sequential resolveItemLibraryId, 10ms simulated RTT per miss) ---
+        val coldBeforeRecorder = SqlStatementRecorder()
+        val coldBeforeLogger = RecordingAppLogger()
+        val coldBeforeInFlight = AtomicInteger(0)
+        val coldBeforePeak = AtomicInteger(0)
+        val coldBeforeDs = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, _ ->
+                val c = coldBeforeInFlight.incrementAndGet()
+                coldBeforePeak.accumulateAndGet(c, ::maxOf)
+                try {
+                    delay(10)
+                    DatasourceResult.Success(libraryId)
+                } finally {
+                    coldBeforeInFlight.decrementAndGet()
+                }
+            }
+        }
+        val coldBeforeFixture = fixture(
+            datasource = coldBeforeDs,
+            withSession = true,
+            statementRecorder = coldBeforeRecorder,
+            logger = coldBeforeLogger,
+        )
+        coldBeforeRecorder.reset()
+        coldBeforeLogger.entries.clear()
+        val coldBeforeVirtualStart = testScheduler.currentTime
+        for (id in coldIds) {
+            assertEquals(libraryId, assertSuccess(coldBeforeFixture.repository.resolveItemLibraryId(MediaRef(serverId, id))))
+        }
+        val coldBeforeVirtualElapsedMs = testScheduler.currentTime - coldBeforeVirtualStart
+        val coldBeforeQueries = coldBeforeRecorder.statements.count { it.isQuery && it.sql.contains("ItemLibraryAttribution") }
+        val coldBeforeWriteLocks = writeLockRecords(coldBeforeLogger).size
+
+        // --- Cold-cache AFTER (batch resolveItemLibraryIds, 10ms simulated RTT per miss, concurrency=8) ---
+        val coldAfterRecorder = SqlStatementRecorder()
+        val coldAfterLogger = RecordingAppLogger()
+        val coldAfterInFlight = AtomicInteger(0)
+        val coldAfterPeak = AtomicInteger(0)
+        val coldAfterDs = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, _ ->
+                val c = coldAfterInFlight.incrementAndGet()
+                coldAfterPeak.accumulateAndGet(c, ::maxOf)
+                try {
+                    delay(10)
+                    DatasourceResult.Success(libraryId)
+                } finally {
+                    coldAfterInFlight.decrementAndGet()
+                }
+            }
+        }
+        val coldAfterFixture = fixture(
+            datasource = coldAfterDs,
+            withSession = true,
+            statementRecorder = coldAfterRecorder,
+            logger = coldAfterLogger,
+            attributionResolveConcurrency = 8,
+        )
+        coldAfterRecorder.reset()
+        coldAfterLogger.entries.clear()
+        val coldAfterVirtualStart = testScheduler.currentTime
+        val coldBatch = assertSuccess(coldAfterFixture.repository.resolveItemLibraryIds(serverId, coldIds.toSet()))
+        val coldAfterVirtualElapsedMs = testScheduler.currentTime - coldAfterVirtualStart
+        assertEquals(100, coldBatch.size)
+        val coldAfterQueries = coldAfterRecorder.statements.count { it.isQuery && it.sql.contains("ItemLibraryAttribution") }
+        val coldAfterWriteLocks = writeLockRecords(coldAfterLogger).size
+
+        println(
+            "ATTRIBUTION_BENCHMARK warm_before_queries=$warmBeforeQueries warm_after_queries=$warmAfterQueries " +
+                "warm_before_locks=$warmBeforeWriteLocks warm_after_locks=$warmAfterWriteLocks " +
+                "warm_before_us=${warmBeforeElapsedNs / 1_000} warm_after_us=${warmAfterElapsedNs / 1_000} " +
+                "cold_before_queries=$coldBeforeQueries cold_after_queries=$coldAfterQueries " +
+                "cold_before_locks=$coldBeforeWriteLocks cold_after_locks=$coldAfterWriteLocks " +
+                "cold_before_peak=${coldBeforePeak.get()} cold_after_peak=${coldAfterPeak.get()} " +
+                "cold_before_virtual_ms=$coldBeforeVirtualElapsedMs cold_after_virtual_ms=$coldAfterVirtualElapsedMs",
+        )
+
+        assertEquals(100, warmBeforeQueries)
+        assertEquals(1, warmAfterQueries)
+        assertEquals(0, warmBeforeWriteLocks)
+        assertEquals(0, warmAfterWriteLocks)
+        assertEquals(100, coldBeforeWriteLocks)
+        assertEquals(1, coldAfterWriteLocks)
+        assertEquals(1, coldBeforePeak.get())
+        assertEquals(8, coldAfterPeak.get())
+        assertEquals(1000L, coldBeforeVirtualElapsedMs)
+        assertEquals(130L, coldAfterVirtualElapsedMs)
+    }
+
     @Test
     fun personDetailPayloadWorksContainStructureOnlyAndReadCurrentUserState() = runTest {
         val datasource = CountingMediaDatasource(personDetailResult = fullPersonDetail())
@@ -14156,13 +14433,14 @@ class CachingMediaRepositoryTest {
         // 数它是为了让「按库枚举无意退化成逐条解析」这件事在测试里可判定，而不是靠读代码相信。
         var resolveLibraryCalls = 0
             private set
+        var resolveLibraryHandler: (suspend (DatasourceAuthSession, MediaRef) -> DatasourceResult<LibraryId?>)? = null
 
         override suspend fun resolveLibraryId(
             session: DatasourceAuthSession,
             ref: MediaRef,
         ): DatasourceResult<LibraryId?> {
             resolveLibraryCalls += 1
-            return DatasourceResult.Success(null)
+            return resolveLibraryHandler?.invoke(session, ref) ?: DatasourceResult.Success(null)
         }
 
         override suspend fun collectionCounts(
