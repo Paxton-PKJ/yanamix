@@ -8051,6 +8051,118 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun nullWatchedStatusReconciledZeroPositionStaysUnknownWhilePositiveProgressStillResumes() = runTest {
+        val baseDetail = fullDetail()
+        val seriesDetail = baseDetail.copy(
+            watchedState = WatchedState(serverId, userId, baseDetail.ref.mediaId, WatchStatus.Unwatched),
+            isFavorite = true,
+            episodes = baseDetail.episodes.mapIndexed { index, episode ->
+                if (index == 0) {
+                    episode.copy(
+                        watchedState = WatchedState(
+                            serverId = serverId,
+                            userId = userId,
+                            mediaId = episode.id,
+                            status = WatchStatus.InProgress,
+                            position = PlaybackPosition(30.seconds, 90.seconds),
+                        ),
+                    )
+                } else {
+                    episode.copy(
+                        watchedState = WatchedState(serverId, userId, episode.id, WatchStatus.Unwatched),
+                    )
+                }
+            },
+        )
+        val reconciledMovie = mediaItem("reconciled-zero-movie", "Reconciled zero movie").copy(
+            isFavorite = true,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = userId,
+                mediaId = MediaId("reconciled-zero-movie"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(30.seconds, 90.seconds),
+            ),
+        )
+        val progressMovie = mediaItem("progress-null-status-movie", "Progress null status movie").copy(
+            isFavorite = false,
+            watchedState = null,
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(reconciledMovie, progressMovie),
+            detailResult = seriesDetail,
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { 1_000L })
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertSuccess(fixture.repository.details(seriesDetail.ref))
+        fixture.cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+            serverId.value, userId.value, reconciledMovie.ref.mediaId.value,
+        )
+        fixture.cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(
+            serverId.value, userId.value, progressMovie.ref.mediaId.value,
+        )
+        fixture.cache.cachedMediaSyncWatermarkQueries.upsert(serverId.value, userId.value, 1_000L, 1_000L)
+
+        // Simulate #45 reconciliation output: (watched_status = NULL, position = 0, duration = 90000, last_played = 1).
+        val firstEpisodeId = seriesDetail.episodes.first().id
+        for (mediaId in listOf(reconciledMovie.ref.mediaId.value, firstEpisodeId.value)) {
+            fixture.driver.execute(
+                null,
+                "UPDATE CachedMediaUserState SET watched_status = NULL, playback_position_ms = 0, playback_duration_ms = 90000, last_played_epoch_ms = 1, is_favorite = 1 WHERE media_id = '$mediaId'",
+                0,
+                null,
+            )
+        }
+        // Enqueue positive SetProgress on a row whose watched_status is NULL.
+        val progressOp = fixture.pendingOperationStore.enqueueProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = progressMovie.ref.mediaId,
+                position = 45.seconds,
+                duration = 90.seconds,
+            ),
+            lastPlayedEpochMs = 1_500L,
+        )
+
+        // Reconciled (NULL, 0, 90000, 1) row must stay unknown (watchedState == null) and not enter Continue Watching,
+        // and season unplayedItemCount must fall back to the server value instead of treating the episode as Unwatched.
+        val reconciledSummary = assertSuccess(fixture.repository.cachedSummary(reconciledMovie.ref))
+        assertNull(reconciledSummary.watchedState)
+        assertTrue(reconciledSummary.isFavorite)
+        val cachedDetail = assertSuccess(fixture.repository.cachedDetail(seriesDetail.ref))
+        assertNull(cachedDetail.episodes.first().watchedState)
+        assertEquals(2, cachedDetail.seasons.single().unplayedItemCount)
+
+        // Positive progress with null watched_status is still resumable and displayable in Pending, InFlight, and confirmed states.
+        val historyPending = assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(listOf(progressMovie.ref), historyPending.map { it.ref })
+        assertEquals(WatchStatus.InProgress, historyPending.single().watchedState?.status)
+        assertEquals(45.seconds, historyPending.single().watchedState?.position?.position)
+
+        fixture.pendingOperationStore.markInFlight(progressOp.id)
+        val historyInFlight = assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(listOf(progressMovie.ref), historyInFlight.map { it.ref })
+
+        assertTrue(
+            fixture.pendingOperationStore.completeProgress(
+                id = progressOp.id,
+                positionMs = 45_000L,
+                durationMs = 90_000L,
+                lastPlayedEpochMs = 1_500L,
+                responseReceivedAtEpochMs = 2_000L,
+            ),
+        )
+        assertNull(
+            fixture.driver.singleString("SELECT watched_status FROM CachedMediaUserState WHERE media_id = '${progressMovie.ref.mediaId.value}'"),
+            "completeProgress must not write back a fabricated watched_status",
+        )
+        val historyConfirmed = assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(listOf(progressMovie.ref), historyConfirmed.map { it.ref })
+        assertEquals(WatchStatus.InProgress, historyConfirmed.single().watchedState?.status)
+    }
+
+    @Test
     fun detailCacheMissIsAnExplicitNotFoundWithZeroNetwork() = runTest {
         // 没打开过的条目：本地确实没有。必须是显式 NotFound + 零网络，不得顺手回源
         // （回源是调用方自己 details() 的事，不需要第二条网络路径）。

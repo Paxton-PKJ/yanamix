@@ -49,9 +49,11 @@ internal fun CachedMediaItem.toDomain(
     userState: CachedMediaUserState? = null,
 ): MediaItem? {
     if (aggregate_version != CachedMediaAggregateVersion || projected_commit_id <= 0L) return null
-    // P7.3：观看态唯一真相是独立表（ADR-0065）；无独立行或四列全为 null = 无观看记录
-    // （watchedState == null，ADR-0065 §5 第一条）。当 watched_status 为 null 但播放进度
-    // 列非空（如待同步/已确认的 SetProgress）时，从进度列派生状态；非空但无法解析则判损坏。
+    // P7.3：观看态唯一真相是独立表（ADR-0065）；无独立行或 watched_status 为 null 且无正进度
+    // （四列全空、零/非正位置、仅时长、仅时间戳）= 未知/无观看记录（watchedState == null），
+    // 不得把未知伪装为明确的 Unwatched。当 watched_status 为 null 且 playback_position_ms > 0
+    // （如待同步/已确认的 SetProgress）时，仅在读侧派生 InProgress 供展示与续播，不写回伪造的
+    // watched_status；非空但无法解析则判损坏。
     val watched = when (
         val restored = userState?.toRestoredWatchedState(
             serverId = ServerId(server_id),
@@ -104,16 +106,10 @@ internal fun CachedMediaUserState.toRestoredWatchedState(
 ): RestoredWatchedState {
     val status = when (val raw = watched_status) {
         null -> {
-            if (playback_position_ms == null &&
-                playback_duration_ms == null &&
-                last_played_epoch_ms == null
-            ) {
-                return RestoredWatchedState.Valid(null)
-            }
             if (playback_position_ms != null && playback_position_ms > 0L) {
                 WatchStatus.InProgress
             } else {
-                WatchStatus.Unwatched
+                return RestoredWatchedState.Valid(null)
             }
         }
         else -> WatchStatus.entries.firstOrNull { it.name == raw }

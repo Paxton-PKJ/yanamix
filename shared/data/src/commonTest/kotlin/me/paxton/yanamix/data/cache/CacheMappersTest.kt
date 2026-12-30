@@ -51,8 +51,24 @@ class CacheMappersTest {
     }
 
     @Test
-    fun nullWatchedStatusWithZeroPositionAndLastPlayedRestoresUnwatchedForItemAndDetail() {
-        val userState = cachedUserState(
+    fun nullWatchedStatusWithZeroPositionRemainsUnknownForItemAndDetail() {
+        val reconciled = cachedUserState(
+            watchedStatus = null,
+            playbackPositionMs = 0L,
+            playbackDurationMs = 90_000L,
+            lastPlayedEpochMs = 1L,
+            isFavorite = 1L,
+        )
+
+        val reconciledItem = assertNotNull(cachedItem().toDomain(emptyList(), reconciled))
+        assertNull(reconciledItem.watchedState)
+        assertEquals(true, reconciledItem.isFavorite)
+
+        val reconciledDetail = assertNotNull(reconciled.toDetailUserState(scope))
+        assertNull(reconciledDetail.watchedState)
+        assertEquals(true, reconciledDetail.isFavorite)
+
+        val zeroWithTimestamp = cachedUserState(
             watchedStatus = null,
             playbackPositionMs = 0L,
             playbackDurationMs = 120_000L,
@@ -60,15 +76,77 @@ class CacheMappersTest {
             isFavorite = 0L,
         )
 
+        val zeroItem = assertNotNull(cachedItem().toDomain(emptyList(), zeroWithTimestamp))
+        assertNull(zeroItem.watchedState)
+
+        val zeroDetail = assertNotNull(zeroWithTimestamp.toDetailUserState(scope))
+        assertNull(zeroDetail.watchedState)
+        assertEquals(false, zeroDetail.isFavorite)
+    }
+
+    @Test
+    fun nullWatchedStatusWithOnlyDurationRemainsUnknownForItemAndDetail() {
+        val userState = cachedUserState(
+            watchedStatus = null,
+            playbackPositionMs = null,
+            playbackDurationMs = 90_000L,
+            lastPlayedEpochMs = null,
+            isFavorite = 0L,
+        )
+
         val item = assertNotNull(cachedItem().toDomain(emptyList(), userState))
-        val watched = assertNotNull(item.watchedState)
-        assertEquals(WatchStatus.Unwatched, watched.status)
-        assertEquals(PlaybackPosition(0.milliseconds, 120_000.milliseconds), watched.position)
-        assertEquals(Instant.fromEpochMilliseconds(1_700_000_000_000L), watched.lastPlayedDate)
+        assertNull(item.watchedState)
 
         val detailUserState = assertNotNull(userState.toDetailUserState(scope))
-        assertEquals(watched, detailUserState.watchedState)
-        assertEquals(false, detailUserState.isFavorite)
+        assertNull(detailUserState.watchedState)
+    }
+
+    @Test
+    fun nullWatchedStatusWithOnlyLastPlayedTimestampRemainsUnknownForItemAndDetail() {
+        val userState = cachedUserState(
+            watchedStatus = null,
+            playbackPositionMs = null,
+            playbackDurationMs = null,
+            lastPlayedEpochMs = 1_700_000_000_000L,
+            isFavorite = 0L,
+        )
+
+        val item = assertNotNull(cachedItem().toDomain(emptyList(), userState))
+        assertNull(item.watchedState)
+
+        val detailUserState = assertNotNull(userState.toDetailUserState(scope))
+        assertNull(detailUserState.watchedState)
+    }
+
+    @Test
+    fun explicitWatchedAndUnwatchedStatusesArePreservedForItemAndDetail() {
+        val explicitUnwatched = cachedUserState(
+            watchedStatus = WatchStatus.Unwatched.name,
+            playbackPositionMs = 0L,
+            playbackDurationMs = 90_000L,
+            lastPlayedEpochMs = 1L,
+            isFavorite = 0L,
+        )
+        val unwatchedItem = assertNotNull(cachedItem().toDomain(emptyList(), explicitUnwatched))
+        val unwatchedState = assertNotNull(unwatchedItem.watchedState)
+        assertEquals(WatchStatus.Unwatched, unwatchedState.status)
+        assertEquals(PlaybackPosition(0.milliseconds, 90_000.milliseconds), unwatchedState.position)
+        assertEquals(Instant.fromEpochMilliseconds(1L), unwatchedState.lastPlayedDate)
+        assertEquals(unwatchedState, assertNotNull(explicitUnwatched.toDetailUserState(scope)).watchedState)
+
+        val explicitWatched = cachedUserState(
+            watchedStatus = WatchStatus.Watched.name,
+            playbackPositionMs = null,
+            playbackDurationMs = null,
+            lastPlayedEpochMs = 1_700_000_000_000L,
+            isFavorite = 1L,
+        )
+        val watchedItem = assertNotNull(cachedItem().toDomain(emptyList(), explicitWatched))
+        val watchedState = assertNotNull(watchedItem.watchedState)
+        assertEquals(WatchStatus.Watched, watchedState.status)
+        assertNull(watchedState.position)
+        assertEquals(Instant.fromEpochMilliseconds(1_700_000_000_000L), watchedState.lastPlayedDate)
+        assertEquals(watchedState, assertNotNull(explicitWatched.toDetailUserState(scope)).watchedState)
     }
 
     @Test
