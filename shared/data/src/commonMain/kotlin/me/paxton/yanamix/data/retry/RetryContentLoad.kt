@@ -13,7 +13,7 @@ import me.paxton.yanamix.domain.retry.RetrySpec
 suspend fun <T> retryContentLoad(
     initialFailureCount: Int,
     isRetryableFailure: (T) -> Boolean,
-    delay: suspend (Duration) -> Unit = { coroutineDelay(it) },
+    delay: suspend (Duration) -> Unit = ::defaultRetryDelay,
     load: suspend () -> T,
 ): T {
     require(initialFailureCount in 0 until RetrySpec.maxRetries)
@@ -25,4 +25,8 @@ suspend fun <T> retryContentLoad(
         failureCount++
         if (failureCount >= RetrySpec.maxRetries) return result
     }
+}
+
+private suspend fun defaultRetryDelay(duration: Duration) {
+    coroutineDelay(duration)
 }

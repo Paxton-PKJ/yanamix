@@ -1,0 +1,16 @@
+-- 为 CachedMediaDetail 补持久化保护引用索引表（schema 12 → 13）。
+--
+-- 本迁移仅以增量方式建表与建索引（兼容 SQLite 3.9.2+ / Android API 24+，不使用 JSON1 或 ON CONFLICT DO NOTHING），
+-- 不改写既有 CachedMediaDetail 行；存量详情行的引用在 MediaCacheWrites 的按 scope 惰性反连接回填中一次性补齐。
+CREATE TABLE CachedMediaDetailRef (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    detail_media_id TEXT NOT NULL,
+    ref_media_id TEXT NOT NULL,
+    ref_kind TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, detail_media_id, ref_media_id, ref_kind, payload_version)
+);
+
+CREATE INDEX CachedMediaDetailRef_scope_version_ref_idx
+ON CachedMediaDetailRef(server_id, user_id, payload_version, ref_media_id);
