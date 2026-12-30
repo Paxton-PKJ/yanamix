@@ -317,6 +317,8 @@ fun PlayerRoute(
                     // new episode when the collector resets per-episode state on StateChanged→Loading (which
                     // load() emits). The bridge is set first too, so load's start events report to the new
                     // session.
+                    val snapshotSupport = activePlayer as? PlayerSessionSnapshotSupport
+                    val preLoadSessionEpoch = snapshotSupport?.currentSessionSnapshot()?.sessionEpoch
                     val newBridge = PlayerPlaybackEventBridge(
                         playbackUseCase = playbackUseCase,
                         session = pb.session,
@@ -328,6 +330,7 @@ fun PlayerRoute(
                         bridge = newBridge,
                         scope = routeScope,
                         awaitingSessionStart = isSwitch,
+                        supersededSessionEpoch = preLoadSessionEpoch,
                         onEventResult = { bridge, event, eventResult ->
                             when (eventResult) {
                                 // 上报成功后，仅当本事件是「自然播完」（MediaMP MediaEnded → PlaybackCompleted）
@@ -366,7 +369,11 @@ fun PlayerRoute(
                     val loadStartPosition = (startPosition ?: pb.resumePosition?.position)
                         ?.let { PlayerPosition(it, pb.media.duration) }
                     when (val loadResult = activePlayer.load(pb.media, loadStartPosition)) {
-                        is PlayerResult.Success -> Unit
+                        is PlayerResult.Success -> {
+                            snapshotSupport?.currentSessionSnapshot()?.sessionEpoch?.let { loadedEpoch ->
+                                newQueue.bindSessionEpoch(loadedEpoch)
+                            }
+                        }
                         is PlayerResult.Failure -> {
                             eventBridgeQueue = null
                             newQueue.close()

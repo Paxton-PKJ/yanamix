@@ -877,7 +877,11 @@ class PlayerPlaybackEventQueueTest {
         autoNextController.beginSession(identity = bridge1, ref = ref, next = nextRef)
         var autoNextClaimed: MediaRef? = null
 
-        val queue1 = PlayerPlaybackEventQueue(bridge = bridge1, scope = this)
+        val queue1 = PlayerPlaybackEventQueue(
+            bridge = bridge1,
+            scope = this,
+            expectedSessionEpoch = 1L,
+        )
 
         // 模拟播放器总线侧在消费者暂停期间积压了旧集的 Loading / Playing / 位置 / seek / 选轨 / PlaybackCompleted，
         // 消费者本身并未消费这些旧事件（因此 queue1 从未通过 collect 收到它们）。
@@ -955,7 +959,11 @@ class PlayerPlaybackEventQueueTest {
             ref = ref,
             trackSelectionRepository = trackRepo,
         )
-        val queue = PlayerPlaybackEventQueue(bridge = bridge, scope = this)
+        val queue = PlayerPlaybackEventQueue(
+            bridge = bridge,
+            scope = this,
+            expectedSessionEpoch = 1L,
+        )
         val ep1Tracks = PlayerEvent.TracksChanged(
             tracks = PlayerTracks(),
             selected = SelectedTrackState(audioTrackId = "5"),
@@ -1011,6 +1019,237 @@ class PlayerPlaybackEventQueueTest {
         stopGate.complete(Unit)
         assertIs<DomainResult.Success<Unit>>(queue.close())
         assertEquals(2, useCase.calls.count { it == "stopped:90s" })
+    }
+
+    @Test
+    fun closeRejectsSessionSnapshotWithMismatchedOrUnboundEpoch() = runTest {
+        val trackRepo = RecordingTrackSelectionRepository()
+        val ep1Tracks = PlayerEvent.TracksChanged(
+            tracks = PlayerTracks(),
+            selected = SelectedTrackState(audioTrackId = "1", subtitleTrackId = "2"),
+            origin = TrackChangeOrigin.User,
+        )
+        val ep1Snapshot = me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot(
+            sessionEpoch = 1L,
+            playingObserved = true,
+            latestPosition = 90.seconds,
+            latestUserTrackSelection = ep1Tracks,
+            terminalEvent = PlayerEvent.PlaybackCompleted,
+        )
+
+        // 1. 绑定代际为 2L 的队列（ep2）拒绝来自 ep1（sessionEpoch = 1L）与未来会话（sessionEpoch = 3L）的快照。
+        val ep2UseCase = GatedPlaybackUseCase()
+        val ep2Bridge = PlayerPlaybackEventBridge(
+            playbackUseCase = ep2UseCase,
+            session = session2,
+            ref = nextRef,
+            trackSelectionRepository = trackRepo,
+        )
+        val ep2Queue = PlayerPlaybackEventQueue(
+            bridge = ep2Bridge,
+            scope = this,
+            expectedSessionEpoch = 2L,
+        )
+        assertIs<DomainResult.Success<Unit>>(ep2Queue.close(sessionSnapshot = ep1Snapshot))
+        assertEquals(
+            listOf("close"),
+            ep2UseCase.calls,
+            "错误代际（1L != 2L）的快照不得用 A 的已播标记或位置关闭 B",
+        )
+        assertTrue(trackRepo.writes.isEmpty(), "错误代际快照中的用户选轨不得写入 B")
+
+        // 2. 未绑定任何代际的队列同样拒绝盲目吸收快照。
+        val unboundUseCase = GatedPlaybackUseCase()
+        val unboundBridge = PlayerPlaybackEventBridge(
+            playbackUseCase = unboundUseCase,
+            session = session2,
+            ref = nextRef,
+            trackSelectionRepository = trackRepo,
+        )
+        val unboundQueue = PlayerPlaybackEventQueue(
+            bridge = unboundBridge,
+            scope = this,
+        )
+        assertIs<DomainResult.Success<Unit>>(unboundQueue.close(sessionSnapshot = ep1Snapshot))
+        assertEquals(listOf("close"), unboundUseCase.calls, "未绑定代际的队列不得盲目吸收外部快照")
+        assertTrue(trackRepo.writes.isEmpty())
+    }
+
+    @Test
+    fun midLoadExitRejectsSupersededSessionSnapshotAndAcceptsNewerEpochSnapshot() = runTest {
+        val trackRepo = RecordingTrackSelectionRepository()
+        val ep1Tracks = PlayerEvent.TracksChanged(
+            tracks = PlayerTracks(),
+            selected = SelectedTrackState(audioTrackId = "1"),
+            origin = TrackChangeOrigin.User,
+        )
+        val ep2Tracks = PlayerEvent.TracksChanged(
+            tracks = PlayerTracks(),
+            selected = SelectedTrackState(audioTrackId = "2"),
+            origin = TrackChangeOrigin.User,
+        )
+
+        // 场景 A：load(ep2) 在途且尚未推进后端代际（快照仍停留在旧会话 2L），必须拒绝。
+        val preBeginUseCase = GatedPlaybackUseCase()
+        val preBeginBridge = PlayerPlaybackEventBridge(
+            playbackUseCase = preBeginUseCase,
+            session = session2,
+            ref = nextRef,
+            trackSelectionRepository = trackRepo,
+        )
+        val preBeginQueue = PlayerPlaybackEventQueue(
+            bridge = preBeginBridge,
+            scope = this,
+            supersededSessionEpoch = 2L,
+        )
+        assertIs<DomainResult.Success<Unit>>(
+            preBeginQueue.close(
+                sessionSnapshot = me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot(
+                    sessionEpoch = 2L,
+                    playingObserved = true,
+                    latestPosition = 88.seconds,
+                    latestUserTrackSelection = ep1Tracks,
+                ),
+            ),
+        )
+        assertEquals(listOf("close"), preBeginUseCase.calls, "load 未推进代际前必须拒绝上一会话 2L 的快照")
+        assertTrue(trackRepo.writes.isEmpty())
+
+        // 场景 B：load(ep2) 已推进代际至 3L（> 2L），即使在 load 返回前退出也应准确吸收属于 ep2 自身的快照。
+        val postBeginUseCase = GatedPlaybackUseCase()
+        val postBeginBridge = PlayerPlaybackEventBridge(
+            playbackUseCase = postBeginUseCase,
+            session = session2,
+            ref = nextRef,
+            trackSelectionRepository = trackRepo,
+        )
+        val postBeginQueue = PlayerPlaybackEventQueue(
+            bridge = postBeginBridge,
+            scope = this,
+            supersededSessionEpoch = 2L,
+        )
+        assertIs<DomainResult.Success<Unit>>(
+            postBeginQueue.close(
+                sessionSnapshot = me.paxton.yanamix.videoplayer.api.PlayerSessionSnapshot(
+                    sessionEpoch = 3L,
+                    playingObserved = true,
+                    latestPosition = 12.seconds,
+                    latestUserTrackSelection = ep2Tracks,
+                ),
+            ),
+        )
+        assertEquals(listOf("stopped:12s"), postBeginUseCase.calls)
+        assertEquals(listOf(nextRef to UserTrackSelection(audioTrackId = "2")), trackRepo.writes)
+    }
+
+    @Test
+    fun stalledConsumerWithPureIncompressibleCheckpointsAvoidsQuadraticRescansAndPreservesOrder() = runTest {
+        val useCase = GatedPlaybackUseCase().apply {
+            startGate = CompletableDeferred()
+        }
+        val trackRepo = RecordingTrackSelectionRepository()
+        val bridge = PlayerPlaybackEventBridge(
+            playbackUseCase = useCase,
+            session = session,
+            ref = ref,
+            trackSelectionRepository = trackRepo,
+        )
+        val overloadSizes = mutableListOf<Int>()
+        val queue = PlayerPlaybackEventQueue(
+            bridge = bridge,
+            scope = this,
+            compactionWatermark = 16,
+            onOverload = { overloadSizes += it },
+        )
+
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        advanceUntilIdle()
+        assertEquals(listOf("start:0s"), useCase.calls)
+
+        // 消费者停滞期间：连续注入 200 个纯不可压缩的独立关键检查点（100 SeekCompleted + 100 PauseCheckpoint）。
+        for (round in 1..100) {
+            assertTrue(queue.enqueue(PlayerEvent.SeekCompleted(PlayerPosition((round * 10 + 1).seconds))))
+            assertTrue(queue.enqueue(PlayerEvent.PauseCheckpoint(PlayerPosition((round * 10 + 2).seconds))))
+        }
+
+        assertEquals(200, queue.pendingCountForTest(), "独立关键检查点绝不得被静默丢弃")
+        assertEquals(1, queue.overloadCountForTest(), "超过水位应记录一次过载事件")
+        assertEquals(listOf(17), overloadSizes)
+        assertEquals(
+            0,
+            queue.compactionScanCountForTest(),
+            "纯不可压缩检查点序列应由 O(1) 门控直接跳过，扫描次数必须为 0（避免 O(N²) 退化）",
+        )
+        assertEquals(
+            0,
+            queue.compactionScannedItemsForTest(),
+            "纯不可压缩检查点序列的总扫描条目数必须为 0",
+        )
+
+        // 放行停滞消费者：所有 200 个独立检查点必须按严格因果序完整恢复，且队列回落至水位以下。
+        useCase.startGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        val expected = (1..100).flatMap { round ->
+            listOf(
+                "progress:${round * 10 + 1}s:Checkpoint:paused=false",
+                "progress:${round * 10 + 2}s:Checkpoint:paused=true",
+            )
+        }
+        assertEquals(expected, useCase.calls.filter { it.contains(":Checkpoint:") })
+        assertEquals(0, queue.pendingCountForTest())
+        assertIs<DomainResult.Success<Unit>>(queue.close())
+
+        // 混合最坏情况：大量不可压缩检查点穿插可压缩选轨，几何退避必须保证扫描次数为 O(log N)、总扫描量线性 O(N)。
+        val mixedUseCase = GatedPlaybackUseCase().apply {
+            startGate = CompletableDeferred()
+        }
+        val mixedTrackRepo = RecordingTrackSelectionRepository()
+        val mixedBridge = PlayerPlaybackEventBridge(
+            playbackUseCase = mixedUseCase,
+            session = session2,
+            ref = nextRef,
+            trackSelectionRepository = mixedTrackRepo,
+        )
+        val mixedQueue = PlayerPlaybackEventQueue(
+            bridge = mixedBridge,
+            scope = this,
+            compactionWatermark = 16,
+        )
+        assertTrue(mixedQueue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        advanceUntilIdle()
+
+        for (round in 1..100) {
+            assertTrue(mixedQueue.enqueue(PlayerEvent.SeekCompleted(PlayerPosition((round * 10 + 1).seconds))))
+            assertTrue(mixedQueue.enqueue(PlayerEvent.PauseCheckpoint(PlayerPosition((round * 10 + 2).seconds))))
+            assertTrue(
+                mixedQueue.enqueue(
+                    PlayerEvent.TracksChanged(
+                        tracks = PlayerTracks(),
+                        selected = SelectedTrackState(audioTrackId = "$round"),
+                        origin = TrackChangeOrigin.User,
+                    ),
+                ),
+            )
+        }
+        assertTrue(
+            mixedQueue.compactionScanCountForTest() <= 15,
+            "几何退避下 300 条混合事件扫描次数应为 O(log N)，实际=${mixedQueue.compactionScanCountForTest()}",
+        )
+        assertTrue(
+            mixedQueue.compactionScannedItemsForTest() <= 900,
+            "几何退避下总扫描条目数应保持线性 O(N)，实际=${mixedQueue.compactionScannedItemsForTest()}",
+        )
+
+        mixedUseCase.startGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(expected, mixedUseCase.calls.filter { it.contains(":Checkpoint:") })
+        assertEquals(
+            listOf(nextRef to UserTrackSelection(audioTrackId = "100")),
+            mixedTrackRepo.writes,
+            "恢复后同会话用户选轨仅保留最新一次写入",
+        )
+        assertIs<DomainResult.Success<Unit>>(mixedQueue.close())
     }
 
     private class GatedPlaybackUseCase : PlaybackUseCase {
