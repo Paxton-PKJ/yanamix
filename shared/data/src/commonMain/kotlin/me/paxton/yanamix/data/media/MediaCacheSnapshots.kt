@@ -739,13 +739,62 @@ internal class MediaCacheSnapshots(
         val imageKind: String?,
     )
 
+    internal fun observeEffectiveUserStates(
+        scope: CacheScope,
+        detail: MediaDetail,
+    ): Flow<MediaDetail> {
+        val mediaIds = mediaIdsFor(detail)
+        return observeEffectiveUserStates(scope, mediaIds)
+            .map { userStates -> applyEffectiveUserStates(scope, detail, userStates) }
+            .distinctUntilChanged()
+    }
+
+    internal fun observeEffectiveUserStates(
+        scope: CacheScope,
+        detail: PersonDetail,
+    ): Flow<PersonDetail> {
+        val mediaIds = mediaIdsFor(detail)
+        if (mediaIds.isEmpty()) return flowOf(detail)
+        return observeEffectiveUserStates(scope, mediaIds)
+            .map { userStates -> applyEffectiveUserStates(scope, detail, userStates) }
+            .distinctUntilChanged()
+    }
+
+    private fun observeEffectiveUserStates(
+        scope: CacheScope,
+        mediaIds: List<String>,
+    ): Flow<Map<String, CachedMediaUserState>> {
+        val distinctIds = mediaIds.distinct()
+        if (distinctIds.isEmpty()) return flowOf(emptyMap())
+        return distinctIds
+            .observeInBatches(storageContext) { batch ->
+                cache.cachedMediaUserStateQueries
+                    .selectEffectiveUserStates(scope.serverId.value, scope.userId.value, batch)
+            }
+            .map { rows -> rows.associateBy { it.media_id } }
+            .distinctUntilChanged()
+    }
+
+    private fun mediaIdsFor(detail: MediaDetail): List<String> = buildList {
+        add(detail.ref.mediaId.value)
+        detail.seasons.mapTo(this) { it.id.value }
+        detail.episodes.mapTo(this) { it.id.value }
+    }.distinct()
+
+    private fun mediaIdsFor(detail: PersonDetail): List<String> =
+        (detail.movies + detail.series).map { it.ref.mediaId.value }.distinct()
+
     internal fun applyEffectiveUserStates(scope: CacheScope, detail: MediaDetail): MediaDetail {
-        val mediaIds = buildList {
-            add(detail.ref.mediaId.value)
-            detail.seasons.mapTo(this) { it.id.value }
-            detail.episodes.mapTo(this) { it.id.value }
-        }.distinct()
+        val mediaIds = mediaIdsFor(detail)
         val userStates = cache.readEffectiveUserStates(scope, mediaIds)
+        return applyEffectiveUserStates(scope, detail, userStates)
+    }
+
+    private fun applyEffectiveUserStates(
+        scope: CacheScope,
+        detail: MediaDetail,
+        userStates: Map<String, CachedMediaUserState>,
+    ): MediaDetail {
         if (userStates.isEmpty()) return detail
 
         val rootRow = userStates[detail.ref.mediaId.value]
@@ -785,9 +834,17 @@ internal class MediaCacheSnapshots(
     }
 
     internal fun applyEffectiveUserStates(scope: CacheScope, detail: PersonDetail): PersonDetail {
-        val mediaIds = (detail.movies + detail.series).map { it.ref.mediaId.value }.distinct()
+        val mediaIds = mediaIdsFor(detail)
         if (mediaIds.isEmpty()) return detail
         val userStates = cache.readEffectiveUserStates(scope, mediaIds)
+        return applyEffectiveUserStates(scope, detail, userStates)
+    }
+
+    private fun applyEffectiveUserStates(
+        scope: CacheScope,
+        detail: PersonDetail,
+        userStates: Map<String, CachedMediaUserState>,
+    ): PersonDetail {
         if (userStates.isEmpty()) return detail
 
         fun MediaItem.overlay(): MediaItem {
