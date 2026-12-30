@@ -1114,6 +1114,53 @@ class PendingOperationStoreTest {
         }
     }
 
+    @Test
+    fun effectiveOverlayDoesNotFabricateWatchedStatusForPendingOrInFlightProgressOnReconciledRow() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "media-1",
+            watched_status = null,
+            playback_position_ms = 0L,
+            playback_duration_ms = 90_000L,
+            last_played_epoch_ms = 1L,
+            is_favorite = 1L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+
+        val baseline = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(baseline.watched_status)
+        assertEquals(0L, baseline.playback_position_ms)
+
+        val progress = store.enqueue(
+            input(
+                payload = progressPayload(
+                    positionMs = 25_000L,
+                    durationMs = 90_000L,
+                    lastPlayedEpochMs = 1_700_000_000_000L,
+                ),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+        val pendingEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(pendingEffective.watched_status)
+        assertEquals(25_000L, pendingEffective.playback_position_ms)
+
+        store.markInFlight(progress.id)
+        val inFlightEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(inFlightEffective.watched_status)
+        assertEquals(25_000L, inFlightEffective.playback_position_ms)
+    }
+
     /**
      * 具名**守护**线程工厂。守护是必需的：断言失败时可能有线程仍被门闩挡着（它不可能被中断），
      * 非守护线程会让测试 worker 的 JVM 永远退不出去——2026-09-25 实测过一次，
