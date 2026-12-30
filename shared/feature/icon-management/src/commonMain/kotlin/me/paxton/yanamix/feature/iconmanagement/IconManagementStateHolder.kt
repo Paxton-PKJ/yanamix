@@ -13,6 +13,7 @@ import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 
 class IconManagementStateHolder(
     private val iconPackRepository: IconPackRepository,
@@ -299,10 +300,7 @@ class IconManagementStateHolder(
     }
 }
 
-private fun DomainError.toDisplayMessage(): String = when (this) {
-    is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
-    else -> message
-}
+private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
 private fun iconManagementStateStrings(): IconManagementStateStrings =
     when (AppLanguageSettings.currentDisplayLanguage) {

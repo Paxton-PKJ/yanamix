@@ -1,15 +1,19 @@
 package me.paxton.yanamix.data.sync
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,14 +26,22 @@ import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.ownedChildScope
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.server.ServerRecordStore
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.WatchStateReport
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.SyncErrorKind
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.retry.RetryBackoffSpec
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -78,17 +90,51 @@ class PendingOperationSynchronizer(
     private val clock: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
     private val backoffDelay: suspend (Duration) -> Unit = { duration -> delay(duration) },
     private val logger: AppLogger? = null,
+    private val dataChangeBus: DataChangeBus? = null,
 ) {
+    constructor(
+        store: PendingOperationStore,
+        datasource: MediaDatasource,
+        settingsStore: SettingsStore,
+        tokenStore: TokenStore,
+        networkMonitor: NetworkMonitor,
+        scope: CoroutineScope,
+        clock: () -> Long,
+        backoffDelay: suspend (Duration) -> Unit,
+        logger: AppLogger?,
+    ) : this(
+        store = store,
+        datasource = datasource,
+        settingsStore = settingsStore,
+        tokenStore = tokenStore,
+        networkMonitor = networkMonitor,
+        scope = scope,
+        clock = clock,
+        backoffDelay = backoffDelay,
+        logger = logger,
+        dataChangeBus = null,
+    )
+
     private val scope = scope.ownedChildScope()
 
     fun close() {
         scope.cancel()
         wakeups.close()
+        failAllStopWaiters(
+            error = DomainError.ExternalFailure("PendingOperationSynchronizer closed."),
+            markClosed = true,
+        )
     }
 
     private val wakeups = Channel<Unit>(Channel.UNLIMITED)
     private var worker: Job? = null
     private var blockedServersRestored = false
+    // Lock-free atomic state for stop confirmation waiters, early-arrival outcomes, and
+    // unawaited manual stop operation IDs. Using MutableStateFlow avoids tryLock() failure
+    // branches in non-suspending stop()/close() and lets store.completeStop's onCommitted hook
+    // publish Confirmed before store.writeMutex is released.
+    private val stopConfirmationState = MutableStateFlow(StopConfirmationState())
+    private val bucketDrainSignals = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /**
      * 阻塞状态的唯一临界区：会话代际判定 + 阻塞键写入（[block]）与代际推进 + 清除（[onSessionUpdated]、
@@ -119,7 +165,13 @@ class PendingOperationSynchronizer(
         return scope.launch {
             coroutineScope {
                 store.recoverInFlight()
-                restoreBlockedServers()
+                try {
+                    restoreBlockedServers()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logDrainFailed(e)
+                }
                 rescheduleDeferredRetries()
                 launch {
                     store.enqueueEvents.collect { wakeups.send(Unit) }
@@ -139,6 +191,9 @@ class PendingOperationSynchronizer(
                 }
                 launch {
                     networkMonitor.state.collect { state -> if (state.isOnline) wakeups.send(Unit) }
+                }
+                launch {
+                    RealServerRepository.serverCleanupFinishedEvents.collect { wakeups.send(Unit) }
                 }
                 // Recover an already persisted queue as soon as the consumer starts.
                 wakeups.send(Unit)
@@ -160,6 +215,276 @@ class PendingOperationSynchronizer(
     fun stop() {
         worker?.cancel()
         worker = null
+        failAllStopWaiters(
+            error = DomainError.ExternalFailure("PendingOperationSynchronizer stopped."),
+            markClosed = false,
+        )
+    }
+
+    /**
+     * Registers an explicit confirmation-wait intent for a queued [PendingOperationKind.ReportStop]
+     * (natural completion under Option A) BEFORE the synchronizer is woken so an early-arrival
+     * outcome is retained strictly for this awaited stop until consumed or cancelled.
+     */
+    fun registerExpectedStopConfirmation(operationId: Long, serverId: String, userId: String) {
+        stopConfirmationState.update { state ->
+            if (state.closed) {
+                state
+            } else {
+                val activeAuth = state.activeAuthByServer[serverId]
+                val authMismatch = when (activeAuth) {
+                    null -> false
+                    is ServerAuthIdentity.Authenticated -> activeAuth.userId != userId
+                    ServerAuthIdentity.LoggedOut -> true
+                }
+                if (authMismatch) {
+                    state.copy(
+                        revokedOperationIds = state.revokedOperationIds + (operationId to BlockedScope(serverId, userId)),
+                    )
+                } else {
+                    state.copy(
+                        awaitedOperations = state.awaitedOperations + (operationId to AwaitedStopScope(serverId, userId)),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Releases any pending wait intent and unconsumed early-arrival outcome for [operationId]
+     * when the caller decides not to wait (e.g. closed/replaced before [awaitStopConfirmation])
+     * or finishes awaiting confirmation.
+     */
+    fun cancelExpectedStopConfirmation(operationId: Long) {
+        stopConfirmationState.update { state ->
+            if (operationId !in state.awaitedOperations && operationId !in state.completedOutcomes) {
+                state
+            } else {
+                state.copy(
+                    awaitedOperations = state.awaitedOperations - operationId,
+                    completedOutcomes = state.completedOutcomes - operationId,
+                )
+            }
+        }
+    }
+
+    internal fun completedStopOutcomeCountForTest(): Int =
+        stopConfirmationState.value.completedOutcomes.size
+
+    internal fun awaitedStopIntentCountForTest(): Int =
+        stopConfirmationState.value.awaitedOperations.size
+
+    internal fun activeStopWaiterCountForTest(): Int =
+        stopConfirmationState.value.waiters.values.sumOf { it.size }
+
+    /**
+     * Waits for the server confirmation outcome of one specific queued [PendingOperationKind.ReportStop],
+     * bound to `(operationId, serverId, userId, clientPlaybackSessionId)`.
+     *
+     * Never waits across retry backoff (of either this row or an earlier row in the same bucket)
+     * or offline recovery: returns [DomainResult.Failure] immediately when offline, scope-blocked,
+     * failed, cancelled/cleared/superseded/missing, closed, or upon entering retry.
+     * Handles the race where the synchronizer finishes the operation before this waiter registers.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    suspend fun awaitStopConfirmation(key: StopConfirmationKey): DomainResult<Unit> {
+        val deferred = CompletableDeferred<StopConfirmationOutcome>()
+        val waiter = StopConfirmationWaiter(key, deferred)
+        var immediateOutcome: StopConfirmationOutcome? = null
+        stopConfirmationState.update { state ->
+            if (state.closed) {
+                immediateOutcome = StopConfirmationOutcome.NotConfirmed(
+                    DomainError.ExternalFailure("PendingOperationSynchronizer closed."),
+                )
+                state
+            } else {
+                val isRevoked = key.operationId in state.revokedOperationIds
+                val activeAuth = state.activeAuthByServer[key.serverId]
+                val activeAuthMismatch = when (activeAuth) {
+                    null -> false
+                    is ServerAuthIdentity.Authenticated -> activeAuth.userId != key.userId
+                    ServerAuthIdentity.LoggedOut -> true
+                }
+                if (isRevoked || activeAuthMismatch) {
+                    immediateOutcome = StopConfirmationOutcome.NotConfirmed(
+                        DomainError.Unauthorized(
+                            if (activeAuth == ServerAuthIdentity.LoggedOut) {
+                                "Server session was logged out; old stop confirmation cannot be awaited."
+                            } else {
+                                "Server session switched away from this account; old stop confirmation cannot be awaited."
+                            },
+                        ),
+                    )
+                    state.copy(
+                        completedOutcomes = state.completedOutcomes - key.operationId,
+                        awaitedOperations = state.awaitedOperations - key.operationId,
+                    )
+                } else {
+                    val recorded = state.completedOutcomes[key.operationId]
+                    if (recorded != null && recorded.matches(key)) {
+                        immediateOutcome = recorded.outcome
+                        // Explicit release on consumption: early-arrival outcome and wait intent are consumed once.
+                        state.copy(
+                            completedOutcomes = state.completedOutcomes - key.operationId,
+                            awaitedOperations = state.awaitedOperations - key.operationId,
+                        )
+                    } else {
+                        immediateOutcome = null
+                        val updatedList = (state.waiters[key.operationId] ?: emptyList()) + waiter
+                        state.copy(waiters = state.waiters + (key.operationId to updatedList))
+                    }
+                }
+            }
+        }
+        immediateOutcome?.let { return it.toDomainResult() }
+
+        try {
+            return coroutineScope {
+                val evaluationMutex = Mutex()
+                suspend fun evaluateCurrentState(): StopConfirmationOutcome? = evaluationMutex.withLock {
+                    if (deferred.isCompleted) return@withLock deferred.getCompleted()
+                    if (stopConfirmationState.value.closed) {
+                        return@withLock StopConfirmationOutcome.NotConfirmed(
+                            DomainError.ExternalFailure("PendingOperationSynchronizer closed."),
+                        )
+                    }
+                    if (!networkMonitor.currentState.isOnline) {
+                        return@withLock StopConfirmationOutcome.NotConfirmed(
+                            DomainError.NetworkFailure("Network is offline; stop report cannot be confirmed now."),
+                        )
+                    }
+                    if (isScopeBlocked(key.serverId, key.userId)) {
+                        return@withLock StopConfirmationOutcome.NotConfirmed(
+                            DomainError.Unauthorized(
+                                "Server authentication is blocked until its session is updated.",
+                            ),
+                        )
+                    }
+                    val row = store.operationById(key.operationId)
+                    if (row == null) {
+                        if (deferred.isCompleted) return@withLock deferred.getCompleted()
+                        val recordedAfterCheck = consumeRecordedOutcome(key)
+                        return@withLock recordedAfterCheck ?: StopConfirmationOutcome.NotConfirmed(
+                            DomainError.ExternalFailure("Queued stop operation is no longer active."),
+                        )
+                    }
+                    when (row.state) {
+                        PendingOperationState.Failed -> {
+                            return@withLock StopConfirmationOutcome.NotConfirmed(
+                                DomainError.ExternalFailure(
+                                    row.lastErrorDetail ?: "Queued stop operation failed.",
+                                ),
+                            )
+                        }
+                        PendingOperationState.Pending -> {
+                            if (row.lastErrorKind == blockedErrorKind) {
+                                return@withLock StopConfirmationOutcome.NotConfirmed(
+                                    DomainError.Unauthorized(
+                                        row.lastErrorDetail
+                                            ?: "Server authentication is blocked until its session is updated.",
+                                    ),
+                                )
+                            }
+                            val now = clock()
+                            if (row.nextAttemptAtEpochMs != null && row.nextAttemptAtEpochMs > now) {
+                                return@withLock StopConfirmationOutcome.NotConfirmed(
+                                    DomainError.NetworkFailure(
+                                        row.lastErrorDetail ?: "Queued stop operation entered retry backoff.",
+                                    ),
+                                )
+                            }
+                            // FIFO bucket head check: if an earlier Pending operation in the same
+                            // bucket is in retry backoff or blocked, drainBucket will exit early
+                            // without reaching this ReportStop, so fail immediately instead of hanging.
+                            val bucketPending = store.pendingByBucket(row.serverId, row.userId, row.entityId)
+                            val blockingPredecessor = bucketPending.firstOrNull { op ->
+                                op.id < row.id && (
+                                    op.lastErrorKind == blockedErrorKind ||
+                                        (op.nextAttemptAtEpochMs != null && op.nextAttemptAtEpochMs > now)
+                                    )
+                            }
+                            if (blockingPredecessor != null) {
+                                return@withLock if (blockingPredecessor.lastErrorKind == blockedErrorKind) {
+                                    StopConfirmationOutcome.NotConfirmed(
+                                        DomainError.Unauthorized(
+                                            blockingPredecessor.lastErrorDetail
+                                                ?: "Earlier queued operation in bucket is blocked on authentication.",
+                                        ),
+                                    )
+                                } else {
+                                    StopConfirmationOutcome.NotConfirmed(
+                                        DomainError.NetworkFailure(
+                                            blockingPredecessor.lastErrorDetail
+                                                ?: "Earlier queued operation in bucket is in retry backoff.",
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        PendingOperationState.InFlight -> Unit
+                    }
+                    null
+                }
+
+                // Subscribe synchronously (UNDISPATCHED) before the initial check so no store,
+                // network, block, or bucket-drain transition between check and await can be missed.
+                val observerJobs = listOf(
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        store.stateChanges.collect {
+                            evaluateCurrentState()?.let { deferred.complete(it) }
+                        }
+                    },
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        networkMonitor.state.collect { state ->
+                            if (!state.isOnline) {
+                                evaluateCurrentState()?.let { deferred.complete(it) }
+                            }
+                        }
+                    },
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        blockedScopes.collect { scopes ->
+                            if (BlockedScope(key.serverId, key.userId) in scopes) {
+                                evaluateCurrentState()?.let { deferred.complete(it) }
+                            }
+                        }
+                    },
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        bucketDrainSignals.collect {
+                            evaluateCurrentState()?.let { deferred.complete(it) }
+                        }
+                    },
+                )
+                try {
+                    evaluateCurrentState()?.let { deferred.complete(it) }
+                    deferred.await().toDomainResult()
+                } finally {
+                    observerJobs.forEach { it.cancel() }
+                }
+            }
+        } finally {
+            stopConfirmationState.update { state ->
+                val list = state.waiters[key.operationId]
+                val updatedWaiters = if (list == null) {
+                    state.waiters
+                } else {
+                    val remaining = list.filterNot { it === waiter }
+                    if (remaining.isEmpty()) {
+                        state.waiters - key.operationId
+                    } else {
+                        state.waiters + (key.operationId to remaining)
+                    }
+                }
+                // Once this waiter exits (confirmed, offline, backoff, switched, cancelled, etc.),
+                // release the wait intent and any unconsumed early outcome so a later background
+                // replay never re-caches an orphan outcome in completedOutcomes.
+                val stillHasWaiters = updatedWaiters.containsKey(key.operationId)
+                state.copy(
+                    waiters = updatedWaiters,
+                    completedOutcomes = if (stillHasWaiters) state.completedOutcomes else state.completedOutcomes - key.operationId,
+                    awaitedOperations = if (stillHasWaiters) state.awaitedOperations else state.awaitedOperations - key.operationId,
+                )
+            }
+        }
     }
 
     fun isBlocked(serverId: ServerId): Boolean = serverId.value in _blockedServers.value
@@ -169,16 +494,98 @@ class PendingOperationSynchronizer(
 
     /** Called only after login/session restoration has durably committed token and server records. */
     suspend fun onSessionUpdated(serverId: ServerId) {
-        blockStateMutex.withLock {
-            // Advance inside the block critical section so an old-session 401 already in flight cannot
-            // re-block a newly authenticated server after this callback returns. Every user scope of the
-            // server is cleared: another user's residual rows re-block only their own scope on next drain.
-            advanceSessionGeneration(serverId.value)
-            store.clearBlockedByServer(serverId.value)
-            blockedScopes.update { scopes -> scopes.filterNot { it.serverId == serverId.value }.toSet() }
-            _blockedServers.update { it - serverId.value }
+        var retried = false
+        var shouldWake = false
+        while (true) {
+            val observedGeneration = sessionGenerations.value[serverId.value] ?: 0L
+            val activeUserId = readStoredSession(serverId, settingsStore, tokenStore)?.user?.id?.value
+            val identity = activeUserId?.let { ServerAuthIdentity.Authenticated(it) }
+                ?: ServerAuthIdentity.LoggedOut
+            val committed = blockStateMutex.withLock {
+                val currentGeneration = sessionGenerations.value[serverId.value] ?: 0L
+                if (currentGeneration != observedGeneration) {
+                    false
+                } else if (retried && stopConfirmationState.value.activeAuthByServer[serverId.value] == identity) {
+                    // A newer auth transition already published this exact current storage identity;
+                    // do not spuriously advance generation or overwrite/revoke the newer account.
+                    shouldWake = false
+                    true
+                } else {
+                    // Advance inside the block critical section so an old-session 401 already in flight cannot
+                    // re-block a newly authenticated server after this callback returns. Every user scope of the
+                    // server is cleared: another user's residual rows re-block only their own scope on next drain.
+                    advanceSessionGeneration(serverId.value)
+                    // Revoke old-account stop confirmation waiters & awaited intents BEFORE acquiring
+                    // store.writeMutex in clearBlockedByServer so an in-flight completeStop commit sees
+                    // the auth switch immediately and never publishes a stale Confirmed outcome.
+                    revokeStopConfirmationsForAuthChange(
+                        serverId = serverId.value,
+                        newIdentity = identity,
+                        error = DomainError.Unauthorized(
+                            if (activeUserId == null) {
+                                "Server session was cleared; old stop cannot confirm auto-next."
+                            } else {
+                                "Server session switched to a different account; old account stop cannot confirm auto-next."
+                            },
+                        ),
+                    )
+                    if (activeUserId != null) {
+                        store.clearBlockedByServer(serverId.value)
+                        blockedScopes.update { scopes -> scopes.filterNot { it.serverId == serverId.value }.toSet() }
+                        _blockedServers.update { it - serverId.value }
+                        shouldWake = true
+                    } else {
+                        shouldWake = false
+                    }
+                    true
+                }
+            }
+            if (committed) break
+            retried = true
         }
-        wakeups.trySend(Unit)
+        if (shouldWake) {
+            wakeups.trySend(Unit)
+        }
+    }
+
+    /**
+     * Called after ordinary logout has durably cleared local credentials for [serverId].
+     * Preserves queued rows in SQLite (unlike [discardServer]), advances session generation,
+     * marks the server as logged out, and immediately revokes active stop confirmation waiters
+     * and awaited intents so late HTTP responses cannot confirm auto-next or emit reconciliation.
+     */
+    suspend fun onSessionCleared(serverId: ServerId) {
+        var retried = false
+        while (true) {
+            val observedGeneration = sessionGenerations.value[serverId.value] ?: 0L
+            val activeUserId = readStoredSession(serverId, settingsStore, tokenStore)?.user?.id?.value
+            val identity = activeUserId?.let { ServerAuthIdentity.Authenticated(it) }
+                ?: ServerAuthIdentity.LoggedOut
+            val committed = blockStateMutex.withLock {
+                val currentGeneration = sessionGenerations.value[serverId.value] ?: 0L
+                if (currentGeneration != observedGeneration) {
+                    false
+                } else if (retried && stopConfirmationState.value.activeAuthByServer[serverId.value] == identity) {
+                    true
+                } else {
+                    advanceSessionGeneration(serverId.value)
+                    revokeStopConfirmationsForAuthChange(
+                        serverId = serverId.value,
+                        newIdentity = identity,
+                        error = DomainError.Unauthorized(
+                            if (activeUserId == null) {
+                                "Server session was logged out; old stop cannot confirm auto-next."
+                            } else {
+                                "Server session switched to a different account; old account stop cannot confirm auto-next."
+                            },
+                        ),
+                    )
+                    true
+                }
+            }
+            if (committed) break
+            retried = true
+        }
     }
 
     /**
@@ -193,6 +600,10 @@ class PendingOperationSynchronizer(
             blockedScopes.update { scopes -> scopes.filterNot { it.serverId == serverId.value }.toSet() }
             _blockedServers.update { it - serverId.value }
         }
+        failStopWaitersForServer(
+            serverId = serverId.value,
+            error = DomainError.ExternalFailure("Server ${serverId.value} was discarded."),
+        )
     }
 
     private fun advanceSessionGeneration(serverId: String) {
@@ -213,6 +624,9 @@ class PendingOperationSynchronizer(
         // P5p.5a（ADR-0068 v1.13）：每次排空前重置上一轮遗留的 InFlight 行。单消费者下
         // （只有本循环与 drainOnce 顺序调用），InFlight 行只可能是上一轮 commit 失败或进程
         // 中断留下的，重置为 Pending 后本次排空即重发；不为此加轮询或定时器。
+        if (!blockedServersRestored) {
+            restoreBlockedServers()
+        }
         store.recoverInFlight()
         refreshBlockedServers()
         val networkState = networkMonitor.currentState
@@ -220,21 +634,38 @@ class PendingOperationSynchronizer(
             drainReadyBuckets()
             return
         }
-        if (logger == null) return
-        store.pendingOperations().forEach { operation ->
-            logOffline(operation, networkState.isOnline)
+        val pending = store.pendingOperations()
+        pending.forEach { operation ->
+            if (operation.kind == PendingOperationKind.ReportStop) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.NetworkFailure("NetworkMonitor reported offline before the stop report was sent."),
+                    ),
+                )
+            }
+            if (logger != null) {
+                logOffline(operation, networkState.isOnline)
+            }
         }
     }
 
     private suspend fun drainReadyBuckets() {
         val operations = store.pendingOperations()
         operations.filter { isScopeBlocked(it.serverId, it.userId) }.forEach { operation ->
+            val detail = operation.lastErrorDetail
+                ?: "Server authentication is blocked until its session is updated."
+            if (operation.kind == PendingOperationKind.ReportStop) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(DomainError.Unauthorized(detail)),
+                )
+            }
             logBlocked(
                 operation = operation,
                 status = LogContext.PENDING_OPERATION_STATUS_BLOCKED,
                 errorKind = operation.lastErrorKind ?: blockedErrorKind,
-                errorDetail = operation.lastErrorDetail
-                    ?: "Server authentication is blocked until its session is updated.",
+                errorDetail = detail,
             )
         }
         val buckets = operations
@@ -247,20 +678,50 @@ class PendingOperationSynchronizer(
             buckets.forEach { bucket ->
                 launch {
                     try {
-                        store.drainBucket(bucket.serverId, bucket.userId, bucket.entityId, ::process)
+                        store.drainBucketClaimed(bucket.serverId, bucket.userId, bucket.entityId, ::process)
                     } catch (e: PendingOperationCommitException) {
                         // P5p.5a（ADR-0068 v1.13）：单条操作落库失败——异常已中断该桶的循环
                         // （停桶，与 Retry 停桶同形态，不改 FIFO）；其它桶继续。行保持 InFlight，
                         // 下一次唤醒经 recoverInFlight 重置后重发（HTTP 幂等）。
+                        val commitError = DomainError.StorageFailure(
+                            e.cause?.message ?: e.message ?: "Queued operation commit failed.",
+                        )
+                        if (e.operation.kind == PendingOperationKind.ReportStop) {
+                            publishStopOutcome(
+                                e.operation,
+                                StopConfirmationOutcome.NotConfirmed(commitError),
+                            )
+                        }
+                        // An earlier operation's commit failure also stops this bucket; fail any
+                        // queued ReportStop in the same bucket so natural completion does not hang.
+                        store.pendingByBucket(bucket.serverId, bucket.userId, bucket.entityId)
+                            .filter { it.kind == PendingOperationKind.ReportStop }
+                            .forEach { stopOp ->
+                                publishStopOutcome(
+                                    stopOp,
+                                    StopConfirmationOutcome.NotConfirmed(commitError),
+                                )
+                            }
                         logCommitFailed(e.operation, e.cause ?: e)
+                    } finally {
+                        bucketDrainSignals.tryEmit(Unit)
                     }
                 }
             }
         }
     }
 
-    private suspend fun process(operation: PendingOperationRecord): PendingOperationDisposition {
+    private suspend fun process(
+        claimed: PendingOperationStore.ClaimedPendingOperation,
+    ): PendingOperationDisposition {
+        val operation = claimed.record
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return abandonDiscardedOperation(operation)
+        }
         val existingBlock = blockStateMutex.withLock {
+            if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+                return@withLock null
+            }
             if (!isScopeBlocked(operation.serverId, operation.userId)) return@withLock null
             persistBlock(
                 operation,
@@ -268,40 +729,97 @@ class PendingOperationSynchronizer(
                 operation.responseReceivedAtEpochMs,
             )
         }
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return abandonDiscardedOperation(operation)
+        }
         if (existingBlock != null) {
+            if (operation.kind == PendingOperationKind.ReportStop) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.Unauthorized(
+                            existingBlock.errorDetail
+                                ?: "Server authentication is blocked until its session is updated.",
+                        ),
+                    ),
+                )
+            }
             logBlocked(operation, LogContext.PENDING_OPERATION_STATUS_BLOCKED, existingBlock.errorKind, existingBlock.errorDetail)
             return existingBlock
         }
         if (!networkMonitor.currentState.isOnline) {
+            if (operation.kind == PendingOperationKind.ReportStop) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.NetworkFailure("NetworkMonitor reported offline before the request was sent."),
+                    ),
+                )
+            }
             logOffline(operation, networkMonitor.currentState.isOnline)
             return PendingOperationDisposition.Retry(
                 nextAttemptAtEpochMs = clock(),
-                errorKind = "Offline",
+                errorKind = SyncErrorKind.Offline.wireName,
                 errorDetail = "NetworkMonitor reported offline before the request was sent.",
             )
+        }
+
+        val cleanupEpochBefore = RealServerRepository.serverCleanupActivityEpoch(operation.serverId)
+        if (RealServerRepository.isServerCleanupActive(operation.serverId)) {
+            return deferDuringActiveServerCleanup()
         }
 
         // 先于读会话捕获代际：读会话期间发生的登录 / 删除服务器会推进代际，使下方缺会话 / 用户不符的判定
         // 失效为一次立即重读，而不是用过时的读取结果写入阻塞键。
         val sessionGeneration = sessionGenerations.value[operation.serverId] ?: 0L
         val session = readStoredSession(operation.serverId.toServerId(), settingsStore, tokenStore)
+        // 复核取行时的删除代际：若取行后到读会话前或读会话中发生了服务器删除（即使同 URL/同用户重建），
+        // 该内存操作已丧失发送资格，不得借用新凭据发出。
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return abandonDiscardedOperation(operation)
+        }
         if (session == null) {
-            return block(
+            if (RealServerRepository.isServerCleanupActive(operation.serverId) ||
+                RealServerRepository.serverCleanupActivityEpoch(operation.serverId) != cleanupEpochBefore
+            ) {
+                return deferDuringActiveServerCleanup()
+            }
+            val disposition = block(
                 operation,
                 "No authenticated session is available for the queued operation.",
                 storedSessionUserId = null,
                 expectedSessionGeneration = sessionGeneration,
                 status = LogContext.PENDING_OPERATION_STATUS_SESSION_MISSING,
             )
+            if (operation.kind == PendingOperationKind.ReportStop && disposition is PendingOperationDisposition.Blocked) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.Unauthorized(disposition.errorDetail ?: "No authenticated session available."),
+                    ),
+                )
+            }
+            return disposition
         }
         if (session.user.id.value != operation.userId) {
-            return block(
+            val disposition = block(
                 operation,
                 "Queued operation user does not match the restored session.",
                 storedSessionUserId = session.user.id.value,
                 expectedSessionGeneration = sessionGeneration,
                 status = LogContext.PENDING_OPERATION_STATUS_SESSION_USER_MISMATCH,
             )
+            if (operation.kind == PendingOperationKind.ReportStop && disposition is PendingOperationDisposition.Blocked) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.Unauthorized(
+                            disposition.errorDetail ?: "Queued operation user does not match the restored session.",
+                        ),
+                    ),
+                )
+            }
+            return disposition
         }
 
         // 上方的四条提前返回（blocked / offline / session_missing / session_user_mismatch）刻意留在下方
@@ -320,53 +838,79 @@ class PendingOperationSynchronizer(
         return withPageScope(LogEntry.PAGE_SCOPE_SYNC) {
             withNewTrace {
                 when (operation.kind) {
-                    PendingOperationKind.SetFavorite -> processFavorite(operation, session, sessionGeneration)
-                    PendingOperationKind.SetWatched -> processWatched(operation, session, sessionGeneration)
-                    PendingOperationKind.SetProgress -> processProgress(operation, session, sessionGeneration)
+                    PendingOperationKind.SetFavorite -> processFavorite(claimed, session, sessionGeneration)
+                    PendingOperationKind.SetWatched -> processWatched(claimed, session, sessionGeneration)
+                    PendingOperationKind.SetProgress -> processProgress(claimed, session, sessionGeneration)
+                    PendingOperationKind.ReportStop -> processStop(claimed, session, sessionGeneration)
                 }
             }
         }
     }
 
+    private fun abandonDiscardedOperation(operation: PendingOperationRecord): PendingOperationDisposition {
+        if (operation.kind == PendingOperationKind.ReportStop) {
+            publishStopOutcome(
+                operation = operation,
+                outcome = StopConfirmationOutcome.NotConfirmed(
+                    DomainError.ExternalFailure("Server ${operation.serverId} was discarded."),
+                ),
+                terminalForOperation = true,
+            )
+        }
+        return PendingOperationDisposition.Completed
+    }
+
+    private fun deferDuringActiveServerCleanup(): PendingOperationDisposition =
+        PendingOperationDisposition.Retry(
+            nextAttemptAtEpochMs = clock(),
+            errorKind = "ServerCleanupInProgress",
+            errorDetail = "Server deletion cleanup is in progress; deferring drain without blocking.",
+            continueImmediately = false,
+        )
+
     private suspend fun processProgress(
-        operation: PendingOperationRecord,
+        claimed: PendingOperationStore.ClaimedPendingOperation,
         session: DatasourceAuthSession,
         sessionGeneration: Long,
     ): PendingOperationDisposition {
+        val operation = claimed.record
         val payload = try {
             decodePendingProgressPayload(operation.payload)
         } catch (error: SerializationException) {
             return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
+                errorKind = SyncErrorKind.Validation.wireName,
                 errorDetail = "SetProgress payload is not valid JSON: ${error.message}",
                 responseReceivedAtEpochMs = clock(),
             )
         }
         if (payload.positionMs == null && payload.durationMs == null && payload.lastPlayedEpochMs == null) {
             return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
+                errorKind = SyncErrorKind.Validation.wireName,
                 errorDetail = "SetProgress payload must contain at least one playback value.",
                 responseReceivedAtEpochMs = clock(),
             )
         }
         val reporter = datasource.playbackReporter(session)
             ?: return PendingOperationDisposition.Failed(
-                errorKind = "Unsupported",
+                errorKind = SyncErrorKind.Unsupported.wireName,
                 errorDetail = "Datasource does not support playback progress writes.",
                 responseReceivedAtEpochMs = clock(),
             )
         val positionMs = payload.positionMs
             ?: return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
+                errorKind = SyncErrorKind.Validation.wireName,
                 errorDetail = "SetProgress payload is missing positionMs.",
                 responseReceivedAtEpochMs = clock(),
             )
         val lastPlayedEpochMs = payload.lastPlayedEpochMs
             ?: return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
+                errorKind = SyncErrorKind.Validation.wireName,
                 errorDetail = "SetProgress payload is missing lastPlayedEpochMs.",
                 responseReceivedAtEpochMs = clock(),
             )
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
+        }
         logRequestStarted(operation)
         val result = try {
             reporter.reportProgress(
@@ -386,7 +930,7 @@ class PendingOperationSynchronizer(
             throw error
         } catch (error: Throwable) {
             val disposition = PendingOperationDisposition.Failed(
-                errorKind = "StorageFailure",
+                errorKind = SyncErrorKind.StorageFailure.wireName,
                 errorDetail = error.message,
                 responseReceivedAtEpochMs = clock(),
             )
@@ -396,12 +940,13 @@ class PendingOperationSynchronizer(
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
-                store.completeProgress(
+                store.completeProgressFenced(
                     id = operation.id,
                     positionMs = positionMs,
                     durationMs = payload.durationMs,
                     lastPlayedEpochMs = lastPlayedEpochMs,
                     responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    expectedWriteEpoch = claimed.writeEpoch,
                 )
                 PendingOperationDisposition.Completed
             }
@@ -441,21 +986,213 @@ class PendingOperationSynchronizer(
         return disposition
     }
 
-    private suspend fun processFavorite(
-        operation: PendingOperationRecord,
+    private suspend fun processStop(
+        claimed: PendingOperationStore.ClaimedPendingOperation,
         session: DatasourceAuthSession,
         sessionGeneration: Long,
     ): PendingOperationDisposition {
+        val operation = claimed.record
+        val payload = try {
+            decodePendingStopPayload(operation.payload)
+        } catch (error: SerializationException) {
+            val detail = "ReportStop payload is not valid JSON: ${error.message}"
+            publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Validation(detail)))
+            return PendingOperationDisposition.Failed(
+                errorKind = "Validation",
+                errorDetail = detail,
+                responseReceivedAtEpochMs = clock(),
+            )
+        }
+        if (payload.positionMs == null && payload.durationMs == null && payload.lastPlayedEpochMs == null) {
+            val detail = "ReportStop payload must contain at least one playback value."
+            publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Validation(detail)))
+            return PendingOperationDisposition.Failed(
+                errorKind = "Validation",
+                errorDetail = detail,
+                responseReceivedAtEpochMs = clock(),
+            )
+        }
+        val reporter = datasource.playbackReporter(session)
+            ?: run {
+                val detail = "Datasource does not support playback stop writes."
+                publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Unsupported(detail)))
+                return PendingOperationDisposition.Failed(
+                    errorKind = "Unsupported",
+                    errorDetail = detail,
+                    responseReceivedAtEpochMs = clock(),
+                )
+            }
+        val positionMs = payload.positionMs
+            ?: run {
+                val detail = "ReportStop payload is missing positionMs."
+                publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Validation(detail)))
+                return PendingOperationDisposition.Failed(
+                    errorKind = "Validation",
+                    errorDetail = detail,
+                    responseReceivedAtEpochMs = clock(),
+                )
+            }
+        val lastPlayedEpochMs = payload.lastPlayedEpochMs
+            ?: run {
+                val detail = "ReportStop payload is missing lastPlayedEpochMs."
+                publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Validation(detail)))
+                return PendingOperationDisposition.Failed(
+                    errorKind = "Validation",
+                    errorDetail = detail,
+                    responseReceivedAtEpochMs = clock(),
+                )
+            }
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return abandonDiscardedOperation(operation)
+        }
+        logRequestStarted(operation)
+        val result = try {
+            reporter.reportStop(
+                PlaybackStopReport(
+                    serverId = session.serverId,
+                    userId = session.user.id,
+                    mediaId = MediaId(operation.entityId),
+                    position = positionMs.milliseconds,
+                    duration = payload.durationMs?.milliseconds,
+                    playSessionId = payload.playSessionId,
+                    mediaSourceId = payload.mediaSourceId,
+                ),
+            )
+        } catch (error: CancellationException) {
+            logRequestCancelled(operation, error)
+            throw error
+        } catch (error: Throwable) {
+            val disposition = PendingOperationDisposition.Failed(
+                errorKind = "StorageFailure",
+                errorDetail = error.message,
+                responseReceivedAtEpochMs = clock(),
+            )
+            publishStopOutcome(
+                operation,
+                StopConfirmationOutcome.NotConfirmed(
+                    DomainError.StorageFailure(error.message ?: "Playback stop report failed."),
+                ),
+            )
+            logRequestFinished(operation, disposition, error.toString())
+            return disposition
+        }
+        val responseReceivedAtEpochMs = clock()
+        val disposition = when (result) {
+            is DatasourceResult.Success -> {
+                val postHttpSessionUser = readStoredSession(session.serverId, settingsStore, tokenStore)?.user?.id?.value
+                val storedSessionStillMatches = postHttpSessionUser == operation.userId
+                var published = false
+                var commitDisposition = StopCommitDisposition(
+                    confirmedForNavigation = false,
+                    eligibleForReconciliation = false,
+                )
+                val completed = store.completeStopFenced(
+                    id = operation.id,
+                    positionMs = positionMs,
+                    durationMs = payload.durationMs,
+                    lastPlayedEpochMs = lastPlayedEpochMs,
+                    responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    expectedWriteEpoch = claimed.writeEpoch,
+                    onCommitted = {
+                        published = true
+                        commitDisposition = publishStopCommitOutcome(
+                            operation = operation,
+                            expectedSessionGeneration = sessionGeneration,
+                            storedSessionStillMatches = storedSessionStillMatches,
+                        )
+                    },
+                )
+                if (completed) {
+                    if (!published) {
+                        commitDisposition = publishStopCommitOutcome(
+                            operation = operation,
+                            expectedSessionGeneration = sessionGeneration,
+                            storedSessionStillMatches = storedSessionStillMatches,
+                        )
+                    }
+                    if (commitDisposition.eligibleForReconciliation &&
+                        isEligibleForCurrentAccountReconciliation(operation.serverId, operation.userId)
+                    ) {
+                        emitStopReconciliationEvent(session.serverId, MediaId(operation.entityId))
+                    }
+                } else {
+                    publishStopOutcome(
+                        operation = operation,
+                        outcome = StopConfirmationOutcome.NotConfirmed(
+                            DomainError.ExternalFailure(
+                                "Queued stop operation could not be committed as confirmed.",
+                            ),
+                        ),
+                        terminalForOperation = true,
+                    )
+                }
+                PendingOperationDisposition.Completed
+            }
+            is DatasourceResult.Failure -> {
+                val error = result.error.toDomainError()
+                if (error.isTransientSyncFailure()) {
+                    val delayDuration = RetryBackoffSpec.delayFor(operation.attemptCount)
+                    scheduleRetry(delayDuration)
+                    publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(error))
+                    PendingOperationDisposition.Retry(
+                        nextAttemptAtEpochMs = responseReceivedAtEpochMs + delayDuration.inWholeMilliseconds,
+                        errorKind = error.kindName(),
+                        errorDetail = error.message,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    )
+                } else if (error is DomainError.Unauthorized) {
+                    val blockedDisposition = block(
+                        operation,
+                        error.message,
+                        storedSessionUserId = session.user.id.value,
+                        expectedSessionGeneration = sessionGeneration,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    )
+                    if (blockedDisposition is PendingOperationDisposition.Blocked) {
+                        publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(error))
+                    }
+                    blockedDisposition
+                } else {
+                    publishStopOutcome(
+                        operation = operation,
+                        outcome = StopConfirmationOutcome.NotConfirmed(error),
+                        terminalForOperation = true,
+                    )
+                    PendingOperationDisposition.Failed(
+                        errorKind = error.kindName(),
+                        errorDetail = error.message,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    )
+                }
+            }
+        }
+        logRequestFinished(
+            operation = operation,
+            disposition = disposition,
+            originalErrorDetail = (result as? DatasourceResult.Failure)?.error?.toString(),
+        )
+        return disposition
+    }
+
+    private suspend fun processFavorite(
+        claimed: PendingOperationStore.ClaimedPendingOperation,
+        session: DatasourceAuthSession,
+        sessionGeneration: Long,
+    ): PendingOperationDisposition {
+        val operation = claimed.record
         val favorite = when (operation.payload) {
             "true" -> true
             "false" -> false
             else -> {
                 return PendingOperationDisposition.Failed(
-                    errorKind = "Validation",
+                    errorKind = SyncErrorKind.Validation.wireName,
                     errorDetail = "SetFavorite payload is not a Boolean literal.",
                     responseReceivedAtEpochMs = clock(),
                 )
             }
+        }
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
         }
         logRequestStarted(operation)
         val result = try {
@@ -472,7 +1209,7 @@ class PendingOperationSynchronizer(
             throw error
         } catch (error: Throwable) {
             val disposition = PendingOperationDisposition.Failed(
-                errorKind = "StorageFailure",
+                errorKind = SyncErrorKind.StorageFailure.wireName,
                 errorDetail = error.message,
                 responseReceivedAtEpochMs = clock(),
             )
@@ -482,7 +1219,12 @@ class PendingOperationSynchronizer(
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
-                store.completeFavorite(operation.id, favorite, responseReceivedAtEpochMs)
+                store.completeFavoriteFenced(
+                    id = operation.id,
+                    favorite = favorite,
+                    responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    expectedWriteEpoch = claimed.writeEpoch,
+                )
                 PendingOperationDisposition.Completed
             }
             is DatasourceResult.Failure -> {
@@ -524,16 +1266,17 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun processWatched(
-        operation: PendingOperationRecord,
+        claimed: PendingOperationStore.ClaimedPendingOperation,
         session: DatasourceAuthSession,
         sessionGeneration: Long,
     ): PendingOperationDisposition {
+        val operation = claimed.record
         val status = when (operation.payload) {
             WatchStatus.Watched.name -> WatchStatus.Watched
             WatchStatus.Unwatched.name -> WatchStatus.Unwatched
             else -> {
                 return PendingOperationDisposition.Failed(
-                    errorKind = "Validation",
+                    errorKind = SyncErrorKind.Validation.wireName,
                     errorDetail = "SetWatched payload is not a supported WatchStatus.",
                     responseReceivedAtEpochMs = clock(),
                 )
@@ -541,10 +1284,13 @@ class PendingOperationSynchronizer(
         }
         val reporter = datasource.playbackReporter(session)
             ?: return PendingOperationDisposition.Failed(
-                errorKind = "Unsupported",
+                errorKind = SyncErrorKind.Unsupported.wireName,
                 errorDetail = "Datasource does not support manual watched state writes.",
                 responseReceivedAtEpochMs = clock(),
             )
+        if (!store.isDeletionEpochCurrent(operation.serverId, claimed.deletionEpoch)) {
+            return PendingOperationDisposition.Completed
+        }
         logRequestStarted(operation)
         val result = try {
             reporter.reportWatchState(
@@ -560,7 +1306,7 @@ class PendingOperationSynchronizer(
             throw error
         } catch (error: Throwable) {
             val disposition = PendingOperationDisposition.Failed(
-                errorKind = "StorageFailure",
+                errorKind = SyncErrorKind.StorageFailure.wireName,
                 errorDetail = error.message,
                 responseReceivedAtEpochMs = clock(),
             )
@@ -570,7 +1316,12 @@ class PendingOperationSynchronizer(
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
-                store.completeWatched(operation.id, status, responseReceivedAtEpochMs)
+                store.completeWatchedFenced(
+                    id = operation.id,
+                    status = status,
+                    responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    expectedWriteEpoch = claimed.writeEpoch,
+                )
                 PendingOperationDisposition.Completed
             }
             is DatasourceResult.Failure -> {
@@ -663,7 +1414,7 @@ class PendingOperationSynchronizer(
             // reads the new stored credentials without relying on a wakeup that could arrive too early.
             return PendingOperationDisposition.Retry(
                 nextAttemptAtEpochMs = clock(),
-                errorKind = "SupersededAuthenticationFailure",
+                errorKind = SyncErrorKind.SupersededAuthenticationFailure.wireName,
                 errorDetail = detail,
                 responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                 continueImmediately = true,
@@ -719,7 +1470,7 @@ class PendingOperationSynchronizer(
             val currentByServer = remainingScopes.groupBy { it.serverId }.mapValues { (_, scopes) -> scopes.toSet() }
             _blockedServers.value = currentByServer.keys.filterTo(mutableSetOf()) { serverId ->
                 val scopes = currentByServer.getValue(serverId)
-                if (prePruneByServer[serverId] != snapshotByServer[serverId]) {
+                if (prePruneByServer[serverId] != snapshotByServer[serverId] || RealServerRepository.isServerCleanupActive(serverId)) {
                     serverId in _blockedServers.value
                 } else {
                     val sessionUser = sessionUsers[serverId]
@@ -880,7 +1631,10 @@ class PendingOperationSynchronizer(
 
     private fun PendingOperationKind.logDomain(): LogDomain = when (this) {
         PendingOperationKind.SetFavorite -> LogDomain.Favorites
-        PendingOperationKind.SetWatched, PendingOperationKind.SetProgress -> LogDomain.Playback
+        PendingOperationKind.SetWatched,
+        PendingOperationKind.SetProgress,
+        PendingOperationKind.ReportStop,
+        -> LogDomain.Playback
     }
 
     private fun PendingOperationKind.operationLabel(): String = when (AppLanguageSettings.currentDisplayLanguage) {
@@ -888,11 +1642,13 @@ class PendingOperationSynchronizer(
             PendingOperationKind.SetFavorite -> "同步收藏队列操作"
             PendingOperationKind.SetWatched -> "同步已看队列操作"
             PendingOperationKind.SetProgress -> "同步播放进度队列操作"
+            PendingOperationKind.ReportStop -> "同步播放停止队列操作"
         }
         else -> when (this) {
             PendingOperationKind.SetFavorite -> "Sync queued favorite operation"
             PendingOperationKind.SetWatched -> "Sync queued watched operation"
             PendingOperationKind.SetProgress -> "Sync queued playback progress"
+            PendingOperationKind.ReportStop -> "Sync queued playback stop"
         }
     }
 
@@ -902,9 +1658,84 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun restoreBlockedServers() {
-        // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存。
+        // Capture per-server session generation and store deletion epoch BEFORE reading persisted
+        // cleanup markers and server records so any concurrent login/delete/discard is detected.
+        val generationSnapshot = sessionGenerations.value
+        val deletionEpochSnapshot = store.deletionEpochsSnapshot()
+        val pendingCleanups = RealServerRepository.readPendingDeletedServerCleanupTokens(settingsStore)
+        val candidates = if (pendingCleanups.isEmpty()) {
+            emptyList()
+        } else {
+            val existingServerIds = ServerRecordStore(settingsStore).read().mapTo(mutableSetOf()) { it.id }
+            pendingCleanups.entries.mapNotNull { (serverId, cleanupToken) ->
+                if (serverId in existingServerIds) {
+                    null
+                } else {
+                    OrphanCleanupCandidate(
+                        serverId = serverId,
+                        cleanupToken = cleanupToken,
+                        expectedSessionGeneration = generationSnapshot[serverId] ?: 0L,
+                        expectedDeletionEpoch = deletionEpochSnapshot[serverId] ?: 0L,
+                    )
+                }
+            }
+        }
+        // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存，
+        // 并在实际删除点核对同一次清理的所有权与代际，避免误删重新登录后的新行或可回滚中间态。
         blockStateMutex.withLock {
             if (blockedServersRestored) return
+            var deferredActiveCleanup = false
+            if (candidates.isNotEmpty()) {
+                val eligible = mutableListOf<OrphanCleanupCandidate>()
+                candidates.forEach { candidate ->
+                    val currentGeneration = sessionGenerations.value[candidate.serverId] ?: 0L
+                    val currentDeletionEpoch = store.currentDeletionEpoch(candidate.serverId)
+                    if (currentGeneration != candidate.expectedSessionGeneration ||
+                        currentDeletionEpoch != candidate.expectedDeletionEpoch
+                    ) {
+                        return@forEach
+                    }
+                    if (RealServerRepository.isCleanupTokenActive(candidate.cleanupToken)) {
+                        deferredActiveCleanup = true
+                        return@forEach
+                    }
+                    eligible += candidate
+                }
+                if (eligible.isNotEmpty()) {
+                    val currentCleanups = RealServerRepository.readPendingDeletedServerCleanupTokens(settingsStore)
+                    val currentServerIds = ServerRecordStore(settingsStore).read().mapTo(mutableSetOf()) { it.id }
+                    val cleanedServerIds = mutableSetOf<String>()
+                    eligible.forEach { candidate ->
+                        if (RealServerRepository.isCleanupTokenActive(candidate.cleanupToken)) {
+                            deferredActiveCleanup = true
+                            return@forEach
+                        }
+                        if (currentCleanups[candidate.serverId] != candidate.cleanupToken ||
+                            candidate.serverId in currentServerIds
+                        ) {
+                            return@forEach
+                        }
+                        val deleted = store.deleteByServerIfEpochMatches(
+                            serverId = candidate.serverId,
+                            expectedDeletionEpoch = candidate.expectedDeletionEpoch,
+                        )
+                        if (deleted) {
+                            advanceSessionGeneration(candidate.serverId)
+                            cleanedServerIds += candidate.serverId
+                        }
+                    }
+                    if (cleanedServerIds.isNotEmpty()) {
+                        blockedScopes.update { scopes -> scopes.filterNot { it.serverId in cleanedServerIds }.toSet() }
+                        _blockedServers.update { it - cleanedServerIds }
+                        cleanedServerIds.forEach { serverId ->
+                            failStopWaitersForServer(
+                                serverId = serverId,
+                                error = DomainError.ExternalFailure("Server $serverId was discarded."),
+                            )
+                        }
+                    }
+                }
+            }
             val persisted = store.pendingOperations()
                 .asSequence()
                 .filter { it.lastErrorKind == blockedErrorKind }
@@ -915,9 +1746,330 @@ class PendingOperationSynchronizer(
                 // 持久行不记录受阻时是否为当前登录用户，首次排空时再按实际会话收窄。
                 _blockedServers.update { it + persisted.map { scope -> scope.serverId } }
             }
-            blockedServersRestored = true
+            if (!deferredActiveCleanup) {
+                blockedServersRestored = true
+            }
         }
     }
+
+    private fun publishStopOutcome(
+        operation: PendingOperationRecord,
+        outcome: StopConfirmationOutcome,
+        terminalForOperation: Boolean = false,
+    ) {
+        val clientPlaybackSessionId = try {
+            decodePendingStopPayload(operation.payload).clientPlaybackSessionId
+        } catch (_: Throwable) {
+            null
+        }
+        val recorded = RecordedStopOutcome(
+            serverId = operation.serverId,
+            userId = operation.userId,
+            entityId = operation.entityId,
+            clientPlaybackSessionId = clientPlaybackSessionId,
+            outcome = outcome,
+        )
+        var waitersToNotify: List<StopConfirmationWaiter> = emptyList()
+        stopConfirmationState.update { state ->
+            val list = state.waiters[operation.id].orEmpty()
+            val (matched, remaining) = list.partition { recorded.matches(it.key) }
+            waitersToNotify = matched
+            val updatedWaiters = if (remaining.isEmpty()) {
+                state.waiters - operation.id
+            } else {
+                state.waiters + (operation.id to remaining)
+            }
+            val isAwaited = operation.id in state.awaitedOperations
+            val updatedAwaited = if (matched.isNotEmpty() || (isAwaited && !terminalForOperation)) {
+                // If delivered directly to an active waiter, or if a non-terminal failure occurred
+                // while awaiting, the waiter or outcome no longer needs early-arrival retention.
+                if (matched.isNotEmpty()) state.awaitedOperations - operation.id else state.awaitedOperations
+            } else {
+                state.awaitedOperations
+            }
+            // Evict older unconsumed outcomes for the same (serverId, userId, entityId) bucket.
+            val prunedOutcomes = state.completedOutcomes.filterNot { (existingId, existing) ->
+                existingId < operation.id &&
+                    existing.serverId == operation.serverId &&
+                    existing.userId == operation.userId &&
+                    existing.entityId == operation.entityId
+            }
+            // Explicit allowlist release rules for completedOutcomes:
+            // - Retain ONLY when a caller explicitly registered a pending wait intent
+            //   (awaitedOperations) and has not yet claimed it via awaitStopConfirmation.
+            // - Never store for manual stops, restarted/recovered stops, or late replays after
+            //   the caller already exited awaitStopConfirmation (offline / episode switch / cancel).
+            // - Never store when already delivered directly to a registered waiter.
+            val updatedOutcomes = if (state.closed || !isAwaited || matched.isNotEmpty()) {
+                prunedOutcomes - operation.id
+            } else {
+                prunedOutcomes + (operation.id to recorded)
+            }
+            state.copy(
+                waiters = updatedWaiters,
+                completedOutcomes = updatedOutcomes,
+                awaitedOperations = updatedAwaited,
+            )
+        }
+        waitersToNotify.forEach { it.deferred.complete(outcome) }
+    }
+
+    private fun consumeRecordedOutcome(key: StopConfirmationKey): StopConfirmationOutcome? {
+        var matchedOutcome: StopConfirmationOutcome? = null
+        stopConfirmationState.update { state ->
+            val recorded = state.completedOutcomes[key.operationId]
+            if (recorded != null && recorded.matches(key)) {
+                matchedOutcome = recorded.outcome
+                state.copy(
+                    completedOutcomes = state.completedOutcomes - key.operationId,
+                    awaitedOperations = state.awaitedOperations - key.operationId,
+                )
+            } else {
+                matchedOutcome = null
+                state
+            }
+        }
+        return matchedOutcome
+    }
+
+    private suspend fun isEligibleForCurrentAccountReconciliation(
+        serverId: String,
+        userId: String,
+    ): Boolean {
+        val activeAuth = stopConfirmationState.value.activeAuthByServer[serverId]
+        val inMemoryMatches = when (activeAuth) {
+            null -> true
+            is ServerAuthIdentity.Authenticated -> activeAuth.userId == userId
+            ServerAuthIdentity.LoggedOut -> false
+        }
+        if (!inMemoryMatches) return false
+        return readStoredSession(serverId.toServerId(), settingsStore, tokenStore)?.user?.id?.value == userId
+    }
+
+    /**
+     * Evaluates stop confirmation eligibility at the exact commit moment (inside `completeStop`'s
+     * `onCommitted` callback) rather than using a pre-commit snapshot, so an auth switch or logout
+     * between HTTP success and SQLite commit cannot publish a stale `Confirmed` outcome or
+     * reconciliation event while still allowing the old operation to durably complete.
+     *
+     * Separates old-player auto-next navigation eligibility ([StopCommitDisposition.confirmedForNavigation])
+     * from current-account remote truth reconciliation ([StopCommitDisposition.eligibleForReconciliation]):
+     * revoking one natural-completion stop's navigation intent does not suppress reconciliation for
+     * operations that succeed under the currently authenticated account.
+     */
+    private fun publishStopCommitOutcome(
+        operation: PendingOperationRecord,
+        expectedSessionGeneration: Long,
+        storedSessionStillMatches: Boolean,
+    ): StopCommitDisposition {
+        val clientPlaybackSessionId = try {
+            decodePendingStopPayload(operation.payload).clientPlaybackSessionId
+        } catch (_: Throwable) {
+            null
+        }
+        var waitersToNotify: List<StopConfirmationWaiter> = emptyList()
+        var effectiveOutcome: StopConfirmationOutcome = StopConfirmationOutcome.Confirmed
+        var disposition = StopCommitDisposition(
+            confirmedForNavigation = false,
+            eligibleForReconciliation = false,
+        )
+        stopConfirmationState.update { state ->
+            val isNavigationRevoked = operation.id in state.revokedOperationIds
+            val sessionChanged = (sessionGenerations.value[operation.serverId] ?: 0L) != expectedSessionGeneration
+            val activeAuth = state.activeAuthByServer[operation.serverId]
+            val activeUserMatches = when (activeAuth) {
+                null -> storedSessionStillMatches && !sessionChanged
+                is ServerAuthIdentity.Authenticated -> activeAuth.userId == operation.userId && storedSessionStillMatches
+                ServerAuthIdentity.LoggedOut -> false
+            }
+            val eligibleForReconciliation = activeUserMatches
+            val confirmedForNavigation = activeUserMatches && !isNavigationRevoked
+            val outcome = if (confirmedForNavigation) {
+                StopConfirmationOutcome.Confirmed
+            } else {
+                StopConfirmationOutcome.NotConfirmed(
+                    DomainError.Unauthorized(
+                        if (activeAuth == ServerAuthIdentity.LoggedOut || !storedSessionStillMatches) {
+                            "Server session was logged out or switched before stop confirmation completed."
+                        } else {
+                            "Server session switched before stop confirmation completed."
+                        },
+                    ),
+                )
+            }
+            effectiveOutcome = outcome
+            disposition = StopCommitDisposition(
+                confirmedForNavigation = confirmedForNavigation,
+                eligibleForReconciliation = eligibleForReconciliation,
+            )
+            val recorded = RecordedStopOutcome(
+                serverId = operation.serverId,
+                userId = operation.userId,
+                entityId = operation.entityId,
+                clientPlaybackSessionId = clientPlaybackSessionId,
+                outcome = outcome,
+            )
+            val list = state.waiters[operation.id].orEmpty()
+            val (matched, remaining) = list.partition { recorded.matches(it.key) }
+            waitersToNotify = matched
+            val updatedWaiters = if (remaining.isEmpty()) {
+                state.waiters - operation.id
+            } else {
+                state.waiters + (operation.id to remaining)
+            }
+            val isAwaited = confirmedForNavigation && operation.id in state.awaitedOperations
+            val updatedAwaited = if (matched.isNotEmpty() || !confirmedForNavigation) {
+                state.awaitedOperations - operation.id
+            } else {
+                state.awaitedOperations
+            }
+            val prunedOutcomes = state.completedOutcomes.filterNot { (existingId, existing) ->
+                existingId < operation.id &&
+                    existing.serverId == operation.serverId &&
+                    existing.userId == operation.userId &&
+                    existing.entityId == operation.entityId
+            }
+            val updatedOutcomes = if (state.closed || !isAwaited || matched.isNotEmpty()) {
+                prunedOutcomes - operation.id
+            } else {
+                prunedOutcomes + (operation.id to recorded)
+            }
+            state.copy(
+                waiters = updatedWaiters,
+                completedOutcomes = updatedOutcomes,
+                awaitedOperations = updatedAwaited,
+                revokedOperationIds = state.revokedOperationIds - operation.id,
+            )
+        }
+        waitersToNotify.forEach { it.deferred.complete(effectiveOutcome) }
+        return disposition
+    }
+
+    private fun failAllStopWaiters(
+        error: DomainError,
+        markClosed: Boolean = false,
+    ) {
+        val previous = stopConfirmationState.getAndUpdate { state ->
+            state.copy(
+                closed = state.closed || markClosed,
+                waiters = emptyMap(),
+                completedOutcomes = emptyMap(),
+                awaitedOperations = emptyMap(),
+                revokedOperationIds = if (markClosed) emptyMap() else state.revokedOperationIds,
+                activeAuthByServer = if (markClosed) emptyMap() else state.activeAuthByServer,
+            )
+        }
+        val outcome = StopConfirmationOutcome.NotConfirmed(error)
+        previous.waiters.values.flatten().forEach { it.deferred.complete(outcome) }
+    }
+
+    private fun failStopWaitersForServer(serverId: String, error: DomainError) {
+        var matchedWaiters: List<StopConfirmationWaiter> = emptyList()
+        stopConfirmationState.update { state ->
+            val matched = mutableListOf<StopConfirmationWaiter>()
+            val remainingWaiters = buildMap<Long, List<StopConfirmationWaiter>> {
+                state.waiters.forEach { (opId, list) ->
+                    val (toFail, toKeep) = list.partition { it.key.serverId == serverId }
+                    matched += toFail
+                    if (toKeep.isNotEmpty()) put(opId, toKeep)
+                }
+            }
+            matchedWaiters = matched
+            state.copy(
+                waiters = remainingWaiters,
+                completedOutcomes = state.completedOutcomes.filterValues { it.serverId != serverId },
+                awaitedOperations = state.awaitedOperations.filterValues { it.serverId != serverId },
+                revokedOperationIds = state.revokedOperationIds.filterValues { it.serverId != serverId },
+                activeAuthByServer = state.activeAuthByServer - serverId,
+            )
+        }
+        val outcome = StopConfirmationOutcome.NotConfirmed(error)
+        matchedWaiters.forEach { it.deferred.complete(outcome) }
+    }
+
+    private fun revokeStopConfirmationsForAuthChange(
+        serverId: String,
+        newIdentity: ServerAuthIdentity,
+        error: DomainError,
+    ) {
+        val activeUserId = (newIdentity as? ServerAuthIdentity.Authenticated)?.userId
+        var matchedWaiters: List<StopConfirmationWaiter> = emptyList()
+        stopConfirmationState.update { state ->
+            val matched = mutableListOf<StopConfirmationWaiter>()
+            val revokedOps = state.revokedOperationIds.toMutableMap()
+            fun recordRevoked(userId: String, opId: Long) {
+                revokedOps[opId] = BlockedScope(serverId, userId)
+            }
+            val remainingWaiters = buildMap<Long, List<StopConfirmationWaiter>> {
+                state.waiters.forEach { (opId, list) ->
+                    val (toFail, toKeep) = list.partition {
+                        it.key.serverId == serverId && it.key.userId != activeUserId
+                    }
+                    toFail.forEach { recordRevoked(it.key.userId, opId) }
+                    matched += toFail
+                    if (toKeep.isNotEmpty()) put(opId, toKeep)
+                }
+            }
+            state.completedOutcomes.forEach { (opId, recorded) ->
+                if (recorded.serverId == serverId && recorded.userId != activeUserId) {
+                    recordRevoked(recorded.userId, opId)
+                }
+            }
+            state.awaitedOperations.forEach { (opId, awaitedScope) ->
+                if (awaitedScope.serverId == serverId && awaitedScope.userId != activeUserId) {
+                    recordRevoked(awaitedScope.userId, opId)
+                }
+            }
+            matchedWaiters = matched
+            state.copy(
+                waiters = remainingWaiters,
+                completedOutcomes = state.completedOutcomes.filterValues {
+                    !(it.serverId == serverId && it.userId != activeUserId)
+                },
+                awaitedOperations = state.awaitedOperations.filterValues {
+                    !(it.serverId == serverId && it.userId != activeUserId)
+                },
+                revokedOperationIds = revokedOps,
+                activeAuthByServer = state.activeAuthByServer + (serverId to newIdentity),
+            )
+        }
+        val outcome = StopConfirmationOutcome.NotConfirmed(error)
+        matchedWaiters.forEach { it.deferred.complete(outcome) }
+    }
+
+    /**
+     * Post-stop watched-status reconciliation trigger. Emitting [DataChangeEvent.PlaybackProgressChanged]
+     * asks active repositories/holders to re-read authoritative server watched status and counts
+     * without forging watched_status locally. Failures here are logged and never retroactively fail
+     * the already-confirmed stop.
+     */
+    private suspend fun emitStopReconciliationEvent(serverId: ServerId, mediaId: MediaId) {
+        val bus = dataChangeBus ?: return
+        try {
+            bus.emit(DataChangeEvent.PlaybackProgressChanged(MediaRef(serverId, mediaId)))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val message = localized(
+                simplifiedChinese = "播放停止确认后发送刷新事件失败：mediaId=${mediaId.value}; error=$error",
+                fallback = "Failed to emit post-stop reconciliation event: mediaId=${mediaId.value}; error=$error",
+            )
+            logger?.log(
+                level = LogLevel.Warning,
+                tag = logTag,
+                message = message,
+                cause = error,
+                context = LogContext(domain = LogDomain.Playback),
+            )
+        }
+    }
+
+    private data class OrphanCleanupCandidate(
+        val serverId: String,
+        val cleanupToken: String,
+        val expectedSessionGeneration: Long,
+        val expectedDeletionEpoch: Long,
+    )
 
     private data class Bucket(
         val serverId: String,
@@ -929,7 +2081,67 @@ class PendingOperationSynchronizer(
         val serverId: String,
         val userId: String,
     )
+
+    private data class AwaitedStopScope(
+        val serverId: String,
+        val userId: String,
+    )
+
+    private sealed interface ServerAuthIdentity {
+        data class Authenticated(val userId: String) : ServerAuthIdentity
+        data object LoggedOut : ServerAuthIdentity
+    }
+
+    private data class StopCommitDisposition(
+        val confirmedForNavigation: Boolean,
+        val eligibleForReconciliation: Boolean,
+    )
+
+    private data class StopConfirmationState(
+        val closed: Boolean = false,
+        val waiters: Map<Long, List<StopConfirmationWaiter>> = emptyMap(),
+        val completedOutcomes: Map<Long, RecordedStopOutcome> = emptyMap(),
+        val awaitedOperations: Map<Long, AwaitedStopScope> = emptyMap(),
+        val revokedOperationIds: Map<Long, BlockedScope> = emptyMap(),
+        val activeAuthByServer: Map<String, ServerAuthIdentity> = emptyMap(),
+    )
+
+    private data class StopConfirmationWaiter(
+        val key: StopConfirmationKey,
+        val deferred: CompletableDeferred<StopConfirmationOutcome>,
+    )
+
+    private data class RecordedStopOutcome(
+        val serverId: String,
+        val userId: String,
+        val entityId: String,
+        val clientPlaybackSessionId: String?,
+        val outcome: StopConfirmationOutcome,
+    ) {
+        fun matches(key: StopConfirmationKey): Boolean =
+            serverId == key.serverId &&
+                userId == key.userId &&
+                clientPlaybackSessionId == key.clientPlaybackSessionId
+    }
+
+    private sealed interface StopConfirmationOutcome {
+        data object Confirmed : StopConfirmationOutcome
+        data class NotConfirmed(val error: DomainError) : StopConfirmationOutcome
+
+        fun toDomainResult(): DomainResult<Unit> = when (this) {
+            Confirmed -> DomainResult.Success(Unit)
+            is NotConfirmed -> DomainResult.Failure(error)
+        }
+    }
 }
+
+/** Exact correlation key binding a natural-completion confirmation waiter to one queued ReportStop. */
+data class StopConfirmationKey(
+    val operationId: Long,
+    val serverId: String,
+    val userId: String,
+    val clientPlaybackSessionId: String?,
+)
 
 private fun String.toServerId() = me.paxton.yanamix.domain.id.ServerId(this)
 
@@ -961,14 +2173,14 @@ private fun DomainError.isTransientSyncFailure(): Boolean = when (this) {
 }
 
 private fun DomainError.kindName(): String = when (this) {
-    is DomainError.NetworkFailure -> "NetworkFailure"
-    is DomainError.ResponseFailure -> "ResponseFailure"
-    is DomainError.Unauthorized -> "Unauthorized"
-    is DomainError.PermissionDenied -> "PermissionDenied"
-    is DomainError.Validation -> "Validation"
-    is DomainError.StorageFailure -> "StorageFailure"
-    is DomainError.NotFound -> "NotFound"
-    is DomainError.Unsupported -> "Unsupported"
-    is DomainError.ExternalFailure -> "ExternalFailure"
+    is DomainError.NetworkFailure -> SyncErrorKind.NetworkFailure.wireName
+    is DomainError.ResponseFailure -> SyncErrorKind.ResponseFailure.wireName
+    is DomainError.Unauthorized -> SyncErrorKind.Unauthorized.wireName
+    is DomainError.PermissionDenied -> SyncErrorKind.PermissionDenied.wireName
+    is DomainError.Validation -> SyncErrorKind.Validation.wireName
+    is DomainError.StorageFailure -> SyncErrorKind.StorageFailure.wireName
+    is DomainError.NotFound -> SyncErrorKind.NotFound.wireName
+    is DomainError.Unsupported -> SyncErrorKind.Unsupported.wireName
+    is DomainError.ExternalFailure -> SyncErrorKind.ExternalFailure.wireName
     else -> this::class.simpleName ?: "DomainError"
 }

@@ -24,6 +24,7 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -1037,42 +1038,20 @@ private fun ServerManagementUiState.Content?.displayModeOrDefault(): ServerDispl
 private fun ServerManagementUiState.Content?.iconPresentationOrDefault(): ServerIconPresentation =
     this?.iconPresentation ?: ServerIconPresentation.Leading
 
-private fun DomainError.toDisplayMessage(): String = when (this) {
-    is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
-    else -> message
-}
-
-private const val LocalLogoutSessionClearFailure = "Failed to clear local Emby session."
+private fun DomainError.toDisplayMessage(
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String = presentDomainError(this, language)
 
 private fun logoutFailedMessage(
     error: DomainError,
     language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String {
-    if (error !is DomainError.ExternalFailure || error.message != LocalLogoutSessionClearFailure) {
-        return error.toDisplayMessage()
-    }
-    return when (language) {
-        AppDisplayLanguage.SimplifiedChinese -> buildString {
-            append("退出登录失败：无法清除本地 Emby 会话。")
-            error.cause?.takeIf { it.isNotBlank() }?.let { cause ->
-                append(' ')
-                append(cause.toSimplifiedChineseLogoutStorageDiagnostic())
-            }
-        }
-        else -> error.toDisplayMessage()
-    }
-}
-
-private fun String.toSimplifiedChineseLogoutStorageDiagnostic(): String =
-    replace("; rollback: ", "；回滚失败：")
-        .replace("token rollback failed: ", "令牌回滚失败：")
-        .replace("server rollback failed: ", "服务器记录回滚失败：")
+): String = presentDomainError(error, language)
 
 private fun serverOrderSaveFailedMessage(
     error: DomainError,
     language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
 ): String {
-    val detail = error.toDisplayMessage()
+    val detail = error.toDisplayMessage(language)
     return when (language) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器顺序保存失败：$detail"
         else -> "Failed to save server order: $detail"

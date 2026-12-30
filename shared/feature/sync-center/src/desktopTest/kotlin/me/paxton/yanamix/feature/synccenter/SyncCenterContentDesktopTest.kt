@@ -22,9 +22,25 @@ import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationState
+import me.paxton.yanamix.data.sync.SyncAttention
+import me.paxton.yanamix.data.sync.SyncQueueRow
+import me.paxton.yanamix.data.sync.SyncQueueSnapshot
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.SyncErrorKind
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
+import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.server.AuthenticatedUser
+import me.paxton.yanamix.domain.server.ServerProfile
 
 /**
  * `SyncCenterContent` 的渲染与回调接线。
@@ -89,7 +105,7 @@ class SyncCenterContentDesktopTest {
                                         row(
                                             id = 2,
                                             state = PendingOperationState.Failed,
-                                            lastErrorKind = "StorageFailure",
+                                            lastErrorKind = SyncErrorKind.StorageFailure,
                                         ),
                                         row(id = 3, state = PendingOperationState.InFlight),
                                     ),
@@ -117,7 +133,7 @@ class SyncCenterContentDesktopTest {
         onNodeWithTag(syncRowCancelTestTag(2)).assertDoesNotExist()
         onNodeWithTag(syncRowRetryTestTag(2)).assertExists()
         onNodeWithTag(syncRowDiscardTestTag(2)).assertExists()
-        onNodeWithText("同步失败：StorageFailure").assertExists()
+        onNodeWithText("同步失败：本地存储失败").assertExists()
         // InFlight：只读——三个动作都不存在，但「正在发送」状态词必须渲染，
         // 以证明这行确实在屏幕上（否则「无按钮」可能只是整行没渲染出来）。
         onNodeWithTag(syncRowCancelTestTag(3)).assertDoesNotExist()
@@ -274,6 +290,117 @@ class SyncCenterContentDesktopTest {
         onNodeWithText(entityIdProbe).assertDoesNotExist()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun legacyOrUnknownPersistedErrorKindMapsAndRendersLocalizedFailureWithoutRawText() = runComposeUiTest {
+        val rawLegacyError = "LegacySyncTimeout?sig=synth-sig-123"
+        val retried = mutableListOf<Long>()
+        val discarded = mutableListOf<Long>()
+        val emissions = MutableSharedFlow<SyncQueueSnapshot>(replay = 1)
+        val scope = TestScope(UnconfinedTestDispatcher())
+        val holder = SyncCenterStateHolder(
+            queue = emissions,
+            actions = object : SyncQueueActions {
+                override suspend fun cancel(id: Long) = Unit
+                override suspend fun retry(id: Long) {
+                    retried += id
+                }
+                override suspend fun discard(id: Long) {
+                    discarded += id
+                }
+                override suspend fun clearQueue() = Unit
+            },
+            serverRepository = stubServerRepository("server-1", "客厅服务器"),
+            scope = scope,
+        )
+        emissions.tryEmit(
+            SyncQueueSnapshot(
+                rows = listOf(
+                    SyncQueueRow(
+                        id = 42L,
+                        serverId = "server-1",
+                        userId = "user-1",
+                        entityId = "media-42",
+                        kind = PendingOperationKind.SetFavorite,
+                        state = PendingOperationState.Failed,
+                        attemptCount = 2,
+                        nextAttemptAtEpochMs = null,
+                        lastErrorKind = rawLegacyError,
+                        createdAtEpochMs = 1_000L,
+                        title = "旧版同步失败条目",
+                        type = MediaType.Movie.name,
+                        seriesTitle = null,
+                        seasonNumber = null,
+                        episodeNumber = null,
+                    ),
+                ),
+                pendingCount = 0,
+                inFlightCount = 0,
+                failedCount = 1,
+                blockedServerIds = emptySet(),
+                isOnline = true,
+                attention = SyncAttention.None,
+                attentionCount = 0,
+            ),
+        )
+
+        val mappedState = holder.state.value as SyncCenterUiState.Content
+        assertEquals(SyncErrorKind.Unknown, mappedState.groups.single().rows.single().lastErrorKind)
+
+        setContent {
+            MaterialTheme {
+                Surface(modifier = Modifier.size(width = 360.dp, height = 520.dp)) {
+                    SyncCenterContent(
+                        state = mappedState,
+                        onCancel = {},
+                        onRetry = { holder.retry(it) },
+                        onDiscard = { holder.discard(it) },
+                        onClearAll = {},
+                        onConfirmClear = {},
+                        onDismissClear = {},
+                        onReLogin = {},
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithText("同步失败：未知错误").assertExists()
+        onAllNodesWithText("LegacySyncTimeout", substring = true).assertCountEquals(0)
+        onAllNodesWithText("synth-sig-123", substring = true).assertCountEquals(0)
+        onNodeWithTag(syncRowRetryTestTag(42L)).assertExists().performClick()
+        onNodeWithTag(syncRowDiscardTestTag(42L)).assertExists().performClick()
+        waitForIdle()
+
+        runOnIdle {
+            assertEquals(listOf(42L), retried, "未知错误码失败行仍须保留重试行为")
+            assertEquals(listOf(42L), discarded, "未知错误码失败行仍须保留丢弃行为")
+        }
+    }
+
+    private fun stubServerRepository(serverId: String, serverName: String): ServerRepository =
+        object : ServerRepository {
+            override suspend fun servers(): DomainResult<List<ServerProfile>> = DomainResult.Success(
+                listOf(ServerProfile(id = ServerId(serverId), name = serverName, baseUrl = "http://localhost")),
+            )
+            override suspend fun server(id: ServerId): DomainResult<ServerProfile> = unsupported()
+            override suspend fun activeServer(): DomainResult<ServerProfile?> = unsupported()
+            override suspend fun sidebarServers(): DomainResult<List<ServerProfile>> = unsupported()
+            override suspend fun updateServerPinnedToSidebar(serverId: ServerId, pinned: Boolean): DomainResult<Unit> = unsupported()
+            override suspend fun reorderSidebarServers(serverIds: List<ServerId>): DomainResult<Unit> = unsupported()
+            override suspend fun activateServer(serverId: ServerId): DomainResult<Unit> = unsupported()
+            override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> = unsupported()
+            override suspend fun testConnection(serverUrl: String): DomainResult<Unit> = unsupported()
+            override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> = unsupported()
+            override suspend fun logout(serverId: ServerId): DomainResult<Unit> = unsupported()
+            override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = unsupported()
+            override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> = unsupported()
+            override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> = unsupported()
+            override suspend fun updateServerCustomTags(serverId: ServerId, tags: List<String>): DomainResult<Unit> = unsupported()
+            override suspend fun updateServerParticipatesInAggregation(serverId: ServerId, participates: Boolean): DomainResult<Unit> = unsupported()
+            private fun <T> unsupported(): DomainResult<T> = DomainResult.Failure(DomainError.Unsupported("unused"))
+        }
+
     // ── 夹具 ──
 
     private fun ComposeUiTest.textOf(tag: String): String =
@@ -308,7 +435,7 @@ class SyncCenterContentDesktopTest {
         state: PendingOperationState = PendingOperationState.Pending,
         title: String = "标题 $id",
         summary: RowSummary? = null,
-        lastErrorKind: String? = null,
+        lastErrorKind: SyncErrorKind? = null,
     ): RowUi = RowUi(
         id = id,
         kind = PendingOperationKind.SetFavorite,

@@ -40,6 +40,7 @@ import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.ServerPartitionSection
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
+import me.paxton.yanamix.ui.foundation.i18n.presentAggregatePartitionError
 import me.paxton.yanamix.ui.foundation.media.imageUrl
 import me.paxton.yanamix.ui.foundation.media.images
 import me.paxton.yanamix.ui.foundation.media.open
@@ -470,21 +471,8 @@ private data class AggregateSearchStrings(
     val partitionEmpty: String,
     val retry: String,
 ) {
-    private val isChinese: Boolean get() = language == AppDisplayLanguage.SimplifiedChinese
-
-    fun partitionDegraded(error: DomainError): String {
-        val reason = when (error) {
-            is DomainError.NotFound -> if (isChinese) "未找到内容" else "Not found"
-            is DomainError.Unauthorized -> if (isChinese) "未授权，请重新登录" else "Unauthorized"
-            is DomainError.PermissionDenied -> if (isChinese) "没有访问权限" else "Permission denied"
-            is DomainError.Unsupported -> if (isChinese) "该服务器不支持此操作" else "Unsupported"
-            is DomainError.Validation -> if (isChinese) "请求参数有误" else "Invalid request"
-            is DomainError.ExternalFailure -> if (isChinese) "网络或服务端异常" else "Network or server error"
-            // DomainError 是开放 sealed 层级；其余类型直接暴露领域层 message，不伪造、不吞没（AGENTS.md 错误处理原则）。
-            else -> error.message
-        }
-        return if (isChinese) "此服务器加载失败：$reason" else "Failed to load this server: $reason"
-    }
+    fun partitionDegraded(error: DomainError): String =
+        presentAggregatePartitionError(error, language)
 }
 
 // endregion

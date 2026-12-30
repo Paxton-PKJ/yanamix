@@ -60,6 +60,14 @@ WHERE coalesce_key = ? AND id != ? AND state IN ('Pending', 'InFlight')
 ORDER BY id DESC
 LIMIT 1;
 
+selectNewerActivePlaybackOrWatchedIntentId:
+SELECT id FROM PendingOperation
+WHERE server_id = ? AND user_id = ? AND entity_id = ?
+  AND id > ?
+  AND op_kind IN ('SetProgress', 'ReportStop', 'SetWatched')
+  AND state IN ('Pending', 'InFlight')
+LIMIT 1;
+
 insert:
 INSERT INTO PendingOperation (
     server_id, user_id, entity_id, op_kind, payload, coalesce_key, state,
@@ -69,6 +77,9 @@ INSERT INTO PendingOperation (
 ) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, 0, NULL, NULL, NULL, NULL);
 
 -- DELETE+INSERT moves a coalesced intent to the bucket tail; see ADR-0068 §4 ordering invariant.
+deleteCoalescedPending:
+DELETE FROM PendingOperation WHERE id = ? AND state = 'Pending';
+
 deletePendingAndFailedByCoalesceKey:
 DELETE FROM PendingOperation WHERE coalesce_key = ? AND state IN ('Pending', 'Failed');
 

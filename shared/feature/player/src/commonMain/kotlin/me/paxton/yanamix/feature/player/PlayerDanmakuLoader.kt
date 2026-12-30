@@ -11,6 +11,8 @@ import me.paxton.yanamix.data.danmaku.DanmakuResolveOutcome
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.data.danmaku.redactDanmakuEpisodeIdForLog
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -18,6 +20,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 // 日志 tag 沿用既有「播放器弹幕编排」类别名，不因装载逻辑搬到本文件而改变日志分类（用户可见）。
@@ -203,56 +206,76 @@ internal class PlayerDanmakuLoader(
         val token = beginRequest()
         panelState.beginManualFetch()
         activeJob = scope.launch {
-            withNewTrace {
-                when (val fetchResult = useCase.manualFetch(item.providerId, item.episodeId)) {
-                    is DomainResult.Success -> {
-                        if (!isCurrent(token)) return@withNewTrace
-                        val outcome = fetchResult.value
-                        // 持久化绑定（编码 "providerId|episodeId"），下次播放同一集直接使用；用**发起请求时捕获的**
-                        // mediaRef 写入原目标，不操作新媒体状态。
-                        if (capturedRef != null) {
-                            try {
-                                settingsRepository.setBinding(
-                                    capturedRef.serverId.value,
-                                    capturedRef.mediaId.value,
-                                    "${item.providerId}|${item.episodeId}",
-                                )
-                            } catch (cancellation: CancellationException) {
-                                throw cancellation
-                            } catch (error: Throwable) {
-                                if (isCurrent(token)) {
-                                    panelState.manualFetchFailure(error.message ?: error.toString())
-                                    reportDanmakuSettingsWriteFailure(logger, onSettingsWriteFailure, "弹幕选集绑定", error)
+            try {
+                withNewTrace {
+                    when (val fetchResult = useCase.manualFetch(item.providerId, item.episodeId)) {
+                        is DomainResult.Success -> {
+                            if (!isCurrent(token)) return@withNewTrace
+                            val outcome = fetchResult.value
+                            // 持久化绑定（编码 "providerId|episodeId"），下次播放同一集直接使用；用**发起请求时捕获的**
+                            // mediaRef 写入原目标，不操作新媒体状态。
+                            if (capturedRef != null) {
+                                try {
+                                    settingsRepository.setBinding(
+                                        capturedRef.serverId.value,
+                                        capturedRef.mediaId.value,
+                                        "${item.providerId}|${item.episodeId}",
+                                    )
+                                } catch (cancellation: CancellationException) {
+                                    throw cancellation
+                                } catch (error: Throwable) {
+                                    if (isCurrent(token)) {
+                                        val diagnosticMessage = error.message ?: error.toString()
+                                        val domainError = DomainError.StorageFailure(
+                                            message = diagnosticMessage,
+                                            cause = error::class.simpleName,
+                                            code = DomainErrorCode.DanmakuBindingSaveFailed,
+                                        )
+                                        panelState.manualFetchFailure(domainError, diagnosticMessage)
+                                        reportDanmakuSettingsWriteFailure(
+                                            logger = logger,
+                                            onFailure = onSettingsWriteFailure,
+                                            operation = DanmakuBindingSaveOperation,
+                                            error = error,
+                                        )
+                                    }
+                                    return@withNewTrace
                                 }
-                                return@withNewTrace
                             }
+                            // setBinding 是真实挂起点（写数据库，可能不响应取消）：期间本请求可能已被更新请求取代。
+                            // 故成功提交与面板复位统一放在「持久化完成 + 再次校验令牌」之后——否则 A 在此挂起、B 已开始
+                            // 搜索/加载后再放行 A，A 的 manualFetchSuccess/resetManualSearch 会清掉 B 的面板。
+                            if (!isCurrent(token)) return@withNewTrace
+                            // 手动选集的展示信息口径与自动/绑定不同：番名用**所选条目**的 title，源名回退到 providerId。
+                            commitOutcome(
+                                token = token,
+                                outcome = outcome,
+                                sourceName = outcome.sourceName ?: item.providerId,
+                                animeTitle = item.title,
+                                logMessage = "手动选集弹幕已加载并绑定: providerId=${item.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(item.episodeId)}",
+                            )
+                            panelState.manualFetchSuccess()
+                            panelState.resetManualSearch()
                         }
-                        // setBinding 是真实挂起点（写数据库，可能不响应取消）：期间本请求可能已被更新请求取代。
-                        // 故成功提交与面板复位统一放在「持久化完成 + 再次校验令牌」之后——否则 A 在此挂起、B 已开始
-                        // 搜索/加载后再放行 A，A 的 manualFetchSuccess/resetManualSearch 会清掉 B 的面板。
-                        if (!isCurrent(token)) return@withNewTrace
-                        // 手动选集的展示信息口径与自动/绑定不同：番名用**所选条目**的 title，源名回退到 providerId。
-                        commitOutcome(
-                            token = token,
-                            outcome = outcome,
-                            sourceName = outcome.sourceName ?: item.providerId,
-                            animeTitle = item.title,
-                            logMessage = "手动选集弹幕已加载并绑定: providerId=${item.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(item.episodeId)}",
-                        )
-                        panelState.manualFetchSuccess()
-                        panelState.resetManualSearch()
-                    }
-                    is DomainResult.Failure -> {
-                        if (!isCurrent(token)) return@withNewTrace
-                        panelState.manualFetchFailure(fetchResult.error.message)
-                        logger?.log(
-                            LogLevel.Warning,
-                            TAG,
-                            "手动选集弹幕加载失败: providerId=${item.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(item.episodeId)}, ${fetchResult.error.message}",
-                            context = danmakuUiLogContext(),
-                        )
+                        is DomainResult.Failure -> {
+                            if (!isCurrent(token)) return@withNewTrace
+                            panelState.manualFetchFailure(fetchResult.error, presentDomainError(fetchResult.error))
+                            logger?.log(
+                                LogLevel.Warning,
+                                TAG,
+                                "手动选集弹幕加载失败: providerId=${item.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(item.episodeId)}, ${fetchResult.error.message}",
+                                context = danmakuUiLogContext(),
+                            )
+                        }
                     }
                 }
+            } catch (cancellation: CancellationException) {
+                // 仅当本请求仍持有当前令牌时才收尾加载态，避免旧请求 A 被新请求 B 接管后迟到的取消清掉 B 的加载状态；
+                // 不走假成功、不重置搜索结果，并原样重抛取消。
+                if (isCurrent(token)) {
+                    panelState.manualFetchCancelled()
+                }
+                throw cancellation
             }
         }
     }
