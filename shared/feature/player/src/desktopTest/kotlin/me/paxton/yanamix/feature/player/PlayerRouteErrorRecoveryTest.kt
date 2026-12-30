@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
@@ -624,6 +625,45 @@ class PlayerRouteErrorRecoveryTest {
             assertEquals(listOf(ref("ep3")), f.episodeSwitchTargets)
         }
 
+    /**
+     * 生产等价路径复现与防回归：模拟尚未由 PR #19 统一接线的 Android 过渡态后端
+     * （`currentSessionEpoch == null`，其余事件均携带 `sessionEpoch = null`）：
+     * 1. 半接线状态（`currentSessionEpoch == null` 但 `PlaybackCompleted` 带非空 `sessionEpoch`）会被
+     *    `PlayerSessionErrorGuard` 严格拒绝，既复现 `013e05fc` 在 `AndroidMediampMediaPlayer.kt:414` 引入的回归，
+     *    也证明我们没有放宽守卫的严格校验；
+     * 2. 修复为一致过渡态（`PlaybackCompleted(sessionEpoch = null)`）后，正常 `load → Playing → 自然播完`
+     *    恰好上报一次完成并自动续播到下一集一次。
+     */
+    @Test
+    fun unwiredTransitionalAndroidLikeBackendRejectsHalfWiredCompletionAndCompletesOnceWhenConsistent() =
+        runComposeUiTest {
+            val f = ErrorRecoveryFixture(
+                mediaByRef = seriesMedias(),
+                startRef = ref("ep1"),
+                locked = false,
+                exposeSessionEpoch = false,
+            )
+            setContent { f.Content() }
+            waitUntil { f.useCase.prepareCalls == 1 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            assertEquals(null, f.player.currentSessionEpoch)
+
+            // 1) 半接线回归复现：currentSessionEpoch == null 时，带非空 epoch 的 PlaybackCompleted 被严格拒绝。
+            f.player.injectBufferedEvent(PlayerEvent.PlaybackCompleted(sessionEpoch = 1L))
+            waitForIdle()
+            assertEquals(emptyList(), f.useCase.completedSessions)
+            assertEquals(ref("ep1"), f.currentRef)
+
+            // 2) 一致过渡态（对应 AndroidMediampMediaPlayer.kt:414 改为 PlaybackCompleted()）：
+            //    自然播完后恰好一次完成上报、一次自动续播至 ep2。
+            f.player.completePlaybackAsUnwiredBackend()
+            waitUntil { f.currentRef == ref("ep2") && f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            assertEquals(listOf(PlaybackSessionId("session-ep1-1")), f.useCase.completedSessions.map { it.id })
+            assertEquals(listOf(ref("ep2")), f.episodeSwitchTargets)
+        }
+
     // ---------------------------------------------------------------- Fixtures
 
     private fun ref(id: String): MediaRef = MediaRef(ServerId("srv"), MediaId(id))
@@ -657,10 +697,11 @@ class PlayerRouteErrorRecoveryTest {
         mediaByRef: Map<MediaRef, PlayerMedia>,
         startRef: MediaRef,
         locked: Boolean,
+        exposeSessionEpoch: Boolean = true,
     ) {
         val lockState = PlayerPageLockState().also { if (locked) it.lock() }
         val useCase = FakePlaybackUseCase(mediaByRef)
-        val factory = FalliblePlayerFactory()
+        val factory = FalliblePlayerFactory(exposeSessionEpoch = exposeSessionEpoch)
         var currentRef by mutableStateOf(startRef)
         var exitCount = 0
         val episodeSwitchTargets = mutableListOf<MediaRef>()
@@ -690,7 +731,9 @@ class PlayerRouteErrorRecoveryTest {
         }
     }
 
-    private class FalliblePlayerFactory : MediaPlayerFactory {
+    private class FalliblePlayerFactory(
+        private val exposeSessionEpoch: Boolean = true,
+    ) : MediaPlayerFactory {
         var created = 0
         var creationFailure: Throwable? = null
         var player: ComposeCanvasFakePlayer? = null
@@ -700,7 +743,7 @@ class PlayerRouteErrorRecoveryTest {
         override suspend fun createPlayer(): MediaPlayer {
             created++
             creationFailure?.let { throw it }
-            val instance = ComposeCanvasFakePlayer()
+            val instance = ComposeCanvasFakePlayer(exposeSessionEpoch = exposeSessionEpoch)
             player = instance
             return instance
         }
@@ -708,7 +751,11 @@ class PlayerRouteErrorRecoveryTest {
 
     private class ComposeCanvasFakePlayer(
         private val delegate: FakeMediaPlayer = FakeMediaPlayer(),
+        private val exposeSessionEpoch: Boolean = true,
     ) : MediaPlayer by delegate {
+        override val currentSessionEpoch: Long?
+            get() = if (exposeSessionEpoch) delegate.currentSessionEpoch else null
+
         override val capabilities = PlayerCapabilities(
             supportsSurfaceBinding = true,
             surfaceCapabilities = PlayerSurfaceCapabilities(
@@ -726,6 +773,12 @@ class PlayerRouteErrorRecoveryTest {
                     false
                 } else {
                     true
+                }
+            }.let { flow ->
+                if (exposeSessionEpoch) {
+                    flow
+                } else {
+                    flow.map { event -> event.withoutSessionEpoch() }
                 }
             },
             injectedEvents,
@@ -779,6 +832,27 @@ class PlayerRouteErrorRecoveryTest {
         fun triggerFatalError(error: PlayerError) = delegate.triggerFatalError(error)
 
         fun completePlayback() = delegate.completePlayback()
+
+        fun completePlaybackAsUnwiredBackend() {
+            delegate.completePlayback()
+        }
+
+        private fun PlayerEvent.withoutSessionEpoch(): PlayerEvent = when (this) {
+            is PlayerEvent.StateChanged -> copy(sessionEpoch = null)
+            is PlayerEvent.PlaybackCompleted -> copy(sessionEpoch = null)
+            is PlayerEvent.ErrorOccurred -> copy(sessionEpoch = null)
+            is PlayerEvent.PositionChanged -> copy(sessionEpoch = null)
+            is PlayerEvent.SeekCompleted -> copy(sessionEpoch = null)
+            is PlayerEvent.PauseCheckpoint -> copy(sessionEpoch = null)
+            is PlayerEvent.TracksChanged -> copy(sessionEpoch = null)
+            is PlayerEvent.BufferingChanged,
+            is PlayerEvent.SourceChanged,
+            is PlayerEvent.SurfaceChanged,
+            PlayerEvent.FirstFrameRendered,
+            is PlayerEvent.ActionFailed,
+            is PlayerEvent.SpeedChanged,
+            -> this
+        }
 
         fun injectBufferedEvent(event: PlayerEvent) {
             injectedEvents.tryEmit(event)

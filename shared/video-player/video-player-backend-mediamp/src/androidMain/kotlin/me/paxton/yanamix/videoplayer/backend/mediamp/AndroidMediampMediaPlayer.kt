@@ -411,7 +411,7 @@ internal class AndroidMediampMediaPlayer(
         if (active.completionEmitted) return
         active.completionEmitted = true
         transition(PlayerState.Completed)
-        emit(PlayerEvent.PlaybackCompleted(sessionEpoch = active.epoch))
+        emit(PlayerEvent.PlaybackCompleted())
     }
 
     private fun updateState() {

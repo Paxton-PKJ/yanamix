@@ -186,23 +186,27 @@ fun VideoPlayerUi(
     LaunchedEffect(player) {
         var surfaceAutoplayStarted = false
         player.events.collect { event ->
+            val matchesSession = matchesCurrentSession(
+                eventSessionEpoch = event.sessionEpoch,
+                activeSessionEpoch = player.currentSessionEpoch,
+            )
             when (event) {
-                is PlayerEvent.PositionChanged -> position = position.withRetainedDuration(event.position)
+                is PlayerEvent.PositionChanged -> if (matchesSession) {
+                    position = position.withRetainedDuration(event.position)
+                }
                 is PlayerEvent.BufferingChanged -> buffering = event.buffering
-                is PlayerEvent.TracksChanged -> {
+                is PlayerEvent.TracksChanged -> if (matchesSession) {
                     tracks = event.tracks
                     selected = event.selected
                 }
                 is PlayerEvent.SourceChanged -> selected = selected.copy(sourceId = event.sourceId)
-                is PlayerEvent.SeekCompleted -> position = position.withRetainedDuration(event.position)
-                is PlayerEvent.PauseCheckpoint -> position = position.withRetainedDuration(event.position)
+                is PlayerEvent.SeekCompleted -> if (matchesSession) {
+                    position = position.withRetainedDuration(event.position)
+                }
+                is PlayerEvent.PauseCheckpoint -> if (matchesSession) {
+                    position = position.withRetainedDuration(event.position)
+                }
                 is PlayerEvent.ErrorOccurred -> {
-                    val activeEpoch = player.currentSessionEpoch
-                    val matchesSession = when {
-                        event.sessionEpoch != null && activeEpoch != null -> event.sessionEpoch == activeEpoch
-                        event.sessionEpoch == null && activeEpoch == null -> true
-                        else -> false
-                    }
                     if (!currentLoadingOverride && matchesSession) {
                         playerError = event.error
                     }
@@ -211,12 +215,6 @@ fun VideoPlayerUi(
                 // 的命令错误提示，不替换视频。
                 is PlayerEvent.ActionFailed -> commandError = event.error
                 is PlayerEvent.PlaybackCompleted -> {
-                    val activeEpoch = player.currentSessionEpoch
-                    val matchesSession = when {
-                        event.sessionEpoch != null && activeEpoch != null -> event.sessionEpoch == activeEpoch
-                        event.sessionEpoch == null && activeEpoch == null -> true
-                        else -> false
-                    }
                     if (matchesSession) {
                         commandError = null
                     }
@@ -228,8 +226,9 @@ fun VideoPlayerUi(
                     // TracksChanged/Position/FirstFrameRendered events then refine these in order. Keyed
                     // on Loading because mpv emits it on every loadfile (in-place included), and the
                     // reset runs in this same collector coroutine, so it can never race the events it
-                    // precedes.
-                    if (event.to == PlayerState.Loading) {
+                    // precedes. Guarded by matchesSession so a stale buffered Loading from a superseded
+                    // episode never wipes the active episode's position, tracks, or first-frame flag.
+                    if (matchesSession && event.to == PlayerState.Loading) {
                         val nextMedia = currentMedia
                         position = PlayerPosition(Duration.ZERO, nextMedia?.duration)
                         buffering = PlayerBufferingState(isBuffering = false)
@@ -508,6 +507,15 @@ private fun Anime4kModeMenu(
 // `time-pos` updates before (and during buffering/seek, around) the `duration` property settling, so a
 // raw assignment would blank the timeline's end time and disable the slider. Buffering must not strip
 // already-resolved overlay state, so the previous non-null duration is retained.
+private fun matchesCurrentSession(
+    eventSessionEpoch: Long?,
+    activeSessionEpoch: Long?,
+): Boolean = when {
+    eventSessionEpoch != null && activeSessionEpoch != null -> eventSessionEpoch == activeSessionEpoch
+    eventSessionEpoch == null && activeSessionEpoch == null -> true
+    else -> false
+}
+
 private fun PlayerPosition.withRetainedDuration(next: PlayerPosition): PlayerPosition =
     if (next.duration == null && duration != null) next.copy(duration = duration) else next
 
