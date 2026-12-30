@@ -22,9 +22,40 @@ node_modules/
 .claude
 .codex
 .github/*
+!.github/copilot-instructions.md
 !.github/workflows/
 !.github/actions/
 .agents
 .trellis
 docs/external
+# Keep locally generated libraries from the retired Android bridge out of Git.
+/shared/video-player/video-player-backend-mpv/src/androidMain/jniLibs/*/*.so
+docs/history/vendor/emby-sdk/
 desktop-run.log
+# local-only private originals archive (credentials/DB/unredacted logs); controlled local restore, not clone-distributable
+/docs/.private-archives/
+# JVM crash dumps written to the working directory; required originals are archived per work record
+hs_err_pid*.log
+hs_err_pid*.jfr
+# Python bytecode caches from diagnostics/analysis scripts
+__pycache__/
+# Runtime output and private local state. Add synthetic fixtures intentionally.
+*.log
+*.jsonl
+*.ndjson
+*.jfr
+*.hprof
+*.dmp
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.apk
+*.aab
+*.msi
+*.jks
+*.keystore
+.env
