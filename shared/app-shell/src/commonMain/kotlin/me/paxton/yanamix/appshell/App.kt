@@ -279,7 +279,7 @@ private fun AppShell(
             compositionScope.launch {
                 snackbarManager.show(
                     AppSnackbarMessage(
-                        text = appShellStrings().pageFailed(failure.message ?: failure.toString()),
+                        text = formatPageFailed(failure.message ?: failure.toString()),
                         severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     ),
                 )
@@ -376,7 +376,7 @@ private fun AppShell(
             appScope.launch {
                 snackbarManager.show(
                     AppSnackbarMessage(
-                        text = appShellStrings().settingsSaveFailed(error.message ?: error.toString()),
+                        text = formatSettingsSaveFailed(error.message ?: error.toString()),
                         severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     ),
                 )
@@ -813,7 +813,7 @@ private fun AppShell(
         appScope.launch {
             snackbarManager.show(
                 AppSnackbarMessage(
-                    text = strings.syncBlockedServer(serverName),
+                    text = formatSyncBlockedServer(serverName),
                     severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     // ADR-0072 决策 F：动作从「重新登录」改为「查看」→ 开同步中心。重新登录入口移到
                     // sheet 内的服务器分组头（.3 的「重新登录」按钮经 onReLogin 回到本文件的登录流）。

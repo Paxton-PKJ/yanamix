@@ -1,6 +1,9 @@
 package me.paxton.yanamix.feature.library
 
 import androidx.compose.animation.AnimatedVisibility
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import yanamix.shared.ui.foundation.generated.resources.Res
+import yanamix.shared.ui.foundation.generated.resources.pager_go_to_page
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -2374,14 +2377,6 @@ private fun PagerIndicator(
     val isDarkChrome = isNeutralPageForegroundLight()
     val activeColor = neutralPageForegroundColor()
     val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
-    val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "跳到第"
-        else -> "Go to page "
-    }
-    val pageLabelSuffix = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "页"
-        else -> ""
-    }
 
     Row(
         modifier = modifier,
@@ -2393,7 +2388,7 @@ private fun PagerIndicator(
                 selected = i == current,
                 activeColor = activeColor,
                 inactiveAlpha = inactiveAlpha,
-                contentDescription = "$pageLabelPrefix${i + 1}$pageLabelSuffix",
+                contentDescription = appStringResource(Res.string.pager_go_to_page, i + 1),
                 onClick = onDotClick?.let { handler -> { handler(i) } },
             )
         }

@@ -1,6 +1,12 @@
 package me.paxton.yanamix.feature.favorites
 
 import androidx.compose.animation.core.animateFloatAsState
+import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import yanamix.shared.ui.foundation.generated.resources.Res
+import yanamix.shared.ui.foundation.generated.resources.episode_count
+import yanamix.shared.ui.foundation.generated.resources.item_count
+import yanamix.shared.ui.foundation.generated.resources.list_separator
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -1217,7 +1223,7 @@ private fun FavoritesPickerRow(
             }
             if (selectedLabels.isNotEmpty()) {
                 Text(
-                    text = selectedLabels.joinToString("、"),
+                    text = selectedLabels.joinToString(appStringResource(Res.string.list_separator)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1487,7 +1493,6 @@ internal fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.lo
         officialRating = "官方分级",
         playbackStatus = "播放状态",
         watched = "已播放",
-        resultCount = { count -> "$count 项" },
     )
     else -> FavoritesStrings(
         language = AppLanguageSettings.lockedDisplayLanguage,
@@ -1505,7 +1510,6 @@ internal fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.lo
         officialRating = "Official rating",
         playbackStatus = "Playback status",
         watched = "Watched",
-        resultCount = { count -> "$count items" },
     )
 }
 
@@ -1525,7 +1529,6 @@ internal data class FavoritesStrings(
     val officialRating: String,
     val playbackStatus: String,
     val watched: String,
-    val resultCount: (Int) -> String,
 ) {
     private val isChinese: Boolean get() = language == AppDisplayLanguage.SimplifiedChinese
 
@@ -1544,7 +1547,11 @@ internal data class FavoritesStrings(
         FavoritesDisplayStyle.BannerCards -> if (isChinese) "横幅卡片" else "Banner cards"
     }
 
-    fun episodeCount(count: Int): String = if (isChinese) "$count 集" else "$count episodes"
+    @Composable
+    fun resultCount(count: Int): String = appPluralStringResource(Res.plurals.item_count, count, count)
+
+    @Composable
+    fun episodeCount(count: Int): String = appPluralStringResource(Res.plurals.episode_count, count, count)
 
     fun playbackLabel(playback: FavoritesPlaybackFilter): String = when (playback) {
         FavoritesPlaybackFilter.All -> if (isChinese) "全部" else "All"

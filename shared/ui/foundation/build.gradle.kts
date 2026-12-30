@@ -5,6 +5,12 @@ plugins {
 }
 
 kotlin {
+    androidLibrary {
+        // AGP 9 + com.android.kotlin.multiplatform.library 默认关闭 Android 资源处理，
+        // 显式开启以确保 composeResources（字体与多语言字符串/复数 XML）被打进 Android APK。
+        androidResources.enable = true
+    }
+
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)
@@ -15,7 +21,7 @@ kotlin {
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
             implementation(libs.compose.ui)
-            implementation(libs.compose.components.resources)
+            api(libs.compose.components.resources)
             implementation(libs.compose.material.icons.extended)
             implementation(libs.coil.compose)
             implementation(libs.coil.network.core)
@@ -41,4 +47,8 @@ kotlin {
             implementation(libs.androidx.activity.compose)
         }
     }
+}
+
+compose.resources {
+    publicResClass = true
 }

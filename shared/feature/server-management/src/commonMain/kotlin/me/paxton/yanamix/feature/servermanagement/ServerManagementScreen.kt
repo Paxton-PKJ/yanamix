@@ -193,7 +193,7 @@ fun ServerManagementScreen(
                 val editorServer = state.servers.first { server -> server.id == editor.serverId }
                 ServerTagEditorPanel(
                     editor = editor,
-                    systemTags = serverCardLabels(editorServer, serverCardStatusStrings()),
+                    systemTags = serverCardLabels(editorServer, rememberServerCardStatusStrings(editorServer)),
                     onTagsChanged = { tags -> onServerCustomTagsChanged(editor.serverId, tags) },
                     onDismiss = onCloseTagEditor,
                 )

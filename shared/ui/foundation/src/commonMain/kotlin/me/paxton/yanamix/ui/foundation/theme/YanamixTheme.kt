@@ -7,6 +7,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.i18n.ProvideAppDisplayLanguage
 
 // 焦点/悬停高亮容器色：当前映射到 surfaceVariant（灰色调），比卡片 surface 背景稍亮。
 // 后续若新增专用主题 token，只需改这一个 getter，所有仍用实心高亮底板的场景全局跟随。
@@ -94,10 +96,12 @@ fun YanamixTheme(
     colorScheme: ColorScheme = DarkColorScheme,
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = rememberYanamixTypography(),
-        shapes = YanamixShapes,
-        content = content,
-    )
+    ProvideAppDisplayLanguage(language = LocalAppDisplayLanguage.current) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = rememberYanamixTypography(),
+            shapes = YanamixShapes,
+            content = content,
+        )
+    }
 }

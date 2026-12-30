@@ -95,7 +95,7 @@ internal fun ServerCardItem(
     modifier: Modifier = Modifier,
 ) {
     val iconSource = serverCardIconSource(server)
-    val statusStrings = serverCardStatusStrings()
+    val statusStrings = rememberServerCardStatusStrings(server)
     val cardSizeModifier = if (displayMode == ServerDisplayMode.Grid) {
         // Product requirement: every Grid card has the same fixed height. Text lines below are bounded
         // and ellipsized so long legal names/usernames cannot resize one card and break the grid.

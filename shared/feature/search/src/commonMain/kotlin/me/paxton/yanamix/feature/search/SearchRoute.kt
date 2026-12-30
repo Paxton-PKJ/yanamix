@@ -1,6 +1,10 @@
 package me.paxton.yanamix.feature.search
 
 import androidx.compose.animation.core.Animatable
+import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
+import yanamix.shared.ui.foundation.generated.resources.Res
+import yanamix.shared.ui.foundation.generated.resources.episode_count
+import yanamix.shared.ui.foundation.generated.resources.search_result_count
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -1948,8 +1952,6 @@ internal fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDi
         loadingFilterOptions = "正在加载筛选选项...",
         actorResult = "演员",
         empty = { query -> "没有找到与“$query”相关的内容" },
-        resultCount = { count -> "$count 个结果" },
-        episodeCount = { count -> "$count 集" },
     )
     else -> SearchStrings(
         language = AppLanguageSettings.lockedDisplayLanguage,
@@ -1978,8 +1980,6 @@ internal fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDi
         loadingFilterOptions = "Loading filter options...",
         actorResult = "Actor",
         empty = { query -> "No results for \"$query\"" },
-        resultCount = { count -> "$count results" },
-        episodeCount = { count -> "$count episodes" },
     )
 }
 
@@ -2010,9 +2010,12 @@ internal data class SearchStrings(
     val loadingFilterOptions: String,
     val actorResult: String,
     val empty: (String) -> String,
-    val resultCount: (Int) -> String,
-    val episodeCount: (Int) -> String,
 ) {
+    @Composable
+    fun resultCount(count: Int): String = appPluralStringResource(Res.plurals.search_result_count, count, count)
+
+    @Composable
+    fun episodeCount(count: Int): String = appPluralStringResource(Res.plurals.episode_count, count, count)
     fun resultTypeLabel(type: SearchResultType): String = when (type) {
         SearchResultType.Movie -> movies
         SearchResultType.Series -> series

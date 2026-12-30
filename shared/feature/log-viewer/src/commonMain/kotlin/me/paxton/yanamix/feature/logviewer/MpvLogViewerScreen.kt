@@ -1,6 +1,12 @@
 package me.paxton.yanamix.feature.logviewer
 
 import androidx.compose.foundation.background
+import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import yanamix.shared.ui.foundation.generated.resources.Res
+import yanamix.shared.ui.foundation.generated.resources.log_entry_count
+import yanamix.shared.ui.foundation.generated.resources.mpv_module_count
+import yanamix.shared.ui.foundation.generated.resources.mpv_session_summary
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -382,9 +388,10 @@ private fun MpvSessionCard(
                         TintedChip(text = node.maxLevel.label, color = node.maxLevel.color)
                     }
                     SubtleLabel(
-                        localizedAppText(
-                            "${node.modules.size} 模块 · ${node.entryCount} 条",
-                            "${node.modules.size} modules · ${node.entryCount} logs",
+                        appStringResource(
+                            Res.string.mpv_session_summary,
+                            appPluralStringResource(Res.plurals.mpv_module_count, node.modules.size, node.modules.size),
+                            appPluralStringResource(Res.plurals.log_entry_count, node.entryCount, node.entryCount),
                         ),
                     )
                 }
@@ -464,7 +471,7 @@ private fun MpvModuleCard(
                     modifier = Modifier.weight(1f),
                 )
                 SubtleLabel(
-                    localizedAppText("${node.entries.size} 条", "${node.entries.size} logs"),
+                    appPluralStringResource(Res.plurals.log_entry_count, node.entries.size, node.entries.size),
                 )
             }
 

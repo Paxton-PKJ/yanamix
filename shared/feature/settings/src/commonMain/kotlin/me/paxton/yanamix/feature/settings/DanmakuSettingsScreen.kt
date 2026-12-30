@@ -1,6 +1,9 @@
 package me.paxton.yanamix.feature.settings
 
 import androidx.compose.foundation.clickable
+import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
+import yanamix.shared.ui.foundation.generated.resources.Res
+import yanamix.shared.ui.foundation.generated.resources.danmaku_sources_summary
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -611,9 +614,11 @@ private fun AddFilterDialog(
 @Composable
 private fun sourceSummary(sources: List<DanmakuSourceEntry>): String {
     val enabledCount = sources.count { it.enabled }
-    return localizedAppText(
-        simplifiedChinese = "${sources.size} 个源 · $enabledCount 个启用",
-        english = "${sources.size} sources · $enabledCount enabled",
+    return appPluralStringResource(
+        resource = Res.plurals.danmaku_sources_summary,
+        quantity = sources.size,
+        sources.size,
+        enabledCount,
     )
 }
 

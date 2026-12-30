@@ -25,7 +25,12 @@ sealed interface DomainError {
 
     data class Validation(
         override val message: String,
+        val detail: ValidationDetail? = null,
     ) : DomainError
+
+    sealed interface ValidationDetail {
+        data class IconPackOccupiedByServers(val serverCount: Int) : ValidationDetail
+    }
 
     data class ExternalFailure(
         override val message: String,

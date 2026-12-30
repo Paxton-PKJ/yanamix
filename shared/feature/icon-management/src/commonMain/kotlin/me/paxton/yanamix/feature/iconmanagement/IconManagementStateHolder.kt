@@ -13,11 +13,15 @@ import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.getAppPluralString
+import yanamix.shared.ui.foundation.generated.resources.Res
+import yanamix.shared.ui.foundation.generated.resources.icon_pack_occupied_by_servers
 
 class IconManagementStateHolder(
     private val iconPackRepository: IconPackRepository,
     private val mode: IconManagementMode,
     private val scope: CoroutineScope,
+    private val displayLanguage: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ) {
     private val cachingIconKeys = mutableSetOf<String>()
     private val _state = MutableStateFlow<IconManagementUiState>(IconManagementUiState.Loading)
@@ -168,7 +172,7 @@ class IconManagementStateHolder(
                     message = message,
                 )
             }
-            is DomainResult.Failure -> _state.value = IconManagementUiState.Error(result.error.toDisplayMessage())
+            is DomainResult.Failure -> _state.value = IconManagementUiState.Error(result.error.toDisplayMessage(displayLanguage))
         }
     }
 
@@ -217,17 +221,29 @@ class IconManagementStateHolder(
 
     private fun cacheKey(packId: IconPackId, iconName: String): String = "${packId.value}:$iconName"
 
-    private fun showError(previous: IconManagementUiState.Content?, error: DomainError) {
+    private suspend fun showError(previous: IconManagementUiState.Content?, error: DomainError) {
+        val displayMessage = error.toDisplayMessage(displayLanguage)
         _state.value = previous?.copy(
             operation = IconManagementOperation.Idle,
             updatingPackId = null,
-            message = error.toDisplayMessage(),
-        ) ?: IconManagementUiState.Error(error.toDisplayMessage())
+            message = displayMessage,
+        ) ?: IconManagementUiState.Error(displayMessage)
     }
 }
 
-private fun DomainError.toDisplayMessage(): String = when (this) {
+internal suspend fun DomainError.toDisplayMessage(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String = when (this) {
     is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
+    is DomainError.Validation -> when (val structured = detail) {
+        is DomainError.ValidationDetail.IconPackOccupiedByServers -> getAppPluralString(
+            resource = Res.plurals.icon_pack_occupied_by_servers,
+            quantity = structured.serverCount,
+            structured.serverCount,
+            language = language,
+        )
+        null -> message
+    }
     else -> message
 }
 

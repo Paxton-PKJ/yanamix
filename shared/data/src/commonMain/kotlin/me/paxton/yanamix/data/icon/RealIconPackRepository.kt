@@ -168,7 +168,10 @@ class RealIconPackRepository(
         val affected = servers.filter { it.customIcon?.packId == packId }
         if (affected.isNotEmpty() && !clearServerIcons) {
             return@withStorageErrorMapping DomainResult.Failure(
-                DomainError.Validation(strings.occupiedByServers(affected.size)),
+                DomainError.Validation(
+                    message = strings.occupiedByServers(affected.size),
+                    detail = DomainError.ValidationDetail.IconPackOccupiedByServers(affected.size),
+                ),
             )
         }
         val packDirectory = packCacheDirectory(target.id)
@@ -614,7 +617,13 @@ private fun iconPackRepositoryStrings(): IconPackRepositoryStrings = when (AppLa
     else -> IconPackRepositoryStrings(
         blankSourceUrl = "Icon pack URL cannot be blank.",
         notFound = { packId -> "Icon pack not found: $packId" },
-        occupiedByServers = { count -> "This icon pack is used by $count servers." },
+        occupiedByServers = { count ->
+            if (count == 1) {
+                "This icon pack is used by 1 server."
+            } else {
+                "This icon pack is used by $count servers."
+            }
+        },
         jsonParseFailed = "Failed to parse icon pack JSON.",
         blankPackName = "Icon pack name cannot be blank.",
         blankIconName = "Icon pack contains a blank icon name.",

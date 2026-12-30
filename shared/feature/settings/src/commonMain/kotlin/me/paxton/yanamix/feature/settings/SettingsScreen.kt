@@ -1,6 +1,9 @@
 package me.paxton.yanamix.feature.settings
 
 import androidx.compose.foundation.clickable
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import yanamix.shared.ui.foundation.generated.resources.Res
+import yanamix.shared.ui.foundation.generated.resources.settings_cache_clear_failed
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -240,7 +243,7 @@ fun SettingsScreen(
                     else "当前缓存：${formatSizeBytes(content.cacheSize.totalBytes)}",
                     enabled = !content.isClearingCache,
                     error = content.cacheClearError?.let { error ->
-                        "${localizedAppText(simplifiedChinese = "缓存清理失败：", english = "Failed to clear cache: ")}$error"
+                        appStringResource(Res.string.settings_cache_clear_failed, error)
                     },
                     onClick = { showClearCacheDialog = true },
                     contentPadding = pad,

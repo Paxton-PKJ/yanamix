@@ -470,6 +470,46 @@ class RealIconPackRepositoryTest {
     }
 
     @Test
+    fun deleteOccupiedPackEmitsStructuredServerCountDetail() = runTest {
+        val serverRepo = FakeServerRepository()
+        val servers = assertSuccess(serverRepo.servers())
+        val repository = RealIconPackRepository(
+            settingsStore = MemorySettingsStore(),
+            fileSystem = MemoryFileSystem(),
+            serverRepository = serverRepo,
+            httpClient = iconPackHttpClient(
+                packJson = { packJson("first" to firstIconUrl) },
+                imageBytes = mapOf(firstIconUrl to byteArrayOf(1)),
+            ),
+        )
+        val imported = assertSuccess(repository.importOrUpdate(rawPackUrl))
+        val icon = imported.icons.first()
+
+        assertSuccess(repository.setServerIcon(servers[0].id, icon))
+        val oneServerFailure = assertIs<DomainResult.Failure>(
+            repository.delete(imported.id, clearServerIcons = false),
+        )
+        val oneServerError = assertIs<DomainError.Validation>(oneServerFailure.error)
+        assertEquals(
+            DomainError.ValidationDetail.IconPackOccupiedByServers(1),
+            oneServerError.detail,
+        )
+        assertTrue(!oneServerError.message.contains("1 servers"))
+
+        if (servers.size >= 2) {
+            assertSuccess(repository.setServerIcon(servers[1].id, icon))
+            val twoServerFailure = assertIs<DomainResult.Failure>(
+                repository.delete(imported.id, clearServerIcons = false),
+            )
+            val twoServerError = assertIs<DomainError.Validation>(twoServerFailure.error)
+            assertEquals(
+                DomainError.ValidationDetail.IconPackOccupiedByServers(2),
+                twoServerError.detail,
+            )
+        }
+    }
+
+    @Test
     fun importPropagatesCancellation() = runTest {
         val repository = repository(
             settingsStore = MemorySettingsStore(),
