@@ -70,9 +70,22 @@ internal fun formatSignedClock(deltaMillis: Long): String {
 }
 
 // 缓冲下载速率 → 自动单位文案：<1024 B/s 显示「B/s」，<1024 KB/s 显示「KB/s」，否则「MB/s」（按 1024 进制）。
-// 委托给 LocaleFormatters.formatDownloadRate 遵循当前应用语言小数点与数字格式。
-internal fun formatDownloadRate(bytesPerSec: Long): String =
-    LocaleFormatters.formatDownloadRate(bytesPerSec)
+// KB/s、MB/s 保留一位小数，B/s 取整。纯数字/符号指示，语言中立，无需本地化（ADR-0038）。纯函数，供单测覆盖。
+// 负值（不应出现）按 0 处理。
+internal fun formatDownloadRate(bytesPerSec: Long): String {
+    val rate = bytesPerSec.coerceAtLeast(0L)
+    return when {
+        rate < 1024L -> "$rate B/s"
+        rate < 1024L * 1024L -> {
+            val tenths = (rate * 10 / 1024L)
+            "${tenths / 10}.${tenths % 10} KB/s"
+        }
+        else -> {
+            val tenths = (rate * 10 / (1024L * 1024L))
+            "${tenths / 10}.${tenths % 10} MB/s"
+        }
+    }
+}
 
 /**
  * 顶部状态栏（跟随控件自动隐藏淡出）。

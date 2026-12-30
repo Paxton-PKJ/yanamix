@@ -47,7 +47,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
-import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
+import me.paxton.yanamix.ui.foundation.media.toMinuteSecondLabel
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
@@ -146,19 +146,12 @@ internal fun EpisodeCard(
                     state.progressFraction()?.let { fraction ->
                         val position = state.position?.position
                         val duration = state.position?.duration ?: episode.runtime
+                        val (positionLabel, remainingLabel) = episodeProgressLabels(position, duration)
                         EpisodeProgressOverlay(
                             progress = fraction,
                             selected = selected,
-                            positionLabel = if (position != null && duration != null) {
-                                "${LocaleFormatters.formatDuration(position)} / ${LocaleFormatters.formatDuration(duration)}"
-                            } else {
-                                null
-                            },
-                            remainingLabel = if (position != null && duration != null) {
-                                LocaleFormatters.formatDuration((duration - position).coerceAtLeast(Duration.ZERO))
-                            } else {
-                                null
-                            },
+                            positionLabel = positionLabel,
+                            remainingLabel = remainingLabel,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
@@ -185,6 +178,16 @@ internal fun EpisodeCard(
             }
         }
     }
+}
+
+internal fun episodeProgressLabels(
+    position: Duration?,
+    duration: Duration?,
+): Pair<String?, String?> {
+    if (position == null || duration == null) return null to null
+    val positionLabel = "${position.toMinuteSecondLabel()} / ${duration.toMinuteSecondLabel()}"
+    val remainingLabel = (duration - position).coerceAtLeast(Duration.ZERO).toMinuteSecondLabel()
+    return positionLabel to remainingLabel
 }
 
 /**

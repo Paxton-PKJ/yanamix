@@ -76,24 +76,41 @@ class WatchHistoryCardDisplayTest {
         assertEquals("Example Movie", display.title)
         assertEquals(null, display.subtitle)
         assertEquals(0.75f, display.progressFraction)
-        assertEquals("1:15:00 / 1:40:00", display.progressTimeLabel)
+        assertEquals("75:00 / 100:00", display.progressTimeLabel)
         assertEquals("25:00", display.remainingLabel)
     }
 
     @Test
-    fun longMovieRendersHourMinuteSecondFormat() {
-        val item = MediaItem(
+    fun cumulativeMinuteSecondFormatCoversBoundaryMinutesAndRemainingTime() {
+        val fiftyNineMin = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-59")),
+            title = "59m Boundary",
+            type = MediaType.Movie,
+            runtime = 100.minutes,
+            watchedState = watchedState("movie-59", 59.minutes, 100.minutes),
+        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        assertEquals("59:00 / 100:00", fiftyNineMin.progressTimeLabel)
+        assertEquals("41:00", fiftyNineMin.remainingLabel)
+
+        val sixtyMin = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-60")),
+            title = "60m Boundary",
+            type = MediaType.Movie,
+            runtime = 100.minutes,
+            watchedState = watchedState("movie-60", 60.minutes, 100.minutes),
+        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        assertEquals("60:00 / 100:00", sixtyMin.progressTimeLabel)
+        assertEquals("40:00", sixtyMin.remainingLabel)
+
+        val overHourRemaining = MediaItem(
             ref = MediaRef(serverId, MediaId("movie-long")),
-            title = "Epic Movie",
+            title = "Long Movie",
             type = MediaType.Movie,
             runtime = 148.minutes,
             watchedState = watchedState("movie-long", 45.minutes, 148.minutes),
-        )
-
-        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
-
-        assertEquals("45:00 / 2:28:00", display.progressTimeLabel)
-        assertEquals("1:43:00", display.remainingLabel)
+        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        assertEquals("45:00 / 148:00", overHourRemaining.progressTimeLabel)
+        assertEquals("103:00", overHourRemaining.remainingLabel)
     }
 
     @Test

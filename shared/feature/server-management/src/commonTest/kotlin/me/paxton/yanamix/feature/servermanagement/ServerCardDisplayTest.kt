@@ -107,6 +107,7 @@ class ServerCardDisplayTest {
     @Test
     fun lastPlayedTextOnlyUsesWholeDaysAndHidesUnavailableValues() {
         val now = kotlin.time.Instant.parse("2026-07-12T12:00:00Z")
+        val englishStrings = serverCardStatusStrings(AppDisplayLanguage.English)
 
         assertEquals(
             "3天前",
@@ -117,26 +118,70 @@ class ServerCardDisplayTest {
             ),
         )
         assertEquals(
-            "今天",
+            "0天前",
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-12T11:00:00Z")),
                 now,
                 strings,
             ),
         )
+        // 未来时间（服务端/客户端时钟偏差）按 0 天显示（ADR-0042 v1.4）。
         assertEquals(
-            "今天",
+            "0天前",
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-13T12:00:00Z")),
                 now,
                 strings,
             ),
         )
-        val englishStrings = serverCardStatusStrings(AppDisplayLanguage.English)
+        // 跨午夜未满一天（昨天 23:55 到今天 00:05）：仍按整天数显示 0天前 / 0d ago，不误标为「今天」。
+        val afterMidnight = kotlin.time.Instant.parse("2026-07-12T00:05:00Z")
+        val beforeMidnight = kotlin.time.Instant.parse("2026-07-11T23:55:00Z")
         assertEquals(
-            "Today",
+            "0天前",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(beforeMidnight),
+                afterMidnight,
+                strings,
+            ),
+        )
+        assertEquals(
+            "0d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(beforeMidnight),
+                afterMidnight,
+                englishStrings,
+            ),
+        )
+        // 恰满一天（整 24 小时）：显示 1天前 / 1d ago。
+        assertEquals(
+            "1天前",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-11T12:00:00Z")),
+                now,
+                strings,
+            ),
+        )
+        assertEquals(
+            "1d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-11T12:00:00Z")),
+                now,
+                englishStrings,
+            ),
+        )
+        assertEquals(
+            "0d ago",
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-12T11:00:00Z")),
+                now,
+                englishStrings,
+            ),
+        )
+        assertEquals(
+            "0d ago",
+            serverCardLastPlayedText(
+                ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-13T12:00:00Z")),
                 now,
                 englishStrings,
             ),

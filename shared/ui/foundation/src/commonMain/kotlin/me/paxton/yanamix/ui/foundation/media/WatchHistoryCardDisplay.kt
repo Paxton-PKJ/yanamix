@@ -11,7 +11,6 @@ import me.paxton.yanamix.domain.media.watchHistoryTarget
 import me.paxton.yanamix.domain.media.watchHistoryTitle
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 
 /**
  * 继续观看卡的展示模型（原 library 私有，ADR-0042 上移为公共供聚合历史复用）。
@@ -121,8 +120,10 @@ private fun remainingDuration(position: Duration?, duration: Duration?): Duratio
     return (duration - position).coerceAtLeast(Duration.ZERO)
 }
 
-/**
- * 时长格式化为 `H:MM:SS`（满 60 分钟，如 `2:28:00`）或 `MM:SS`（不足 60 分钟，如 `45:00`、`01:05`）。
- * 统一委托给 [LocaleFormatters.formatDuration]。
- */
-fun Duration.toMinuteSecondLabel(): String = LocaleFormatters.formatDuration(this)
+/** 时长格式化为累计「分:秒」（分、秒均零填充两位，如 35 分钟 → `35:00`，1 分 5 秒 → `01:05`，75 分钟 → `75:00`）。纯数字，无本地化词汇。 */
+fun Duration.toMinuteSecondLabel(): String {
+    val totalSeconds = inWholeSeconds.coerceAtLeast(0L)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
+}

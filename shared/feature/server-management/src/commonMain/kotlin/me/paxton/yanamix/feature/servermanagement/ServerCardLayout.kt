@@ -408,7 +408,7 @@ internal fun serverCardStatusStrings(
             showLastPlayed = "显示上次观看时间",
             signedOut = "未登录",
             loginExpired = "登录失效",
-            lastPlayedDays = { days -> LocaleFormatters.formatRelativeDays(days, language) },
+            lastPlayedDays = { days -> "${LocaleFormatters.formatInteger(days.coerceAtLeast(0L), language)}天前" },
             movies = "电影数量",
             series = "剧集数量",
             type = { type ->
@@ -429,7 +429,7 @@ internal fun serverCardStatusStrings(
             showLastPlayed = "Show last watched",
             signedOut = "Signed out",
             loginExpired = "Login expired",
-            lastPlayedDays = { days -> LocaleFormatters.formatRelativeDays(days, language) },
+            lastPlayedDays = { days -> "${LocaleFormatters.formatInteger(days.coerceAtLeast(0L), language)}d ago" },
             movies = "Movie count",
             series = "Series count",
             type = { type ->
