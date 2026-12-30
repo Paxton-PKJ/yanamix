@@ -145,6 +145,14 @@ interface MediaRepository {
         }
         return DomainResult.Success(results)
     }
+
+    /**
+     * 返回指定服务器当前活跃会话的不透明身份标识（不含凭据/token），用于在跨多次仓储调用的
+     * 复合批次（如搜索结果 → 归属解析 → 筛选项加载，或媒体库加载）中校验整批请求归属同一会话。
+     *
+     * 默认返回 `null`（表示该仓储未提供会话身份校验，消费端退回既有基于 `DomainError.isSuperseded` 的判断）。
+     */
+    suspend fun currentSessionIdentity(serverId: ServerId): String? = null
 }
 
 private fun <T> unsupportedResourceFlow(message: String): Flow<Resource<T>> =

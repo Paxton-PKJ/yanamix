@@ -14443,6 +14443,187 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun searchResultsRejectsStaleResultWhenAccountSwitchesInFlight() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val movieA = mediaItem("search-a-1", "Only For A")
+        val movieB = mediaItem("search-b-1", "Only For B")
+        val datasource = CountingMediaDatasource().apply {
+            searchResultsHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    entered.complete(Unit)
+                    release.await()
+                    DatasourceResult.Success(PagedResult(listOf(SearchResult.Media(movieA)), totalRecordCount = 1))
+                } else {
+                    DatasourceResult.Success(PagedResult(listOf(SearchResult.Media(movieB)), totalRecordCount = 1))
+                }
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val pendingA = async {
+            fixture.repository.searchResults(SearchQuery(serverId = serverId, keyword = "secret"))
+        }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(
+            pendingA.await(),
+            "searchResults must reject Account A result when active account switched to B in flight",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded searchResults must carry isSuperseded")
+
+        val bResults = assertSuccess(fixture.repository.searchResults(SearchQuery(serverId = serverId, keyword = "secret")))
+        assertEquals(listOf(SearchResult.Media(movieB)), bResults)
+    }
+
+    @Test
+    fun searchSuggestionsRejectsStaleResultWhenAccountSwitchesInFlight() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val suggestionA = me.paxton.yanamix.domain.media.SearchSuggestion(text = "Only A", mediaId = MediaId("sug-a"))
+        val suggestionB = me.paxton.yanamix.domain.media.SearchSuggestion(text = "Only B", mediaId = MediaId("sug-b"))
+        val datasource = CountingMediaDatasource().apply {
+            searchSuggestionsHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    entered.complete(Unit)
+                    release.await()
+                    DatasourceResult.Success(listOf(suggestionA))
+                } else {
+                    DatasourceResult.Success(listOf(suggestionB))
+                }
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val pendingA = async {
+            fixture.repository.searchSuggestions(me.paxton.yanamix.domain.media.SearchSuggestionQuery(serverId))
+        }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(
+            pendingA.await(),
+            "searchSuggestions must reject Account A result when active account switched to B in flight",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded searchSuggestions must carry isSuperseded")
+
+        val bSuggestions = assertSuccess(
+            fixture.repository.searchSuggestions(me.paxton.yanamix.domain.media.SearchSuggestionQuery(serverId)),
+        )
+        assertEquals(listOf(suggestionB), bSuggestions)
+    }
+
+    @Test
+    fun searchFilterOptionsRejectsStaleResultWhenAccountSwitchesInFlight() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val optionsA = me.paxton.yanamix.domain.media.SearchFilterOptions(genres = listOf("GenreA"))
+        val optionsB = me.paxton.yanamix.domain.media.SearchFilterOptions(genres = listOf("GenreB"))
+        val datasource = CountingMediaDatasource().apply {
+            searchFilterOptionsHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    entered.complete(Unit)
+                    release.await()
+                    DatasourceResult.Success(optionsA)
+                } else {
+                    DatasourceResult.Success(optionsB)
+                }
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val pendingA = async {
+            fixture.repository.searchFilterOptions(me.paxton.yanamix.domain.media.SearchFilterOptionsQuery(serverId))
+        }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(
+            pendingA.await(),
+            "searchFilterOptions must reject Account A result when active account switched to B in flight",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded searchFilterOptions must carry isSuperseded")
+
+        val bOptions = assertSuccess(
+            fixture.repository.searchFilterOptions(me.paxton.yanamix.domain.media.SearchFilterOptionsQuery(serverId)),
+        )
+        assertEquals(optionsB, bOptions)
+    }
+
+    @Test
+    fun currentSessionIdentityIsOpaqueMonotonicAndDoesNotExposeCredentials() = runTest {
+        val fixture = fixture(withSession = true)
+        val idA1 = assertNotNull(fixture.repository.currentSessionIdentity(serverId))
+        val idA2 = assertNotNull(fixture.repository.currentSessionIdentity(serverId))
+        assertEquals(idA1, idA2, "Session identity must remain stable within the same session")
+        assertFalse("token-1" in idA1, "Session identity must not expose access tokens")
+        assertFalse("user-1" in idA1, "Session identity must not expose raw user IDs")
+        assertFalse("Demo" in idA1, "Session identity must not expose user names")
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        val idB = assertNotNull(fixture.repository.currentSessionIdentity(serverId))
+        assertNotEquals(idA1, idB, "Session identity must change on same-server account switch A -> B")
+        assertFalse("token-1" in idB)
+        assertFalse("user-2" in idB)
+
+        // Switching back B -> A must produce a fresh identity (monotonic, never collides with old A).
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        val idA3 = assertNotNull(fixture.repository.currentSessionIdentity(serverId))
+        assertNotEquals(idB, idA3)
+        assertNotEquals(idA1, idA3, "Session identity must not collide when switching back A -> B -> A")
+
+        // Logged out returns null.
+        fixture.tokenStore.write(RealServerRepository.tokenKey(serverId), null)
+        assertNull(fixture.repository.currentSessionIdentity(serverId))
+    }
+
+    @Test
+    fun resolveItemLibraryIdsIsolatesDifferentAttributionForSameMediaIdAcrossAccounts() = runTest {
+        val sharedId = MediaId("shared-media-id")
+        val libA = LibraryId("lib-account-a")
+        val libB = LibraryId("lib-account-b")
+        var datasourceCalls = 0
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { session, _ ->
+                datasourceCalls++
+                val target = if (session.user.id == userId) libA else libB
+                DatasourceResult.Success(target)
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        // Account A resolves and caches shared-media-id -> lib-account-a.
+        val resA1 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libA, assertSuccess(resA1.getValue(sharedId)))
+        assertEquals(1, datasourceCalls)
+
+        // Cache hit for Account A.
+        val resA2 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libA, assertSuccess(resA2.getValue(sharedId)))
+        assertEquals(1, datasourceCalls)
+
+        // Switch same server to Account B: must NOT reuse Account A's cached lib-account-a!
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        val resB1 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libB, assertSuccess(resB1.getValue(sharedId)))
+        assertEquals(2, datasourceCalls)
+
+        // Cache hit for Account B.
+        val resB2 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libB, assertSuccess(resB2.getValue(sharedId)))
+        assertEquals(2, datasourceCalls)
+
+        // Switching back to Account A still returns Account A's isolated lib-account-a.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        val resA3 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libA, assertSuccess(resA3.getValue(sharedId)))
+    }
+
+    @Test
     fun benchmarkSequentialVsBatchAttributionFor100WarmAnd100ColdItems() = runTest {
         val warmIds = (1..100).map { MediaId("bench-warm-$it") }
         val coldIds = (1..100).map { MediaId("bench-cold-$it") }
@@ -14818,10 +14999,32 @@ class CachingMediaRepositoryTest {
             return DatasourceResult.Success(PagedResult(filteredResults, totalRecordCount = filteredResults.size), serverDate = activityServerDate)
         }
 
+        var searchResultsHandler: (suspend (DatasourceAuthSession, SearchQuery) -> DatasourceResult<PagedResult<SearchResult>>)? = null
+        var searchSuggestionsHandler: (suspend (DatasourceAuthSession, me.paxton.yanamix.domain.media.SearchSuggestionQuery) -> DatasourceResult<List<me.paxton.yanamix.domain.media.SearchSuggestion>>)? = null
+        var searchFilterOptionsHandler: (suspend (DatasourceAuthSession, me.paxton.yanamix.domain.media.SearchFilterOptionsQuery) -> DatasourceResult<me.paxton.yanamix.domain.media.SearchFilterOptions>)? = null
+
         override suspend fun search(
             session: DatasourceAuthSession,
             query: SearchQuery,
         ): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+
+        override suspend fun searchResults(
+            session: DatasourceAuthSession,
+            query: SearchQuery,
+        ): DatasourceResult<PagedResult<SearchResult>> =
+            searchResultsHandler?.invoke(session, query) ?: super.searchResults(session, query)
+
+        override suspend fun searchSuggestions(
+            session: DatasourceAuthSession,
+            query: me.paxton.yanamix.domain.media.SearchSuggestionQuery,
+        ): DatasourceResult<List<me.paxton.yanamix.domain.media.SearchSuggestion>> =
+            searchSuggestionsHandler?.invoke(session, query) ?: super.searchSuggestions(session, query)
+
+        override suspend fun searchFilterOptions(
+            session: DatasourceAuthSession,
+            query: me.paxton.yanamix.domain.media.SearchFilterOptionsQuery,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.SearchFilterOptions> =
+            searchFilterOptionsHandler?.invoke(session, query) ?: super.searchFilterOptions(session, query)
 
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             detailsCalls++

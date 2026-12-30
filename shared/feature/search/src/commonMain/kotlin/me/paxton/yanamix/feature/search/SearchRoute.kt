@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -160,6 +161,11 @@ class SearchStateHolder(
 ) {
     private val _state = MutableStateFlow<SearchUiState>(SearchUiState.Idle())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
+    private var activeSearchJob: Job? = null
+    private var activeSearchRequestId: Long = 0L
+    private var activeSuggestionsJob: Job? = null
+    private var activeSuggestionsRequestId: Long = 0L
+    private var activeSessionIdentity: String? = null
 
     init {
         scope.launch {
@@ -168,11 +174,14 @@ class SearchStateHolder(
                 ?: SearchDisplayStyle.List
             _state.value = _state.value.withDisplayStyle(displayStyle)
         }
-        scope.launch { loadSuggestions() }
+        startLoadSuggestions()
     }
 
     fun updateQuery(query: String) {
         val current = _state.value
+        if (query.isBlank()) {
+            cancelActiveSearch()
+        }
         _state.value = if (query.isBlank()) {
             SearchUiState.Idle(
                 query = query,
@@ -184,7 +193,7 @@ class SearchStateHolder(
             current.withQuery(query)
         }
         if (query.isBlank() && current.query.isNotBlank()) {
-            scope.launch { loadSuggestions() }
+            startLoadSuggestions()
         }
     }
 
@@ -193,28 +202,29 @@ class SearchStateHolder(
         val nextOptions = current.options.withOption(option, checked) ?: return
         _state.value = current.withOptions(nextOptions)
         if (current.query.isNotBlank()) {
-            scope.launch { load(current.query, nextOptions) }
+            startSearch(current.query, nextOptions)
         }
     }
 
     fun search() {
         val current = _state.value
         if (current.query.isBlank()) {
+            cancelActiveSearch()
             _state.value = SearchUiState.Idle(
                 query = current.query,
                 options = current.options,
                 displayStyle = current.displayStyle,
                 suggestions = current.suggestions,
             )
-            scope.launch { loadSuggestions() }
+            startLoadSuggestions()
             return
         }
-        scope.launch { load(current.query, current.options) }
+        startSearch(current.query, current.options)
     }
 
     fun retry() {
         if (_state.value.query.isBlank()) {
-            scope.launch { loadSuggestions() }
+            startLoadSuggestions()
         } else {
             search()
         }
@@ -231,7 +241,7 @@ class SearchStateHolder(
         val current = _state.value
         if (current is SearchUiState.Content) {
             _state.value = current.copy(isRefreshing = true)
-            scope.launch { load(current.query, current.options, preserveOnError = current) }
+            startSearch(current.query, current.options, preserveOnError = current)
         } else {
             retry()
         }
@@ -240,7 +250,7 @@ class SearchStateHolder(
     fun selectSuggestion(suggestion: String) {
         val options = _state.value.options
         _state.value = _state.value.withQuery(suggestion)
-        scope.launch { load(suggestion, options) }
+        startSearch(suggestion, options)
     }
 
     fun updateFilter(filter: SearchFilterState) {
@@ -276,17 +286,103 @@ class SearchStateHolder(
         scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
     }
 
+    private fun cancelActiveSearch() {
+        activeSearchRequestId += 1L
+        activeSearchJob?.cancel()
+        activeSearchJob = null
+    }
+
+    private fun startSearch(
+        query: String,
+        options: SearchOptions,
+        preserveOnError: SearchUiState.Content? = null,
+    ) {
+        cancelActiveSearch()
+        val requestId = activeSearchRequestId
+        activeSearchJob = scope.launch {
+            load(
+                requestId = requestId,
+                query = query,
+                options = options,
+                preserveOnError = preserveOnError,
+            )
+        }
+    }
+
+    private fun startLoadSuggestions() {
+        activeSuggestionsRequestId += 1L
+        activeSuggestionsJob?.cancel()
+        val requestId = activeSuggestionsRequestId
+        activeSuggestionsJob = scope.launch {
+            loadSuggestions(requestId)
+        }
+    }
+
+    private suspend fun isSessionSuperseded(originSession: String?): Boolean {
+        if (originSession == null) return false
+        return mediaRepo.currentSessionIdentity(serverId) != originSession
+    }
+
+    private fun handleSupersededSearch(requestId: Long, suggestionsRequestIdAtStart: Long) {
+        if (activeSearchRequestId != requestId) return
+        activeSessionIdentity = null
+        val current = _state.value
+        val nextSuggestions = if (activeSuggestionsRequestId == suggestionsRequestIdAtStart) {
+            SearchSuggestionUiState.Error(sessionChangedMessage())
+        } else {
+            current.suggestions
+        }
+        _state.value = SearchUiState.Error(
+            query = current.query,
+            options = current.options,
+            displayStyle = current.displayStyle,
+            suggestions = nextSuggestions,
+            message = sessionChangedMessage(),
+        )
+    }
+
+    private fun handleSupersededSuggestions(requestId: Long) {
+        if (activeSuggestionsRequestId != requestId) return
+        _state.value = _state.value.withSuggestions(
+            SearchSuggestionUiState.Error(sessionChangedMessage()),
+        )
+    }
+
+    private fun sessionChangedMessage(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "会话已切换，请刷新重试。"
+        else -> "Session changed. Please refresh to retry."
+    }
+
     /**
      * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重跑期间不闪 Loading（由 isRefreshing
      *   覆盖层表达），失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。
      */
-    private suspend fun load(query: String, options: SearchOptions, preserveOnError: SearchUiState.Content? = null) {
-        if (preserveOnError == null) {
+    private suspend fun load(
+        requestId: Long,
+        query: String,
+        options: SearchOptions,
+        preserveOnError: SearchUiState.Content? = null,
+    ) {
+        val suggestionsRequestIdAtStart = activeSuggestionsRequestId
+        val originSession = mediaRepo.currentSessionIdentity(serverId)
+        if (activeSearchRequestId != requestId) return
+        val sessionChangedFromPrevious =
+            activeSessionIdentity != null && originSession != activeSessionIdentity
+        val effectivePreserveOnError = if (sessionChangedFromPrevious) null else preserveOnError
+        if (sessionChangedFromPrevious) {
+            activeSessionIdentity = null
+        }
+        if (effectivePreserveOnError == null) {
+            val suggestions = if (sessionChangedFromPrevious && activeSuggestionsRequestId == suggestionsRequestIdAtStart) {
+                SearchSuggestionUiState.Error(sessionChangedMessage())
+            } else {
+                _state.value.suggestions
+            }
             _state.value = SearchUiState.Loading(
                 query = query,
                 options = options,
                 displayStyle = _state.value.displayStyle,
-                suggestions = _state.value.suggestions,
+                suggestions = suggestions,
             )
         }
         val mediaTypes = buildSet {
@@ -304,33 +400,64 @@ class SearchStateHolder(
             )
         ) {
             is DomainResult.Success -> {
-                val visibleResults = when (val filtered = filterByVisibleCategories(result.value)) {
-                    VisibleFilterResult.Superseded -> return
+                if (activeSearchRequestId != requestId) return
+                if (isSessionSuperseded(originSession)) {
+                    handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
+                    return
+                }
+                val visibleResults = when (val filtered = filterByVisibleCategories(result.value, originSession)) {
+                    VisibleFilterResult.Superseded -> {
+                        handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
+                        return
+                    }
                     is VisibleFilterResult.Filtered -> filtered.items
                 }
-                _state.value = if (visibleResults.isEmpty()) {
-                    SearchUiState.Empty(
+                if (activeSearchRequestId != requestId) return
+                if (isSessionSuperseded(originSession)) {
+                    handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
+                    return
+                }
+                if (visibleResults.isEmpty()) {
+                    activeSessionIdentity = originSession
+                    _state.value = SearchUiState.Empty(
                         query = query,
                         options = options,
                         displayStyle = _state.value.displayStyle,
                         suggestions = _state.value.suggestions,
                     )
                 } else {
-                    SearchUiState.Content(
+                    val filterOptions = when (val resolution = loadFilterOptions(options, originSession)) {
+                        FilterOptionsResolution.Superseded -> {
+                            handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
+                            return
+                        }
+                        is FilterOptionsResolution.Loaded -> resolution.state
+                    }
+                    if (activeSearchRequestId != requestId) return
+                    if (isSessionSuperseded(originSession)) {
+                        handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
+                        return
+                    }
+                    activeSessionIdentity = originSession
+                    _state.value = SearchUiState.Content(
                         query = query,
                         options = options,
                         rawResults = visibleResults,
-                        filterOptions = loadFilterOptions(options),
+                        filterOptions = filterOptions,
                         displayStyle = _state.value.displayStyle,
                         suggestions = _state.value.suggestions,
                     )
                 }
             }
             // 失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），首次搜索 / retry 则进整页 Error。
-            // 会话失效（isSuperseded）直接放弃旧批次，不以旧错误覆盖当前会话状态。
+            // 会话失效（isSuperseded）在仍为当前请求时安全结束旧加载并清旧账号内容，有新请求接管时静默退出。
             is DomainResult.Failure -> {
-                if (result.error.isSuperseded) return
-                _state.value = preserveOnError?.copy(isRefreshing = false)
+                if (activeSearchRequestId != requestId) return
+                if (result.error.isSuperseded || isSessionSuperseded(originSession)) {
+                    handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
+                    return
+                }
+                _state.value = effectivePreserveOnError?.copy(isRefreshing = false)
                     ?: SearchUiState.Error(
                         query = query,
                         options = options,
@@ -342,11 +469,28 @@ class SearchStateHolder(
         }
     }
 
-    private suspend fun loadFilterOptions(options: SearchOptions): SearchFilterOptionsUiState =
-        when (val result = mediaRepo.searchFilterOptions(SearchFilterOptionsQuery(serverId))) {
-            is DomainResult.Success -> SearchFilterOptionsUiState.Content(result.value.toAvailableSearchFilters(options))
-            is DomainResult.Failure -> SearchFilterOptionsUiState.Error(result.error.message)
+    private sealed interface FilterOptionsResolution {
+        data object Superseded : FilterOptionsResolution
+        data class Loaded(val state: SearchFilterOptionsUiState) : FilterOptionsResolution
+    }
+
+    private suspend fun loadFilterOptions(
+        options: SearchOptions,
+        originSession: String?,
+    ): FilterOptionsResolution {
+        val result = mediaRepo.searchFilterOptions(SearchFilterOptionsQuery(serverId))
+        if (isSessionSuperseded(originSession)) return FilterOptionsResolution.Superseded
+        return when (result) {
+            is DomainResult.Success -> FilterOptionsResolution.Loaded(
+                SearchFilterOptionsUiState.Content(result.value.toAvailableSearchFilters(options)),
+            )
+            is DomainResult.Failure -> if (result.error.isSuperseded) {
+                FilterOptionsResolution.Superseded
+            } else {
+                FilterOptionsResolution.Loaded(SearchFilterOptionsUiState.Error(result.error.message))
+            }
         }
+    }
 
     /**
      * 按本服务器「可见分类」偏好过滤搜索结果（ADR-0034 + ADR-0035 顶层库归属）。
@@ -358,12 +502,19 @@ class SearchStateHolder(
      * - 仍无法解析归属者保留（不误伤）。
      * - 偏好读取失败、库列表失败、或无任何隐藏分类时，不做过滤。
      */
-    private suspend fun filterByVisibleCategories(results: List<SearchResult>): VisibleFilterResult<SearchResult> {
+    private suspend fun filterByVisibleCategories(
+        results: List<SearchResult>,
+        originSession: String?,
+    ): VisibleFilterResult<SearchResult> {
         val hiddenContext = when (val context = loadHiddenLibraryContext()) {
-            HiddenLibraryContextResolution.SkipFiltering -> return VisibleFilterResult.Filtered(results)
+            HiddenLibraryContextResolution.SkipFiltering -> {
+                if (isSessionSuperseded(originSession)) return VisibleFilterResult.Superseded
+                return VisibleFilterResult.Filtered(results)
+            }
             HiddenLibraryContextResolution.Superseded -> return VisibleFilterResult.Superseded
             is HiddenLibraryContextResolution.Ready -> context
         }
+        if (isSessionSuperseded(originSession)) return VisibleFilterResult.Superseded
         if (hiddenContext.hiddenIds.isEmpty()) return VisibleFilterResult.Filtered(results)
         val unresolvedIds = linkedSetOf<MediaId>()
         for (result in results) {
@@ -374,6 +525,7 @@ class SearchStateHolder(
             BatchAttributionResolution.Superseded -> return VisibleFilterResult.Superseded
             is BatchAttributionResolution.Resolved -> batch.entries
         }
+        if (isSessionSuperseded(originSession)) return VisibleFilterResult.Superseded
         return VisibleFilterResult.Filtered(
             results.filter { result ->
                 val media = (result as? SearchResult.Media)?.item ?: return@filter true
@@ -383,13 +535,28 @@ class SearchStateHolder(
         )
     }
 
-    private suspend fun loadSuggestions() {
+    private suspend fun loadSuggestions(requestId: Long) {
+        val originSession = mediaRepo.currentSessionIdentity(serverId)
+        if (activeSuggestionsRequestId != requestId) return
         _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Loading)
         when (val result = mediaRepo.searchSuggestions(SearchSuggestionQuery(serverId))) {
             is DomainResult.Success -> {
-                val visibleSuggestions = when (val filtered = filterSuggestionsByVisibleCategories(result.value)) {
-                    VisibleFilterResult.Superseded -> return
+                if (activeSuggestionsRequestId != requestId) return
+                if (isSessionSuperseded(originSession)) {
+                    handleSupersededSuggestions(requestId)
+                    return
+                }
+                val visibleSuggestions = when (val filtered = filterSuggestionsByVisibleCategories(result.value, originSession)) {
+                    VisibleFilterResult.Superseded -> {
+                        handleSupersededSuggestions(requestId)
+                        return
+                    }
                     is VisibleFilterResult.Filtered -> filtered.items
+                }
+                if (activeSuggestionsRequestId != requestId) return
+                if (isSessionSuperseded(originSession)) {
+                    handleSupersededSuggestions(requestId)
+                    return
                 }
                 val texts = visibleSuggestions
                     .map { it.text }
@@ -399,7 +566,11 @@ class SearchStateHolder(
                 )
             }
             is DomainResult.Failure -> {
-                if (result.error.isSuperseded) return
+                if (activeSuggestionsRequestId != requestId) return
+                if (result.error.isSuperseded || isSessionSuperseded(originSession)) {
+                    handleSupersededSuggestions(requestId)
+                    return
+                }
                 _state.value = _state.value.withSuggestions(
                     SearchSuggestionUiState.Error(result.error.message),
                 )
@@ -413,12 +584,17 @@ class SearchStateHolder(
      */
     private suspend fun filterSuggestionsByVisibleCategories(
         suggestions: List<SearchSuggestion>,
+        originSession: String?,
     ): VisibleFilterResult<SearchSuggestion> {
         val hiddenContext = when (val context = loadHiddenLibraryContext()) {
-            HiddenLibraryContextResolution.SkipFiltering -> return VisibleFilterResult.Filtered(suggestions)
+            HiddenLibraryContextResolution.SkipFiltering -> {
+                if (isSessionSuperseded(originSession)) return VisibleFilterResult.Superseded
+                return VisibleFilterResult.Filtered(suggestions)
+            }
             HiddenLibraryContextResolution.Superseded -> return VisibleFilterResult.Superseded
             is HiddenLibraryContextResolution.Ready -> context
         }
+        if (isSessionSuperseded(originSession)) return VisibleFilterResult.Superseded
         if (hiddenContext.hiddenIds.isEmpty()) return VisibleFilterResult.Filtered(suggestions)
         val unresolvedIds = linkedSetOf<MediaId>()
         for (suggestion in suggestions) {
@@ -428,6 +604,7 @@ class SearchStateHolder(
             BatchAttributionResolution.Superseded -> return VisibleFilterResult.Superseded
             is BatchAttributionResolution.Resolved -> batch.entries
         }
+        if (isSessionSuperseded(originSession)) return VisibleFilterResult.Superseded
         return VisibleFilterResult.Filtered(
             suggestions.filter { suggestion ->
                 val resolved = resolvedSuggestionLibraryId(suggestion, hiddenContext.knownLibraryIds, resolvedById)

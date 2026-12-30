@@ -916,6 +916,190 @@ class SearchStateTest {
         assertEquals(listOf("Keep On Ordinary Failure"), content.rawResults.mapTitle())
     }
 
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun forceRefreshSupersededWithoutAccountBRequestEndsRefreshingAndClearsAccountAContent() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libVisible = LibraryId("lib-visible")
+        val libHidden = LibraryId("lib-hidden")
+        val libraries = listOf(
+            LibrarySummary(libVisible, serverId, "Movies"),
+            LibrarySummary(libHidden, serverId, "Hidden"),
+        )
+        var activeAccount = "A"
+        var pauseNextAttribution = false
+        val attributionEntered = CompletableDeferred<Unit>()
+        val releaseAccountA = CompletableDeferred<Unit>()
+        val movieA = MediaItem(
+            ref = MediaRef(serverId, MediaId("m-refresh-a")),
+            title = "Account A Movie",
+            type = MediaType.Movie,
+            libraryId = null,
+        )
+        val movieB = MediaItem(
+            ref = MediaRef(serverId, MediaId("m-refresh-b")),
+            title = "Account B Movie",
+            type = MediaType.Movie,
+            libraryId = null,
+        )
+
+        val repo = object : MediaRepository {
+            override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+                DomainResult.Success(libraries)
+            override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
+                DomainResult.Success(emptyList())
+            override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
+                DomainResult.Success(emptyList())
+            override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+                DomainResult.Success(listOf(SearchResult.Media(if (activeAccount == "A") movieA else movieB)))
+            override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+                DomainResult.Success(emptyList())
+            override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+                DomainResult.Success(SearchFilterOptions())
+            override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+                DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+            override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+                DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+            override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+                DomainResult.Success(Unit)
+            override suspend fun resolveItemLibraryIds(
+                serverId: ServerId,
+                itemIds: Set<MediaId>,
+            ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+                val originAccount = activeAccount
+                if (originAccount == "A" && pauseNextAttribution && !attributionEntered.isCompleted) {
+                    attributionEntered.complete(Unit)
+                    releaseAccountA.await()
+                }
+                if (originAccount != activeAccount) {
+                    return DomainResult.Failure(DomainError.ExternalFailure("会话已切换", superseded = true))
+                }
+                return DomainResult.Success(itemIds.associateWith { DomainResult.Success(libVisible) })
+            }
+        }
+
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(
+                LibraryCategoryPreference(
+                    entries = listOf(
+                        LibraryCategoryVisibility(libVisible, visible = true),
+                        LibraryCategoryVisibility(libHidden, visible = false),
+                    ),
+                ),
+            ),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+
+        // 1. Account A searches and gets Content.
+        holder.updateQuery("film")
+        holder.search()
+        scope.advanceUntilIdle()
+        val initialA = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(listOf("Account A Movie"), initialA.rawResults.mapTitle())
+
+        // 2. Account A triggers forceRefresh (isRefreshing = true), suspends in attribution.
+        pauseNextAttribution = true
+        holder.forceRefresh()
+        scope.testScheduler.runCurrent()
+        assertTrue(attributionEntered.isCompleted)
+        assertTrue((holder.state.value as SearchUiState.Content).isRefreshing)
+
+        // 3. Switch to B and release A WITHOUT B issuing any request.
+        activeAccount = "B"
+        releaseAccountA.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val afterSuperseded = holder.state.value
+        assertFalse(afterSuperseded is SearchUiState.Loading, "Superseded forceRefresh must not stay in Loading")
+        assertFalse(afterSuperseded is SearchUiState.Content, "Superseded forceRefresh must not retain Account A Content")
+        assertIs<SearchUiState.Error>(afterSuperseded)
+
+        // 4. B can now refresh cleanly.
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        val bContent = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(bContent.isRefreshing)
+        assertEquals(listOf("Account B Movie"), bContent.rawResults.mapTitle())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun accountSwitchDuringPausedFilterOptionsDoesNotCommitAccountARawResults() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val filterEntered = CompletableDeferred<Unit>()
+        val releaseFilter = CompletableDeferred<Unit>()
+        var activeAccount = "A"
+        val movieA = MediaItem(
+            ref = MediaRef(serverId, MediaId("m-filter-a")),
+            title = "Only For A Filter",
+            type = MediaType.Movie,
+            libraryId = LibraryId("lib-visible"),
+        )
+        val movieB = MediaItem(
+            ref = MediaRef(serverId, MediaId("m-filter-b")),
+            title = "Only For B Filter",
+            type = MediaType.Movie,
+            libraryId = LibraryId("lib-visible"),
+        )
+
+        val repo = object : MediaRepository {
+            override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+                DomainResult.Success(listOf(LibrarySummary(LibraryId("lib-visible"), serverId, "Movies")))
+            override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
+                DomainResult.Success(emptyList())
+            override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
+                DomainResult.Success(emptyList())
+            override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+                DomainResult.Success(listOf(SearchResult.Media(if (activeAccount == "A") movieA else movieB)))
+            override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+                DomainResult.Success(emptyList())
+            override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> {
+                val originAccount = activeAccount
+                if (originAccount == "A" && !filterEntered.isCompleted) {
+                    filterEntered.complete(Unit)
+                    releaseFilter.await()
+                }
+                if (originAccount != activeAccount) {
+                    return DomainResult.Failure(DomainError.ExternalFailure("会话已切换", superseded = true))
+                }
+                return DomainResult.Success(SearchFilterOptions(genres = listOf("Drama")))
+            }
+            override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+                DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+            override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+                DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+            override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+                DomainResult.Success(Unit)
+        }
+
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(LibraryCategoryPreference.Empty),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+
+        holder.updateQuery("drama")
+        holder.search()
+        scope.testScheduler.runCurrent()
+        assertTrue(filterEntered.isCompleted)
+
+        activeAccount = "B"
+        releaseFilter.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val afterSuperseded = holder.state.value
+        assertFalse(
+            afterSuperseded is SearchUiState.Content,
+            "Superseded filterOptions must prevent committing Account A rawResults",
+        )
+        assertIs<SearchUiState.Error>(afterSuperseded)
+    }
+
     private fun sampleResults(): List<SearchResult> = listOf(
         SearchResult.Media(
             MediaItem(
@@ -963,6 +1147,288 @@ class SearchStateTest {
             is SearchResult.Media -> it.item.title
             is SearchResult.Person -> it.person.name
         }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededInitialSearchAndSuggestionsEndInRecoverableErrorNotLoading() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libVisible = LibraryId("lib-visible")
+        val libHidden = LibraryId("lib-hidden")
+        var activeAccount = "A"
+        val sugEntered = CompletableDeferred<Unit>()
+        val releaseSug = CompletableDeferred<Unit>()
+        val searchEntered = CompletableDeferred<Unit>()
+        val releaseSearch = CompletableDeferred<Unit>()
+        val movieA = MediaItem(MediaRef(serverId, MediaId("m-init-a")), "Account A", MediaType.Movie, libraryId = null)
+        val movieB = MediaItem(MediaRef(serverId, MediaId("m-init-b")), "Account B", MediaType.Movie, libraryId = null)
+
+        val repo = object : MediaRepository {
+            override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+                DomainResult.Success(
+                    listOf(
+                        LibrarySummary(libVisible, serverId, "Movies"),
+                        LibrarySummary(libHidden, serverId, "Hidden"),
+                    ),
+                )
+            override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = DomainResult.Success(emptyList())
+            override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = DomainResult.Success(emptyList())
+            override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+                DomainResult.Success(listOf(SearchResult.Media(if (activeAccount == "A") movieA else movieB)))
+            override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+                DomainResult.Success(
+                    listOf(
+                        SearchSuggestion(
+                            text = if (activeAccount == "A") "Sug A" else "Sug B",
+                            libraryId = null,
+                            mediaId = MediaId(if (activeAccount == "A") "sug-a" else "sug-b"),
+                        ),
+                    ),
+                )
+            override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+                DomainResult.Success(SearchFilterOptions())
+            override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+                DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+            override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+                DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+            override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+                DomainResult.Success(Unit)
+            override suspend fun resolveItemLibraryIds(
+                serverId: ServerId,
+                itemIds: Set<MediaId>,
+            ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+                val origin = activeAccount
+                if (origin == "A" && MediaId("sug-a") in itemIds) {
+                    sugEntered.complete(Unit)
+                    releaseSug.await()
+                }
+                if (origin == "A" && MediaId("m-init-a") in itemIds) {
+                    searchEntered.complete(Unit)
+                    releaseSearch.await()
+                }
+                if (origin != activeAccount) {
+                    return DomainResult.Failure(DomainError.ExternalFailure("会话已切换", superseded = true))
+                }
+                return DomainResult.Success(itemIds.associateWith { DomainResult.Success(libVisible) })
+            }
+        }
+
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(
+                LibraryCategoryPreference(
+                    entries = listOf(
+                        LibraryCategoryVisibility(libVisible, visible = true),
+                        LibraryCategoryVisibility(libHidden, visible = false),
+                    ),
+                ),
+            ),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.testScheduler.runCurrent()
+        assertTrue(sugEntered.isCompleted)
+
+        // Start initial search as Account A too.
+        holder.updateQuery("film")
+        holder.search()
+        scope.testScheduler.runCurrent()
+        assertTrue(searchEntered.isCompleted)
+
+        // Switch to Account B and release BOTH without B issuing a new request.
+        activeAccount = "B"
+        releaseSug.complete(Unit)
+        releaseSearch.complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertIs<SearchUiState.Error>(holder.state.value, "Superseded initial search must not stay stuck in Loading")
+        assertIs<SearchSuggestionUiState.Error>(
+            holder.state.value.suggestions,
+            "Superseded suggestions must not stay stuck in Loading",
+        )
+
+        // Account B can retry search and suggestions cleanly.
+        holder.retry()
+        scope.advanceUntilIdle()
+        val contentB = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(listOf("Account B"), contentB.rawResults.mapTitle())
+
+        holder.updateQuery("")
+        holder.retry()
+        scope.advanceUntilIdle()
+        val sugB = assertIs<SearchSuggestionUiState.Content>(holder.state.value.suggestions)
+        assertEquals(listOf("Sug B"), sugB.suggestions)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededSearchDoesNotClearAccountBInFlightRefreshingAndSameAccountQueryReplacesSilently() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        var activeAccount = "A"
+        val alphaEntered = CompletableDeferred<Unit>()
+        val releaseAlpha = CompletableDeferred<Unit>()
+        val betaEntered = CompletableDeferred<Unit>()
+        val releaseBeta = CompletableDeferred<Unit>()
+
+        val repo = object : MediaRepository {
+            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$activeAccount"
+            override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = DomainResult.Success(emptyList())
+            override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = DomainResult.Success(emptyList())
+            override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = DomainResult.Success(emptyList())
+            override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> {
+                if (query.keyword == "alpha") {
+                    alphaEntered.complete(Unit)
+                    releaseAlpha.await()
+                }
+                if (query.keyword == "beta") {
+                    betaEntered.complete(Unit)
+                    releaseBeta.await()
+                }
+                return DomainResult.Success(
+                    listOf(
+                        SearchResult.Media(
+                            MediaItem(
+                                ref = MediaRef(serverId, MediaId("m-${query.keyword}-$activeAccount")),
+                                title = "${query.keyword}-$activeAccount",
+                                type = MediaType.Movie,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+                DomainResult.Success(emptyList())
+            override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+                DomainResult.Success(SearchFilterOptions())
+            override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+                DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+            override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+                DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+            override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+                DomainResult.Success(Unit)
+        }
+
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+
+        // 1. Same-account query replacement: "alpha" is replaced by "beta" silently (no session Error).
+        holder.updateQuery("alpha")
+        holder.search()
+        scope.testScheduler.runCurrent()
+        assertTrue(alphaEntered.isCompleted)
+
+        holder.updateQuery("beta")
+        holder.search()
+        scope.testScheduler.runCurrent()
+        assertTrue(betaEntered.isCompleted)
+        releaseAlpha.complete(Unit)
+        scope.testScheduler.runCurrent()
+        assertIs<SearchUiState.Loading>(holder.state.value, "Replaced same-account query must not overwrite successor Loading")
+
+        releaseBeta.complete(Unit)
+        scope.advanceUntilIdle()
+        val afterBeta = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(listOf("beta-A"), afterBeta.rawResults.mapTitle())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun accountSwitchDuringPausedSearchOrSuggestionsWithNoHiddenLibrariesRejectsAccountAResults() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        var activeAccount = "A"
+        val sugEntered = CompletableDeferred<Unit>()
+        val releaseSug = CompletableDeferred<Unit>()
+        val searchEntered = CompletableDeferred<Unit>()
+        val releaseSearch = CompletableDeferred<Unit>()
+
+        // Note: NO hidden libraries, and fake searchResults/searchSuggestions return DomainResult.Success
+        // (not hardcoded isSuperseded). Protection comes from SearchStateHolder binding to currentSessionIdentity.
+        val repo = object : MediaRepository {
+            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$activeAccount"
+            override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = DomainResult.Success(emptyList())
+            override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = DomainResult.Success(emptyList())
+            override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = DomainResult.Success(emptyList())
+            override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> {
+                val origin = activeAccount
+                if (origin == "A" && !searchEntered.isCompleted) {
+                    searchEntered.complete(Unit)
+                    releaseSearch.await()
+                }
+                return DomainResult.Success(
+                    listOf(
+                        SearchResult.Media(
+                            MediaItem(
+                                ref = MediaRef(serverId, MediaId("m-no-hidden-$origin")),
+                                title = "Result $origin",
+                                type = MediaType.Movie,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> {
+                val origin = activeAccount
+                if (origin == "A" && !sugEntered.isCompleted) {
+                    sugEntered.complete(Unit)
+                    releaseSug.await()
+                }
+                return DomainResult.Success(listOf(SearchSuggestion(text = "Sug $origin")))
+            }
+            override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+                DomainResult.Success(SearchFilterOptions())
+            override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+                DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+            override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+                DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+            override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+                DomainResult.Success(Unit)
+        }
+
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.testScheduler.runCurrent()
+        assertTrue(sugEntered.isCompleted)
+
+        holder.updateQuery("matrix")
+        holder.search()
+        scope.testScheduler.runCurrent()
+        assertTrue(searchEntered.isCompleted)
+
+        // Switch to Account B while BOTH searchResults and searchSuggestions are suspended (no hidden libraries!).
+        activeAccount = "B"
+        releaseSug.complete(Unit)
+        releaseSearch.complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertIs<SearchUiState.Error>(
+            holder.state.value,
+            "Paused searchResults with no hidden libraries must reject Account A result after account switch",
+        )
+        assertIs<SearchSuggestionUiState.Error>(
+            holder.state.value.suggestions,
+            "Paused searchSuggestions with no hidden libraries must reject Account A result after account switch",
+        )
+
+        // Account B can now search and load suggestions cleanly.
+        holder.retry()
+        scope.advanceUntilIdle()
+        val contentB = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(listOf("Result B"), contentB.rawResults.mapTitle())
+
+        holder.updateQuery("")
+        holder.retry()
+        scope.advanceUntilIdle()
+        val sugB = assertIs<SearchSuggestionUiState.Content>(holder.state.value.suggestions)
+        assertEquals(listOf("Sug B"), sugB.suggestions)
     }
 
     private class RecordingSearchRepository(

@@ -27,7 +27,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -159,6 +161,24 @@ class CachingMediaRepository internal constructor(
         membership.synchronizeLibraryMembership(serverId)
 
     internal fun onSessionUpdated(serverId: ServerId) = membership.onSessionUpdated(serverId)
+
+    private val sessionIdentityMutex = Mutex()
+    private val sessionIdentityByServer = mutableMapOf<ServerId, Pair<SessionFingerprint, Long>>()
+    private var nextSessionIdentityGeneration: Long = 0L
+
+    override suspend fun currentSessionIdentity(serverId: ServerId): String? = withContext(storageContext) {
+        val fingerprint = readSession(serverId)?.fingerprint() ?: return@withContext null
+        sessionIdentityMutex.withLock {
+            val existing = sessionIdentityByServer[serverId]
+            if (existing != null && existing.first == fingerprint) {
+                "session-${existing.second}"
+            } else {
+                val generation = ++nextSessionIdentityGeneration
+                sessionIdentityByServer[serverId] = fingerprint to generation
+                "session-$generation"
+            }
+        }
+    }
 
     internal fun materializeEpisodeSummaryFromCachedSeries(scope: CacheScope, mediaId: MediaId): Boolean =
         writes.materializeEpisodeSummaryFromCachedSeries(scope, mediaId)
@@ -703,7 +723,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.search(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.search(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search result was superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -725,7 +750,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchResults(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchResults(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search results were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -759,7 +789,12 @@ class CachingMediaRepository internal constructor(
      */
     override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchSuggestions(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchSuggestions(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search suggestions were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -767,7 +802,12 @@ class CachingMediaRepository internal constructor(
 
     override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> = withStorageErrorMapping(storageContext) {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.searchFilterOptions(session, query)) {
+        val expectedFingerprint = session.fingerprint()
+        val result = datasource.searchFilterOptions(session, query)
+        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+            return@withStorageErrorMapping supersededSessionFailure("Search filter options were superseded by a session change.")
+        }
+        when (result) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -1043,9 +1083,12 @@ class CachingMediaRepository internal constructor(
         }
     }
 
-    private fun supersededAttributionFailure(): DomainResult.Failure = DomainResult.Failure(
-        DomainError.ExternalFailure("Item library attribution result was superseded before commit.", superseded = true),
+    private fun supersededSessionFailure(message: String): DomainResult.Failure = DomainResult.Failure(
+        DomainError.ExternalFailure(message, superseded = true),
     )
+
+    private fun supersededAttributionFailure(): DomainResult.Failure =
+        supersededSessionFailure("Item library attribution result was superseded before commit.")
 
     private suspend fun writeItemLibraryAttribution(
         scope: CacheScope,

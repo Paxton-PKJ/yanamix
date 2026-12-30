@@ -881,6 +881,11 @@ class LibraryStateHolderTest {
             holder.state.value is LibraryUiState.Content,
             "Superseded Account A initial load must not commit stale Account A content",
         )
+        assertFalse(
+            holder.state.value is LibraryUiState.Loading,
+            "Superseded Account A initial load must not stay stuck in Loading when Account B has not refreshed yet",
+        )
+        assertIs<LibraryUiState.Error>(holder.state.value)
 
         // Subsequent forceRefresh as Account B commits B's content cleanly.
         holder.forceRefresh()
@@ -888,6 +893,372 @@ class LibraryStateHolderTest {
         val bContent = assertIs<LibraryUiState.Content>(holder.state.value)
         assertEquals(listOf(epB.ref.mediaId), bContent.watchHistoryItems.map { it.ref.mediaId })
         assertEquals(listOf(MediaId("section-b")), bContent.sections.flatMap { it.items }.map { it.ref.mediaId })
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun forceRefreshSupersededWithoutAccountBRequestEndsRefreshingClearsAccountAAndRecoversSubscriptions() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val visibleLib = lib("lib-visible", "电影")
+        val epA = episode("ep-a", seriesId = "series-a")
+        val epB = episode("ep-b", seriesId = "series-b")
+        val epBReactive = episode("ep-b-reactive", seriesId = "series-b-reactive")
+        val movieA = movie("movie-a", visibleLib.id.value)
+        val movieB = movie("movie-b", visibleLib.id.value)
+        var activeAccount = "A"
+        var pauseNextAttributionForA = false
+        val attributionEntered = CompletableDeferred<Unit>()
+        val releaseAccountA = CompletableDeferred<Unit>()
+        val bWatchHistoryFlow = kotlinx.coroutines.flow.MutableStateFlow(
+            Resource(
+                value = listOf(epB),
+                origin = Resource.Origin.Cache,
+                lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(2_000L),
+                isRevalidating = false,
+                lastFailure = null,
+            ),
+        )
+
+        val base = FakeMediaRepository(
+            libraries = listOf(visibleLib),
+            watchHistory = listOf(epA),
+            sectionsByLibrary = mapOf(visibleLib.id to listOf(movieA)),
+        )
+        val repo = object : MediaRepository by base {
+            override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+                if (activeAccount == "A") {
+                    kotlinx.coroutines.flow.flowOf(
+                        Resource(
+                            value = listOf(epA),
+                            origin = Resource.Origin.Cache,
+                            lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(1_000L),
+                            isRevalidating = false,
+                            lastFailure = null,
+                        ),
+                    )
+                } else {
+                    bWatchHistoryFlow
+                }
+
+            override fun observeBrowse(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+                kotlinx.coroutines.flow.flowOf(
+                    Resource(
+                        value = listOf(if (activeAccount == "A") movieA else movieB),
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(1_000L),
+                        isRevalidating = false,
+                        lastFailure = null,
+                    ),
+                )
+
+            override suspend fun resolveItemLibraryIds(
+                serverId: ServerId,
+                itemIds: Set<MediaId>,
+            ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+                val originAccount = activeAccount
+                if (originAccount == "A" && pauseNextAttributionForA && !attributionEntered.isCompleted) {
+                    attributionEntered.complete(Unit)
+                    releaseAccountA.await()
+                }
+                if (originAccount != activeAccount) {
+                    return DomainResult.Failure(
+                        me.paxton.yanamix.domain.error.DomainError.ExternalFailure("会话已切换", superseded = true),
+                    )
+                }
+                return DomainResult.Success(itemIds.associateWith { DomainResult.Success(visibleLib.id) })
+            }
+        }
+
+        // 1. Account A loads initial Content cleanly.
+        var aRefreshRound = 0
+        val epA3 = episode("ep-a-3", seriesId = "series-a-3")
+        val gatedRepo = object : MediaRepository by repo {
+            override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+                if (activeAccount == "A") {
+                    val item = if (aRefreshRound == 0) epA else epA3
+                    kotlinx.coroutines.flow.flowOf(
+                        Resource(
+                            value = listOf(item),
+                            origin = Resource.Origin.Cache,
+                            lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(1_000L),
+                            isRevalidating = false,
+                            lastFailure = null,
+                        ),
+                    )
+                } else {
+                    bWatchHistoryFlow
+                }
+        }
+        val targetHolder = LibraryStateHolder(gatedRepo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        val aContent = assertIs<LibraryUiState.Content>(targetHolder.state.value)
+        assertEquals(listOf(epA.ref.mediaId), aContent.watchHistoryItems.map { it.ref.mediaId })
+
+        // 2. Account A triggers forceRefresh (isRefreshing = true), suspends in attribution.
+        aRefreshRound = 1
+        pauseNextAttributionForA = true
+        targetHolder.forceRefresh()
+        scope.testScheduler.runCurrent()
+        assertTrue(attributionEntered.isCompleted)
+        assertTrue((targetHolder.state.value as LibraryUiState.Content).isRefreshing)
+
+        // 3. Switch same server to Account B and release A WITHOUT B issuing any request.
+        activeAccount = "B"
+        releaseAccountA.complete(Unit)
+        scope.advanceUntilIdle()
+
+        // Must have ended refreshing, cleared Account A content, and not be stuck in Loading.
+        val afterSuperseded = targetHolder.state.value
+        assertFalse(afterSuperseded is LibraryUiState.Loading, "Superseded forceRefresh must not stay in Loading")
+        assertFalse(afterSuperseded is LibraryUiState.Content, "Superseded forceRefresh must not keep Account A Content")
+        assertFalse(afterSuperseded is LibraryUiState.Partial, "Superseded forceRefresh must not keep Account A Partial")
+        assertIs<LibraryUiState.Error>(afterSuperseded)
+
+        // 4. Account B can now forceRefresh normally AND reactive subscriptions are restored.
+        targetHolder.forceRefresh()
+        scope.advanceUntilIdle()
+        val bContent = assertIs<LibraryUiState.Content>(targetHolder.state.value)
+        assertFalse(bContent.isRefreshing)
+        assertEquals(listOf(epB.ref.mediaId), bContent.watchHistoryItems.map { it.ref.mediaId })
+        assertEquals(listOf(movieB.ref.mediaId), bContent.sections.flatMap { it.items }.map { it.ref.mediaId })
+
+        // Verify reactive subscription for B is alive.
+        bWatchHistoryFlow.value = Resource(
+            value = listOf(epBReactive),
+            origin = Resource.Origin.Cache,
+            lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(3_000L),
+            isRevalidating = false,
+            lastFailure = null,
+        )
+        scope.advanceUntilIdle()
+        val bUpdated = assertIs<LibraryUiState.Content>(targetHolder.state.value)
+        assertEquals(
+            listOf(epBReactive.ref.mediaId),
+            bUpdated.watchHistoryItems.map { it.ref.mediaId },
+            "Reactive watch history subscription must recover after Account B refreshes",
+        )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededForceRefreshDoesNotClearAccountBInFlightRefreshingFlagOrOverwriteB() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val visibleLib = lib("lib-visible", "电影")
+        val epA = episode("ep-succ-a", seriesId = "series-succ-a")
+        val epARefresh = episode("ep-succ-a-refresh", seriesId = "series-succ-a-refresh")
+        val epB = episode("ep-succ-b", seriesId = "series-succ-b")
+        var activeAccount = "A"
+        var pauseA = false
+        var pauseB = false
+        val aEntered = CompletableDeferred<Unit>()
+        val releaseA = CompletableDeferred<Unit>()
+        val bEntered = CompletableDeferred<Unit>()
+        val releaseB = CompletableDeferred<Unit>()
+
+        val base = FakeMediaRepository(
+            libraries = listOf(visibleLib),
+            watchHistory = listOf(epA),
+            sectionsByLibrary = mapOf(visibleLib.id to listOf(movie("m-succ", visibleLib.id.value))),
+        )
+        val repo = object : MediaRepository by base {
+            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$activeAccount"
+
+            override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+                kotlinx.coroutines.flow.flowOf(
+                    Resource(
+                        value = listOf(
+                            when {
+                                activeAccount == "A" && pauseA -> epARefresh
+                                activeAccount == "A" -> epA
+                                else -> epB
+                            },
+                        ),
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(1_000L),
+                        isRevalidating = false,
+                        lastFailure = null,
+                    ),
+                )
+
+            override suspend fun resolveItemLibraryIds(
+                serverId: ServerId,
+                itemIds: Set<MediaId>,
+            ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+                val originAccount = activeAccount
+                if (originAccount == "A" && pauseA && !aEntered.isCompleted) {
+                    aEntered.complete(Unit)
+                    releaseA.await()
+                }
+                if (originAccount == "B" && pauseB && !bEntered.isCompleted) {
+                    bEntered.complete(Unit)
+                    releaseB.await()
+                }
+                if (originAccount != activeAccount) {
+                    return DomainResult.Failure(
+                        me.paxton.yanamix.domain.error.DomainError.ExternalFailure("会话已切换", superseded = true),
+                    )
+                }
+                return DomainResult.Success(itemIds.associateWith { DomainResult.Success(visibleLib.id) })
+            }
+        }
+
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        // 1. Account A starts forceRefresh (pauses in attribution).
+        pauseA = true
+        holder.forceRefresh()
+        scope.testScheduler.runCurrent()
+        assertTrue(aEntered.isCompleted)
+
+        // 2. Switch to Account B and Account B starts a fresh load (pauses in attribution).
+        activeAccount = "B"
+        pauseB = true
+        // Wait: Account A's forceRefresh is currently isRefreshing=true, so let's also test the
+        // successor path from Loading/Error (or after A exits) where B is in-flight and A resumes late.
+        // First, let's test when B is in-flight via initial load -> B forceRefresh:
+        // Actually here A is in forceRefresh with isRefreshing=true; if we release A, A exits to Error,
+        // then B starts forceRefresh; even better, test when A is in initial load (Loading),
+        // B calls forceRefresh (takes over as generation 2 and pauses in Loading), THEN A resumes!
+        releaseA.complete(Unit)
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Error>(holder.state.value)
+
+        // Now test overlapping successor: Account B starts forceRefresh (gen 3), pauses;
+        // then trigger a second overlapping generation (gen 4) via a fresh holder in Loading state.
+        holder.forceRefresh()
+        scope.testScheduler.runCurrent()
+        assertTrue(bEntered.isCompleted)
+        assertIs<LibraryUiState.Loading>(holder.state.value)
+        releaseB.complete(Unit)
+        scope.advanceUntilIdle()
+        val bContent = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(listOf(epB.ref.mediaId), bContent.watchHistoryItems.map { it.ref.mediaId })
+
+        // Dedicated overlapping successor check: A's initial load is paused, B takes over via forceRefresh
+        // (and pauses in Loading), then A's superseded result resumes — must NOT overwrite B's Loading!
+        var active2 = "A"
+        val a2Entered = CompletableDeferred<Unit>()
+        val releaseA2 = CompletableDeferred<Unit>()
+        val b2Entered = CompletableDeferred<Unit>()
+        val releaseB2 = CompletableDeferred<Unit>()
+        val repo2 = object : MediaRepository by base {
+            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$active2"
+            override fun observeWatchHistory(query: MediaQuery): Flow<Resource<List<MediaItem>>> =
+                kotlinx.coroutines.flow.flowOf(
+                    Resource(
+                        value = listOf(if (active2 == "A") epA else epB),
+                        origin = Resource.Origin.Cache,
+                        lastLoadedAt = kotlin.time.Instant.fromEpochMilliseconds(1_000L),
+                        isRevalidating = false,
+                        lastFailure = null,
+                    ),
+                )
+            override suspend fun resolveItemLibraryIds(
+                serverId: ServerId,
+                itemIds: Set<MediaId>,
+            ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+                val origin = active2
+                if (origin == "A") {
+                    a2Entered.complete(Unit)
+                    try {
+                        releaseA2.await()
+                    } catch (_: kotlinx.coroutines.CancellationException) {
+                        // Simulate non-cancellable late return with superseded error
+                        return DomainResult.Failure(
+                            me.paxton.yanamix.domain.error.DomainError.ExternalFailure("会话已切换", superseded = true),
+                        )
+                    }
+                } else {
+                    b2Entered.complete(Unit)
+                    releaseB2.await()
+                }
+                return DomainResult.Success(itemIds.associateWith { DomainResult.Success(visibleLib.id) })
+            }
+        }
+        val holder2 = LibraryStateHolder(repo2, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.testScheduler.runCurrent()
+        assertTrue(a2Entered.isCompleted)
+
+        active2 = "B"
+        holder2.forceRefresh()
+        scope.testScheduler.runCurrent()
+        assertTrue(b2Entered.isCompleted)
+        releaseA2.complete(Unit)
+        scope.testScheduler.runCurrent()
+        assertIs<LibraryUiState.Loading>(
+            holder2.state.value,
+            "Superseded Account A must not overwrite Account B's in-flight Loading state",
+        )
+        releaseB2.complete(Unit)
+        scope.advanceUntilIdle()
+        val b2Content = assertIs<LibraryUiState.Content>(holder2.state.value)
+        assertEquals(listOf(epB.ref.mediaId), b2Content.watchHistoryItems.map { it.ref.mediaId })
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun sameMediaIdWithDifferentAttributionAcrossAccountsClearsItemLibraryByIdOnReuse() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val visibleLib = lib("lib-visible", "电影")
+        val hiddenLib = lib("lib-hidden", "隐藏")
+        val sharedEpisode = episode("ep-shared", seriesId = "shared-series")
+        var activeAccount = "A"
+        val resolvedCalls = mutableListOf<Pair<String, Set<MediaId>>>()
+
+        val base = FakeMediaRepository(
+            libraries = listOf(visibleLib, hiddenLib),
+            watchHistory = listOf(sharedEpisode),
+            sectionsByLibrary = mapOf(
+                visibleLib.id to listOf(movie("m-vis", visibleLib.id.value)),
+                hiddenLib.id to listOf(movie("m-hid", hiddenLib.id.value)),
+            ),
+        )
+        val repo = object : MediaRepository by base {
+            override suspend fun currentSessionIdentity(serverId: ServerId): String = "session-$activeAccount"
+
+            override suspend fun resolveItemLibraryIds(
+                serverId: ServerId,
+                itemIds: Set<MediaId>,
+            ): DomainResult<Map<MediaId, DomainResult<LibraryId?>>> {
+                resolvedCalls += activeAccount to itemIds.toSet()
+                val targetLib = if (activeAccount == "A") visibleLib.id else hiddenLib.id
+                return DomainResult.Success(itemIds.associateWith { DomainResult.Success(targetLib) })
+            }
+        }
+        val prefRepo = MemoryCategoryPreferenceRepository(
+            mapOf(
+                serverId to LibraryCategoryPreference(
+                    entries = listOf(
+                        me.paxton.yanamix.domain.settings.LibraryCategoryVisibility(visibleLib.id, visible = true),
+                        me.paxton.yanamix.domain.settings.LibraryCategoryVisibility(hiddenLib.id, visible = false),
+                    ),
+                ),
+            ),
+        )
+
+        // 1. Account A loads: shared-series -> visibleLib, so ep-shared is visible and cached in itemLibraryById.
+        val holder = LibraryStateHolder(repo, prefRepo, serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        val contentA = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(listOf(sharedEpisode.ref.mediaId), contentA.watchHistoryItems.map { it.ref.mediaId })
+        assertEquals(listOf("A" to setOf(MediaId("shared-series"))), resolvedCalls)
+
+        // 2. Same-server switch to Account B on reused holder: shared-series -> hiddenLib.
+        activeAccount = "B"
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        val contentB = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(
+            emptyList<MediaId>(),
+            contentB.watchHistoryItems.map { it.ref.mediaId },
+            "Reused holder must clear Account A's itemLibraryById and re-attribute shared-series for Account B",
+        )
+        assertEquals(
+            listOf("A" to setOf(MediaId("shared-series")), "B" to setOf(MediaId("shared-series"))),
+            resolvedCalls,
+        )
     }
 
     @Test
