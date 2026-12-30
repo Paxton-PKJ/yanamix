@@ -113,7 +113,21 @@ class CachingTokenStore(
         ensureOpen()
         writeMutex.withLock {
             ensureOpen()
-            delegate.write(key, value)
+            try {
+                delegate.write(key, value)
+            } catch (error: Throwable) {
+                // Backing stores may mutate or delete the credential before throwing or cancelling.
+                // Advance the key version, detach any pre-write in-flight read, and evict the
+                // unconfirmed cache entry without swallowing the original error or cancellation.
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        keyVersions[key] = (keyVersions[key] ?: 0L) + 1L
+                        inFlight.remove(key)
+                        cache = if (closed.load()) emptyMap() else cache - key
+                    }
+                }
+                throw error
+            }
             withContext(NonCancellable) {
                 stateMutex.withLock {
                     keyVersions[key] = (keyVersions[key] ?: 0L) + 1L

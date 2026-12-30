@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.server.ServerRecordDto
 import me.paxton.yanamix.data.server.ServerRecordStore
+import me.paxton.yanamix.data.server.serverSessionConsistencyGuardFor
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -58,13 +59,15 @@ class ServerTokenResolver internal constructor(
     @Volatile
     private var indexedSnapshot: IndexedSnapshot? = null
 
+    private val consistencyGuard = serverSessionConsistencyGuardFor(settingsStore)
+
     constructor(settingsStore: SettingsStore, tokenStore: TokenStore) : this(
         settingsStore, tokenStore, Dispatchers.Default, ::urlOwnershipPrefix,
     )
 
-    suspend fun resolveAll(): List<ServerImageAuth> {
+    suspend fun resolveAll(): List<ServerImageAuth> = consistencyGuard.readConsistent {
         while (true) {
-            val raw = settingsStore.readString(ServerRecordStore.serversKey) ?: return emptyList()
+            val raw = settingsStore.readString(ServerRecordStore.serversKey) ?: return@readConsistent emptyList()
             val records = withContext(cpuDispatcher) {
                 decodeRecords(raw)
             }
@@ -80,19 +83,21 @@ class ServerTokenResolver internal constructor(
                 )
             }
             if (settingsStore.readString(ServerRecordStore.serversKey) == raw) {
-                return resolved
+                return@readConsistent resolved
             }
         }
+        @Suppress("UNREACHABLE_CODE")
+        emptyList()
     }
 
-    suspend fun resolveRequest(url: String): ServerImageRequestResolution {
+    suspend fun resolveRequest(url: String): ServerImageRequestResolution = consistencyGuard.readConsistent {
         while (true) {
             // Storage retains its caller context. JSON/URL work must also leave the UI when a store
             // returns immediately (for example after an in-memory read); suspend alone does not do that.
             val raw = settingsStore.readString(ServerRecordStore.serversKey)
             val record = withContext(cpuDispatcher) {
                 selectOwner(url, raw)
-            } ?: return ServerImageRequestResolution.Public
+            } ?: return@readConsistent ServerImageRequestResolution.Public
             val serverId = ServerId(record.id)
             val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
             val token = tokenStore.read(RealServerRepository.tokenKey(serverId))
@@ -101,12 +106,12 @@ class ServerTokenResolver internal constructor(
                 continue
             }
             if (userId == null || token == null) {
-                return ServerImageRequestResolution.Unavailable(
+                return@readConsistent ServerImageRequestResolution.Unavailable(
                     serverId = serverId,
                     userId = userId,
                 )
             }
-            return ServerImageRequestResolution.Authenticated(
+            return@readConsistent ServerImageRequestResolution.Authenticated(
                 ServerImageAuth(
                     serverId = serverId,
                     userId = userId,
@@ -116,6 +121,8 @@ class ServerTokenResolver internal constructor(
                 ),
             )
         }
+        @Suppress("UNREACHABLE_CODE")
+        ServerImageRequestResolution.Public
     }
 
     suspend fun tokenForUrl(url: String): String? =

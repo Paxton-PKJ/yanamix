@@ -72,6 +72,7 @@ class RealServerRepository(
 
     private val sidebarStorageMutex = Mutex()
     private val recordStore = ServerRecordStore(settingsStore, cpuDispatcher)
+    private val consistencyGuard = serverSessionConsistencyGuardFor(settingsStore)
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = withStorageErrorMapping {
         sidebarStorageMutex.withLock {
@@ -215,9 +216,11 @@ class RealServerRepository(
                             userName = user.displayName,
                         ),
                     )
-                    writeRecords(currentRecords.map { item ->
-                        if (item.id == serverId.value) nextRecord else item
-                    })
+                    consistencyGuard.withMutation {
+                        writeRecords(currentRecords.map { item ->
+                            if (item.id == serverId.value) nextRecord else item
+                        })
+                    }
                     persisted = true
                     DomainResult.Success(
                         nextRecord.toAuthenticatedUser(pinnedToSidebar = serverId.value in pinnedIds, token = token),
@@ -398,28 +401,30 @@ class RealServerRepository(
             if (currentRecord.session != session || currentToken != token) {
                 return@withLock DomainResult.Success(Unit)
             }
-            var tokenWriteAttempted = false
-            var recordsWriteAttempted = false
-            try {
-                tokenWriteAttempted = true
-                tokenStore.write(storageTokenKey, null)
-                recordsWriteAttempted = true
-                writeRecords(currentRecords.map { item ->
-                    if (item.id == serverId.value) currentRecord.copy(session = null) else item
-                })
-            } catch (error: Throwable) {
-                // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败都必须恢复二者，
-                // 否则会留下“记录仍显示已登录但凭据已丢失”的半提交状态。该回滚只进入失败路径。
-                val rollbackFailure = rollbackLogoutStorage(
-                    storageTokenKey = storageTokenKey,
-                    previousToken = currentToken,
-                    previousRecords = currentRecords,
-                    tokenWriteAttempted = tokenWriteAttempted,
-                    recordsWriteAttempted = recordsWriteAttempted,
-                )
-                return@withLock storageFailure("Failed to clear local Emby session.", error, rollbackFailure)
+            consistencyGuard.withMutation {
+                var tokenWriteAttempted = false
+                var recordsWriteAttempted = false
+                try {
+                    tokenWriteAttempted = true
+                    tokenStore.write(storageTokenKey, null)
+                    recordsWriteAttempted = true
+                    writeRecords(currentRecords.map { item ->
+                        if (item.id == serverId.value) currentRecord.copy(session = null) else item
+                    })
+                } catch (error: Throwable) {
+                    // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败都必须恢复二者，
+                    // 否则会留下“记录仍显示已登录但凭据已丢失”的半提交状态。该回滚只进入失败路径。
+                    val rollbackFailure = rollbackLogoutStorage(
+                        storageTokenKey = storageTokenKey,
+                        previousToken = currentToken,
+                        previousRecords = currentRecords,
+                        tokenWriteAttempted = tokenWriteAttempted,
+                        recordsWriteAttempted = recordsWriteAttempted,
+                    )
+                    return@withMutation storageFailure("Failed to clear local Emby session.", error, rollbackFailure)
+                }
+                DomainResult.Success(Unit)
             }
-            DomainResult.Success(Unit)
         }
     }
 
@@ -461,35 +466,41 @@ class RealServerRepository(
 
                 val remaining = records.filterNot { it.id == serverId.value }
                 val remainingPinnedIds = previousPinnedIds.filterNot { it == serverId.value }
-                var activeWriteAttempted = false
-                var pinsWriteAttempted = false
-                var recordsWriteAttempted = false
-                var tokenWriteAttempted = false
-                try {
-                    // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
-                    if (effectiveActiveServerId == serverId.value) {
-                        activeWriteAttempted = true
-                        settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                val mutationFailure = consistencyGuard.withMutation {
+                    var activeWriteAttempted = false
+                    var pinsWriteAttempted = false
+                    var recordsWriteAttempted = false
+                    var tokenWriteAttempted = false
+                    try {
+                        // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
+                        if (effectiveActiveServerId == serverId.value) {
+                            activeWriteAttempted = true
+                            settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                        }
+                        pinsWriteAttempted = true
+                        writeSidebarPinnedIds(remainingPinnedIds)
+                        recordsWriteAttempted = true
+                        writeRecords(remaining)
+                        tokenWriteAttempted = true
+                        tokenStore.write(storageTokenKey, null)
+                        null
+                    } catch (error: Throwable) {
+                        val rollbackFailure = rollbackDeletedServerStorage(
+                            storageTokenKey = storageTokenKey,
+                            previousToken = previousToken,
+                            previousRecords = records,
+                            previousPinnedIds = previousPinnedIds,
+                            previousActiveServer = previousActiveServer,
+                            tokenWriteAttempted = tokenWriteAttempted,
+                            recordsWriteAttempted = recordsWriteAttempted,
+                            pinsWriteAttempted = pinsWriteAttempted,
+                            activeWriteAttempted = activeWriteAttempted,
+                        )
+                        storageFailure<Unit>("Failed to delete Emby server.", error, rollbackFailure)
                     }
-                    pinsWriteAttempted = true
-                    writeSidebarPinnedIds(remainingPinnedIds)
-                    recordsWriteAttempted = true
-                    writeRecords(remaining)
-                    tokenWriteAttempted = true
-                    tokenStore.write(storageTokenKey, null)
-                } catch (error: Throwable) {
-                    val rollbackFailure = rollbackDeletedServerStorage(
-                        storageTokenKey = storageTokenKey,
-                        previousToken = previousToken,
-                        previousRecords = records,
-                        previousPinnedIds = previousPinnedIds,
-                        previousActiveServer = previousActiveServer,
-                        tokenWriteAttempted = tokenWriteAttempted,
-                        recordsWriteAttempted = recordsWriteAttempted,
-                        pinsWriteAttempted = pinsWriteAttempted,
-                        activeWriteAttempted = activeWriteAttempted,
-                    )
-                    return@withContext storageFailure("Failed to delete Emby server.", error, rollbackFailure)
+                }
+                if (mutationFailure != null) {
+                    return@withContext mutationFailure
                 }
                 remoteLogoutSession = if (session != null && previousToken != null) {
                     session.toDatasourceSession(serverId, record.baseUrl, previousToken)
@@ -618,27 +629,29 @@ class RealServerRepository(
             return storageFailure("Failed to read active Emby server before login.", error)
         }
 
-        try {
-            tokenStore.write(storageTokenKey, token)
-        } catch (error: Throwable) {
-            return storageFailure("Failed to store Emby login token.", error)
-        }
+        return consistencyGuard.withMutation {
+            try {
+                tokenStore.write(storageTokenKey, token)
+            } catch (error: Throwable) {
+                return@withMutation storageFailure("Failed to store Emby login token.", error)
+            }
 
-        try {
-            writeRecords(previousRecords.filterNot { it.id == record.id } + record)
-        } catch (error: Throwable) {
-            val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
-            return storageFailure("Failed to store Emby server session.", error, rollback)
-        }
+            try {
+                writeRecords(previousRecords.filterNot { it.id == record.id } + record)
+            } catch (error: Throwable) {
+                val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
+                return@withMutation storageFailure("Failed to store Emby server session.", error, rollback)
+            }
 
-        try {
-            settingsStore.writeString(lastActiveServerKey, serverId.value)
-        } catch (error: Throwable) {
-            val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
-            return storageFailure("Failed to store active Emby server.", error, rollback)
-        }
+            try {
+                settingsStore.writeString(lastActiveServerKey, serverId.value)
+            } catch (error: Throwable) {
+                val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
+                return@withMutation storageFailure("Failed to store active Emby server.", error, rollback)
+            }
 
-        return DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar, token)!!)
+            DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar, token)!!)
+        }
     }
 
     private suspend fun rollbackLogoutStorage(

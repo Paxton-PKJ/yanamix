@@ -440,6 +440,155 @@ class CachingTokenStoreTest {
         assertFailsWith<CancellationException> { store.read("emby.token.s1") }
     }
 
+    @Test
+    fun writeThatMutatesOrDeletesBackingStoreBeforeThrowingEvictsWarmCacheAndPropagatesError() = runTest {
+        val mutateFailure = IllegalStateException("keyring write failed after partial mutation")
+        val deleteFailure = IllegalStateException("keyring write failed after deleting old token")
+        var writeStep = 0
+        lateinit var delegate: FakeDelegateTokenStore
+        delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "synthetic-token-old"),
+            onWrite = { key ->
+                when (++writeStep) {
+                    1 -> {
+                        delegate.values[key] = "synthetic-token-partial"
+                        throw mutateFailure
+                    }
+                    2 -> {
+                        delegate.values.remove(key)
+                        throw deleteFailure
+                    }
+                }
+            },
+        )
+        CachingTokenStore(delegate).use { store ->
+            // Warm cache with initial synthetic token.
+            assertEquals("synthetic-token-old", store.read("emby.token.s1"))
+            assertEquals(1, delegate.readCount.get())
+
+            // Backing store mutates value then throws: original error propagates and stale cache is evicted.
+            assertSame(
+                mutateFailure,
+                assertFailsWith<IllegalStateException> { store.write("emby.token.s1", "synthetic-token-new") },
+            )
+            assertEquals("synthetic-token-partial", store.read("emby.token.s1"))
+            assertEquals(2, delegate.readCount.get())
+
+            // Backing store deletes value then throws: original error propagates and stale cache is evicted.
+            assertSame(
+                deleteFailure,
+                assertFailsWith<IllegalStateException> { store.write("emby.token.s1", "synthetic-token-next") },
+            )
+            assertNull(store.read("emby.token.s1"))
+            assertEquals(3, delegate.readCount.get())
+        }
+    }
+
+    @Test
+    fun writeThatMutatesOrDeletesBackingStoreBeforeCancellingEvictsWarmCacheAndPropagatesCancellation() = runTest {
+        val writeMutated = CompletableDeferred<Unit>()
+        val writeGate = CompletableDeferred<Unit>()
+        lateinit var delegate: FakeDelegateTokenStore
+        delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "synthetic-token-old"),
+            onWrite = { key ->
+                delegate.values.remove(key)
+                writeMutated.complete(Unit)
+                writeGate.await()
+            },
+        )
+        CachingTokenStore(delegate).use { store ->
+            assertEquals("synthetic-token-old", store.read("emby.token.s1"))
+            assertEquals(1, delegate.readCount.get())
+
+            val cancelledWrite = async(start = CoroutineStart.UNDISPATCHED) {
+                store.write("emby.token.s1", "synthetic-token-new")
+            }
+            writeMutated.await()
+            cancelledWrite.cancel()
+            assertFailsWith<CancellationException> { cancelledWrite.await() }
+
+            // Must NOT keep serving unconfirmed "synthetic-token-old" from cache after cancelled write.
+            assertNull(store.read("emby.token.s1"))
+            assertEquals(2, delegate.readCount.get())
+        }
+    }
+
+    @Test
+    fun writeFailureOrCancellationWithSideEffectInvalidatesInFlightRead() = runTest {
+        // Case 1: delegate.write mutates backing store then throws while an old read is suspended.
+        val readCapturedOld = CompletableDeferred<Unit>()
+        val releaseOldRead = CompletableDeferred<Unit>()
+        val readCalls = AtomicInteger(0)
+        val writeFailure = IllegalStateException("keyring write failed after mutation")
+        lateinit var delegate: FakeDelegateTokenStore
+        delegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "synthetic-token-old"),
+            onRead = {
+                if (readCalls.incrementAndGet() == 1) {
+                    readCapturedOld.complete(Unit)
+                    releaseOldRead.await()
+                }
+            },
+            onWrite = { key ->
+                delegate.values[key] = "synthetic-token-mutated"
+                throw writeFailure
+            },
+        )
+        CachingTokenStore(delegate).use { store ->
+            val staleWaiter = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            readCapturedOld.await()
+
+            assertSame(
+                writeFailure,
+                assertFailsWith<IllegalStateException> { store.write("emby.token.s1", "synthetic-token-new") },
+            )
+            releaseOldRead.complete(Unit)
+
+            assertEquals("synthetic-token-mutated", staleWaiter.await())
+            assertEquals("synthetic-token-mutated", store.read("emby.token.s1"))
+            assertEquals(2, delegate.readCount.get())
+        }
+
+        // Case 2: delegate.write deletes backing store then cancels while an old read is suspended.
+        val cancelReadCapturedOld = CompletableDeferred<Unit>()
+        val releaseCancelOldRead = CompletableDeferred<Unit>()
+        val cancelReadCalls = AtomicInteger(0)
+        val writeDeleted = CompletableDeferred<Unit>()
+        val writeGate = CompletableDeferred<Unit>()
+        lateinit var cancelDelegate: FakeDelegateTokenStore
+        cancelDelegate = FakeDelegateTokenStore(
+            values = mutableMapOf("emby.token.s1" to "synthetic-token-old"),
+            onRead = {
+                if (cancelReadCalls.incrementAndGet() == 1) {
+                    cancelReadCapturedOld.complete(Unit)
+                    releaseCancelOldRead.await()
+                }
+            },
+            onWrite = { key ->
+                cancelDelegate.values.remove(key)
+                writeDeleted.complete(Unit)
+                writeGate.await()
+            },
+        )
+        CachingTokenStore(cancelDelegate).use { store ->
+            val staleWaiter = async(start = CoroutineStart.UNDISPATCHED) { store.read("emby.token.s1") }
+            cancelReadCapturedOld.await()
+
+            val cancelledWrite = async(start = CoroutineStart.UNDISPATCHED) {
+                store.write("emby.token.s1", "synthetic-token-new")
+            }
+            writeDeleted.await()
+            cancelledWrite.cancel()
+            assertFailsWith<CancellationException> { cancelledWrite.await() }
+
+            releaseCancelOldRead.complete(Unit)
+            assertNull(staleWaiter.await())
+            assertNull(store.read("emby.token.s1"))
+            assertEquals(2, cancelDelegate.readCount.get())
+        }
+    }
+
     private class FakeDelegateTokenStore(
         val values: MutableMap<String, String> = mutableMapOf(),
         private val onRead: suspend (String) -> Unit = {},
