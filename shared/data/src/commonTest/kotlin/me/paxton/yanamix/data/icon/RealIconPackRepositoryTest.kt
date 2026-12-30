@@ -19,6 +19,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.fake.FakeServerRepository
@@ -223,13 +228,14 @@ class RealIconPackRepositoryTest {
 
         val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf("https://cdn.example.test/second.png", "https://cdn.example.test/first.png")))
 
+        assertEquals(rawPackUrl, requests.first())
+        assertEquals(3, requests.size)
         assertEquals(
-            listOf(
-                rawPackUrl,
+            setOf(
                 "https://cdn.example.test/second.png",
                 "https://cdn.example.test/first.png",
             ),
-            requests,
+            requests.drop(1).toSet(),
         )
         val firstCachedIcon = cached.icons.single { it.name == "first" }
         val secondCachedIcon = cached.icons.single { it.name == "second" }
@@ -482,40 +488,492 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsDoesNotBlockReorderOrUncachedSetServerIcon() = runTest {
+        val firstRequestStarted = CompletableDeferred<Unit>()
+        val releaseFirstRequest = CompletableDeferred<Unit>()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (val url = request.url.toString()) {
+                    packAUrl -> respond(
+                        content = packJson("first" to firstIconUrl, "second" to secondIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    packBUrl -> respond(
+                        content = packJson("other" to replacementIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> {
+                        firstRequestStarted.complete(Unit)
+                        releaseFirstRequest.await()
+                        respond(
+                            content = byteArrayOf(1, 2, 3),
+                            headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                        )
+                    }
+                    secondIconUrl -> respond(
+                        content = byteArrayOf(4, 5, 6),
+                        headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                    )
+                    else -> error("unexpected request: $url")
+                }
+            },
+        )
+        try {
+            val serverRepository = FakeServerRepository()
+            val targetServerId = assertSuccess(serverRepository.servers()).first().id
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                serverRepository = serverRepository,
+            )
+            val packA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+            val packB = assertSuccess<IconPack>(repository.importOrUpdate(packBUrl))
+
+            val scrollBatch = async { repository.cacheIcons(packA.id, listOf(firstIconUrl)) }
+            firstRequestStarted.await()
+
+            // Both reorder and an uncached setServerIcon must complete while scrollBatch is still suspended.
+            val reordered = assertSuccess<List<IconPack>>(repository.reorder(listOf(packB.id, packA.id)))
+            assertEquals(listOf(packB.id, packA.id), reordered.map { it.id })
+
+            val uncachedSecondIcon = packA.icons.single { it.name == "second" }
+            assertSuccess<Unit>(repository.setServerIcon(targetServerId, uncachedSecondIcon))
+            val updatedServer = assertSuccess(serverRepository.server(targetServerId))
+            assertEquals("second", updatedServer.customIcon?.iconName)
+            assertTrue(updatedServer.customIcon?.localFilePath.orEmpty().isNotBlank())
+            assertFalse(scrollBatch.isCompleted)
+
+            releaseFirstRequest.complete(Unit)
+            val finishedBatch = assertSuccess<IconPack>(scrollBatch.await())
+            assertTrue(finishedBatch.icons.single { it.name == "first" }.localFilePath.isNotBlank())
+            assertTrue(finishedBatch.icons.single { it.name == "second" }.localFilePath.isNotBlank())
+
+            val persistedPacks = assertSuccess<List<IconPack>>(repository.iconPacks())
+            assertEquals(listOf(packB.id, packA.id), persistedPacks.map { it.id })
+            val persistedPackA = persistedPacks.single { it.id == packA.id }
+            assertTrue(persistedPackA.icons.all { it.localFilePath.isNotBlank() })
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsParallelBatchReducesElapsedTimeByConcurrencyFactor() = runTest {
+        val iconCount = 8
+        val perIconDelayMs = 100L
+        val iconEntries = (1..iconCount).map { idx ->
+            "icon-$idx" to "https://cdn.example.test/icon-$idx.png"
+        }
+        val iconUrls = iconEntries.map { it.second }
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+
+        suspend fun measureBatchVirtualTime(concurrency: Int): Long {
+            val fileSystem = MemoryFileSystem()
+            val httpClient = HttpClient(MockEngine) {
+                engine {
+                    dispatcher = testDispatcher
+                    addHandler { request ->
+                        val url = request.url.toString()
+                        if (url == rawPackUrl) {
+                            respond(
+                                content = packJson(*iconEntries.toTypedArray()),
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        } else {
+                            delay(perIconDelayMs)
+                            respond(
+                                content = byteArrayOf(url.length.toByte()),
+                                headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                            )
+                        }
+                    }
+                }
+            }
+            try {
+                val repository = repository(
+                    settingsStore = MemorySettingsStore(),
+                    fileSystem = fileSystem,
+                    httpClient = httpClient,
+                    maxConcurrentDownloads = concurrency,
+                )
+                val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+                val startTime = currentTime
+                val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, iconUrls))
+                val elapsed = currentTime - startTime
+                assertTrue(cached.icons.all { it.localFilePath.isNotBlank() })
+                assertEquals(iconCount, fileSystem.filePaths().size)
+                return elapsed
+            } finally {
+                httpClient.close()
+            }
+        }
+
+        val serialElapsedMs = measureBatchVirtualTime(concurrency = 1)
+        val parallelElapsedMs = measureBatchVirtualTime(concurrency = RealIconPackRepository.DEFAULT_MAX_CONCURRENT_DOWNLOADS)
+
+        assertEquals(800L, serialElapsedMs)
+        assertEquals(200L, parallelElapsedMs)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsBoundsConcurrentDownloadsToSemaphoreLimit() = runTest {
+        val configuredLimit = 3
+        val iconCount = 10
+        val iconEntries = (1..iconCount).map { idx ->
+            "bounded-$idx" to "https://cdn.example.test/bounded-$idx.png"
+        }
+        val counterMutex = Mutex()
+        var activeRequests = 0
+        var peakActiveRequests = 0
+
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                val url = request.url.toString()
+                if (url == rawPackUrl) {
+                    respond(
+                        content = packJson(*iconEntries.toTypedArray()),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                } else {
+                    counterMutex.withLock {
+                        activeRequests++
+                        if (activeRequests > peakActiveRequests) peakActiveRequests = activeRequests
+                    }
+                    try {
+                        delay(50)
+                        respond(
+                            content = byteArrayOf(1),
+                            headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                        )
+                    } finally {
+                        counterMutex.withLock { activeRequests-- }
+                    }
+                }
+            },
+        )
+        try {
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = configuredLimit,
+            )
+            val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val cached = assertSuccess<IconPack>(
+                repository.cacheIcons(imported.id, iconEntries.map { it.second }),
+            )
+
+            assertEquals(configuredLimit, peakActiveRequests)
+            assertEquals(0, activeRequests)
+            assertTrue(cached.icons.all { it.localFilePath.isNotBlank() })
+            assertEquals(iconCount, fileSystem.filePaths().size)
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsFailureCancelsSiblingsAndRollsBackOnlyNewlyStagedFiles() = runTest {
+        val thirdIconUrl = "https://cdn.example.test/third.png"
+        val fourthIconUrl = "https://cdn.example.test/fourth.png"
+        val siblingStarted = CompletableDeferred<Unit>()
+        val allowFailure = CompletableDeferred<Unit>()
+        var siblingCancelled = false
+
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (val url = request.url.toString()) {
+                    rawPackUrl -> respond(
+                        content = packJson(
+                            "first" to firstIconUrl,
+                            "second" to secondIconUrl,
+                            "third" to thirdIconUrl,
+                            "fourth" to fourthIconUrl,
+                        ),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    secondIconUrl -> respond(byteArrayOf(2), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    thirdIconUrl -> {
+                        siblingStarted.complete(Unit)
+                        try {
+                            CompletableDeferred<Unit>().await()
+                            error("unreachable")
+                        } catch (cancelled: CancellationException) {
+                            siblingCancelled = true
+                            throw cancelled
+                        }
+                    }
+                    fourthIconUrl -> {
+                        allowFailure.await()
+                        respondError(HttpStatusCode.InternalServerError)
+                    }
+                    else -> error("unexpected request: $url")
+                }
+            },
+        )
+        try {
+            val secondStaged = CompletableDeferred<Unit>()
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            // Pre-cache first icon so its file and generation directory are already owned by persisted metadata.
+            val preCached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(firstIconUrl)))
+            val ownedFirstPath = preCached.icons.single { it.name == "first" }.localFilePath
+            fileSystem.onWrite = { path -> if (path != ownedFirstPath) secondStaged.complete(Unit) }
+
+            val failingBatch = async {
+                repository.cacheIcons(imported.id, listOf(secondIconUrl, thirdIconUrl, fourthIconUrl))
+            }
+            siblingStarted.await()
+            secondStaged.await()
+            // secondIconUrl is now guaranteed to be staged on disk before fourthIconUrl fails.
+            assertEquals(2, fileSystem.filePaths().size)
+
+            allowFailure.complete(Unit)
+            assertIs<DomainResult.Failure>(failingBatch.await())
+
+            assertTrue(siblingCancelled, "Sibling download should be cancelled when another icon fails")
+            assertEquals(setOf(ownedFirstPath), fileSystem.filePaths())
+            assertTrue(fileSystem.recursiveDeletes.isEmpty())
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(ownedFirstPath, persisted.icons.single { it.name == "first" }.localFilePath)
+            assertEquals("", persisted.icons.single { it.name == "second" }.localFilePath)
+            assertEquals("", persisted.icons.single { it.name == "third" }.localFilePath)
+            assertEquals("", persisted.icons.single { it.name == "fourth" }.localFilePath)
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsRollsBackStagedFilesWhenPackDeletedConcurrently() = runTest {
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseRequest = CompletableDeferred<Unit>()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (val url = request.url.toString()) {
+                    rawPackUrl -> respond(
+                        content = packJson("first" to firstIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> {
+                        requestStarted.complete(Unit)
+                        releaseRequest.await()
+                        respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    }
+                    else -> error("unexpected request: $url")
+                }
+            },
+        )
+        try {
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+            )
+            val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val batch = async { repository.cacheIcons(imported.id, listOf(firstIconUrl)) }
+            requestStarted.await()
+
+            assertSuccess<Unit>(repository.delete(imported.id, clearServerIcons = false))
+            assertTrue(assertSuccess<List<IconPack>>(repository.iconPacks()).isEmpty())
+
+            releaseRequest.complete(Unit)
+            val failure = assertIs<DomainResult.Failure>(batch.await())
+            assertIs<DomainError.NotFound>(failure.error)
+            assertTrue(fileSystem.filePaths().isEmpty())
+            assertTrue(assertSuccess<List<IconPack>>(repository.iconPacks()).isEmpty())
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsRollsBackStagedFilesWhenPackGenerationUpdatesConcurrently() = runTest {
+        var currentPackJson = packJson("first" to firstIconUrl, "second" to secondIconUrl)
+        val secondStarted = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (val url = request.url.toString()) {
+                    rawPackUrl -> respond(
+                        content = currentPackJson,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    secondIconUrl -> {
+                        secondStarted.complete(Unit)
+                        releaseSecond.await()
+                        respond(byteArrayOf(2), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    }
+                    else -> error("unexpected request: $url")
+                }
+            },
+        )
+        try {
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+            )
+            val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val preCached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(firstIconUrl)))
+            val ownedFirstPath = preCached.icons.single { it.name == "first" }.localFilePath
+
+            val staleBatch = async { repository.cacheIcons(imported.id, listOf(secondIconUrl)) }
+            secondStarted.await()
+
+            // Update the pack to a new generation while keeping "first" still referenced in the old generation.
+            currentPackJson = packJson("first" to firstIconUrl, "second" to replacementIconUrl)
+            val updated = assertSuccess<IconPack>(repository.update(imported.id))
+            assertEquals(ownedFirstPath, updated.icons.single { it.name == "first" }.localFilePath)
+
+            releaseSecond.complete(Unit)
+            val failure = assertIs<DomainResult.Failure>(staleBatch.await())
+            assertIs<DomainError.Validation>(failure.error)
+            // Stale staged file for old secondIconUrl must be removed while ownedFirstPath remains intact.
+            assertEquals(setOf(ownedFirstPath), fileSystem.filePaths())
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(replacementIconUrl, persisted.icons.single { it.name == "second" }.remoteUrl)
+            assertEquals("", persisted.icons.single { it.name == "second" }.localFilePath)
+            assertEquals(ownedFirstPath, persisted.icons.single { it.name == "first" }.localFilePath)
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsCancellationMidDownloadCleansUpStagedFilesAndDoesNotBlockReorder() = runTest {
+        val thirdIconUrl = "https://cdn.example.test/third.png"
+        val thirdStarted = CompletableDeferred<Unit>()
+        val logger = RecordingLogger()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (val url = request.url.toString()) {
+                    packAUrl -> respond(
+                        content = packJson("first" to firstIconUrl, "second" to secondIconUrl, "third" to thirdIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    packBUrl -> respond(
+                        content = packJson(),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    secondIconUrl -> respond(byteArrayOf(2), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                    thirdIconUrl -> {
+                        thirdStarted.complete(Unit)
+                        CompletableDeferred<Unit>().await()
+                        error("unreachable")
+                    }
+                    else -> error("unexpected request: $url")
+                }
+            },
+        )
+        try {
+            val secondStaged = CompletableDeferred<Unit>()
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                logger = logger,
+                maxConcurrentDownloads = 4,
+            )
+            val packA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+            val packB = assertSuccess<IconPack>(repository.importOrUpdate(packBUrl))
+            val preCached = assertSuccess<IconPack>(repository.cacheIcons(packA.id, listOf(firstIconUrl)))
+            val ownedFirstPath = preCached.icons.single { it.name == "first" }.localFilePath
+            fileSystem.onWrite = { path -> if (path != ownedFirstPath) secondStaged.complete(Unit) }
+            logger.entries.clear()
+
+            val batch = async { repository.cacheIcons(packA.id, listOf(secondIconUrl, thirdIconUrl)) }
+            thirdStarted.await()
+            secondStaged.await()
+            // secondIconUrl is guaranteed to be staged on disk while thirdIconUrl is suspended.
+            assertEquals(2, fileSystem.filePaths().size)
+
+            // Reorder must not be blocked by the in-flight download.
+            val reordered = assertSuccess<List<IconPack>>(repository.reorder(listOf(packB.id, packA.id)))
+            assertEquals(listOf(packB.id, packA.id), reordered.map { it.id })
+
+            batch.cancel(CancellationException("private-cancel-reason"))
+            assertFailsWith<CancellationException> { batch.await() }
+
+            // Staged secondIconUrl must be cleaned up; previously owned firstIconUrl must remain intact.
+            assertEquals(setOf(ownedFirstPath), fileSystem.filePaths())
+            val cancelEntry = logger.entries.single()
+            assertEquals(LogLevel.Verbose, cancelEntry.level)
+            assertTrue(cancelEntry.message.contains("cache_icons; status=cancelled"))
+            logger.assertPrivate(secondIconUrl, thirdIconUrl, "private-cancel-reason", "/cache")
+        } finally {
+            httpClient.close()
+        }
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
         httpClient: HttpClient,
         logger: AppLogger? = null,
+        serverRepository: FakeServerRepository = FakeServerRepository(),
+        maxConcurrentDownloads: Int = RealIconPackRepository.DEFAULT_MAX_CONCURRENT_DOWNLOADS,
     ): RealIconPackRepository = RealIconPackRepository(
         settingsStore = settingsStore,
         fileSystem = fileSystem,
-        serverRepository = FakeServerRepository(),
+        serverRepository = serverRepository,
         httpClient = httpClient,
         logger = logger,
+        maxConcurrentDownloads = maxConcurrentDownloads,
     )
 
     private fun iconPackHttpClient(
         packJson: () -> String,
         imageBytes: Map<String, ByteArray>,
         requests: MutableList<String>? = null,
-    ): HttpClient = HttpClient(
-        MockEngine { request ->
-            val url = request.url.toString()
-            requests?.add(url)
-            when {
-                url == rawPackUrl -> respond(
-                    content = packJson(),
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                )
-                url in imageBytes -> respond(
-                    content = imageBytes.getValue(url),
-                    headers = headersOf(HttpHeaders.ContentType, "image/png"),
-                )
-                else -> respondError(HttpStatusCode.NotFound)
-            }
-        },
-    )
+    ): HttpClient {
+        val requestsMutex = Mutex()
+        return HttpClient(
+            MockEngine { request ->
+                val url = request.url.toString()
+                if (requests != null) {
+                    requestsMutex.withLock { requests.add(url) }
+                }
+                when {
+                    url == rawPackUrl -> respond(
+                        content = packJson(),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    url in imageBytes -> respond(
+                        content = imageBytes.getValue(url),
+                        headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                    )
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+    }
 
     private fun twoPackHttpClient(): HttpClient = HttpClient(
         MockEngine { request ->
@@ -589,6 +1047,7 @@ class RealIconPackRepositoryTest {
         private val files = mutableMapOf<String, ByteArray>()
         private val createdDirectories = mutableSetOf<String>()
         val recursiveDeletes = mutableListOf<Pair<String, String>>()
+        var onWrite: ((String) -> Unit)? = null
         override val directories: AppDirectories = AppDirectories(
             cache = FileRef("/cache"),
             database = FileRef("/database"),
@@ -607,7 +1066,9 @@ class RealIconPackRepositoryTest {
             files[normalizePath(file.value)] ?: error("file not found: ${file.value}")
 
         override suspend fun writeBytes(file: FileRef, bytes: ByteArray) {
-            files[normalizePath(file.value)] = bytes
+            val path = normalizePath(file.value)
+            files[path] = bytes
+            onWrite?.invoke(path)
         }
 
         override suspend fun delete(file: FileRef) {
