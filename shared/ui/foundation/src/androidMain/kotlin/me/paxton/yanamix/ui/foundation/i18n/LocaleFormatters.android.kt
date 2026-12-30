@@ -1,27 +1,27 @@
 package me.paxton.yanamix.ui.foundation.i18n
 
-import android.text.format.DateFormat
+import android.text.format.DateFormat as AndroidDateFormat
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import java.math.RoundingMode
+import java.text.DateFormat
 import java.text.NumberFormat
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 @Composable
 actual fun rememberPlatformIs24HourClock(): Boolean? =
-    DateFormat.is24HourFormat(LocalContext.current)
+    AndroidDateFormat.is24HourFormat(LocalContext.current)
 
-internal actual fun platformFormatDateTime(epochMillis: Long, languageTag: String): String? = runCatching {
+internal actual fun platformFormatDateTime(epochMillis: Long, languageTag: String): String? {
     val locale = Locale.forLanguageTag(languageTag)
-    val zoned = Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault())
-    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-        .withLocale(locale)
-        .format(zoned)
-}.getOrNull()
+    val formatter = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).apply {
+        timeZone = TimeZone.getDefault()
+    }
+    return formatter.format(Date(epochMillis))
+}
 
 internal actual fun platformFormatWallClock(
     epochMillis: Long,
@@ -29,13 +29,14 @@ internal actual fun platformFormatWallClock(
     languageTag: String,
 ): String {
     val locale = Locale.forLanguageTag(languageTag)
-    val zoned = Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault())
     val formatter = when (is24Hour) {
-        true -> DateTimeFormatter.ofPattern("HH:mm", locale)
-        false -> DateTimeFormatter.ofPattern("h:mm a", locale)
-        null -> DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)
+        true -> SimpleDateFormat("HH:mm", locale)
+        false -> SimpleDateFormat("h:mm a", locale)
+        null -> DateFormat.getTimeInstance(DateFormat.SHORT, locale)
+    }.apply {
+        timeZone = TimeZone.getDefault()
     }
-    return formatter.format(zoned)
+    return formatter.format(Date(epochMillis))
 }
 
 internal actual fun platformFormatDecimal(
