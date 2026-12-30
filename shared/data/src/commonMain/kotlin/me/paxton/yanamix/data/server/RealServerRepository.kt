@@ -7,7 +7,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -71,8 +70,11 @@ class RealServerRepository(
         onSessionUpdated = onSessionUpdated,
     )
 
-    private val sidebarStorageMutex = Mutex()
     private val recordStore = ServerRecordStore(settingsStore, cpuDispatcher)
+    private val consistencyGuard = serverSessionConsistencyGuardFor(settingsStore)
+    // 与同一 SettingsStore 上的其他 RealServerRepository 实例共用本地存储锁，防止跨实例交错发布半套状态；
+    // 所有网络请求（authenticate / resolveServerInfo / restoreSession / logout / testConnection）均保持在锁外。
+    private val sidebarStorageMutex = consistencyGuard.storageMutex
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = withStorageErrorMapping {
         sidebarStorageMutex.withLock {
@@ -169,13 +171,10 @@ class RealServerRepository(
     }
 
     override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> = withStorageErrorMapping {
-        val stored = sidebarStorageMutex.withLock {
-            val record = readRecords().find { it.id == serverId.value }
-                ?: return@withLock null
-            record to tokenStore.read(tokenKey(serverId))
-        } ?: return@withStorageErrorMapping DomainResult.Failure(
-            DomainError.NotFound("Server not found: ${serverId.value}"),
-        )
+        val stored = readConsistentSessionSnapshot(serverId)
+            ?: return@withStorageErrorMapping DomainResult.Failure(
+                DomainError.NotFound("Server not found: ${serverId.value}"),
+            )
         val (record, token) = stored
         val session = record.session ?: return@withStorageErrorMapping DomainResult.Success(null)
         token ?: return@withStorageErrorMapping DomainResult.Success(null)
@@ -192,6 +191,9 @@ class RealServerRepository(
                         )
                     val currentSession = currentRecord.session
                         ?: return@withLock DomainResult.Success(null)
+                    if (consistencyGuard.isSessionUnconfirmed(serverId)) {
+                        return@withLock DomainResult.Success(null)
+                    }
                     val pinnedIds = readSidebarPinnedIds(currentRecords)
                     // 网络等待期间可能已有另一次登录（同一把锁）写入了新的 token 与 session。恢复结果只属于
                     // 最初读到的那一份凭据：快照不一致就放弃写回，也不再触发会话钩子——新的登录已自行持久化并
@@ -216,9 +218,11 @@ class RealServerRepository(
                             userName = user.displayName,
                         ),
                     )
-                    writeRecords(currentRecords.map { item ->
-                        if (item.id == serverId.value) nextRecord else item
-                    })
+                    consistencyGuard.withMutation {
+                        writeRecords(currentRecords.map { item ->
+                            if (item.id == serverId.value) nextRecord else item
+                        })
+                    }
                     persisted = true
                     DomainResult.Success(
                         nextRecord.toAuthenticatedUser(pinnedToSidebar = serverId.value in pinnedIds, token = token),
@@ -236,7 +240,10 @@ class RealServerRepository(
             }
             is DatasourceResult.Failure -> when (restored.error) {
                 is DatasourceError.InvalidSession,
-                is DatasourceError.AuthenticationFailed -> DomainResult.Success(null)
+                is DatasourceError.AuthenticationFailed -> {
+                    tokenStore.invalidate(tokenKey(serverId))
+                    DomainResult.Success(null)
+                }
                 else -> DomainResult.Failure(restored.error.toDomainError())
             }
         }
@@ -366,11 +373,8 @@ class RealServerRepository(
     }
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
-        val stored = sidebarStorageMutex.withLock {
-            val record = readRecords().find { it.id == serverId.value }
-                ?: return@withLock null
-            record to tokenStore.read(tokenKey(serverId))
-        } ?: return@withStorageErrorMapping DomainResult.Success(Unit)
+        val stored = readConsistentSessionSnapshot(serverId)
+            ?: return@withStorageErrorMapping DomainResult.Success(Unit)
         val (record, token) = stored
         val session = record.session
         if (session != null && token != null) {
@@ -388,7 +392,11 @@ class RealServerRepository(
             val currentRecord = currentRecords.find { it.id == serverId.value }
                 ?: return@withLock DomainResult.Success(Unit)
             val storageTokenKey = tokenKey(serverId)
-            val currentToken = tokenStore.read(storageTokenKey)
+            val currentToken = if (consistencyGuard.isSessionUnconfirmed(serverId)) {
+                null
+            } else {
+                tokenStore.read(storageTokenKey)
+            }
             // 网络等待期间服务器可能已被删除或重新登录；只清除最初请求对应的同一会话，
             // 不得用旧快照复活已删除记录或覆盖更新后的认证信息。
             if (currentRecord.session != session || currentToken != token) {
@@ -398,34 +406,40 @@ class RealServerRepository(
             // token 与服务器记录中的 session 共同表示同一份本地登录状态；清空 token 后若被取消，
             // 必须让记录写回（或失败时的完整回滚）在 NonCancellable 中跑完，随后再向调用方传播取消。
             runNonCancellableLocalTransaction {
-                var tokenWriteAttempted = false
-                var recordsWriteAttempted = false
-                try {
-                    tokenWriteAttempted = true
-                    tokenStore.write(storageTokenKey, null)
-                    recordsWriteAttempted = true
-                    writeRecords(currentRecords.map { item ->
-                        if (item.id == serverId.value) currentRecord.copy(session = null) else item
-                    })
-                } catch (error: Throwable) {
-                    // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败（含存储层
-                    // 主动抛出 CancellationException）都必须先完成完整回滚，否则会留下“记录仍显示已登录
-                    // 但凭据已丢失”的半提交状态。若主异常或回滚过程中出现 CancellationException，则在所有
-                    // 回滚步骤执行完毕后重抛取消，避免取消被伪装成存储失败。
-                    val rollback = rollbackLogoutStorage(
-                        storageTokenKey = storageTokenKey,
-                        previousToken = currentToken,
-                        previousRecords = currentRecords,
-                        tokenWriteAttempted = tokenWriteAttempted,
-                        recordsWriteAttempted = recordsWriteAttempted,
-                    )
-                    return@runNonCancellableLocalTransaction handleMutationFailure(
-                        message = "Failed to clear local Emby session.",
-                        primaryError = error,
-                        rollback = rollback,
-                    )
+                consistencyGuard.withMutation {
+                    var tokenWriteAttempted = false
+                    var recordsWriteAttempted = false
+                    try {
+                        tokenWriteAttempted = true
+                        tokenStore.write(storageTokenKey, null)
+                        recordsWriteAttempted = true
+                        writeRecords(currentRecords.map { item ->
+                            if (item.id == serverId.value) currentRecord.copy(session = null) else item
+                        })
+                    } catch (error: Throwable) {
+                        // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败（含存储层
+                        // 主动抛出 CancellationException）都必须先完成完整回滚，否则会留下“记录仍显示已登录
+                        // 但凭据已丢失”的半提交状态；若无法确认一致性则隔离该服务器会话。若主异常或回滚过程中
+                        // 出现 CancellationException，则在所有回滚步骤执行完毕后重抛取消，避免取消被伪装成存储失败。
+                        val rollback = rollbackLogoutStorage(
+                            storageTokenKey = storageTokenKey,
+                            previousToken = currentToken,
+                            previousRecords = currentRecords,
+                            tokenWriteAttempted = tokenWriteAttempted,
+                            recordsWriteAttempted = recordsWriteAttempted,
+                        )
+                        if (rollback.sessionConsistencyUnconfirmed) {
+                            consistencyGuard.markSessionUnconfirmed(serverId)
+                        }
+                        return@withMutation handleMutationFailure(
+                            message = "Failed to clear local Emby session.",
+                            primaryError = error,
+                            rollback = rollback,
+                        )
+                    }
+                    consistencyGuard.markSessionConfirmed(serverId)
+                    DomainResult.Success(Unit)
                 }
-                DomainResult.Success(Unit)
             }
         }
     }
@@ -449,7 +463,15 @@ class RealServerRepository(
             // 否则删除首项后 activeServer() 会错误地自动落到下一台服务器。
             val effectiveActiveServerId = previousActiveServer ?: records.firstOrNull()?.id
             val storageTokenKey = tokenKey(serverId)
-            val previousToken = tokenStore.read(storageTokenKey)
+            val sessionConfirmedBeforeDelete = !consistencyGuard.isSessionUnconfirmed(serverId)
+            // 本地回滚必须保留原始底层 token；对外远端登出只允许使用删除前已确认一致的凭据，
+            // 隔离状态下可以完成本地删除，但绝不把未确认的记录/凭据组合交给网络。
+            val previousTokenForRollback = tokenStore.read(storageTokenKey)
+            val confirmedTokenForRemoteLogout = if (sessionConfirmedBeforeDelete) {
+                previousTokenForRollback
+            } else {
+                null
+            }
 
             // ── 最小不可取消区（ADR-0051 v1.2 §3.2 手段 2）──
             // 依据：清缓存 → 丢弃队列是本地一致性的第一处不可逆修改；此后每一步（active → pins →
@@ -468,42 +490,52 @@ class RealServerRepository(
 
                 val remaining = records.filterNot { it.id == serverId.value }
                 val remainingPinnedIds = previousPinnedIds.filterNot { it == serverId.value }
-                var activeWriteAttempted = false
-                var pinsWriteAttempted = false
-                var recordsWriteAttempted = false
-                var tokenWriteAttempted = false
-                try {
-                    // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
-                    if (effectiveActiveServerId == serverId.value) {
-                        activeWriteAttempted = true
-                        settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                val mutationFailure = consistencyGuard.withMutation {
+                    var activeWriteAttempted = false
+                    var pinsWriteAttempted = false
+                    var recordsWriteAttempted = false
+                    var tokenWriteAttempted = false
+                    try {
+                        // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
+                        if (effectiveActiveServerId == serverId.value) {
+                            activeWriteAttempted = true
+                            settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                        }
+                        pinsWriteAttempted = true
+                        writeSidebarPinnedIds(remainingPinnedIds)
+                        recordsWriteAttempted = true
+                        writeRecords(remaining)
+                        tokenWriteAttempted = true
+                        tokenStore.write(storageTokenKey, null)
+                        consistencyGuard.markSessionConfirmed(serverId)
+                        null
+                    } catch (error: Throwable) {
+                        val rollback = rollbackDeletedServerStorage(
+                            storageTokenKey = storageTokenKey,
+                            previousToken = previousTokenForRollback,
+                            previousRecords = records,
+                            previousPinnedIds = previousPinnedIds,
+                            previousActiveServer = previousActiveServer,
+                            tokenWriteAttempted = tokenWriteAttempted,
+                            recordsWriteAttempted = recordsWriteAttempted,
+                            pinsWriteAttempted = pinsWriteAttempted,
+                            activeWriteAttempted = activeWriteAttempted,
+                        )
+                        if (!sessionConfirmedBeforeDelete || rollback.sessionConsistencyUnconfirmed) {
+                            consistencyGuard.markSessionUnconfirmed(serverId)
+                        }
+                        handleMutationFailure<Unit>(
+                            message = "Failed to delete Emby server.",
+                            primaryError = error,
+                            rollback = rollback,
+                        )
                     }
-                    pinsWriteAttempted = true
-                    writeSidebarPinnedIds(remainingPinnedIds)
-                    recordsWriteAttempted = true
-                    writeRecords(remaining)
-                    tokenWriteAttempted = true
-                    tokenStore.write(storageTokenKey, null)
-                } catch (error: Throwable) {
-                    val rollback = rollbackDeletedServerStorage(
-                        storageTokenKey = storageTokenKey,
-                        previousToken = previousToken,
-                        previousRecords = records,
-                        previousPinnedIds = previousPinnedIds,
-                        previousActiveServer = previousActiveServer,
-                        tokenWriteAttempted = tokenWriteAttempted,
-                        recordsWriteAttempted = recordsWriteAttempted,
-                        pinsWriteAttempted = pinsWriteAttempted,
-                        activeWriteAttempted = activeWriteAttempted,
-                    )
-                    return@runNonCancellableLocalTransaction handleMutationFailure(
-                        message = "Failed to delete Emby server.",
-                        primaryError = error,
-                        rollback = rollback,
-                    )
                 }
-                remoteLogoutSession = if (session != null && previousToken != null) {
-                    session.toDatasourceSession(serverId, record.baseUrl, previousToken)
+                if (mutationFailure != null) {
+                    return@runNonCancellableLocalTransaction mutationFailure
+                }
+                remoteLogoutSession = if (session != null && confirmedTokenForRemoteLogout != null) {
+                    session.toDatasourceSession(serverId, record.baseUrl, confirmedTokenForRemoteLogout)
                 } else {
                     null
                 }
@@ -599,6 +631,20 @@ class RealServerRepository(
         return ServerId("$base-$suffix")
     }
 
+    private suspend fun readConsistentSessionSnapshot(serverId: ServerId): Pair<ServerRecordDto, String?>? =
+        sidebarStorageMutex.withLock {
+            consistencyGuard.readConsistent {
+                val record = readRecords().find { it.id == serverId.value }
+                    ?: return@readConsistent null
+                val token = if (consistencyGuard.isSessionUnconfirmed(serverId)) {
+                    null
+                } else {
+                    tokenStore.read(tokenKey(serverId))
+                }
+                record to token
+            }
+        }
+
     private suspend fun readRecords(): List<ServerRecordDto> = recordStore.read()
 
     private suspend fun writeRecords(records: List<ServerRecordDto>) = recordStore.write(records)
@@ -634,66 +680,80 @@ class RealServerRepository(
 
         // ── 最小不可取消区（同 deleteServer / logout）──
         // token、服务器记录与当前激活服务器构成同一份本地登录状态；写入期间不得因取消中断，
-        // 失败时回滚也必须在 NonCancellable 中完成。ensureActive() 交由 login() 在释放存储锁并
-        // 执行完 onSessionUpdated 钩子后统一检查。
+        // 失败时补偿回滚也必须在 NonCancellable 与 consistencyGuard.withMutation 中完成。
+        // 若回滚自身失败导致无法确认记录与凭据一致，在释放读屏障前显式隔离该服务器会话。
+        // ensureActive() 交由 login() 在释放存储锁并执行完 onSessionUpdated 钩子后统一检查。
         return runNonCancellableLocalTransaction(ensureActiveAfter = false) {
-            try {
-                tokenStore.write(storageTokenKey, token)
-            } catch (error: Throwable) {
-                // TokenStore 契约不保证抛出存储异常或 CancellationException 前未落盘新凭据（例如底层先写入
-                // 再在提交/返回阶段失败），因此首次 token 写入失败也必须先补偿恢复原凭据，避免旧服务器记录配到新凭据。
-                val rollback = rollbackLoginStorage(
-                    storageTokenKey = storageTokenKey,
-                    previousToken = previousToken,
-                    previousRecords = previousRecords,
-                    previousLastActiveServer = previousLastActiveServer,
-                    recordsWriteAttempted = false,
-                    activeWriteAttempted = false,
-                )
-                return@runNonCancellableLocalTransaction handleMutationFailure(
-                    message = "Failed to store Emby login token.",
-                    primaryError = error,
-                    rollback = rollback,
-                )
-            }
+            consistencyGuard.withMutation {
+                try {
+                    tokenStore.write(storageTokenKey, token)
+                } catch (error: Throwable) {
+                    // TokenStore 契约不保证抛出存储异常或 CancellationException 前未落盘新凭据（例如底层先写入
+                    // 再在提交/返回阶段失败），因此首次 token 写入失败也必须先补偿恢复原凭据，避免旧服务器记录配到新凭据；
+                    // 若补偿失败则隔离该服务器会话。
+                    val rollback = rollbackLoginStorage(
+                        storageTokenKey = storageTokenKey,
+                        previousToken = previousToken,
+                        previousRecords = previousRecords,
+                        previousLastActiveServer = previousLastActiveServer,
+                        recordsWriteAttempted = false,
+                        activeWriteAttempted = false,
+                    )
+                    if (rollback.sessionConsistencyUnconfirmed) {
+                        consistencyGuard.markSessionUnconfirmed(serverId)
+                    }
+                    return@withMutation handleMutationFailure(
+                        message = "Failed to store Emby login token.",
+                        primaryError = error,
+                        rollback = rollback,
+                    )
+                }
 
-            try {
-                writeRecords(previousRecords.filterNot { it.id == record.id } + record)
-            } catch (error: Throwable) {
-                val rollback = rollbackLoginStorage(
-                    storageTokenKey = storageTokenKey,
-                    previousToken = previousToken,
-                    previousRecords = previousRecords,
-                    previousLastActiveServer = previousLastActiveServer,
-                    recordsWriteAttempted = true,
-                    activeWriteAttempted = false,
-                )
-                return@runNonCancellableLocalTransaction handleMutationFailure(
-                    message = "Failed to store Emby server session.",
-                    primaryError = error,
-                    rollback = rollback,
-                )
-            }
+                try {
+                    writeRecords(previousRecords.filterNot { it.id == record.id } + record)
+                } catch (error: Throwable) {
+                    val rollback = rollbackLoginStorage(
+                        storageTokenKey = storageTokenKey,
+                        previousToken = previousToken,
+                        previousRecords = previousRecords,
+                        previousLastActiveServer = previousLastActiveServer,
+                        recordsWriteAttempted = true,
+                        activeWriteAttempted = false,
+                    )
+                    if (rollback.sessionConsistencyUnconfirmed) {
+                        consistencyGuard.markSessionUnconfirmed(serverId)
+                    }
+                    return@withMutation handleMutationFailure(
+                        message = "Failed to store Emby server session.",
+                        primaryError = error,
+                        rollback = rollback,
+                    )
+                }
 
-            try {
-                settingsStore.writeString(lastActiveServerKey, serverId.value)
-            } catch (error: Throwable) {
-                val rollback = rollbackLoginStorage(
-                    storageTokenKey = storageTokenKey,
-                    previousToken = previousToken,
-                    previousRecords = previousRecords,
-                    previousLastActiveServer = previousLastActiveServer,
-                    recordsWriteAttempted = true,
-                    activeWriteAttempted = true,
-                )
-                return@runNonCancellableLocalTransaction handleMutationFailure(
-                    message = "Failed to store active Emby server.",
-                    primaryError = error,
-                    rollback = rollback,
-                )
-            }
+                try {
+                    settingsStore.writeString(lastActiveServerKey, serverId.value)
+                } catch (error: Throwable) {
+                    val rollback = rollbackLoginStorage(
+                        storageTokenKey = storageTokenKey,
+                        previousToken = previousToken,
+                        previousRecords = previousRecords,
+                        previousLastActiveServer = previousLastActiveServer,
+                        recordsWriteAttempted = true,
+                        activeWriteAttempted = true,
+                    )
+                    if (rollback.sessionConsistencyUnconfirmed) {
+                        consistencyGuard.markSessionUnconfirmed(serverId)
+                    }
+                    return@withMutation handleMutationFailure(
+                        message = "Failed to store active Emby server.",
+                        primaryError = error,
+                        rollback = rollback,
+                    )
+                }
 
-            DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar, token)!!)
+                consistencyGuard.markSessionConfirmed(serverId)
+                DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar, token)!!)
+            }
         }
     }
 
@@ -706,10 +766,14 @@ class RealServerRepository(
     ): RollbackOutcome {
         val recorder = RollbackRecorder()
         if (tokenWriteAttempted) {
-            recorder.attempt("token") { tokenStore.write(storageTokenKey, previousToken) }
+            recorder.attempt("token", affectsSessionConsistency = true) {
+                tokenStore.write(storageTokenKey, previousToken)
+            }
         }
         if (recordsWriteAttempted) {
-            recorder.attempt("server") { writeRecords(previousRecords) }
+            recorder.attempt("server", affectsSessionConsistency = true) {
+                writeRecords(previousRecords)
+            }
         }
         return recorder.finish()
     }
@@ -727,16 +791,24 @@ class RealServerRepository(
     ): RollbackOutcome {
         val recorder = RollbackRecorder()
         if (tokenWriteAttempted) {
-            recorder.attempt("token") { tokenStore.write(storageTokenKey, previousToken) }
+            recorder.attempt("token", affectsSessionConsistency = true) {
+                tokenStore.write(storageTokenKey, previousToken)
+            }
         }
         if (recordsWriteAttempted) {
-            recorder.attempt("server") { writeRecords(previousRecords) }
+            recorder.attempt("server", affectsSessionConsistency = true) {
+                writeRecords(previousRecords)
+            }
         }
         if (pinsWriteAttempted) {
-            recorder.attempt("sidebar pin") { writeSidebarPinnedIds(previousPinnedIds) }
+            recorder.attempt("sidebar pin", affectsSessionConsistency = false) {
+                writeSidebarPinnedIds(previousPinnedIds)
+            }
         }
         if (activeWriteAttempted) {
-            recorder.attempt("active server") { settingsStore.writeString(lastActiveServerKey, previousActiveServer) }
+            recorder.attempt("active server", affectsSessionConsistency = false) {
+                settingsStore.writeString(lastActiveServerKey, previousActiveServer)
+            }
         }
         return recorder.finish()
     }
@@ -750,12 +822,18 @@ class RealServerRepository(
         activeWriteAttempted: Boolean,
     ): RollbackOutcome {
         val recorder = RollbackRecorder()
-        recorder.attempt("token") { tokenStore.write(storageTokenKey, previousToken) }
+        recorder.attempt("token", affectsSessionConsistency = true) {
+            tokenStore.write(storageTokenKey, previousToken)
+        }
         if (recordsWriteAttempted) {
-            recorder.attempt("server") { writeRecords(previousRecords) }
+            recorder.attempt("server", affectsSessionConsistency = true) {
+                writeRecords(previousRecords)
+            }
         }
         if (activeWriteAttempted) {
-            recorder.attempt("active server") { settingsStore.writeString(lastActiveServerKey, previousLastActiveServer) }
+            recorder.attempt("active server", affectsSessionConsistency = false) {
+                settingsStore.writeString(lastActiveServerKey, previousLastActiveServer)
+            }
         }
         return recorder.finish()
     }
@@ -788,17 +866,24 @@ class RealServerRepository(
         val failureSummary: String?,
         val cancellation: CancellationException?,
         val suppressedErrors: List<Throwable>,
+        val sessionConsistencyUnconfirmed: Boolean,
     )
 
     private class RollbackRecorder {
         private val failures = mutableListOf<String>()
         private val errors = mutableListOf<Throwable>()
         private var cancellation: CancellationException? = null
+        private var sessionConsistencyUnconfirmed = false
 
-        suspend inline fun attempt(label: String, block: suspend () -> Unit) {
+        suspend inline fun attempt(
+            label: String,
+            affectsSessionConsistency: Boolean,
+            block: suspend () -> Unit,
+        ) {
             try {
                 block()
             } catch (error: CancellationException) {
+                if (affectsSessionConsistency) sessionConsistencyUnconfirmed = true
                 if (cancellation == null) {
                     cancellation = error
                 } else if (cancellation !== error) {
@@ -806,6 +891,7 @@ class RealServerRepository(
                 }
                 failures += "$label rollback failed: ${error.toStorageCause()}"
             } catch (error: Throwable) {
+                if (affectsSessionConsistency) sessionConsistencyUnconfirmed = true
                 errors += error
                 failures += "$label rollback failed: ${error.toStorageCause()}"
             }
@@ -815,6 +901,7 @@ class RealServerRepository(
             failureSummary = failures.takeIf { it.isNotEmpty() }?.joinToString("; "),
             cancellation = cancellation,
             suppressedErrors = errors.toList(),
+            sessionConsistencyUnconfirmed = sessionConsistencyUnconfirmed,
         )
     }
 
