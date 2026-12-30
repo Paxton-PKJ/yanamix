@@ -44,10 +44,13 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
@@ -260,6 +263,109 @@ class RealPlaybackUseCaseTest {
         assertEquals("ep-1", context?.previous?.id)
         assertEquals("ep-3", context?.next?.id)
         assertEquals(2, context?.current?.episodeNumber)
+    }
+
+    @Test
+    fun prepareForEpisodeUsesLightweightPlaybackSeriesContextAndPreservesAllFields() = runTest {
+        val seriesId = MediaId("series-1")
+        val episodeRef = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val seasons = listOf(
+            SeasonSummary(id = MediaId("s-1"), title = "第一季", seasonNumber = 1),
+            SeasonSummary(id = MediaId("s-2"), title = "第二季", seasonNumber = 2),
+        )
+        val episodes = listOf(
+            EpisodeSummary(
+                id = MediaId("ep-1"),
+                title = "序幕",
+                seasonNumber = 1,
+                episodeNumber = 1,
+                runtime = 45.minutes,
+                images = listOf(MediaImage(url = "https://img.test/ep-1.jpg", kind = MediaImageKind.Primary)),
+                watchedState = WatchedState(serverId, UserId("user-1"), MediaId("ep-1"), WatchStatus.Watched),
+            ),
+            EpisodeSummary(
+                id = MediaId("ep-2"),
+                title = "转折",
+                seasonNumber = 1,
+                episodeNumber = 2,
+                runtime = 40.minutes,
+                images = listOf(MediaImage(url = "https://img.test/ep-2.jpg", kind = MediaImageKind.Primary)),
+                watchedState = WatchedState(
+                    serverId,
+                    UserId("user-1"),
+                    MediaId("ep-2"),
+                    WatchStatus.InProgress,
+                    PlaybackPosition(position = 10.minutes, duration = 40.minutes),
+                ),
+            ),
+            EpisodeSummary(
+                id = MediaId("ep-3"),
+                title = "新章",
+                seasonNumber = 2,
+                episodeNumber = 1,
+                runtime = 50.minutes,
+                images = listOf(MediaImage(url = "https://img.test/ep-3.jpg", kind = MediaImageKind.Primary)),
+            ),
+        )
+        val lightweightSeries = MediaDetail(
+            ref = seriesRef,
+            title = "剑来",
+            type = MediaType.Series,
+            productionYear = 2024,
+            seasons = seasons,
+            episodes = episodes,
+        )
+        val datasource = FakePlaybackDatasource(
+            playback = datasourcePlaybackFixture(
+                mediaId = episodeRef.mediaId,
+                sources = listOf(directPlaybackSourceFixture(id = "source-1", uri = "https://media.example.invalid/ep-2.mp4")),
+                duration = 40.minutes,
+            ),
+            detailsByRef = mapOf(
+                episodeRef to MediaDetail(ref = episodeRef, title = "转折", type = MediaType.Episode, seriesId = seriesId),
+            ),
+            playbackSeriesContextByRef = mapOf(seriesRef to lightweightSeries),
+        )
+        val useCase = useCase(datasource)
+
+        val result = useCase.prepare(PlaybackPrepareRequest(episodeRef, resume = false))
+
+        val context = assertIs<DomainResult.Success<PreparedPlayback>>(result).value.media.episodeContext
+        assertEquals(1, datasource.playbackSeriesContextCalls, "应走轻量 playbackSeriesContext 而非全量 series details")
+        assertEquals(1, datasource.detailsCalls, "details 只应为当前 episode 调用一次")
+        assertEquals("剑来", context?.seriesTitle)
+        assertEquals(2024, context?.seriesYear)
+        assertEquals(1, context?.currentIndex)
+        assertEquals(3, context?.episodes?.size)
+
+        val first = context!!.episodes[0]
+        assertEquals("ep-1", first.id)
+        assertEquals("序幕", first.title)
+        assertEquals(1, first.seasonNumber)
+        assertEquals(1, first.episodeNumber)
+        assertEquals("第一季", first.seasonName)
+        assertEquals("https://img.test/ep-1.jpg", first.thumbnailUrl)
+        assertEquals(true, first.watched)
+        assertEquals(null, first.progress)
+
+        val second = context.episodes[1]
+        assertEquals("ep-2", second.id)
+        assertEquals("转折", second.title)
+        assertEquals("第一季", second.seasonName)
+        assertEquals("https://img.test/ep-2.jpg", second.thumbnailUrl)
+        assertEquals(false, second.watched)
+        assertEquals(0.25f, second.progress)
+
+        val third = context.episodes[2]
+        assertEquals("ep-3", third.id)
+        assertEquals("新章", third.title)
+        assertEquals(2, third.seasonNumber)
+        assertEquals(1, third.episodeNumber)
+        assertEquals("第二季", third.seasonName)
+        assertEquals("https://img.test/ep-3.jpg", third.thumbnailUrl)
+        assertEquals(false, third.watched)
+        assertEquals(null, third.progress)
     }
 
     @Test
@@ -538,6 +644,7 @@ class RealPlaybackUseCaseTest {
         private val playbackResult: DatasourceResult<DatasourcePlayback> = DatasourceResult.Success(playback),
         private val detail: MediaDetail = MediaDetail(ref = mediaRef, title = "Movie", type = MediaType.Movie),
         private val detailsByRef: Map<MediaRef, MediaDetail> = emptyMap(),
+        private val playbackSeriesContextByRef: Map<MediaRef, MediaDetail> = emptyMap(),
         private val reporter: DatasourcePlaybackReporter? = FakePlaybackReporter(),
         private val playbackGate: CompletableDeferred<Unit>? = null,
     ) : MediaDatasource {
@@ -545,6 +652,7 @@ class RealPlaybackUseCaseTest {
         override val capabilities = DatasourceCapabilities()
         var playbackCalls = 0
         var detailsCalls = 0
+        var playbackSeriesContextCalls = 0
         val playbackSessions = mutableListOf<DatasourceAuthSession>()
         val playbackRequests = mutableListOf<DatasourcePlaybackRequest>()
 
@@ -565,6 +673,14 @@ class RealPlaybackUseCaseTest {
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             detailsCalls += 1
             return DatasourceResult.Success(detailsByRef[ref] ?: detail)
+        }
+        override suspend fun playbackSeriesContext(
+            session: DatasourceAuthSession,
+            seriesRef: MediaRef,
+        ): DatasourceResult<MediaDetail> {
+            playbackSeriesContextCalls += 1
+            return playbackSeriesContextByRef[seriesRef]?.let { DatasourceResult.Success(it) }
+                ?: details(session, seriesRef)
         }
         override suspend fun personDetails(
             session: DatasourceAuthSession,

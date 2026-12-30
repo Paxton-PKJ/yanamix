@@ -166,6 +166,12 @@ internal class TracingMediaDatasource(
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         withNewTrace { delegate.details(session, ref) }
 
+    override suspend fun playbackSeriesContext(
+        session: DatasourceAuthSession,
+        seriesRef: MediaRef,
+    ): DatasourceResult<MediaDetail> =
+        withNewTrace { delegate.playbackSeriesContext(session, seriesRef) }
+
     // P5o.5a：必须覆写批量形态——接口默认实现是逐条循环单条 details，会把一次 Ids= 批量补齐
     // 拆回 N 个单请求，绕开 EmbyDatasource 的批量端点（ADR-0069 §4.4 / §4.8.5a）。
     override suspend fun details(session: DatasourceAuthSession, refs: List<MediaRef>): DatasourceResult<List<MediaDetail>> =

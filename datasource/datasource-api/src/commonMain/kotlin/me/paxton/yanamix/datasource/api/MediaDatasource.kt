@@ -149,6 +149,16 @@ interface MediaDatasource {
     suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
 
     /**
+     * 剧集播放启动用的轻量剧集上下文（仅包含剧名、年份、季号/季名以及集的基础信息、Primary 缩略图与观看进度），
+     * 跳过章节、简介、演职员、外部链接与评分等详情页专用字段。
+     * 默认实现委托给 [details] 以保持既有数据源与测试桩的源码兼容。
+     */
+    suspend fun playbackSeriesContext(
+        session: DatasourceAuthSession,
+        seriesRef: MediaRef,
+    ): DatasourceResult<MediaDetail> = details(session, seriesRef)
+
+    /**
      * 按多个媒体 id 批量读取详情。默认实现保留既有数据源兼容性；支持批量端点的数据源应覆盖它，
      * 以便本地成员关系在集级按需补取时只发一个请求。
      */
