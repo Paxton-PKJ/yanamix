@@ -10,6 +10,7 @@ import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.media.readStoredSession
+import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
@@ -62,13 +63,18 @@ class RealPlaybackUseCase(
     private val playbackTracksCache: PlaybackTracksCache? = null,
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
     private val seriesDetailCache: PlaybackSeriesDetailCache? = null,
+    private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     private val latestPrepareSequence = MutableStateFlow(0L)
 
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> {
         val prepareSequence = nextPrepareSequence()
         return withStorageErrorMapping {
+            val authVersion = authSessionLifecycle.currentVersion(request.ref.serverId)
             val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
+            if (!authSessionLifecycle.isCurrent(request.ref.serverId, authVersion)) {
+                return@withStorageErrorMapping unauthorized(request.ref.serverId)
+            }
             val sessionFingerprint = session.cacheFingerprint()
             val seriesCacheGeneration = seriesDetailCache?.captureCacheGeneration(request.ref.serverId, session.user.id)
             val capabilities = playerFactory.resolveCapabilities()
@@ -123,7 +129,7 @@ class RealPlaybackUseCase(
                 }
                 val resumePosition = if (request.resume) detail?.watchedState?.position else null
                 val episodeContext = detail?.let {
-                    resolveEpisodeContext(session, request.ref, it, seriesCacheGeneration, prepareSequence)
+                    resolveEpisodeContext(session, request.ref, it, seriesCacheGeneration, authVersion, prepareSequence)
                 }
                 val mediaWithMetadata = media.copy(
                     title = detail?.title,
@@ -140,7 +146,7 @@ class RealPlaybackUseCase(
                         mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
                         resumePosition = resumePosition,
                         validateBeforeInstall = {
-                            validateSessionForInstall(request.ref, sessionFingerprint, prepareSequence)
+                            validateSessionForInstall(request.ref, sessionFingerprint, authVersion, prepareSequence)
                         },
                     )
                 )
@@ -250,12 +256,13 @@ class RealPlaybackUseCase(
         ref: MediaRef,
         detail: MediaDetail,
         seriesCacheGeneration: Any?,
+        authVersion: Long,
         prepareSequence: Long,
     ): PlayerEpisodeContext? {
         if (detail.type != MediaType.Episode) return null
         val seriesId = detail.seriesId ?: return null
         val seriesRef = MediaRef(ref.serverId, seriesId)
-        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef, detail, seriesCacheGeneration, prepareSequence)
+        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef, detail, seriesCacheGeneration, authVersion, prepareSequence)
             ?: return null
         val episodes = seriesDetail.episodes
         if (episodes.isEmpty()) return null
@@ -300,6 +307,7 @@ class RealPlaybackUseCase(
         seriesRef: MediaRef,
         episodeDetail: MediaDetail,
         seriesCacheGeneration: Any?,
+        authVersion: Long,
         prepareSequence: Long,
     ): MediaDetail? {
         val cached = seriesDetailCache?.readFresh(seriesRef, session.user.id)
@@ -314,13 +322,16 @@ class RealPlaybackUseCase(
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> return null
         }
-        if (isLatestPrepareSequence(prepareSequence)) {
+        if (isLatestPrepareSequence(prepareSequence) && authSessionLifecycle.isCurrent(seriesRef.serverId, authVersion)) {
             seriesDetailCache?.writeFullSeriesDetailIfSessionMatches(
                 session = session,
                 seriesRef = seriesRef,
                 fullDetail = fullSeriesDetail,
                 expectedGeneration = seriesCacheGeneration,
-                canCommit = { isLatestPrepareSequence(prepareSequence) },
+                canCommit = {
+                    isLatestPrepareSequence(prepareSequence) &&
+                        authSessionLifecycle.isCurrent(seriesRef.serverId, authVersion)
+                },
             )
         }
         return fullSeriesDetail
@@ -365,11 +376,19 @@ class RealPlaybackUseCase(
     private suspend fun validateSessionForInstall(
         ref: MediaRef,
         expectedFingerprint: PlaybackCacheSessionFingerprint,
+        expectedAuthVersion: Long,
         prepareSequence: Long,
     ): PlaybackError? {
         if (readSession(ref.serverId)?.cacheFingerprint() != expectedFingerprint) {
             return PlaybackError.AuthenticationExpired(
                 "Active Emby session changed before playback session installation for server: ${ref.serverId.value}",
+            )
+        }
+        // Synchronous ownership check AFTER the last suspending readSession() call so an obsolete
+        // token/session snapshot sampled before an account switch cannot slip into session install.
+        if (!authSessionLifecycle.isCurrent(ref.serverId, expectedAuthVersion)) {
+            return PlaybackError.AuthenticationExpired(
+                "Active Emby session version changed before playback session installation for server: ${ref.serverId.value}",
             )
         }
         if (!isLatestPrepareSequence(prepareSequence)) {

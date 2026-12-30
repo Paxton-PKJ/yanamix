@@ -48,6 +48,7 @@ class RealServerRepository(
     private val invalidateInFlightCache: suspend (ServerId) -> Unit = {},
     private val discardPendingOperations: suspend (ServerId) -> Unit = {},
     private val cpuDispatcher: CoroutineDispatcher,
+    private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
     // Keep the original function-last signature for positional and trailing-lambda callers.
@@ -67,6 +68,7 @@ class RealServerRepository(
         invalidateInFlightCache = invalidateInFlightCache,
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = Dispatchers.Default,
+        authSessionLifecycle = AuthSessionLifecycle(),
         onSessionUpdated = onSessionUpdated,
     )
 
@@ -218,6 +220,9 @@ class RealServerRepository(
                     writeRecords(currentRecords.map { item ->
                         if (item.id == serverId.value) nextRecord else item
                     })
+                    if (nextRecord.session != currentSession) {
+                        authSessionLifecycle.advance(serverId)
+                    }
                     persisted = true
                     DomainResult.Success(
                         nextRecord.toAuthenticatedUser(pinnedToSidebar = serverId.value in pinnedIds, token = token),
@@ -400,10 +405,12 @@ class RealServerRepository(
             try {
                 tokenWriteAttempted = true
                 tokenStore.write(storageTokenKey, null)
+                authSessionLifecycle.advance(serverId)
                 recordsWriteAttempted = true
                 writeRecords(currentRecords.map { item ->
                     if (item.id == serverId.value) currentRecord.copy(session = null) else item
                 })
+                authSessionLifecycle.advance(serverId)
             } catch (error: Throwable) {
                 // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败都必须恢复二者，
                 // 否则会留下“记录仍显示已登录但凭据已丢失”的半提交状态。该回滚只进入失败路径。
@@ -472,8 +479,10 @@ class RealServerRepository(
                     writeSidebarPinnedIds(remainingPinnedIds)
                     recordsWriteAttempted = true
                     writeRecords(remaining)
+                    authSessionLifecycle.advance(serverId)
                     tokenWriteAttempted = true
                     tokenStore.write(storageTokenKey, null)
+                    authSessionLifecycle.advance(serverId)
                 } catch (error: Throwable) {
                     val rollbackFailure = rollbackDeletedServerStorage(
                         storageTokenKey = storageTokenKey,
@@ -617,12 +626,14 @@ class RealServerRepository(
 
         try {
             tokenStore.write(storageTokenKey, token)
+            authSessionLifecycle.advance(serverId)
         } catch (error: Throwable) {
             return storageFailure("Failed to store Emby login token.", error)
         }
 
         try {
             writeRecords(previousRecords.filterNot { it.id == record.id } + record)
+            authSessionLifecycle.advance(serverId)
         } catch (error: Throwable) {
             val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
             return storageFailure("Failed to store Emby server session.", error, rollback)

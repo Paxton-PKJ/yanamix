@@ -201,14 +201,30 @@ class DefaultPlaybackSessionManager(
         stopStartedSession(session, position, removeWhenStopped = true)
 
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
-        if (!state.started) {
+        val (state, claimGeneration) = installMutex.withLock {
+            val current = activeSessionFor(session) ?: return closedOrMissingSession(session)
+            if (!current.started) {
+                activeSession = null
+                lastClosedSessionRef = current.ref
+                return DomainResult.Success(Unit)
+            }
             activeSession = null
-            lastClosedSessionRef = state.ref
-            return DomainResult.Success(Unit)
+            current to prepareGeneration
         }
         val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
-        return stopStartedState(state, position, removeWhenStopped = true)
+        val result = stopStartedState(state, position, removeWhenStopped = true, updateLastClosedOnSuccess = false)
+        installMutex.withLock {
+            if (result is DomainResult.Success) {
+                if (prepareGeneration == claimGeneration || lastClosedSessionRef == null) {
+                    lastClosedSessionRef = state.ref
+                }
+            } else if (activeSession == null && prepareGeneration == claimGeneration) {
+                // Restore only if no newer prepare arrived while close() was in flight, preserving
+                // single-retry on subsequent replacement without double-stopping a concurrent prepare.
+                activeSession = state
+            }
+        }
+        return result
     }
 
     private fun nextSessionId(): PlaybackSessionId {
@@ -225,7 +241,7 @@ class DefaultPlaybackSessionManager(
             return DomainResult.Success(Unit)
         }
         val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
-        return stopStartedState(state, position, removeWhenStopped = true)
+        return stopStartedState(state, position, removeWhenStopped = true, updateLastClosedOnSuccess = false)
     }
 
     private suspend fun stopStartedSession(
@@ -233,19 +249,30 @@ class DefaultPlaybackSessionManager(
         position: Duration,
         removeWhenStopped: Boolean,
     ): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
-        if (!state.started) {
-            activeSession = null
-            lastClosedSessionRef = state.ref
-            return state.startFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
+        val state = installMutex.withLock {
+            val current = activeSessionFor(session) ?: return closedOrMissingSession(session)
+            if (!current.started) {
+                activeSession = null
+                lastClosedSessionRef = current.ref
+                return current.startFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
+            }
+            if (removeWhenStopped) {
+                // Claim terminal stop ownership synchronously before the remote HTTP call so a
+                // concurrent prepare() neither stalls on this HTTP stop nor sends a duplicate
+                // closeForReplacement() stop at an older position.
+                activeSession = null
+                lastClosedSessionRef = current.ref
+            }
+            current
         }
-        return stopStartedState(state, position, removeWhenStopped)
+        return stopStartedState(state, position, removeWhenStopped, updateLastClosedOnSuccess = false)
     }
 
     private suspend fun stopStartedState(
         state: PlaybackSessionState,
         position: Duration,
         removeWhenStopped: Boolean,
+        updateLastClosedOnSuccess: Boolean = true,
     ): DomainResult<Unit> {
         val reporter = state.reporter ?: return reporterUnsupported()
         return reporter.reportStop(
@@ -263,7 +290,9 @@ class DefaultPlaybackSessionManager(
                 if (activeSession?.ref == state.ref) {
                     activeSession = null
                 }
-                lastClosedSessionRef = state.ref
+                if (updateLastClosedOnSuccess) {
+                    lastClosedSessionRef = state.ref
+                }
             } else if (activeSession?.ref == state.ref) {
                 activeSession = state.copy(lastKnownPosition = position)
             }

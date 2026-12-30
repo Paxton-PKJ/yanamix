@@ -19,9 +19,11 @@ import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.RealDataChangeBus
 import me.paxton.yanamix.data.media.SharedScopeMediaGc
+import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceError
@@ -33,6 +35,7 @@ import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
@@ -61,6 +64,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -1295,11 +1299,439 @@ class RealPlaybackSeriesDetailCacheIntegrationTest {
         }
     }
 
+    @Test
+    fun reviewTokenSampledBeforeLastInstallCheckIsObsolete() = runTest {
+        val nowMs = 10_000L
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        try {
+            val cache = YanamixCache(driver)
+            val lifecycle = SqlCacheLifecycle(cache, storageContext = EmptyCoroutineContext)
+            val authSessionLifecycle = AuthSessionLifecycle()
+            val settingsStore = MemorySettingsStore()
+            val memoryTokenStore = MemoryTokenStore()
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var tokenReadCount = 0
+            val tokenStore = object : TokenStore by memoryTokenStore {
+                override suspend fun read(key: String): String? {
+                    val result = memoryTokenStore.read(key)
+                    tokenReadCount += 1
+                    // Pause the 3rd token read (initial read, pre-install check, post-install check)
+                    // AFTER sampling User A's token, before returning to caller.
+                    if (tokenReadCount == 3) {
+                        entered.complete(Unit)
+                        release.await()
+                    }
+                    return result
+                }
+            }
+            val userA = UserId("user-a")
+            val userB = UserId("user-b")
+            val movieRef = MediaRef(serverId, MediaId("movie-1"))
+            writeSession(
+                settingsStore,
+                memoryTokenStore,
+                sessionId = "session-a",
+                userId = userA.value,
+                token = "token-a",
+                authSessionLifecycle = authSessionLifecycle,
+            )
+
+            val reporter = RecordingPlaybackReporter()
+            val datasource = IntegrationFakeDatasource(
+                detailsProvider = { _, ref ->
+                    when (ref) {
+                        movieRef -> DatasourceResult.Success(
+                            MediaDetail(ref = movieRef, title = "Movie 1", type = MediaType.Movie),
+                        )
+                        else -> DatasourceResult.Failure(DatasourceError.Unsupported("missing"))
+                    }
+                },
+                reporter = reporter,
+            )
+            val repository = CachingMediaRepository(
+                datasource = datasource,
+                sqlCacheLifecycle = lifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(driver),
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                refreshScope = this,
+                dataChangeBus = RealDataChangeBus(),
+                clock = { nowMs },
+                storageContext = EmptyCoroutineContext,
+                authSessionLifecycle = authSessionLifecycle,
+            )
+            val useCase = createUseCase(
+                datasource = datasource,
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                seriesDetailCache = repository,
+                authSessionLifecycle = authSessionLifecycle,
+            )
+
+            val prepareA = async { useCase.prepare(PlaybackPrepareRequest(movieRef, resume = false)) }
+            entered.await()
+
+            // Switch from A to B while the 3rd token read has already sampled A's token and is suspended.
+            writeSession(
+                settingsStore,
+                memoryTokenStore,
+                sessionId = "session-b",
+                userId = userB.value,
+                token = "token-b",
+                authSessionLifecycle = authSessionLifecycle,
+            )
+            release.complete(Unit)
+
+            val resultA = prepareA.await()
+            val failureA = assertIs<DomainResult.Failure>(
+                resultA,
+                "prepare must fail when account switched after last token read sampled A",
+            )
+            assertIs<PlaybackError.AuthenticationExpired>(failureA.error)
+            assertTrue(reporter.starts.isEmpty(), "Obsolete User A session must never be installed or started")
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun reviewTokenSampledWhileHoldingCacheMutexIsObsolete() = runTest {
+        val nowMs = 10_000L
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        try {
+            val cache = YanamixCache(driver)
+            val lifecycle = SqlCacheLifecycle(cache, storageContext = EmptyCoroutineContext)
+            val authSessionLifecycle = AuthSessionLifecycle()
+            val settingsStore = MemorySettingsStore()
+            val memoryTokenStore = MemoryTokenStore()
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var pauseNextTokenRead = false
+            val tokenStore = object : TokenStore by memoryTokenStore {
+                override suspend fun read(key: String): String? {
+                    val result = memoryTokenStore.read(key)
+                    if (pauseNextTokenRead) {
+                        pauseNextTokenRead = false
+                        entered.complete(Unit)
+                        release.await()
+                    }
+                    return result
+                }
+            }
+            val userA = UserId("user-a")
+            val userB = UserId("user-b")
+            writeSession(
+                settingsStore,
+                memoryTokenStore,
+                sessionId = "session-a",
+                userId = userA.value,
+                token = "token-a",
+                authSessionLifecycle = authSessionLifecycle,
+            )
+
+            val series = MediaDetail(
+                ref = seriesRef,
+                title = "Series User A",
+                type = MediaType.Series,
+                watchedState = WatchedState(serverId, userA, seriesId, WatchStatus.InProgress),
+                episodes = listOf(
+                    EpisodeSummary(
+                        id = ep1Ref.mediaId,
+                        title = "Episode 1",
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        watchedState = WatchedState(serverId, userA, ep1Ref.mediaId, WatchStatus.Watched),
+                    ),
+                ),
+            )
+            val datasource = IntegrationFakeDatasource(
+                detailsProvider = { _, ref ->
+                    when (ref) {
+                        ep1Ref -> DatasourceResult.Success(
+                            MediaDetail(
+                                ref = ep1Ref,
+                                title = "Episode 1",
+                                type = MediaType.Episode,
+                                seriesId = seriesId,
+                                watchedState = WatchedState(serverId, userA, ep1Ref.mediaId, WatchStatus.Watched),
+                            ),
+                        )
+                        seriesRef -> DatasourceResult.Success(series)
+                        else -> DatasourceResult.Failure(DatasourceError.Unsupported("missing"))
+                    }
+                },
+            )
+            val repository = CachingMediaRepository(
+                datasource = datasource,
+                sqlCacheLifecycle = lifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(driver),
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                refreshScope = this,
+                dataChangeBus = RealDataChangeBus(),
+                clock = { nowMs },
+                storageContext = EmptyCoroutineContext,
+                authSessionLifecycle = authSessionLifecycle,
+            )
+            val useCase = createUseCase(
+                datasource = datasource,
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                seriesDetailCache = repository,
+                authSessionLifecycle = authSessionLifecycle,
+            )
+
+            // Only arm the token read gate at the mutation lock boundary; actual suspension happens
+            // inside MediaCacheWrites.writeCachedDetail while holding the cache write mutex.
+            lifecycle.onBeforeWriterAcquireMutationLock = {
+                pauseNextTokenRead = true
+            }
+
+            val prepareA = async { useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)) }
+            entered.await()
+
+            // Switch from A to B while MediaCacheWrites holds cacheWriteMutex and has already sampled A's token.
+            writeSession(
+                settingsStore,
+                memoryTokenStore,
+                sessionId = "session-b",
+                userId = userB.value,
+                token = "token-b",
+                authSessionLifecycle = authSessionLifecycle,
+            )
+            release.complete(Unit)
+
+            val failureA = assertIs<DomainResult.Failure>(prepareA.await())
+            assertIs<PlaybackError.AuthenticationExpired>(failureA.error)
+            assertEquals(
+                0,
+                cache.cachedMediaDetailQueries.selectByScope(serverId.value, userA.value).executeAsList().size,
+                "CachedMediaDetail must not commit stale A row after account switch during in-lock token read",
+            )
+            assertEquals(
+                0,
+                cache.cachedMediaUserStateQueries.selectByMediaIds(
+                    serverId.value,
+                    userA.value,
+                    listOf(seriesId.value, ep1Ref.mediaId.value),
+                ).executeAsList().size,
+                "CachedMediaUserState must not commit stale A rows after account switch during in-lock token read",
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun realServerRepositoryLoginAdvancesAuthVersionToRejectObsoleteTokenSnapshot() = runTest {
+        val nowMs = 10_000L
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        try {
+            val cache = YanamixCache(driver)
+            val lifecycle = SqlCacheLifecycle(cache, storageContext = EmptyCoroutineContext)
+            val authSessionLifecycle = AuthSessionLifecycle()
+            val settingsStore = MemorySettingsStore()
+            val memoryTokenStore = MemoryTokenStore()
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var tokenReadCount = 0
+            val tokenStore = object : TokenStore by memoryTokenStore {
+                override suspend fun read(key: String): String? {
+                    val result = memoryTokenStore.read(key)
+                    tokenReadCount += 1
+                    if (tokenReadCount == 3) {
+                        entered.complete(Unit)
+                        release.await()
+                    }
+                    return result
+                }
+            }
+            val userA = UserId("user-a")
+            val userB = UserId("user-b")
+            val movieRef = MediaRef(serverId, MediaId("movie-1"))
+            writeSession(
+                settingsStore,
+                memoryTokenStore,
+                sessionId = "session-a",
+                userId = userA.value,
+                token = "token-a",
+                authSessionLifecycle = authSessionLifecycle,
+            )
+
+            val reporter = RecordingPlaybackReporter()
+            val datasource = IntegrationFakeDatasource(
+                detailsProvider = { _, ref ->
+                    when (ref) {
+                        movieRef -> DatasourceResult.Success(
+                            MediaDetail(ref = movieRef, title = "Movie 1", type = MediaType.Movie),
+                        )
+                        else -> DatasourceResult.Failure(DatasourceError.Unsupported("missing"))
+                    }
+                },
+                authProvider = { req ->
+                    DatasourceResult.Success(
+                        DatasourceAuthSession(
+                            sessionId = "session-b",
+                            serverId = req.serverId,
+                            serverUrl = req.serverUrl,
+                            user = DatasourceUser(userB, "User B"),
+                            authState = DatasourceAuthState.Authenticated,
+                            accessToken = "token-b",
+                        ),
+                    )
+                },
+                reporter = reporter,
+            )
+            val serverRepository = RealServerRepository(
+                datasource = datasource,
+                settingsStore = settingsStore,
+                tokenStore = memoryTokenStore,
+                invalidateServerCache = lifecycle::invalidateServer,
+                cpuDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+                authSessionLifecycle = authSessionLifecycle,
+            )
+            val repository = CachingMediaRepository(
+                datasource = datasource,
+                sqlCacheLifecycle = lifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(driver),
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                refreshScope = this,
+                dataChangeBus = RealDataChangeBus(),
+                clock = { nowMs },
+                storageContext = EmptyCoroutineContext,
+                authSessionLifecycle = authSessionLifecycle,
+            )
+            val useCase = createUseCase(
+                datasource = datasource,
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                seriesDetailCache = repository,
+                authSessionLifecycle = authSessionLifecycle,
+            )
+
+            val prepareA = async { useCase.prepare(PlaybackPrepareRequest(movieRef, resume = false)) }
+            entered.await()
+
+            // Switch account via production RealServerRepository.login (no cache clear, no B prepare).
+            val loginResult = serverRepository.login(
+                ServerLoginRequest(
+                    serverUrl = "https://one.example.test",
+                    username = "user-b",
+                    password = "synthetic-password-b",
+                ),
+            )
+            assertIs<DomainResult.Success<*>>(loginResult)
+            release.complete(Unit)
+
+            val failureA = assertIs<DomainResult.Failure>(prepareA.await())
+            assertIs<PlaybackError.AuthenticationExpired>(failureA.error)
+            assertTrue(reporter.starts.isEmpty())
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun reviewPrepareDuringExplicitStopMustNotSendTwoPositions() = runTest {
+        val nowMs = 10_000L
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        try {
+            val cache = YanamixCache(driver)
+            val lifecycle = SqlCacheLifecycle(cache, storageContext = EmptyCoroutineContext)
+            val settingsStore = MemorySettingsStore()
+            val tokenStore = MemoryTokenStore()
+            val userA = UserId("user-a")
+            writeSession(settingsStore, tokenStore, sessionId = "session-a", userId = userA.value, token = "token-a")
+
+            val series = MediaDetail(
+                ref = seriesRef,
+                title = "Series User A",
+                type = MediaType.Series,
+                episodes = listOf(
+                    EpisodeSummary(id = ep1Ref.mediaId, title = "Episode 1", seasonNumber = 1, episodeNumber = 1),
+                    EpisodeSummary(id = ep2Ref.mediaId, title = "Episode 2", seasonNumber = 1, episodeNumber = 2),
+                ),
+            )
+            val firstStopEntered = CompletableDeferred<Unit>()
+            val releaseFirstStop = CompletableDeferred<Unit>()
+            var stopCallCount = 0
+            val reporter = RecordingPlaybackReporter(
+                onStop = {
+                    stopCallCount += 1
+                    if (stopCallCount == 1) {
+                        firstStopEntered.complete(Unit)
+                        releaseFirstStop.await()
+                    }
+                },
+            )
+            val datasource = IntegrationFakeDatasource(
+                detailsProvider = { _, ref ->
+                    when (ref) {
+                        ep1Ref -> DatasourceResult.Success(MediaDetail(ref = ep1Ref, title = "Episode 1", type = MediaType.Episode, seriesId = seriesId))
+                        ep2Ref -> DatasourceResult.Success(MediaDetail(ref = ep2Ref, title = "Episode 2", type = MediaType.Episode, seriesId = seriesId))
+                        seriesRef -> DatasourceResult.Success(series)
+                        else -> DatasourceResult.Failure(DatasourceError.Unsupported("missing"))
+                    }
+                },
+                reporter = reporter,
+            )
+            val repository = CachingMediaRepository(
+                datasource = datasource,
+                sqlCacheLifecycle = lifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(driver),
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                refreshScope = this,
+                dataChangeBus = RealDataChangeBus(),
+                clock = { nowMs },
+                storageContext = EmptyCoroutineContext,
+            )
+            val useCase = createUseCase(datasource, settingsStore, tokenStore, repository)
+
+            // 1. Start A (ep-1) at 10s.
+            val preparedA = assertIs<DomainResult.Success<PreparedPlayback>>(
+                useCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)),
+            ).value
+            assertIs<DomainResult.Success<Unit>>(useCase.reportStarted(preparedA.session, 10.seconds))
+
+            // 2. Start explicit reportStopped(A, 90s) and pause in the first reporter.reportStop call.
+            val explicitStopA = async { useCase.reportStopped(preparedA.session, 90.seconds) }
+            firstStopEntered.await()
+
+            // 3. While explicit stop for A is in flight, start prepare(B): B must NOT block on A's HTTP stop.
+            val prepareBJob = async { useCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)) }
+            testScheduler.runCurrent()
+            assertTrue(prepareBJob.isCompleted, "New prepare(B) must not stall waiting on A's in-flight explicit stop")
+            val preparedB = assertIs<DomainResult.Success<PreparedPlayback>>(prepareBJob.await()).value
+            assertIs<DomainResult.Success<Unit>>(useCase.reportStarted(preparedB.session, 5.seconds))
+
+            // 4. Release A's explicit stop and verify A was only stopped ONCE at its authoritative 90s position.
+            releaseFirstStop.complete(Unit)
+            assertIs<DomainResult.Success<Unit>>(explicitStopA.await())
+
+            val stopsForA = reporter.stops.filter { it.mediaId == ep1Ref.mediaId }.map { it.position }
+            assertEquals(
+                listOf(90.seconds),
+                stopsForA,
+                "In-flight explicit stop and concurrent prepare must not send two stop positions for A",
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
     private fun createUseCase(
         datasource: MediaDatasource,
         settingsStore: SettingsStore,
         tokenStore: TokenStore,
         seriesDetailCache: PlaybackSeriesDetailCache,
+        authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
     ): RealPlaybackUseCase = RealPlaybackUseCase(
         datasource = datasource,
         settingsStore = settingsStore,
@@ -1315,6 +1747,7 @@ class RealPlaybackSeriesDetailCacheIntegrationTest {
         },
         trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
         seriesDetailCache = seriesDetailCache,
+        authSessionLifecycle = authSessionLifecycle,
     )
 
     private suspend fun writeSession(
@@ -1323,6 +1756,7 @@ class RealPlaybackSeriesDetailCacheIntegrationTest {
         sessionId: String,
         userId: String,
         token: String,
+        authSessionLifecycle: AuthSessionLifecycle? = null,
     ) {
         settingsStore.writeString(
             "emby.servers",
@@ -1331,6 +1765,7 @@ class RealPlaybackSeriesDetailCacheIntegrationTest {
             """.trimIndent(),
         )
         tokenStore.write(RealServerRepository.tokenKey(serverId), token)
+        authSessionLifecycle?.advance(serverId)
     }
 
     private class RecordingPlaybackReporter(
@@ -1363,6 +1798,7 @@ class RealPlaybackSeriesDetailCacheIntegrationTest {
     private class IntegrationFakeDatasource(
         private val detailsProvider: suspend (DatasourceAuthSession, MediaRef) -> DatasourceResult<MediaDetail>,
         private val onPlayback: suspend () -> Unit = {},
+        private val authProvider: (suspend (DatasourceAuthRequest) -> DatasourceResult<DatasourceAuthSession>)? = null,
         private val reporter: DatasourcePlaybackReporter? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
@@ -1375,7 +1811,8 @@ class RealPlaybackSeriesDetailCacheIntegrationTest {
             detailHistory.filter { it.first == ref }.map { it.second }
 
         override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
-        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = unsupported()
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+            authProvider?.invoke(request) ?: unsupported()
         override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(session)
         override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
         override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()

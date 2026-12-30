@@ -37,6 +37,7 @@ import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.currentEpochMs
 import me.paxton.yanamix.data.playback.PlaybackSeriesDetailCache
+import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
@@ -132,6 +133,7 @@ class CachingMediaRepository internal constructor(
      * 的替身牵着走。做成可注入是为了让测试能用**可控**时间源造出确定的阶段时长，而不靠 sleep。
      */
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
+    private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
 ) : MediaRepository, CachedMediaSummarySource, PlaybackSeriesDetailCache {
     private val cache = sqlCacheLifecycle.sqlCache
     private val commits = MediaCacheCommitPipeline(
@@ -774,8 +776,12 @@ class CachingMediaRepository internal constructor(
      * 但**不静默吞掉**——记一条 Warning，否则「缓存一直没生效」将无从排查（AGENTS.md 错误处理原则）。
      */
     override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = withStorageErrorMapping(storageContext) {
+        val authVersion = authSessionLifecycle.currentVersion(ref.serverId)
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
-        refreshDetail(session, CacheScope(ref.serverId, session.user.id), ref).result
+        if (!authSessionLifecycle.isCurrent(ref.serverId, authVersion)) {
+            return@withStorageErrorMapping unauthorized(ref.serverId)
+        }
+        refreshDetail(session, CacheScope(ref.serverId, session.user.id), ref, authVersion).result
     }
 
     override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = observeRealtimeResource(
@@ -788,11 +794,23 @@ class CachingMediaRepository internal constructor(
         session: DatasourceAuthSession,
         scope: CacheScope,
         ref: MediaRef,
+        expectedAuthVersion: Long? = null,
     ): RealtimeRefresh<MediaDetail> =
         when (val result = datasource.details(session, ref)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
-                when (writes.writeCachedDetail(scope, session.fingerprint(), ref, result.value, responseReceivedAtEpochMs)) {
+                when (
+                    writes.writeCachedDetail(
+                        scope = scope,
+                        expectedFingerprint = session.fingerprint(),
+                        ref = ref,
+                        detail = result.value,
+                        responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                        canCommit = {
+                            expectedAuthVersion == null || authSessionLifecycle.isCurrent(ref.serverId, expectedAuthVersion)
+                        },
+                    )
+                ) {
                     CacheWriteOutcome.Committed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = true)
                     CacheWriteOutcome.Failed -> RealtimeRefresh(DomainResult.Success(result.value), cacheCommitted = false)
                     CacheWriteOutcome.Rejected -> RealtimeRefresh(

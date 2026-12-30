@@ -13,7 +13,9 @@ import kotlin.test.assertSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +34,7 @@ import me.paxton.yanamix.data.playback.PlaybackTracksCacheStore
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.PreparedPlayback
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
+import me.paxton.yanamix.data.server.AuthSessionLifecycle
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationStore
@@ -55,6 +58,7 @@ import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -251,6 +255,84 @@ class DataModuleTest {
             assertEquals(1, second.media.episodeContext?.currentIndex)
             // Warm-cache switch reused PlaybackSeriesDetailCache with zero additional series fetches.
             assertEquals(1, datasource.detailRefs.count { it == seriesRef })
+        } finally {
+            koin.get<PendingOperationSynchronizer>().stop()
+            stopKoin()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun productionModuleSharesAuthSessionLifecycleBetweenServerRepositoryAndPlaybackUseCase() = runTest {
+        val serverId = ServerId("server-1")
+        val movieRef = MediaRef(serverId, MediaId("movie-1"))
+        val datasource = PlaybackCapableFakeDatasource(
+            detailsByRef = mapOf(
+                movieRef to MediaDetail(ref = movieRef, title = "Movie 1", type = MediaType.Movie),
+            ),
+        )
+        val (driver, cache) = inMemoryCache()
+        val pausedInInstallCheck = CompletableDeferred<Unit>()
+        val releaseInstallCheck = CompletableDeferred<Unit>()
+        var tokenReadCount = 0
+        val gatedTokenStore = object : TokenStore {
+            private val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String): String? {
+                val sampled = values[key]
+                tokenReadCount += 1
+                if (tokenReadCount == 3) {
+                    pausedInInstallCheck.complete(Unit)
+                    releaseInstallCheck.await()
+                }
+                return sampled
+            }
+
+            override suspend fun write(key: String, value: String?) {
+                if (value == null) values.remove(key) else values[key] = value
+            }
+        }
+        val koin = startKoin {
+            modules(
+                productionSupportModule(),
+                dataRealServerModule,
+                module {
+                    single<MediaDatasource> { datasource }
+                    single<TokenStore> { gatedTokenStore }
+                    single<SqlDriver> { driver }
+                    single { cache }
+                },
+            )
+        }.koin
+        try {
+            assertSame(cache, koin.get<YanamixCache>())
+            assertSame(driver, koin.get<SqlDriver>())
+            assertSame(gatedTokenStore, koin.get<TokenStore>())
+            val authLifecycle = koin.get<AuthSessionLifecycle>()
+            val initialVersion = authLifecycle.currentVersion(serverId)
+
+            koin.get<SettingsStore>().writeString(
+                "emby.servers",
+                "{\"servers\":[{\"id\":\"server-1\",\"name\":\"One\",\"baseUrl\":\"https://one.example.test\",\"type\":\"Emby\"," +
+                    "\"session\":{\"sessionId\":\"session-1\",\"userId\":\"user-1\",\"userName\":\"Demo\"}}]}",
+            )
+            gatedTokenStore.write(
+                me.paxton.yanamix.data.server.RealServerRepository.tokenKey(serverId),
+                "token-1",
+            )
+
+            val playbackUseCase = assertIs<RealPlaybackUseCase>(koin.get<PlaybackUseCase>())
+            val prepareDeferred = async {
+                playbackUseCase.prepare(PlaybackPrepareRequest(movieRef, resume = false))
+            }
+            pausedInInstallCheck.await()
+
+            val logoutResult = koin.get<me.paxton.yanamix.domain.repository.ServerRepository>().logout(serverId)
+            assertIs<DomainResult.Success<Unit>>(logoutResult)
+            assertTrue(authLifecycle.currentVersion(serverId) > initialVersion)
+
+            releaseInstallCheck.complete(Unit)
+            val prepareResult = assertIs<DomainResult.Failure>(prepareDeferred.await())
+            assertIs<PlaybackError.AuthenticationExpired>(prepareResult.error)
         } finally {
             koin.get<PendingOperationSynchronizer>().stop()
             stopKoin()
