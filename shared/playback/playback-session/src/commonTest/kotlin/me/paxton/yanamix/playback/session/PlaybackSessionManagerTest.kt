@@ -6,9 +6,15 @@ import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
@@ -529,10 +535,129 @@ class PlaybackSessionManagerTest {
         // Client playback session IDs are non-blank, unique per session, and never replace Emby playSessionId.
         assertEquals(4, stops.mapNotNull { it.second }.toSet().size)
         assertEquals(listOf("play-session-1", "play-session-1", "play-session-1", "play-session-1"), stops.map { it.first.playSessionId })
+        // Queue mode: local enqueue drives local effective projection only; remote reconciliation
+        // event is emitted by PendingOperationSynchronizer after completeStop commits.
+        assertEquals(emptyList(), recordedEvents)
+    }
+
+    @Test
+    fun directReporterPathStillEmitsPlaybackProgressChangedWithoutStopSink() {
+        val reporter = FakePlaybackReporter()
+        val recordedEvents = mutableListOf<DataChangeEvent>()
+        val bus = object : DataChangeBus {
+            override val events = kotlinx.coroutines.flow.MutableSharedFlow<DataChangeEvent>()
+            override fun emit(event: DataChangeEvent) {
+                recordedEvents += event
+            }
+        }
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            dataChangeBus = bus,
+        )
+
+        val s1 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("d1"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(s1, 5.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(s1, 45.seconds) })
+
+        val s2 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("d2"), reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(s2, 5.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportCompleted(s2, 10.minutes) })
+
         assertEquals<List<DataChangeEvent>>(
-            listOf("m1", "m2", "m3", "m4").map { DataChangeEvent.PlaybackProgressChanged(mediaRef(it)) },
+            listOf(
+                DataChangeEvent.PlaybackProgressChanged(mediaRef("d1")),
+                DataChangeEvent.PlaybackProgressChanged(mediaRef("d2")),
+            ),
             recordedEvents,
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun episodeSwitchAndCloseWhileAwaitingStopConfirmationEndWaitPreserveProgressAndKeepNewSessionIntact() = runTest {
+        val reporter = FakePlaybackReporter()
+        val stops = mutableListOf<PlaybackStopReport>()
+        val awaitEntered = CompletableDeferred<Unit>()
+        val awaitGate = CompletableDeferred<DomainResult<Unit>>()
+        var nextOpId = 1L
+        val manager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            stopSink = object : PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<PlaybackStopReceipt> {
+                    stops += report
+                    return DomainResult.Success(
+                        PlaybackStopReceipt(nextOpId++, report.serverId, report.userId, clientPlaybackSessionId),
+                    )
+                }
+
+                override suspend fun awaitConfirmation(receipt: PlaybackStopReceipt): DomainResult<Unit> {
+                    awaitEntered.complete(Unit)
+                    return awaitGate.await()
+                }
+            },
+        )
+
+        val s1 = assertSuccess(manager.prepare(request(ref = mediaRef("ep1"), reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(s1, 5.seconds))
+
+        val completedJob = async { manager.reportCompleted(s1, 10.minutes) }
+        awaitEntered.await()
+
+        // Final progress was already durably persisted before confirmation wait began.
+        assertEquals(listOf(MediaId("ep1") to 10.minutes), stops.map { it.mediaId to it.position })
+
+        // User manually switches to ep2 while ep1 is still awaiting server confirmation.
+        val s2 = assertSuccess(manager.prepare(request(ref = mediaRef("ep2"), reporter = reporter))).ref
+        runCurrent()
+
+        // Old session wait must end immediately (not hang waiting for awaitGate) and return Failure.
+        assertTrue(completedJob.isCompleted, "Old session confirmation wait should end when replaced by ep2")
+        assertIs<DomainResult.Failure>(completedJob.await())
+
+        // New session ep2 must remain active and unaffected by ep1's completion/cancellation.
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(s2, 0.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(s2, 30.seconds))
+        assertEquals(
+            listOf(MediaId("ep1") to 10.minutes, MediaId("ep2") to 30.seconds),
+            stops.map { it.mediaId to it.position },
+        )
+
+        // Exit case: close(s3) while reportCompleted(s3) is awaiting confirmation ends wait without duplicating stop.
+        val exitAwaitEntered = CompletableDeferred<Unit>()
+        val exitAwaitGate = CompletableDeferred<DomainResult<Unit>>()
+        val exitStops = mutableListOf<PlaybackStopReport>()
+        val exitManager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            stopSink = object : PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<PlaybackStopReceipt> {
+                    exitStops += report
+                    return DomainResult.Success(
+                        PlaybackStopReceipt(99L, report.serverId, report.userId, clientPlaybackSessionId),
+                    )
+                }
+
+                override suspend fun awaitConfirmation(receipt: PlaybackStopReceipt): DomainResult<Unit> {
+                    exitAwaitEntered.complete(Unit)
+                    return exitAwaitGate.await()
+                }
+            },
+        )
+        val s3 = assertSuccess(exitManager.prepare(request(ref = mediaRef("ep3"), reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(exitManager.reportStarted(s3, 1.seconds))
+        val exitCompletedJob = async { exitManager.reportCompleted(s3, 10.minutes) }
+        exitAwaitEntered.await()
+
+        assertIs<DomainResult.Success<Unit>>(exitManager.close(s3))
+        runCurrent()
+        assertTrue(exitCompletedJob.isCompleted, "close() during wait must end confirmation wait immediately")
+        assertIs<DomainResult.Failure>(exitCompletedJob.await())
+        assertEquals(listOf(MediaId("ep3") to 10.minutes), exitStops.map { it.mediaId to it.position })
     }
 
     @Test

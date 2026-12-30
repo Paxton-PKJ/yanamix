@@ -27,6 +27,7 @@ suspend fun PendingOperationStore.enqueueStop(
     report: PlaybackStopReport,
     lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
     clientPlaybackSessionId: String? = null,
+    onCommitted: (PendingOperationRecord) -> Unit = {},
 ): PendingOperationRecord = enqueueStopForSessionInternal(
     input = PendingOperationInput(
         serverId = report.serverId.value,
@@ -45,6 +46,7 @@ suspend fun PendingOperationStore.enqueueStop(
         ),
     ),
     clientPlaybackSessionId = clientPlaybackSessionId,
+    onCommitted = onCommitted,
 )
 
 internal fun decodePendingStopPayload(payload: String): PendingStopPayload =

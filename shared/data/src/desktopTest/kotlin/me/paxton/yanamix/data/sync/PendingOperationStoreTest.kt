@@ -1306,6 +1306,71 @@ class PendingOperationStoreTest {
         assertEquals(PendingOperationState.InFlight, store.operationById(stop2.id)?.state)
     }
 
+    @Test
+    fun terminatedPlaybackSessionsPreservesLateProgressIsolationAfterCompleteStopAndReleasesDeterministically() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 2_000L })
+        val server = me.paxton.yanamix.domain.id.ServerId("server-1")
+        val user = me.paxton.yanamix.domain.id.UserId("user-1")
+        val media1 = me.paxton.yanamix.domain.id.MediaId("media-term-1")
+        val media2 = me.paxton.yanamix.domain.id.MediaId("media-term-2")
+
+        // Session s1 stops on media1 and completes quickly online.
+        val stop1 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media1,
+                position = 40_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 2_000L,
+            clientPlaybackSessionId = "session-1",
+        )
+        assertEquals(1, store.terminatedPlaybackSessionCountForTest())
+        store.markInFlight(stop1.id)
+        assertTrue(store.completeStop(stop1.id, 40_000L, 60_000L, 2_000L, 2_500L))
+
+        // Late SetProgress from s1 arriving right after fast completeStop MUST still be suppressed.
+        val lateProgress1 = store.enqueueProgressForSession(
+            me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                serverId = server, userId = user, mediaId = media1,
+                position = 15_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            clientPlaybackSessionId = "session-1",
+            lastPlayedEpochMs = 2_600L,
+        )
+        assertNull(lateProgress1)
+        assertEquals(0L, store.countByBucket("server-1", "user-1", "media-term-1"))
+
+        // Once a subsequent session s2 commits a stop, inactive completed s1 is released while s2 stays protected.
+        val stop2 = store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = server, userId = user, mediaId = media2,
+                position = 50_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+            ),
+            lastPlayedEpochMs = 3_000L,
+            clientPlaybackSessionId = "session-2",
+        )
+        assertEquals(1, store.terminatedPlaybackSessionCountForTest())
+        assertNull(
+            store.enqueueProgressForSession(
+                me.paxton.yanamix.datasource.api.PlaybackProgressReport(
+                    serverId = server, userId = user, mediaId = media2,
+                    position = 20_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                ),
+                clientPlaybackSessionId = "session-2",
+                lastPlayedEpochMs = 3_100L,
+            ),
+        )
+        assertNotNull(store.operationById(stop2.id))
+
+        // deleteByServer immediately releases all entries for that server.
+        store.deleteByServer("server-1")
+        assertEquals(0, store.terminatedPlaybackSessionCountForTest())
+    }
+
     /**
      * ADR-0051 v1.2 主判据之一：队列的全部落库工作必须跑在注入的存储上下文上，而不是调用方线程。
      *

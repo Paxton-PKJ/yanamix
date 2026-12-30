@@ -245,7 +245,11 @@ fun PlayerRoute(
                             tryAutoPlayNext(bridge)
                         }
                         is DomainResult.Failure -> {
-                            error = result.error.message
+                            // 仅当本 bridge 仍是当前会话时才展示错误；换集/退出已切换掉旧 bridge 时，
+                            // 旧会话的迟到失败结果不得污染新集状态。
+                            if (eventBridge === bridge) {
+                                error = result.error.message
+                            }
                             // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
                             // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
                             // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。

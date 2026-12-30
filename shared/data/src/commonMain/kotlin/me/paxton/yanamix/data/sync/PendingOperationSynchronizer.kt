@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.sync
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -8,9 +9,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -114,15 +117,21 @@ class PendingOperationSynchronizer(
     fun close() {
         scope.cancel()
         wakeups.close()
-        failAllStopWaiters(DomainError.ExternalFailure("PendingOperationSynchronizer closed."))
+        failAllStopWaiters(
+            error = DomainError.ExternalFailure("PendingOperationSynchronizer closed."),
+            markClosed = true,
+        )
     }
 
     private val wakeups = Channel<Unit>(Channel.UNLIMITED)
     private var worker: Job? = null
     private var blockedServersRestored = false
-    private val stopConfirmationMutex = Mutex()
-    private val stopConfirmationWaiters = mutableMapOf<Long, MutableList<StopConfirmationWaiter>>()
-    private val completedStopOutcomes = mutableMapOf<Long, RecordedStopOutcome>()
+    // Lock-free atomic state for stop confirmation waiters, early-arrival outcomes, and
+    // unawaited manual stop operation IDs. Using MutableStateFlow avoids tryLock() failure
+    // branches in non-suspending stop()/close() and lets store.completeStop's onCommitted hook
+    // publish Confirmed before store.writeMutex is released.
+    private val stopConfirmationState = MutableStateFlow(StopConfirmationState())
+    private val bucketDrainSignals = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /**
      * 阻塞状态的唯一临界区：会话代际判定 + 阻塞键写入（[block]）与代际推进 + 清除（[onSessionUpdated]、
@@ -181,87 +190,201 @@ class PendingOperationSynchronizer(
     fun stop() {
         worker?.cancel()
         worker = null
-        failAllStopWaiters(DomainError.ExternalFailure("PendingOperationSynchronizer stopped."))
+        failAllStopWaiters(
+            error = DomainError.ExternalFailure("PendingOperationSynchronizer stopped."),
+            markClosed = false,
+        )
     }
+
+    /**
+     * Marks a queued [PendingOperationKind.ReportStop] whose caller will never invoke
+     * [awaitStopConfirmation] (e.g. manual stop, close, or session replacement) so its outcome
+     * is never retained in [StopConfirmationState.completedOutcomes].
+     */
+    fun markStopUnawaited(operationId: Long) {
+        stopConfirmationState.update { state ->
+            if (state.closed) {
+                state
+            } else {
+                state.copy(
+                    completedOutcomes = state.completedOutcomes - operationId,
+                    ignoredOperationIds = state.ignoredOperationIds + operationId,
+                )
+            }
+        }
+    }
+
+    internal fun completedStopOutcomeCountForTest(): Int =
+        stopConfirmationState.value.completedOutcomes.size
 
     /**
      * Waits for the server confirmation outcome of one specific queued [PendingOperationKind.ReportStop],
      * bound to `(operationId, serverId, userId, clientPlaybackSessionId)`.
      *
-     * Never waits across retry backoff or offline recovery: returns [DomainResult.Failure]
-     * immediately when offline, scope-blocked, failed, cancelled/missing, or upon entering retry.
+     * Never waits across retry backoff (of either this row or an earlier row in the same bucket)
+     * or offline recovery: returns [DomainResult.Failure] immediately when offline, scope-blocked,
+     * failed, cancelled/cleared/superseded/missing, closed, or upon entering retry.
      * Handles the race where the synchronizer finishes the operation before this waiter registers.
      */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     suspend fun awaitStopConfirmation(key: StopConfirmationKey): DomainResult<Unit> {
         val deferred = CompletableDeferred<StopConfirmationOutcome>()
         val waiter = StopConfirmationWaiter(key, deferred)
-        val alreadyRecorded = stopConfirmationMutex.withLock {
-            val recorded = completedStopOutcomes[key.operationId]
-            if (recorded != null && recorded.matches(key)) {
-                recorded.outcome
+        var immediateOutcome: StopConfirmationOutcome? = null
+        stopConfirmationState.update { state ->
+            if (state.closed) {
+                immediateOutcome = StopConfirmationOutcome.NotConfirmed(
+                    DomainError.ExternalFailure("PendingOperationSynchronizer closed."),
+                )
+                state
             } else {
-                stopConfirmationWaiters.getOrPut(key.operationId) { mutableListOf() }.add(waiter)
-                null
+                val recorded = state.completedOutcomes[key.operationId]
+                if (recorded != null && recorded.matches(key)) {
+                    immediateOutcome = recorded.outcome
+                    // Explicit release on consumption: early-arrival outcome is consumed once.
+                    state.copy(completedOutcomes = state.completedOutcomes - key.operationId)
+                } else {
+                    immediateOutcome = null
+                    val updatedList = (state.waiters[key.operationId] ?: emptyList()) + waiter
+                    state.copy(waiters = state.waiters + (key.operationId to updatedList))
+                }
             }
         }
-        if (alreadyRecorded != null) {
-            return alreadyRecorded.toDomainResult()
-        }
+        immediateOutcome?.let { return it.toDomainResult() }
 
         try {
-            if (!networkMonitor.currentState.isOnline) {
-                return DomainResult.Failure(
-                    DomainError.NetworkFailure("Network is offline; stop report cannot be confirmed now."),
-                )
-            }
-            if (isScopeBlocked(key.serverId, key.userId)) {
-                return DomainResult.Failure(
-                    DomainError.Unauthorized("Server authentication is blocked until its session is updated."),
-                )
-            }
-            val row = store.operationById(key.operationId)
-            if (row == null) {
-                val recordedAfterCheck = stopConfirmationMutex.withLock {
-                    completedStopOutcomes[key.operationId]?.takeIf { it.matches(key) }?.outcome
-                }
-                return recordedAfterCheck?.toDomainResult()
-                    ?: DomainResult.Failure(
-                        DomainError.ExternalFailure("Queued stop operation is no longer active."),
-                    )
-            }
-            when (row.state) {
-                PendingOperationState.Failed -> {
-                    return DomainResult.Failure(
-                        DomainError.ExternalFailure(row.lastErrorDetail ?: "Queued stop operation failed."),
-                    )
-                }
-                PendingOperationState.Pending -> {
-                    if (row.lastErrorKind == blockedErrorKind) {
-                        return DomainResult.Failure(
+            return coroutineScope {
+                val evaluationMutex = Mutex()
+                suspend fun evaluateCurrentState(): StopConfirmationOutcome? = evaluationMutex.withLock {
+                    if (deferred.isCompleted) return@withLock deferred.getCompleted()
+                    if (stopConfirmationState.value.closed) {
+                        return@withLock StopConfirmationOutcome.NotConfirmed(
+                            DomainError.ExternalFailure("PendingOperationSynchronizer closed."),
+                        )
+                    }
+                    if (!networkMonitor.currentState.isOnline) {
+                        return@withLock StopConfirmationOutcome.NotConfirmed(
+                            DomainError.NetworkFailure("Network is offline; stop report cannot be confirmed now."),
+                        )
+                    }
+                    if (isScopeBlocked(key.serverId, key.userId)) {
+                        return@withLock StopConfirmationOutcome.NotConfirmed(
                             DomainError.Unauthorized(
-                                row.lastErrorDetail
-                                    ?: "Server authentication is blocked until its session is updated.",
+                                "Server authentication is blocked until its session is updated.",
                             ),
                         )
                     }
-                    if (row.nextAttemptAtEpochMs != null && row.nextAttemptAtEpochMs > clock()) {
-                        return DomainResult.Failure(
-                            DomainError.NetworkFailure(
-                                row.lastErrorDetail ?: "Queued stop operation entered retry backoff.",
-                            ),
+                    val row = store.operationById(key.operationId)
+                    if (row == null) {
+                        if (deferred.isCompleted) return@withLock deferred.getCompleted()
+                        val recordedAfterCheck = consumeRecordedOutcome(key)
+                        return@withLock recordedAfterCheck ?: StopConfirmationOutcome.NotConfirmed(
+                            DomainError.ExternalFailure("Queued stop operation is no longer active."),
                         )
                     }
+                    when (row.state) {
+                        PendingOperationState.Failed -> {
+                            return@withLock StopConfirmationOutcome.NotConfirmed(
+                                DomainError.ExternalFailure(
+                                    row.lastErrorDetail ?: "Queued stop operation failed.",
+                                ),
+                            )
+                        }
+                        PendingOperationState.Pending -> {
+                            if (row.lastErrorKind == blockedErrorKind) {
+                                return@withLock StopConfirmationOutcome.NotConfirmed(
+                                    DomainError.Unauthorized(
+                                        row.lastErrorDetail
+                                            ?: "Server authentication is blocked until its session is updated.",
+                                    ),
+                                )
+                            }
+                            val now = clock()
+                            if (row.nextAttemptAtEpochMs != null && row.nextAttemptAtEpochMs > now) {
+                                return@withLock StopConfirmationOutcome.NotConfirmed(
+                                    DomainError.NetworkFailure(
+                                        row.lastErrorDetail ?: "Queued stop operation entered retry backoff.",
+                                    ),
+                                )
+                            }
+                            // FIFO bucket head check: if an earlier Pending operation in the same
+                            // bucket is in retry backoff or blocked, drainBucket will exit early
+                            // without reaching this ReportStop, so fail immediately instead of hanging.
+                            val bucketPending = store.pendingByBucket(row.serverId, row.userId, row.entityId)
+                            val blockingPredecessor = bucketPending.firstOrNull { op ->
+                                op.id < row.id && (
+                                    op.lastErrorKind == blockedErrorKind ||
+                                        (op.nextAttemptAtEpochMs != null && op.nextAttemptAtEpochMs > now)
+                                    )
+                            }
+                            if (blockingPredecessor != null) {
+                                return@withLock if (blockingPredecessor.lastErrorKind == blockedErrorKind) {
+                                    StopConfirmationOutcome.NotConfirmed(
+                                        DomainError.Unauthorized(
+                                            blockingPredecessor.lastErrorDetail
+                                                ?: "Earlier queued operation in bucket is blocked on authentication.",
+                                        ),
+                                    )
+                                } else {
+                                    StopConfirmationOutcome.NotConfirmed(
+                                        DomainError.NetworkFailure(
+                                            blockingPredecessor.lastErrorDetail
+                                                ?: "Earlier queued operation in bucket is in retry backoff.",
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        PendingOperationState.InFlight -> Unit
+                    }
+                    null
                 }
-                PendingOperationState.InFlight -> Unit
+
+                // Subscribe synchronously (UNDISPATCHED) before the initial check so no store,
+                // network, block, or bucket-drain transition between check and await can be missed.
+                val observerJobs = listOf(
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        store.stateChanges.collect {
+                            evaluateCurrentState()?.let { deferred.complete(it) }
+                        }
+                    },
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        networkMonitor.state.collect { state ->
+                            if (!state.isOnline) {
+                                evaluateCurrentState()?.let { deferred.complete(it) }
+                            }
+                        }
+                    },
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        blockedScopes.collect { scopes ->
+                            if (BlockedScope(key.serverId, key.userId) in scopes) {
+                                evaluateCurrentState()?.let { deferred.complete(it) }
+                            }
+                        }
+                    },
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        bucketDrainSignals.collect {
+                            evaluateCurrentState()?.let { deferred.complete(it) }
+                        }
+                    },
+                )
+                try {
+                    evaluateCurrentState()?.let { deferred.complete(it) }
+                    deferred.await().toDomainResult()
+                } finally {
+                    observerJobs.forEach { it.cancel() }
+                }
             }
-            return deferred.await().toDomainResult()
         } finally {
-            stopConfirmationMutex.withLock {
-                val list = stopConfirmationWaiters[key.operationId]
-                if (list != null) {
-                    list.remove(waiter)
-                    if (list.isEmpty()) stopConfirmationWaiters.remove(key.operationId)
+            stopConfirmationState.update { state ->
+                val list = state.waiters[key.operationId] ?: return@update state
+                val remaining = list.filterNot { it === waiter }
+                val updatedWaiters = if (remaining.isEmpty()) {
+                    state.waiters - key.operationId
+                } else {
+                    state.waiters + (key.operationId to remaining)
                 }
+                state.copy(waiters = updatedWaiters)
             }
         }
     }
@@ -297,6 +420,10 @@ class PendingOperationSynchronizer(
             blockedScopes.update { scopes -> scopes.filterNot { it.serverId == serverId.value }.toSet() }
             _blockedServers.update { it - serverId.value }
         }
+        failStopWaitersForServer(
+            serverId = serverId.value,
+            error = DomainError.ExternalFailure("Server ${serverId.value} was discarded."),
+        )
     }
 
     private fun advanceSessionGeneration(serverId: String) {
@@ -373,15 +500,28 @@ class PendingOperationSynchronizer(
                         // P5p.5a（ADR-0068 v1.13）：单条操作落库失败——异常已中断该桶的循环
                         // （停桶，与 Retry 停桶同形态，不改 FIFO）；其它桶继续。行保持 InFlight，
                         // 下一次唤醒经 recoverInFlight 重置后重发（HTTP 幂等）。
+                        val commitError = DomainError.StorageFailure(
+                            e.cause?.message ?: e.message ?: "Queued operation commit failed.",
+                        )
                         if (e.operation.kind == PendingOperationKind.ReportStop) {
                             publishStopOutcome(
                                 e.operation,
-                                StopConfirmationOutcome.NotConfirmed(
-                                    DomainError.StorageFailure(e.cause?.message ?: e.message ?: "Stop commit failed."),
-                                ),
+                                StopConfirmationOutcome.NotConfirmed(commitError),
                             )
                         }
+                        // An earlier operation's commit failure also stops this bucket; fail any
+                        // queued ReportStop in the same bucket so natural completion does not hang.
+                        store.pendingByBucket(bucket.serverId, bucket.userId, bucket.entityId)
+                            .filter { it.kind == PendingOperationKind.ReportStop }
+                            .forEach { stopOp ->
+                                publishStopOutcome(
+                                    stopOp,
+                                    StopConfirmationOutcome.NotConfirmed(commitError),
+                                )
+                            }
                         logCommitFailed(e.operation, e.cause ?: e)
+                    } finally {
+                        bucketDrainSignals.tryEmit(Unit)
                     }
                 }
             }
@@ -699,16 +839,41 @@ class PendingOperationSynchronizer(
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
+                var published = false
                 val completed = store.completeStop(
                     id = operation.id,
                     positionMs = positionMs,
                     durationMs = payload.durationMs,
                     lastPlayedEpochMs = lastPlayedEpochMs,
                     responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                    onCommitted = {
+                        published = true
+                        publishStopOutcome(
+                            operation = operation,
+                            outcome = StopConfirmationOutcome.Confirmed,
+                            terminalForOperation = true,
+                        )
+                    },
                 )
                 if (completed) {
-                    publishStopOutcome(operation, StopConfirmationOutcome.Confirmed)
+                    if (!published) {
+                        publishStopOutcome(
+                            operation = operation,
+                            outcome = StopConfirmationOutcome.Confirmed,
+                            terminalForOperation = true,
+                        )
+                    }
                     emitStopReconciliationEvent(session.serverId, MediaId(operation.entityId))
+                } else {
+                    publishStopOutcome(
+                        operation = operation,
+                        outcome = StopConfirmationOutcome.NotConfirmed(
+                            DomainError.ExternalFailure(
+                                "Queued stop operation could not be committed as confirmed.",
+                            ),
+                        ),
+                        terminalForOperation = true,
+                    )
                 }
                 PendingOperationDisposition.Completed
             }
@@ -737,7 +902,11 @@ class PendingOperationSynchronizer(
                     }
                     blockedDisposition
                 } else {
-                    publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(error))
+                    publishStopOutcome(
+                        operation = operation,
+                        outcome = StopConfirmationOutcome.NotConfirmed(error),
+                        terminalForOperation = true,
+                    )
                     PendingOperationDisposition.Failed(
                         errorKind = error.kindName(),
                         errorDetail = error.message,
@@ -1224,9 +1393,10 @@ class PendingOperationSynchronizer(
         }
     }
 
-    private suspend fun publishStopOutcome(
+    private fun publishStopOutcome(
         operation: PendingOperationRecord,
         outcome: StopConfirmationOutcome,
+        terminalForOperation: Boolean = false,
     ) {
         val clientPlaybackSessionId = try {
             decodePendingStopPayload(operation.payload).clientPlaybackSessionId
@@ -1236,30 +1406,102 @@ class PendingOperationSynchronizer(
         val recorded = RecordedStopOutcome(
             serverId = operation.serverId,
             userId = operation.userId,
+            entityId = operation.entityId,
             clientPlaybackSessionId = clientPlaybackSessionId,
             outcome = outcome,
         )
-        val waitersToNotify = stopConfirmationMutex.withLock {
-            completedStopOutcomes[operation.id] = recorded
-            val list = stopConfirmationWaiters[operation.id] ?: return@withLock emptyList()
-            val matched = list.filter { recorded.matches(it.key) }
-            list.removeAll(matched)
-            if (list.isEmpty()) stopConfirmationWaiters.remove(operation.id)
-            matched
+        var waitersToNotify: List<StopConfirmationWaiter> = emptyList()
+        stopConfirmationState.update { state ->
+            val list = state.waiters[operation.id].orEmpty()
+            val (matched, remaining) = list.partition { recorded.matches(it.key) }
+            waitersToNotify = matched
+            val updatedWaiters = if (remaining.isEmpty()) {
+                state.waiters - operation.id
+            } else {
+                state.waiters + (operation.id to remaining)
+            }
+            val isIgnored = operation.id in state.ignoredOperationIds
+            val updatedIgnored = if (isIgnored && terminalForOperation) {
+                state.ignoredOperationIds - operation.id
+            } else {
+                state.ignoredOperationIds
+            }
+            // Evict older unconsumed outcomes for the same (serverId, userId, entityId) bucket.
+            val prunedOutcomes = state.completedOutcomes.filterNot { (existingId, existing) ->
+                existingId < operation.id &&
+                    existing.serverId == operation.serverId &&
+                    existing.userId == operation.userId &&
+                    existing.entityId == operation.entityId
+            }
+            // Explicit release rules for completedOutcomes:
+            // - Never store for unawaited manual stops (ignoredOperationIds).
+            // - Never store when already delivered to a registered waiter.
+            // - Otherwise retain until consumed once by awaitStopConfirmation, superseded by a
+            //   newer stop in the same bucket, discarded with its server, or cleared on stop/close.
+            val updatedOutcomes = if (state.closed || isIgnored || matched.isNotEmpty()) {
+                prunedOutcomes - operation.id
+            } else {
+                prunedOutcomes + (operation.id to recorded)
+            }
+            state.copy(
+                waiters = updatedWaiters,
+                completedOutcomes = updatedOutcomes,
+                ignoredOperationIds = updatedIgnored,
+            )
         }
         waitersToNotify.forEach { it.deferred.complete(outcome) }
     }
 
-    private fun failAllStopWaiters(error: DomainError) {
-        val outcome = StopConfirmationOutcome.NotConfirmed(error)
-        if (stopConfirmationMutex.tryLock()) {
-            try {
-                stopConfirmationWaiters.values.flatten().forEach { it.deferred.complete(outcome) }
-                stopConfirmationWaiters.clear()
-            } finally {
-                stopConfirmationMutex.unlock()
+    private fun consumeRecordedOutcome(key: StopConfirmationKey): StopConfirmationOutcome? {
+        var matchedOutcome: StopConfirmationOutcome? = null
+        stopConfirmationState.update { state ->
+            val recorded = state.completedOutcomes[key.operationId]
+            if (recorded != null && recorded.matches(key)) {
+                matchedOutcome = recorded.outcome
+                state.copy(completedOutcomes = state.completedOutcomes - key.operationId)
+            } else {
+                matchedOutcome = null
+                state
             }
         }
+        return matchedOutcome
+    }
+
+    private fun failAllStopWaiters(
+        error: DomainError,
+        markClosed: Boolean = false,
+    ) {
+        val previous = stopConfirmationState.getAndUpdate { state ->
+            state.copy(
+                closed = state.closed || markClosed,
+                waiters = emptyMap(),
+                completedOutcomes = emptyMap(),
+                ignoredOperationIds = emptySet(),
+            )
+        }
+        val outcome = StopConfirmationOutcome.NotConfirmed(error)
+        previous.waiters.values.flatten().forEach { it.deferred.complete(outcome) }
+    }
+
+    private fun failStopWaitersForServer(serverId: String, error: DomainError) {
+        var matchedWaiters: List<StopConfirmationWaiter> = emptyList()
+        stopConfirmationState.update { state ->
+            val matched = mutableListOf<StopConfirmationWaiter>()
+            val remainingWaiters = buildMap<Long, List<StopConfirmationWaiter>> {
+                state.waiters.forEach { (opId, list) ->
+                    val (toFail, toKeep) = list.partition { it.key.serverId == serverId }
+                    matched += toFail
+                    if (toKeep.isNotEmpty()) put(opId, toKeep)
+                }
+            }
+            matchedWaiters = matched
+            state.copy(
+                waiters = remainingWaiters,
+                completedOutcomes = state.completedOutcomes.filterValues { it.serverId != serverId },
+            )
+        }
+        val outcome = StopConfirmationOutcome.NotConfirmed(error)
+        matchedWaiters.forEach { it.deferred.complete(outcome) }
     }
 
     /**
@@ -1300,6 +1542,13 @@ class PendingOperationSynchronizer(
         val userId: String,
     )
 
+    private data class StopConfirmationState(
+        val closed: Boolean = false,
+        val waiters: Map<Long, List<StopConfirmationWaiter>> = emptyMap(),
+        val completedOutcomes: Map<Long, RecordedStopOutcome> = emptyMap(),
+        val ignoredOperationIds: Set<Long> = emptySet(),
+    )
+
     private data class StopConfirmationWaiter(
         val key: StopConfirmationKey,
         val deferred: CompletableDeferred<StopConfirmationOutcome>,
@@ -1308,6 +1557,7 @@ class PendingOperationSynchronizer(
     private data class RecordedStopOutcome(
         val serverId: String,
         val userId: String,
+        val entityId: String,
         val clientPlaybackSessionId: String?,
         val outcome: StopConfirmationOutcome,
     ) {

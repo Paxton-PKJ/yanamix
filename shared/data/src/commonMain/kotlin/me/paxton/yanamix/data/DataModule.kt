@@ -103,14 +103,31 @@ val dataRealServerModule get() = module {
                     report: me.paxton.yanamix.datasource.api.PlaybackStopReport,
                     clientPlaybackSessionId: String?,
                 ): me.paxton.yanamix.domain.error.DomainResult<PlaybackStopReceipt> =
+                    enqueue(
+                        report = report,
+                        clientPlaybackSessionId = clientPlaybackSessionId,
+                        expectConfirmation = false,
+                    )
+
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                    expectConfirmation: Boolean,
+                ): me.paxton.yanamix.domain.error.DomainResult<PlaybackStopReceipt> =
                     // Local terminal persistence uses minimal NonCancellable so page exit / route
                     // teardown does not drop the SQLite write, while remote confirmation below
                     // remains strictly cancellable.
                     withContext(NonCancellable) {
                         withNewTrace {
+                            val synchronizer = get<PendingOperationSynchronizer>()
                             val record = get<PendingOperationStore>().enqueueStop(
                                 report = report,
                                 clientPlaybackSessionId = clientPlaybackSessionId,
+                                onCommitted = { committed ->
+                                    if (!expectConfirmation) {
+                                        synchronizer.markStopUnawaited(committed.id)
+                                    }
+                                },
                             )
                             me.paxton.yanamix.domain.error.DomainResult.Success(
                                 PlaybackStopReceipt(

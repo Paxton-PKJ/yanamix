@@ -124,7 +124,14 @@ class PendingOperationStore(
     private val stateChangeFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     // Guarded by writeMutex: tracks client playback sessions that have already persisted a terminal
     // ReportStop so late non-terminal SetProgress writes from the same session cannot re-enqueue.
-    private val terminatedPlaybackSessions = mutableSetOf<TerminatedPlaybackSession>()
+    // Release rules (preserving late-progress isolation):
+    // 1. Marked stopRowActive=false once the session's ReportStop row leaves PendingOperation
+    //    (completeStop / cancelPending / clearQueue / discardFailed / superseded), while remaining
+    //    in the map until a subsequent stop commits so late progress arriving right after a fast
+    //    completeStop is still suppressed.
+    // 2. Inactive entries from earlier sessions are pruned when a subsequent stop commits.
+    // 3. All entries for a server are immediately removed on deleteByServer(serverId).
+    private val terminatedPlaybackSessions = mutableMapOf<TerminatedPlaybackSession, TerminatedSessionRecord>()
     // Guarded by writeMutex: highest confirmed playback/watched intent id per bucket so a stale
     // late-completing stop/progress cannot overwrite a newer confirmed session or watched state.
     private val maxConfirmedPlaybackOrWatchedId = mutableMapOf<PendingOperationBucket, Long>()
@@ -215,17 +222,25 @@ class PendingOperationStore(
                         }
                     }
                 },
-                afterCommitInTransaction = {
-                    if (clientPlaybackSessionId != null) {
-                        terminatedPlaybackSessions.add(
-                            TerminatedPlaybackSession(
-                                serverId = input.serverId,
-                                userId = input.userId,
-                                entityId = input.entityId,
-                                clientPlaybackSessionId = clientPlaybackSessionId,
-                            ),
+                afterCommitInTransaction = { record, replacedPendingId ->
+                    if (replacedPendingId != null) {
+                        markTerminatedStopRowInactiveLocked(replacedPendingId)
+                    }
+                    val currentSession = clientPlaybackSessionId?.let { sessionId ->
+                        TerminatedPlaybackSession(
+                            serverId = input.serverId,
+                            userId = input.userId,
+                            entityId = input.entityId,
+                            clientPlaybackSessionId = sessionId,
                         )
                     }
+                    if (currentSession != null) {
+                        terminatedPlaybackSessions[currentSession] = TerminatedSessionRecord(
+                            stopOperationId = record.id,
+                            stopRowActive = true,
+                        )
+                    }
+                    pruneInactiveTerminatedSessionsLocked(exceptSession = currentSession)
                 },
             )
         }
@@ -235,12 +250,13 @@ class PendingOperationStore(
         input: PendingOperationInput,
         onCommitted: (PendingOperationRecord) -> Unit,
         beforeEnqueueInTransaction: (me.paxton.yanamix.data.cache.PendingOperationQueries) -> Unit = {},
-        afterCommitInTransaction: () -> Unit = {},
+        afterCommitInTransaction: (PendingOperationRecord, Long?) -> Unit = { _, _ -> },
     ): PendingOperationRecord {
         val now = clock()
         val coalesceKey = input.coalesceKey()
         var result: PendingOperationRecord? = null
         var coalesced = false
+        var replacedPendingId: Long? = null
         var admission: LocalMembershipAdmission? = null
         cache.transaction {
             val queries = cache.pendingOperationQueries
@@ -251,6 +267,7 @@ class PendingOperationStore(
                 // the single ordering source for overlay precedence and FIFO replay. Preserve the
                 // original creation time and accumulated attempts so repeated progress updates do not
                 // reset backoff; retain a durable Blocked marker until session recovery clears it.
+                replacedPendingId = pending.id
                 queries.deleteCoalescedPending(pending.id)
                 queries.insertReplacement(
                     server_id = pending.server_id,
@@ -290,7 +307,9 @@ class PendingOperationStore(
                 episodeSummaryMaterializer,
             )
             afterCommit {
-                afterCommitInTransaction()
+                result?.let { committedRecord ->
+                    afterCommitInTransaction(committedRecord, replacedPendingId)
+                }
                 if (admission?.isAdmitted != true) {
                     logMembershipSkip(input.kind, admission)
                 }
@@ -300,10 +319,11 @@ class PendingOperationStore(
         // P5p.5a（ADR-0068 v1.13）：入队成功留证（kind/entityId/是否合并/准入结果）——
         // 「离线操作没有变化」类问题需要先确认意图确实落了队。事务已提交，此处只读内存。
         logEnqueued(record, coalesced, admission)
+        // ADR-0051 v1.2 §3.2 手段 1：提交之后的必要动作全部在存储块内完成，取消打断不了它们。
+        // 在唤醒同步器之前运行 onCommitted，使调用方可在同步器消费前登记不等待标记等本地元数据。
+        onCommitted(record)
         changeChannel.trySend(Unit)
         stateChangeFlow.tryEmit(Unit)
-        // ADR-0051 v1.2 §3.2 手段 1：提交之后的必要动作全部在存储块内完成，取消打断不了它们。
-        onCommitted(record)
         return record
     }
 
@@ -355,7 +375,10 @@ class PendingOperationStore(
             val queries = cache.pendingOperationQueries
             var record: PendingOperationRecord? = null
             cache.transaction {
-                if (deleteIfSuperseded(id) != null) return@transaction
+                if (deleteIfSuperseded(id) != null) {
+                    afterCommit { markTerminatedStopRowInactiveLocked(id) }
+                    return@transaction
+                }
                 queries.markRetry(
                     updated_at_epoch_ms = now,
                     next_attempt_at_epoch_ms = nextAttemptAtEpochMs,
@@ -395,6 +418,7 @@ class PendingOperationStore(
                         last_error_detail = errorDetail,
                         id = successor.id,
                     )
+                    afterCommit { markTerminatedStopRowInactiveLocked(id) }
                     return@transaction
                 }
                 queries.markBlocked(
@@ -538,6 +562,7 @@ class PendingOperationStore(
         durationMs: Long?,
         lastPlayedEpochMs: Long,
         responseReceivedAtEpochMs: Long,
+        onCommitted: () -> Unit = {},
     ): Boolean = completePlaybackPosition(
         id = id,
         expectedKind = PendingOperationKind.ReportStop,
@@ -545,6 +570,7 @@ class PendingOperationStore(
         durationMs = durationMs,
         lastPlayedEpochMs = lastPlayedEpochMs,
         responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+        onCommitted = onCommitted,
     )
 
     private suspend fun completePlaybackPosition(
@@ -554,6 +580,7 @@ class PendingOperationStore(
         durationMs: Long?,
         lastPlayedEpochMs: Long,
         responseReceivedAtEpochMs: Long,
+        onCommitted: () -> Unit = {},
     ): Boolean = writeMutex.withLock {
         withContext(storageContext) {
             var completed = false
@@ -603,6 +630,12 @@ class PendingOperationStore(
                 }
                 cache.pendingOperationQueries.markSucceeded(id)
                 completed = true
+                afterCommit {
+                    if (expectedKind == PendingOperationKind.ReportStop) {
+                        markTerminatedStopRowInactiveLocked(id)
+                    }
+                    onCommitted()
+                }
             }
             completed
         }
@@ -611,6 +644,7 @@ class PendingOperationStore(
     suspend fun deleteSuperseded(id: Long) = writeMutex.withLock {
         withContext(storageContext) {
             cache.pendingOperationQueries.deleteSuperseded(id)
+            markTerminatedStopRowInactiveLocked(id)
             stateChangeFlow.tryEmit(Unit)
         }
     }
@@ -671,8 +705,11 @@ class PendingOperationStore(
         withContext(storageContext) {
             val deleted = cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()
                 ?.state == PendingOperationState.Failed.name
-            if (deleted) cache.pendingOperationQueries.deleteFailed(id)
-            if (deleted) stateChangeFlow.tryEmit(Unit)
+            if (deleted) {
+                cache.pendingOperationQueries.deleteFailed(id)
+                markTerminatedStopRowInactiveLocked(id)
+                stateChangeFlow.tryEmit(Unit)
+            }
             deleted
         }
     }
@@ -697,6 +734,9 @@ class PendingOperationStore(
                 val queries = cache.pendingOperationQueries
                 queries.cancelPending(id)
                 cancelled = queries.selectChanges().executeAsOne() > 0
+                if (cancelled) {
+                    afterCommit { markTerminatedStopRowInactiveLocked(id) }
+                }
             }
             if (cancelled) stateChangeFlow.tryEmit(Unit)
             cancelled
@@ -716,7 +756,17 @@ class PendingOperationStore(
                 if (serverId == null) queries.clearPendingAndFailed() else queries.clearPendingAndFailedByServer(serverId)
                 cleared = queries.selectChanges().executeAsOne().toInt()
             }
-            if (cleared > 0) stateChangeFlow.tryEmit(Unit)
+            if (cleared > 0) {
+                terminatedPlaybackSessions.forEach { (session, record) ->
+                    if ((serverId == null || session.serverId == serverId) &&
+                        record.stopRowActive &&
+                        cache.pendingOperationQueries.selectById(record.stopOperationId).executeAsOneOrNull() == null
+                    ) {
+                        record.stopRowActive = false
+                    }
+                }
+                stateChangeFlow.tryEmit(Unit)
+            }
             cleared
         }
     }
@@ -724,6 +774,7 @@ class PendingOperationStore(
     suspend fun recoverInFlight(): Long = writeMutex.withLock {
         withContext(storageContext) {
             val now = clock()
+            val deletedIds = mutableListOf<Long>()
             cache.transaction {
                 val queries = cache.pendingOperationQueries
                 queries.selectInFlight().executeAsList().forEach { inFlight ->
@@ -732,11 +783,16 @@ class PendingOperationStore(
                     // uncertain older request without losing the latest user intent.
                     if (queries.selectPendingByCoalesceKey(inFlight.coalesce_key).executeAsOneOrNull() != null) {
                         queries.deleteSuperseded(inFlight.id)
+                        deletedIds += inFlight.id
                     } else {
                         queries.resetInFlightById(now, inFlight.id)
                     }
                 }
+                if (deletedIds.isNotEmpty()) {
+                    afterCommit { deletedIds.forEach(::markTerminatedStopRowInactiveLocked) }
+                }
             }
+            if (deletedIds.isNotEmpty()) stateChangeFlow.tryEmit(Unit)
             cache.pendingOperationQueries.countPending().executeAsOne()
         }
     }
@@ -744,6 +800,8 @@ class PendingOperationStore(
     suspend fun deleteByServer(serverId: String) = writeMutex.withLock {
         withContext(storageContext) {
             cache.pendingOperationQueries.deleteByServer(serverId)
+            terminatedPlaybackSessions.keys.removeAll { it.serverId == serverId }
+            maxConfirmedPlaybackOrWatchedId.keys.removeAll { it.serverId == serverId }
             stateChangeFlow.tryEmit(Unit)
         }
     }
@@ -845,6 +903,28 @@ class PendingOperationStore(
                 } catch (e: Throwable) {
                     throw PendingOperationCommitException(record, e)
                 }
+            }
+        }
+    }
+
+    internal suspend fun terminatedPlaybackSessionCountForTest(): Int = writeMutex.withLock {
+        terminatedPlaybackSessions.size
+    }
+
+    private fun markTerminatedStopRowInactiveLocked(operationId: Long) {
+        terminatedPlaybackSessions.values.forEach { record ->
+            if (record.stopOperationId == operationId) {
+                record.stopRowActive = false
+            }
+        }
+    }
+
+    private fun pruneInactiveTerminatedSessionsLocked(exceptSession: TerminatedPlaybackSession?) {
+        val iterator = terminatedPlaybackSessions.entries.iterator()
+        while (iterator.hasNext()) {
+            val (session, record) = iterator.next()
+            if (!record.stopRowActive && session != exceptSession) {
+                iterator.remove()
             }
         }
     }
@@ -972,6 +1052,11 @@ private data class TerminatedPlaybackSession(
     val userId: String,
     val entityId: String,
     val clientPlaybackSessionId: String,
+)
+
+private data class TerminatedSessionRecord(
+    var stopOperationId: Long,
+    var stopRowActive: Boolean,
 )
 
 private fun coalesceKeyFor(

@@ -239,6 +239,32 @@ class PlayerRouteAutoNextTest {
         assertTrue(f.played.isEmpty())
     }
 
+    /** 旧会话完成上报挂起并最终失败，期间用户已手动切到新集：旧失败不得导航也不得把新集覆写成错误页。 */
+    @Test
+    fun failedCompletionStrandedByManualSwitchDoesNotNavigateOrClobberNewEpisodeErrorState() = runComposeUiTest {
+        val f = AutoNextFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        f.useCase.completedReportGate = CompletableDeferred()
+        f.useCase.failReportCompleted = true
+        setContent { f.Content() }
+        waitForIdle()
+
+        f.player.completePlayback()
+        waitForIdle()
+
+        // 等待旧集确认期间用户手动切到第二集。
+        f.useCase.failReportCompleted = false
+        f.currentRef = ref("ep2")
+        waitForIdle()
+
+        // 放行旧集的失败结果。
+        f.useCase.completedReportGate!!.complete(Unit)
+        waitForIdle()
+
+        assertEquals(ref("ep2"), f.currentRef, "旧集迟到失败不得触发或破坏导航")
+        assertTrue(f.played.isEmpty(), "旧集不得自动续播")
+        onNodeWithText("重试").assertDoesNotExist()
+    }
+
     /** 完成上报失败：不导航，且失败经 route 原错误通道呈现（不假成功）。 */
     @Test
     fun failedCompletionReportDoesNotNavigateAndSurfacesTheError() = runComposeUiTest {

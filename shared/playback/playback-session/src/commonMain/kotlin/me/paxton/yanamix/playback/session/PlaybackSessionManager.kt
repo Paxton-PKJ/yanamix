@@ -66,6 +66,16 @@ interface PlaybackStopSink {
     ): DomainResult<PlaybackStopReceipt>
 
     /**
+     * Durably persists the terminal stop intent locally and indicates whether the caller intends to
+     * invoke [awaitConfirmation] for this stop (true only for natural completion under Option A).
+     */
+    suspend fun enqueue(
+        report: PlaybackStopReport,
+        clientPlaybackSessionId: String?,
+        expectConfirmation: Boolean,
+    ): DomainResult<PlaybackStopReceipt> = enqueue(report, clientPlaybackSessionId)
+
+    /**
      * Awaits the immediate server confirmation outcome of the specific stop operation represented
      * by [receipt]. Invoked only for natural completion (Option A); must not wait for future retry
      * backoff or network recovery.

@@ -3,6 +3,12 @@ package me.paxton.yanamix.playback.session
 import kotlin.time.Duration
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
@@ -35,8 +41,12 @@ class DefaultPlaybackSessionManager(
 ) : PlaybackSessionManager {
     private var activeSession: PlaybackSessionState? = null
     private var lastClosedSessionRef: PlaybackSessionRef? = null
+    private var activeConfirmationJob: Job? = null
 
     override suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession> {
+        // Switching/replacing sessions immediately cancels any previous natural-completion
+        // confirmation wait so the old session stops waiting without affecting its persisted stop.
+        activeConfirmationJob?.cancel()
         // 替换旧会话：stop 失败也丢弃旧会话，不阻断新会话。旧行为（失败即返回、旧会话保留）会让此后每次 prepare
         // 重试同一个必败的 stop（例如 token 已撤销），本单例在进程内永远无法再播放。失败原因经
         // replacedSessionStopFailure 交给调用方记录，不静默吞掉。见 docs/architecture/playback.md 与
@@ -96,12 +106,14 @@ class DefaultPlaybackSessionManager(
             )
         )) {
             is DatasourceResult.Success -> {
-                activeSession = state.copy(
-                    started = true,
-                    startFailure = null,
-                    lastKnownPosition = position,
-                    lastProgressReportedAt = reportClock.now(),
-                )
+                if (activeSession?.ref == state.ref) {
+                    activeSession = state.copy(
+                        started = true,
+                        startFailure = null,
+                        lastKnownPosition = position,
+                        lastProgressReportedAt = reportClock.now(),
+                    )
+                }
                 DomainResult.Success(Unit)
             }
             is DatasourceResult.Failure -> recordStartFailure(state, position, result.error.toPlaybackError())
@@ -139,12 +151,14 @@ class DefaultPlaybackSessionManager(
             progressSink?.enqueue(report, state.clientPlaybackSessionId)?.let { domainResult ->
                 return when (domainResult) {
                     is DomainResult.Success -> {
-                        activeSession = state.copy(
-                            lastKnownPosition = position,
-                            lastProgressReportedAt = now,
-                            lastProgressReport = progressReport,
-                            progressed = true,
-                        )
+                        if (activeSession?.ref == state.ref) {
+                            activeSession = state.copy(
+                                lastKnownPosition = position,
+                                lastProgressReportedAt = now,
+                                lastProgressReport = progressReport,
+                                progressed = true,
+                            )
+                        }
                         domainResult
                     }
                     is DomainResult.Failure -> domainResult
@@ -163,12 +177,14 @@ class DefaultPlaybackSessionManager(
             )
         }
         return result.mapReporterResult {
-            activeSession = state.copy(
-                lastKnownPosition = position,
-                lastProgressReportedAt = now,
-                lastProgressReport = progressReport,
-                progressed = true,
-            )
+            if (activeSession?.ref == state.ref) {
+                activeSession = state.copy(
+                    lastKnownPosition = position,
+                    lastProgressReportedAt = now,
+                    lastProgressReport = progressReport,
+                    progressed = true,
+                )
+            }
         }
     }
 
@@ -189,9 +205,16 @@ class DefaultPlaybackSessionManager(
         )
 
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
+        val state = activeSessionFor(session) ?: run {
+            if (lastClosedSessionRef == session) {
+                activeConfirmationJob?.cancel()
+            }
+            return closedOrMissingSession(session)
+        }
         if (!shouldReportStop(state)) {
-            activeSession = null
+            if (activeSession?.ref == state.ref) {
+                activeSession = null
+            }
             lastClosedSessionRef = state.ref
             return DomainResult.Success(Unit)
         }
@@ -270,27 +293,35 @@ class DefaultPlaybackSessionManager(
             playSessionId = state.playSessionId,
             mediaSourceId = state.mediaSourceId,
         )
-        val onLocalStopPersisted: () -> Unit = {
+        val updateSessionStateAfterStop: () -> Unit = {
             if (removeWhenStopped) {
-                activeSession = null
+                if (activeSession?.ref == state.ref) {
+                    activeSession = null
+                }
                 lastClosedSessionRef = state.ref
-            } else {
+            } else if (activeSession?.ref == state.ref) {
                 activeSession = state.copy(lastKnownPosition = position)
             }
-            // 播放结束（看完 / 中途停 / 关闭）后广播：本层无法判定 watched 真值（服务端按阈值判定），
-            // 故只通知“该 ref 的播放进度/继续观看条目可能已变”，由订阅方重读，不伪造 watched 布尔（见 ADR-0041）。
-            dataChangeBus?.emit(DataChangeEvent.PlaybackProgressChanged(state.mediaRef))
         }
         if (stopSink != null) {
             val receipt = try {
-                when (val enqueueResult = stopSink.enqueue(report, state.clientPlaybackSessionId)) {
+                when (
+                    val enqueueResult = stopSink.enqueue(
+                        report = report,
+                        clientPlaybackSessionId = state.clientPlaybackSessionId,
+                        expectConfirmation = awaitServerConfirmation,
+                    )
+                ) {
                     is DomainResult.Success -> {
-                        onLocalStopPersisted()
+                        // Queue mode: local enqueue drives local effective projection only; remote
+                        // reconciliation (DataChangeEvent.PlaybackProgressChanged) is emitted by
+                        // PendingOperationSynchronizer after completeStop commits.
+                        updateSessionStateAfterStop()
                         enqueueResult.value
                     }
                     is DomainResult.Failure -> return enqueueResult
                 }
-            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+            } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Throwable) {
                 return DomainResult.Failure(
@@ -304,8 +335,27 @@ class DefaultPlaybackSessionManager(
                 return DomainResult.Success(Unit)
             }
             return try {
-                stopSink.awaitConfirmation(receipt)
-            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                coroutineScope {
+                    val confirmationDeferred = async { stopSink.awaitConfirmation(receipt) }
+                    activeConfirmationJob = confirmationDeferred
+                    try {
+                        confirmationDeferred.await()
+                    } catch (cancellation: CancellationException) {
+                        // Distinguish outer coroutine cancellation (rethrow) from session
+                        // replacement/close cancelling only this confirmation wait.
+                        currentCoroutineContext().ensureActive()
+                        DomainResult.Failure(
+                            PlaybackError.MissingSession(
+                                "Playback session ${state.ref.id.value} was closed or replaced while awaiting stop confirmation.",
+                            ),
+                        )
+                    } finally {
+                        if (activeConfirmationJob === confirmationDeferred) {
+                            activeConfirmationJob = null
+                        }
+                    }
+                }
+            } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Throwable) {
                 DomainResult.Failure(
@@ -317,7 +367,11 @@ class DefaultPlaybackSessionManager(
             }
         }
         val reporter = state.reporter ?: return reporterUnsupported()
-        return reporter.reportStop(report).mapReporterResult(onLocalStopPersisted)
+        return reporter.reportStop(report).mapReporterResult {
+            updateSessionStateAfterStop()
+            // 无队列直接上报路径：远端 stop 已成功，广播刷新事件由订阅方重读远端状态（见 ADR-0041）。
+            dataChangeBus?.emit(DataChangeEvent.PlaybackProgressChanged(state.mediaRef))
+        }
     }
 
     private fun activeSessionFor(session: PlaybackSessionRef): PlaybackSessionState? =
