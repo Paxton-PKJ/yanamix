@@ -74,9 +74,17 @@ internal class DanmakuPanelState {
     var loadFailure: String? by mutableStateOf(null)
         private set
 
+    /** 持久化弹幕设置读取失败时的显式提示：非空表示当前使用默认占位，不写回存储。 */
+    var settingsLoadError: String? by mutableStateOf(null)
+        private set
+
     fun recordLoadFailure(reason: String) {
         updateMatchInfo(null, null)
         loadFailure = reason
+    }
+
+    fun recordSettingsLoadFailure(reason: String) {
+        settingsLoadError = reason
     }
 
     fun updateSuggestedSearchTitle(title: String?) {

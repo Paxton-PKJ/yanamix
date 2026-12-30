@@ -129,10 +129,22 @@ class DanmakuSettingsStateHolder(
                     blocklist = blocklist,
                     fonts = fonts,
                     fontId = config.fontId,
+                    loadError = null,
                     dandanplayAppId = dandanplayAppId,
                     dandanplayAppSecret = dandanplayAppSecret,
                 )
                 _state.value = initialEdits.fold(loaded) { state, transform -> transform(state) }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                // 读取失败时保留占位展示并显式提示，绝不把占位状态写回持久化存储。
+                _state.value = _state.value.copy(
+                    loadError = localizedAppText(
+                        simplifiedChinese = "弹幕设置读取失败，当前仅显示默认占位，原始配置未改动",
+                        english = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
+                    ),
+                )
+                throw error
             } finally {
                 initialized = true
                 initialEdits.clear()

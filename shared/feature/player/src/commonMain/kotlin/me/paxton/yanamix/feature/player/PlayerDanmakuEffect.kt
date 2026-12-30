@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
@@ -28,6 +29,7 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withNewTrace
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
@@ -68,13 +70,39 @@ internal fun rememberPlayerDanmakuController(
     diagnosticStrokeOff: Boolean = false,
     onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
 ): PlayerDanmakuController {
-    val config by remember(settingsRepository) { settingsRepository.observeConfig() }.collectAsState(initial = DanmakuConfig())
-    // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
-    val fonts by remember(settingsRepository) { settingsRepository.observeFonts() }.collectAsState(initial = emptyList())
-    // 屏蔽词列表：在渲染层以谓词形式即时过滤（不重拉网络、不重排轨道），D5 设置页与 D6 overlay 面板共享同一持久化源。
-    val blocklist by remember(settingsRepository) { settingsRepository.observeBlocklist() }.collectAsState(initial = emptyList())
-
     val panelState = remember { DanmakuPanelState() }
+    val latestWriteFailure by rememberUpdatedState(onSettingsWriteFailure)
+    val reportWriteFailure: (String, Throwable) -> Unit = remember(logger) {
+        { operation, error -> reportDanmakuSettingsWriteFailure(logger, latestWriteFailure, operation, error) }
+    }
+    val settingsLoadErrorText = localizedAppText(
+        simplifiedChinese = "弹幕设置读取失败，当前仅显示默认占位，原始配置未改动",
+        english = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
+    )
+    val latestSettingsLoadErrorText by rememberUpdatedState(settingsLoadErrorText)
+
+    // 观察流遇解码/存储失败时保留占位展示并显式报告失败，绝不把占位写回；Flow.catch 自动放行 CancellationException。
+    val config by remember(settingsRepository) {
+        settingsRepository.observeConfig().catch { error ->
+            panelState.recordSettingsLoadFailure(latestSettingsLoadErrorText)
+            reportWriteFailure("读取弹幕配置", error)
+        }
+    }.collectAsState(initial = DanmakuConfig())
+    // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
+    val fonts by remember(settingsRepository) {
+        settingsRepository.observeFonts().catch { error ->
+            panelState.recordSettingsLoadFailure(latestSettingsLoadErrorText)
+            reportWriteFailure("读取弹幕字体列表", error)
+        }
+    }.collectAsState(initial = emptyList())
+    // 屏蔽词列表：在渲染层以谓词形式即时过滤（不重拉网络、不重排轨道），D5 设置页与 D6 overlay 面板共享同一持久化源。
+    val blocklist by remember(settingsRepository) {
+        settingsRepository.observeBlocklist().catch { error ->
+            panelState.recordSettingsLoadFailure(latestSettingsLoadErrorText)
+            reportWriteFailure("读取弹幕屏蔽词", error)
+        }
+    }.collectAsState(initial = emptyList())
+
     panelState.updateConfig(config)
 
     val danmakuState = rememberDanmakuHostState(if (diagnosticStrokeOff) config.copy(strokeWidth = 0f) else config)
@@ -90,10 +118,6 @@ internal fun rememberPlayerDanmakuController(
     val playerPageScope = rememberCoroutineScope()
     val coroutineScope = remember(playerPageScope) {
         CoroutineScope(playerPageScope.coroutineContext + pageScopeContextElement(PlayerPageScope))
-    }
-    val latestWriteFailure by rememberUpdatedState(onSettingsWriteFailure)
-    val reportWriteFailure: (String, Throwable) -> Unit = remember(logger) {
-        { operation, error -> reportDanmakuSettingsWriteFailure(logger, latestWriteFailure, operation, error) }
     }
 
     // 弹幕装载归属协调器：把自动匹配 / 手动绑定 / 重新匹配 / 手动选集统一成单一「当前有效请求」，用媒体身份

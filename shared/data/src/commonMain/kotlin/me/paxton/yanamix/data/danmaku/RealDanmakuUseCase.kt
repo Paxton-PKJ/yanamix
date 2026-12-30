@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.danmaku
 
+import kotlinx.coroutines.CancellationException
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
@@ -31,7 +32,7 @@ class RealDanmakuUseCase(
      * 仍是单源生效，不合并多源。
      */
     override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> =
-        withNewTrace { resolveInner(query) }
+        runWithSettingsGuard(OPERATION_AUTO_MATCH) { resolveInner(query) }
 
     private suspend fun resolveInner(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> {
         val enabledEntries = getEnabledSourceEntries()
@@ -157,7 +158,7 @@ class RealDanmakuUseCase(
      * （驱动播放器内按源分 Tab 展示）。
      */
     override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> =
-        withNewTrace { searchInner(query) }
+        runWithSettingsGuard(OPERATION_MANUAL_SEARCH) { searchInner(query) }
 
     private suspend fun searchInner(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> {
         val enabledEntries = getEnabledSourceEntries()
@@ -223,7 +224,7 @@ class RealDanmakuUseCase(
      * episodeId 对 dandanplay-compatible 含 `address|realId` 编码，provider 内部解析定向。
      */
     override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> =
-        withNewTrace { manualFetchInner(providerId, episodeId) }
+        runWithSettingsGuard(OPERATION_LOAD) { manualFetchInner(providerId, episodeId) }
 
     private suspend fun manualFetchInner(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> {
         val provider = providers.find { it.id == providerId }
@@ -278,7 +279,7 @@ class RealDanmakuUseCase(
      * 手动选集列表用：拉取单集弹幕并返回过滤后条数。复用 fetch + applyFilters，与真正播放的弹幕口径一致。
      */
     override suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int> =
-        withNewTrace { countDanmakuInner(providerId, episodeId) }
+        runWithSettingsGuard(OPERATION_COUNT) { countDanmakuInner(providerId, episodeId) }
 
     private suspend fun countDanmakuInner(providerId: String, episodeId: String): DomainResult<Int> {
         val provider = providers.find { it.id == providerId }
@@ -406,6 +407,26 @@ class RealDanmakuUseCase(
             }
         }
         return result
+    }
+
+    private suspend inline fun <T> runWithSettingsGuard(
+        operation: String,
+        crossinline block: suspend () -> DomainResult<T>,
+    ): DomainResult<T> = withNewTrace {
+        try {
+            block()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "读取弹幕设置失败，操作中止: $operation",
+                cause = error,
+                context = LogContext(domain = LogDomain.Danmaku, operation = operation),
+            )
+            DomainResult.Failure(DomainError.ExternalFailure(error.message ?: "Failed to read danmaku settings"))
+        }
     }
 
     private companion object {

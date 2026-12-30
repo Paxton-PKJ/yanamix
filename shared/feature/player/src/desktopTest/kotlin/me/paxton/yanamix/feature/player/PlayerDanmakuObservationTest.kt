@@ -10,16 +10,21 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.FakeDanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class PlayerDanmakuObservationTest {
@@ -59,6 +64,58 @@ class PlayerDanmakuObservationTest {
             assertEquals(listOf(1, 1, 1), first.stopped.toList())
             assertEquals(listOf(1, 1, 1), second.created.toList())
             assertEquals(listOf(1, 1, 1), second.started.toList())
+        }
+    }
+
+    @Test
+    fun corruptStoredSettingsShowFailureWithPlaceholdersWithoutWritingBack() = runComposeUiTest {
+        val rawConfig = "{corrupt-config"
+        val rawFonts = "{corrupt-fonts"
+        val rawBlocklist = "{corrupt-blocklist"
+        val store = object : SettingsStore {
+            val values = mutableMapOf(
+                "danmaku.config" to rawConfig,
+                "danmaku.fonts" to rawFonts,
+                "danmaku.blocklist" to rawBlocklist,
+            )
+            val writes = mutableListOf<Pair<String, String?>>()
+            override suspend fun readString(key: String): String? = values[key]
+            override suspend fun writeString(key: String, value: String?) {
+                writes += key to value
+                if (value == null) values.remove(key) else values[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repository = RealDanmakuSettingsRepository(settingsStore = store)
+        val player = FakeMediaPlayer()
+        val useCase = FakeDanmakuUseCase()
+        val reported = mutableListOf<Pair<String, Throwable>>()
+        lateinit var capturedPanelState: DanmakuPanelState
+
+        setContent {
+            val controller = rememberPlayerDanmakuController(
+                player = player,
+                media = null,
+                mediaRef = null,
+                danmakuUseCase = useCase,
+                settingsRepository = repository,
+                danmakuFontStore = FontStore,
+                onSettingsWriteFailure = { op, error -> reported += op to error },
+            )
+            capturedPanelState = controller.panelState
+            Text(controller.panelState.settingsLoadError ?: "ok")
+        }
+        waitForIdle()
+        runOnIdle {
+            assertNotNull(capturedPanelState.settingsLoadError, "观察流读取失败时面板状态应展示失败提示")
+            assertEquals(DanmakuConfig(), capturedPanelState.config)
+            assertEquals(3, reported.size)
+            assertTrue(reported.all { (_, error) -> error is SerializationException })
+            assertTrue(store.writes.isEmpty(), "播放器 UI 占位不得写回存储")
+            assertEquals(rawConfig, store.values["danmaku.config"])
+            assertEquals(rawFonts, store.values["danmaku.fonts"])
+            assertEquals(rawBlocklist, store.values["danmaku.blocklist"])
         }
     }
 

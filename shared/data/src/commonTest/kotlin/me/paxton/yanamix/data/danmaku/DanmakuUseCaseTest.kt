@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.danmaku
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
@@ -11,8 +12,10 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.storage.SettingsStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -310,6 +313,46 @@ class DanmakuUseCaseTest {
 
         // 早退分支也须带操作名，否则该失败在查看器里成为无标签素行、看不出属于哪次操作。
         assertEquals(listOf("加载弹幕"), recorder.operations())
+    }
+
+    @Test
+    fun resolve_corruptSources_returnsFailureWithoutBackfilling() = runTest {
+        val raw = """[{"providerId":"dandanplay-compatible","address":"https://private.example/secret"""
+        val writes = mutableListOf<Pair<String, String?>>()
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? = if (key == "danmaku.sources") raw else null
+            override suspend fun writeString(key: String, value: String?) { writes += key to value }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealDanmakuSettingsRepository(settingsStore = store)
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(FakeDanmakuProvider(id = "dandanplay")),
+            settingsRepository = repo,
+        )
+
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+
+        assertIs<DomainResult.Failure>(result)
+        assertTrue(writes.isEmpty(), "弹幕源解码失败时用例层不得触发默认源补写")
+    }
+
+    @Test
+    fun resolve_settingsCancellation_propagates() = runTest {
+        val cancellation = CancellationException("cancelled settings read")
+        val delegate = FakeDanmakuSettingsRepository()
+        val repo = object : DanmakuSettingsRepository by delegate {
+            override suspend fun getSources(): List<DanmakuSourceEntry> = throw cancellation
+        }
+        val useCase = RealDanmakuUseCase(
+            providers = listOf(FakeDanmakuProvider(id = "dandanplay")),
+            settingsRepository = repo,
+        )
+
+        val thrown = assertFailsWith<CancellationException> {
+            useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+        }
+        assertEquals("cancelled settings read", thrown.message)
     }
 
     private class RecordingLogger : AppLogger {

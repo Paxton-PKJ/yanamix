@@ -32,35 +32,38 @@ class RealDanmakuSettingsRepository(
     // 锁在进入 SettingsStore 的 IO 调度之前取得，增量修改的读取与写入共享同一临界区。
     private val writes = Mutex()
 
-    private fun logDecodeWarning(message: String, cause: SerializationException) {
+    private fun sanitizeAndLogDecodeFailure(
+        key: String,
+        message: String,
+        error: SerializationException,
+    ): SerializationException {
+        val errorType = error::class.simpleName ?: "SerializationException"
+        // 不透传原始 SerializationException（kotlinx.serialization 的 JsonDecodingException.message
+        // 会截入原始 JSON 片段，可能泄露自建源地址/屏蔽词/字体名等私有配置）。
+        val summary = "$message (key=$key, type=$errorType)"
+        val sanitized = SerializationException(summary)
         logger?.log(
             LogLevel.Warning,
             TAG,
-            message,
-            cause = cause,
+            summary,
+            cause = sanitized,
             context = LogContext(domain = LogDomain.Danmaku),
         )
+        return sanitized
     }
 
-    // 严格读取辅助：解码失败记录 Warning 并原样传播 SerializationException，
-    // 确保 update* 路径不会用展示默认值覆盖存储原件（见 DanmakuSettingsRepository 契约）。
+    // 严格读取辅助：缺少初始配置（raw == null）返回初始默认；解码失败记录脱敏 Warning 并显式传播
+    // SerializationException；存储失败与 CancellationException 原样传播；任何失败都不改写存储原件。
     private suspend fun readConfig(): DanmakuConfig {
         val raw = settingsStore.readString(KEY_CONFIG) ?: return DanmakuConfig()
         return try {
             json.decodeFromString<DanmakuConfigDto>(raw).toDomain()
         } catch (error: SerializationException) {
-            logDecodeWarning("弹幕配置解码失败，存储原值未改动", error)
-            throw error
+            throw sanitizeAndLogDecodeFailure(KEY_CONFIG, "弹幕配置解码失败，存储原值未改动", error)
         }
     }
 
-    override suspend fun getConfig(): DanmakuConfig {
-        return try {
-            readConfig()
-        } catch (_: SerializationException) {
-            DanmakuConfig()
-        }
-    }
+    override suspend fun getConfig(): DanmakuConfig = readConfig()
 
     override suspend fun setConfig(config: DanmakuConfig) = writes.withLock { writeConfig(config) }
 
@@ -83,21 +86,14 @@ class RealDanmakuSettingsRepository(
         return try {
             json.decodeFromString<List<DanmakuSourceDto>>(raw).map { it.toDomain() }
         } catch (error: SerializationException) {
-            logDecodeWarning("弹幕源设置解码失败，存储原值未改动", error)
-            throw error
+            throw sanitizeAndLogDecodeFailure(KEY_SOURCES, "弹幕源设置解码失败，存储原值未改动", error)
         }
     }
 
     override suspend fun getSources(): List<DanmakuSourceEntry> = writes.withLock {
-        val stored = try {
-            readSources()
-        } catch (_: SerializationException) {
-            // 存储里有值但解不出：仍只用内置源运行（与此前展示一致），但不写回，原始字符串保持原样；
-            // 写回只含内置源的列表会永久丢掉用户自建的源。失败经日志暴露，不冒充「没有自建源」。
-            return@withLock listOf(BUILTIN_DANDANPLAY_ENTRY)
-        }
-        // 保证内置 dandanplay 条目存在（ADR-0032）：持久化列表无该条目时补一条并写回，
-        // 使 UI 和 UseCase 都拿到含内置源的完整有序列表，无需各自补。
+        val stored = readSources()
+        // 保证内置 dandanplay 条目存在（ADR-0032）：仅在缺少初始配置或已成功解码且无该条目时补一条并写回；
+        // 解码失败/存储失败/取消时已在 readSources() 传播，绝不写回默认源，原始损坏字节保持原样。
         if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
             val withBuiltin = listOf(BUILTIN_DANDANPLAY_ENTRY) + stored
             writeSources(withBuiltin)
@@ -140,18 +136,11 @@ class RealDanmakuSettingsRepository(
         return try {
             json.decodeFromString<List<BlocklistEntryDto>>(raw).map { it.toDomain() }
         } catch (error: SerializationException) {
-            logDecodeWarning("弹幕屏蔽词解码失败，存储原值未改动", error)
-            throw error
+            throw sanitizeAndLogDecodeFailure(KEY_BLOCKLIST, "弹幕屏蔽词解码失败，存储原值未改动", error)
         }
     }
 
-    override suspend fun getBlocklist(): List<BlocklistEntry> {
-        return try {
-            readBlocklist()
-        } catch (_: SerializationException) {
-            emptyList()
-        }
-    }
+    override suspend fun getBlocklist(): List<BlocklistEntry> = readBlocklist()
 
     override suspend fun setBlocklist(blocklist: List<BlocklistEntry>) = writes.withLock { writeBlocklist(blocklist) }
 
@@ -174,18 +163,11 @@ class RealDanmakuSettingsRepository(
         return try {
             json.decodeFromString<List<DanmakuFontEntryDto>>(raw).map { it.toDomain() }
         } catch (error: SerializationException) {
-            logDecodeWarning("弹幕字体列表解码失败，存储原值未改动", error)
-            throw error
+            throw sanitizeAndLogDecodeFailure(KEY_FONTS, "弹幕字体列表解码失败，存储原值未改动", error)
         }
     }
 
-    override suspend fun getFonts(): List<DanmakuFontEntry> {
-        return try {
-            readFonts()
-        } catch (_: SerializationException) {
-            emptyList()
-        }
-    }
+    override suspend fun getFonts(): List<DanmakuFontEntry> = readFonts()
 
     override suspend fun setFonts(fonts: List<DanmakuFontEntry>) = writes.withLock { writeFonts(fonts) }
 

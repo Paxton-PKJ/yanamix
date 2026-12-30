@@ -147,6 +147,17 @@ internal fun DanmakuControlPanel(
             )
         }
 
+        state.settingsLoadError?.let { errorMessage ->
+            GroupCard(index = 1) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
         // 弹幕总开关（第一张卡）
         GroupCard(index = 1) {
             YanamixSwitchRow(
