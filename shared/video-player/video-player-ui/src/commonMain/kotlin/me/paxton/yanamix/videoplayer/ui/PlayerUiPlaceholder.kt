@@ -111,6 +111,7 @@ fun VideoPlayerUi(
     media: PlayerMedia?,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
     // Forces the buffering spinner on regardless of the player's own state. The host raises it during
@@ -327,6 +328,12 @@ fun VideoPlayerUi(
                 // 「锁定不重建、不重绑画面」。未锁定时保持历史语义——错误页替换播放器。
                 playerState == PlayerState.Error && !pageLock.isLocked -> ErrorState(
                     message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
+                    onRetry = onRetry,
+                    secondaryActionText = localizedAppText(
+                        simplifiedChinese = "退出播放",
+                        english = "Exit player",
+                    ),
+                    onSecondaryAction = onExit,
                 )
                 else -> PlatformPlayerSurfaceContent(
                 player = player,

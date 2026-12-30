@@ -245,6 +245,24 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(0, trackRepo.writes.size)
     }
 
+    @Test
+    fun errorOccurredEventReturnsSuccessWithoutReportingFailure() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val bridge = bridge(useCase)
+
+        val result = bridge.onEvent(
+            PlayerEvent.ErrorOccurred(
+                me.paxton.yanamix.videoplayer.api.PlayerError.PlaybackFailed("stream dropped"),
+            ),
+        )
+
+        assertIs<DomainResult.Success<Unit>>(result)
+        assertEquals(0, useCase.startedPositions.size)
+        assertEquals(0, useCase.progressPositions.size)
+        assertEquals(0, useCase.stoppedPositions.size)
+        assertEquals(0, useCase.completedPositions.size)
+    }
+
     private fun fakeMedia(): PlayerMedia = PlayerMedia(
         id = "media-1",
         title = "Movie",

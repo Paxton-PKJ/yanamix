@@ -15,6 +15,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import java.awt.image.BufferedImage
@@ -252,6 +253,71 @@ class VideoPlayerUiPageLockTest {
             waitForIdle()
             onNodeWithText("boom").assertExists("解锁后按最新错误状态重现")
         }
+    }
+
+    @Test
+    fun standaloneErrorStateExposesExitActionEvenWithoutRetry() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        var exitCount = 0
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = { exitCount++ },
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+
+            player.triggerFatalError(PlayerError.PlaybackFailed("standalone boom"))
+            waitForIdle()
+
+            onNodeWithText("standalone boom").assertExists()
+            onNodeWithText("重试").assertDoesNotExist()
+            onNodeWithText(exitLabel).assertExists().performClick()
+            waitForIdle()
+        }
+        assertEquals(1, exitCount)
+    }
+
+    @Test
+    fun standaloneErrorStateExposesBothRetryAndExitWhenRetryProvided() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        var retryCount = 0
+        var exitCount = 0
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = { exitCount++ },
+                        onRetry = { retryCount++ },
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+
+            player.triggerFatalError(PlayerError.PlaybackFailed("standalone retryable"))
+            waitForIdle()
+
+            onNodeWithText("standalone retryable").assertExists()
+            onNodeWithText("重试").assertExists().performClick()
+            onNodeWithText(exitLabel).assertExists().performClick()
+            waitForIdle()
+        }
+        assertEquals(1, retryCount)
+        assertEquals(1, exitCount)
     }
 
     @Composable

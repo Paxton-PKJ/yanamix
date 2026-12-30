@@ -32,6 +32,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
@@ -123,6 +124,10 @@ fun PlayerRoute(
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var eventBridge by remember { mutableStateOf<PlayerPlaybackEventBridge?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 播放器实例创建的代际：仅当 player == null（如原生初始化失败）且用户点击重试时自增，
+    // 以便重新执行 playerFactory.createPlayer()；已有播放器实例时的重试只自增 retryGeneration，
+    // 避免重建健康实例。
+    var playerCreationGeneration by remember { mutableStateOf(0) }
     // 错误页「重试」的代际：自增即让下方媒体生命周期 effect 以相同参数重跑一遍（stop 旧集 → 关旧 bridge →
     // prepare → load），与首次进入走同一路径。重试由用户点击触发，不自动重试、不设次数。
     var retryGeneration by remember { mutableStateOf(0) }
@@ -214,12 +219,32 @@ fun PlayerRoute(
     // event to the currently-active session bridge (swapped on each episode switch).
     //
     // 同 media lifecycle：包 withPageScope 使会话关闭/实例释放的告警日志归属「播放器」而非无页面。
-    LaunchedEffect(Unit) {
+    LaunchedEffect(playerCreationGeneration) {
         withPageScope(PlayerPageScope) {
-            val activePlayer = playerFactory.createPlayer()
+            val activePlayer = try {
+                playerFactory.createPlayer()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (throwable: Throwable) {
+                appLogger?.log(
+                    LogLevel.Error,
+                    PlayerRouteLogTag,
+                    "播放器实例创建失败: ${throwable.message ?: throwable::class.simpleName}",
+                    cause = throwable,
+                )
+                switching = false
+                error = throwable.playerCreationErrorMessage()
+                return@withPageScope
+            }
             player = activePlayer
             try {
                 activePlayer.events.collect { event ->
+                    // 播放中途后端上报的错误直接归入 route 级 error 状态，使 PlayerPageBody 统一呈现
+                    // 锁态感知的「重试 / 退出播放」恢复边界；PlayerPlaybackEventBridge 保持不伪造上报失败。
+                    if (event is PlayerEvent.ErrorOccurred) {
+                        switching = false
+                        error = event.error.displayMessage()
+                    }
                     val bridge = eventBridge ?: return@collect
                     // 本场会话**真正进入播放**：激活当前 pending 会话，使其自然完成日后可被认领。放在 onEvent 之前
                     // 与终止态判定同一处理步，使「本会话已播」这一事实不被本事件可能挂起的网络上报推迟。
@@ -401,6 +426,15 @@ fun PlayerRoute(
         onExit()
     }
 
+    fun retryPlayback() {
+        error = null
+        if (player == null) {
+            playerCreationGeneration += 1
+        } else {
+            retryGeneration += 1
+        }
+    }
+
     var diagnosticDanmakuVisible by remember { mutableStateOf(true) }
     var diagnosticStrokeOff by remember { mutableStateOf(diagnosticScenario?.danmakuStrokeOff == true) }
     val currentExit by rememberUpdatedState(onExit)
@@ -461,9 +495,9 @@ fun PlayerRoute(
                 PlayerPageBody(
                     locked = lockState.isLocked,
                     error = error,
-                    // 「重试」重新走 prepare + load（原实现直接退出）；退出另给显式入口——桌面全屏时错误页没有
-                    // 其他返回路径，不能因为重试不再退出就把用户困在错误页。
-                    onRetry = { retryGeneration += 1 },
+                    // 「重试」在无播放器实例时重新创建实例，已有实例时重新走 prepare + load；退出另给显式入口——
+                    // 桌面全屏时错误页没有其他返回路径，不能因为重试不再退出就把用户困在错误页。
+                    onRetry = { retryPlayback() },
                     onExit = { exitPlayer() },
                     loadingMessage = playerLoadingMessage(),
                     hasVideo = player != null && media != null,
@@ -472,6 +506,7 @@ fun PlayerRoute(
                         player = player!!,
                         media = media!!,
                         onExit = { exitPlayer() },
+                        onRetry = { retryPlayback() },
                         isFullscreen = isFullscreen,
                         onToggleFullscreen = onToggleFullscreen,
                         loadingOverride = switching,
@@ -511,8 +546,8 @@ fun PlayerRoute(
                         onRequestLock = { lockController.requestLock(player) },
                         onPlayEpisode = onPlayEpisode?.let { play ->
                             { episodeId ->
-                                // 用户手动换集：同步作废旧集的自动续播资格，避免旧集的完成上报迟到时把用户
-                                // 手动选的集覆盖成旧集的下一集。
+                                // 用户手动换集：同步作废旧集的自动续播资格并清除陈旧错误，避免旧集状态干扰新集恢复。
+                                error = null
                                 autoNextController.invalidate()
                                 play(MediaRef(mediaRef.serverId, MediaId(episodeId)))
                             }
@@ -685,6 +720,12 @@ internal fun playerExitActionText(): String = localizedAppText(
     simplifiedChinese = "退出播放",
     english = "Exit player",
 )
+
+private fun Throwable.playerCreationErrorMessage(): String =
+    message?.takeIf { it.isNotBlank() } ?: localizedAppText(
+        simplifiedChinese = "播放器初始化失败",
+        english = "Failed to initialize player",
+    )
 
 internal suspend fun pausePlayerForExit(
     player: MediaPlayer,
