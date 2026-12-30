@@ -6,15 +6,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import java.awt.image.BufferedImage
@@ -22,20 +28,31 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.runBlocking
 import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
+import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerRenderPath
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
@@ -254,6 +271,287 @@ class VideoPlayerUiPageLockTest {
         }
     }
 
+    @Test
+    fun standaloneErrorStateExposesExitActionEvenWithoutRetry() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        val exitLabel = currentLocalizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        var exitCount = 0
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = { exitCount++ },
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+
+            player.triggerFatalError(PlayerError.PlaybackFailed("standalone boom"))
+            waitForIdle()
+
+            onNodeWithText("standalone boom").assertExists()
+            onNodeWithText("重试").assertDoesNotExist()
+            onNodeWithText(exitLabel).assertExists().performClick()
+            waitForIdle()
+        }
+        assertEquals(1, exitCount)
+    }
+
+    @Test
+    fun standaloneErrorStateExposesBothRetryAndExitWhenRetryProvided() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        val exitLabel = currentLocalizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        var retryCount = 0
+        var exitCount = 0
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = { exitCount++ },
+                        onRetry = { retryCount++ },
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+
+            player.triggerFatalError(PlayerError.PlaybackFailed("standalone retryable"))
+            waitForIdle()
+
+            onNodeWithText("standalone retryable").assertExists()
+            onNodeWithText("重试").assertExists().performClick()
+            onNodeWithText(exitLabel).assertExists().performClick()
+            waitForIdle()
+        }
+        assertEquals(1, retryCount)
+        assertEquals(1, exitCount)
+    }
+
+    @Test
+    fun loadingOverrideSuppressesStaleErrorStateAndKeepsSurfaceMounted() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = {},
+                        onRetry = {},
+                        loadingOverride = true,
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+            assertEquals(1, player.bindCount)
+            assertEquals(0, player.unbindCount)
+
+            player.triggerFatalError(PlayerError.PlaybackFailed("stale switch error"))
+            waitForIdle()
+
+            onNodeWithText("stale switch error").assertDoesNotExist()
+            onNodeWithText("重试").assertDoesNotExist()
+            assertEquals(1, player.bindCount, "换集窗口内迟到错误不得重绑 surface")
+            assertEquals(0, player.unbindCount, "换集窗口内迟到错误不得卸载 surface")
+        }
+    }
+
+    @Test
+    fun staleSessionPositionTracksSeekPauseAndLoadingEventsDoNotOverwriteNewEpisodeUi() {
+        val player = ComposeCanvasFakePlayer(supportsMultipleAudioTracks = true)
+        val lock = PlayerPageLockState()
+        val audioTrackLabel = currentLocalizedAppText(simplifiedChinese = "音轨", english = "Audio track")
+        val ep1 = PlayerMedia(
+            id = "ep1",
+            title = "第一集",
+            duration = 30.seconds,
+            sources = listOf(PlayerMediaSource(id = "src-ep1", uri = "fake://ep1")),
+            tracks = PlayerTracks(
+                video = listOf(PlayerVideoTrack(id = "v1", codec = "h264", width = 640, height = 360)),
+                audio = listOf(PlayerAudioTrack("a-ep1", "aac", "eng", "EP1 English")),
+            ),
+        )
+        val ep2 = PlayerMedia(
+            id = "ep2",
+            title = "第二集",
+            duration = 30.seconds,
+            sources = listOf(PlayerMediaSource(id = "src-ep2", uri = "fake://ep2")),
+            tracks = PlayerTracks(
+                video = listOf(PlayerVideoTrack(id = "v2", codec = "h264", width = 640, height = 360)),
+                audio = listOf(PlayerAudioTrack("a-ep2", "aac", "jpn", "EP2 Japanese")),
+            ),
+        )
+        var currentMedia by mutableStateOf(ep1)
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = currentMedia,
+                        onExit = {},
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+
+            val ep1Epoch = runBlocking {
+                player.load(ep1)
+                checkNotNull(player.currentSessionEpoch)
+            }
+            currentMedia = ep2
+            val ep2Epoch = runBlocking {
+                player.load(ep2, PlayerPosition(12.seconds, 30.seconds))
+                player.pause()
+                checkNotNull(player.currentSessionEpoch)
+            }
+            assertTrue(ep2Epoch > ep1Epoch)
+
+            player.injectEvent(
+                PlayerEvent.PositionChanged(PlayerPosition(12.seconds, 30.seconds), sessionEpoch = ep2Epoch),
+            )
+            player.injectEvent(
+                PlayerEvent.TracksChanged(
+                    tracks = ep2.tracks,
+                    selected = SelectedTrackState(sourceId = "src-ep2", audioTrackId = "a-ep2"),
+                    origin = TrackChangeOrigin.System,
+                    sessionEpoch = ep2Epoch,
+                ),
+            )
+            waitForIdle()
+            onNodeWithText("00:12").assertExists()
+
+            // 注入来自旧集 ep1（带 ep1Epoch）与无来源（null）的过期位置、跳转、暂停检查点、选轨与 Loading 重置事件。
+            listOf(
+                PlayerEvent.PositionChanged(PlayerPosition(29.seconds, 30.seconds), sessionEpoch = ep1Epoch),
+                PlayerEvent.SeekCompleted(PlayerPosition(28.seconds, 30.seconds), sessionEpoch = ep1Epoch),
+                PlayerEvent.PauseCheckpoint(PlayerPosition(27.seconds, 30.seconds), sessionEpoch = ep1Epoch),
+                PlayerEvent.TracksChanged(
+                    tracks = ep1.tracks,
+                    selected = SelectedTrackState(sourceId = "src-ep1", audioTrackId = "a-ep1"),
+                    origin = TrackChangeOrigin.System,
+                    sessionEpoch = ep1Epoch,
+                ),
+                PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading, sessionEpoch = ep1Epoch),
+                PlayerEvent.PositionChanged(PlayerPosition(26.seconds, 30.seconds), sessionEpoch = null),
+                PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading, sessionEpoch = null),
+            ).forEach { player.injectEvent(it) }
+            waitForIdle()
+
+            // 过期事件不得改写新集位置，也不得触发 StateChanged→Loading 将位置重置为 00:00。
+            onNodeWithText("00:12").assertExists()
+            onNodeWithText("00:29").assertDoesNotExist()
+            onNodeWithText("00:28").assertDoesNotExist()
+            onNodeWithText("00:27").assertDoesNotExist()
+            onNodeWithText("00:26").assertDoesNotExist()
+            onNodeWithText("00:00").assertDoesNotExist()
+
+            // 当前会话（ep2Epoch）的正常位置更新仍照常生效。
+            player.injectEvent(
+                PlayerEvent.PositionChanged(PlayerPosition(18.seconds, 30.seconds), sessionEpoch = ep2Epoch),
+            )
+            waitForIdle()
+            onNodeWithText("00:18").assertExists()
+
+            // 打开音轨列表确认旧集 TracksChanged 未改写新集选轨。
+            onNodeWithContentDescription(audioTrackLabel).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText("EP2 Japanese", substring = true).assertExists()
+            onNodeWithText("EP1 English", substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun staleFirstFrameRenderedAndSessionEventsDoNotDismissNewEpisodeMaskOrMutateUi() {
+        val player = ComposeCanvasFakePlayer(supportsMultipleAudioTracks = true)
+        val lock = PlayerPageLockState()
+        val ep1 = PlayerMedia(
+            id = "ep1",
+            title = "第一集",
+            duration = 30.seconds,
+            sources = listOf(PlayerMediaSource(id = "src-ep1", uri = "fake://ep1")),
+            tracks = PlayerTracks(video = listOf(PlayerVideoTrack(id = "v1", codec = "h264", width = 640, height = 360))),
+        )
+        val ep2 = PlayerMedia(
+            id = "ep2",
+            title = "第二集",
+            duration = 30.seconds,
+            sources = listOf(PlayerMediaSource(id = "src-ep2", uri = "fake://ep2")),
+            tracks = PlayerTracks(video = listOf(PlayerVideoTrack(id = "v2", codec = "h264", width = 640, height = 360))),
+        )
+        var currentMedia by mutableStateOf(ep1)
+        runComposeUiTest {
+            // 未出首帧时的无限加载转圈（Indeterminate CircularProgressIndicator）会让默认 autoAdvance=true 的 waitForIdle 永久等待。
+            mainClock.autoAdvance = false
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = currentMedia,
+                        onExit = {},
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            repeat(3) { mainClock.advanceTimeByFrame() }
+
+            val ep1Epoch = runBlocking {
+                player.load(ep1)
+                checkNotNull(player.currentSessionEpoch)
+            }
+            currentMedia = ep2
+            val ep2Epoch = runBlocking {
+                player.load(ep2)
+                checkNotNull(player.currentSessionEpoch)
+            }
+            assertTrue(ep2Epoch > ep1Epoch)
+
+            // 模拟 ep2 进入等待首帧阶段（hasRenderedFirstFrame = false，桌面缓冲/首帧遮罩转圈显示）。
+            player.injectEvent(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading, sessionEpoch = ep2Epoch))
+            repeat(5) { mainClock.advanceTimeByFrame() }
+            onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists(
+                "前置：ep2 尚未收到自身 FirstFrameRendered 时应维持首帧等待遮罩/转圈",
+            )
+
+            // 释放旧集 ep1 的迟到 FirstFrameRendered / ActionFailed / SourceChanged / BufferingChanged 与无标签事件。
+            listOf(
+                PlayerEvent.FirstFrameRendered(sessionEpoch = ep1Epoch),
+                PlayerEvent.FirstFrameRendered(sessionEpoch = null),
+                PlayerEvent.ActionFailed(PlayerError.PlaybackFailed("stale ep1 action error"), sessionEpoch = ep1Epoch),
+                PlayerEvent.ActionFailed(PlayerError.PlaybackFailed("untagged action error"), sessionEpoch = null),
+                PlayerEvent.SourceChanged("src-ep1", sessionEpoch = ep1Epoch),
+                PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false), sessionEpoch = ep1Epoch),
+            ).forEach { player.injectEvent(it) }
+            repeat(5) { mainClock.advanceTimeByFrame() }
+
+            // 旧集 FirstFrameRendered 不得提前撤掉新集首帧遮罩；旧集 ActionFailed 不得污染新集命令错误。
+            onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists(
+                "旧会话或无标签 FirstFrameRendered 不得提前撤掉 ep2 首帧遮罩",
+            )
+            onNodeWithText("stale ep1 action error").assertDoesNotExist()
+            onNodeWithText("untagged action error").assertDoesNotExist()
+
+            // 新集 ep2 自身的 FirstFrameRendered 到达后正常撤掉首帧遮罩。
+            player.injectEvent(PlayerEvent.FirstFrameRendered(sessionEpoch = ep2Epoch))
+            repeat(5) { mainClock.advanceTimeByFrame() }
+            onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
+        }
+    }
+
     @Composable
     private fun Theme(content: @Composable () -> Unit) {
         MaterialTheme(content = content)
@@ -271,10 +569,19 @@ class VideoPlayerUiPageLockTest {
     private class ComposeCanvasFakePlayer(
         // 委托 `by` 只暴露 MediaPlayer 接口成员，故保留具体类型引用以拿到 fake 的测试辅助（triggerFatalError）。
         private val delegate: FakeMediaPlayer = FakeMediaPlayer(),
+        supportsMultipleAudioTracks: Boolean = false,
     ) : MediaPlayer by delegate, VideoEnhancementSupport {
+        private val injectedEvents = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 32)
+        override val events: Flow<PlayerEvent> = merge(delegate.events, injectedEvents)
+
         fun triggerFatalError(error: PlayerError) = delegate.triggerFatalError(error)
 
+        fun injectEvent(event: PlayerEvent) {
+            injectedEvents.tryEmit(event)
+        }
+
         override val capabilities = PlayerCapabilities(
+            supportsMultipleAudioTracks = supportsMultipleAudioTracks,
             supportsSurfaceBinding = true,
             surfaceCapabilities = PlayerSurfaceCapabilities(
                 supportedHosts = setOf(PlayerSurfaceHost.DesktopComposeCanvas),

@@ -5,6 +5,10 @@ plugins {
 }
 
 kotlin {
+    androidLibrary {
+        withHostTest {}
+    }
+
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)

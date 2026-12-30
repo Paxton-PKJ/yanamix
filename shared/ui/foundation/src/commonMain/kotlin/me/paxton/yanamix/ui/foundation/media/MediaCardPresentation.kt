@@ -45,6 +45,25 @@ fun MediaItem.productionYearRangeLabel(language: AppDisplayLanguage): String? =
         null -> null
     }
 
+/**
+ * 统一的年份区间格式化口径（供详情页等持有 `productionYear` / `productionEndYear` 的模型复用）：
+ * - 起止年份不同 → `startYear-endYear`
+ * - 剧集无结束年份 → `startYear-至今` / `startYear-Present`
+ * - 其余有任一年份 → 单一年份
+ */
+fun formatProductionYearRange(
+    startYear: Int?,
+    endYear: Int?,
+    isSeries: Boolean,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String? = when {
+    startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
+    startYear != null && endYear == null && isSeries -> "$startYear-${language.ongoingYearLabel()}"
+    startYear != null -> startYear.toString()
+    endYear != null -> endYear.toString()
+    else -> null
+}
+
 /** 媒体年份范围文案，复用 [productionYearRangeLabel] 统一口径。 */
 fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? =
     productionYearRangeLabel(language)
@@ -111,7 +130,8 @@ fun MediaType.toMediaCardTypeLabel(language: AppDisplayLanguage): String = when 
     else -> name
 }
 
-private fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
+fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
     AppDisplayLanguage.SimplifiedChinese -> "至今"
+    AppDisplayLanguage.TraditionalChinese -> "至今"
     else -> "Present"
 }

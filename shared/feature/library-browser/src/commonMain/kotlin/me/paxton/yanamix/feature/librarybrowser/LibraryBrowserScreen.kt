@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.librarybrowser
 
 import androidx.compose.animation.AnimatedContent
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.slideInHorizontally
@@ -995,5 +996,6 @@ private data class LibraryBrowserStrings(
         LibraryBrowserTab.Folders -> folders
     }
 
-    fun resultCount(count: Int): String = resultCountTemplate.format(count)
+    fun resultCount(count: Int): String =
+        resultCountTemplate.replace("%d", LocaleFormatters.formatInteger(count))
 }

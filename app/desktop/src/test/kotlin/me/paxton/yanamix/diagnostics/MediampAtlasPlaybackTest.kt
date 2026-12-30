@@ -192,7 +192,7 @@ class MediampAtlasPlaybackTest {
                 player.events.collect { e ->
                     when (e) {
                         is PlayerEvent.StateChanged -> wantsPlay = e.to == PlayerState.Playing
-                        PlayerEvent.FirstFrameRendered -> firstFrame = true
+                        is PlayerEvent.FirstFrameRendered -> firstFrame = true
                         is PlayerEvent.BufferingChanged -> buffering = e.buffering.isBuffering
                         is PlayerEvent.PositionChanged -> { latestPosition = e.position.position.inWholeMilliseconds; state.syncPosition(latestPosition, 1f) }
                         else -> Unit

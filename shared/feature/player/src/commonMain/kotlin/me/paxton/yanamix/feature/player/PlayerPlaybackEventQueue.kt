@@ -43,14 +43,26 @@ internal class PlayerPlaybackEventQueue(
     supersededSessionEpoch: Long? = null,
     private val compactionWatermark: Int = DEFAULT_COMPACTION_WATERMARK,
     private val onOverload: ((pendingSize: Int) -> Unit)? = null,
+    private val shouldDispatchEvent: (event: PlayerEvent, ownership: PlayerSessionErrorGuard.BridgeEventOwnership?) -> Boolean = { _, _ -> true },
+    private val onEventOutcome: ((
+        bridge: PlayerPlaybackEventBridge,
+        event: PlayerEvent,
+        outcome: PlayerPlaybackEventBridge.BridgeEventOutcome,
+        ownership: PlayerSessionErrorGuard.BridgeEventOwnership?,
+    ) -> Unit)? = null,
     private val onEventResult: (bridge: PlayerPlaybackEventBridge, event: PlayerEvent, result: DomainResult<Unit>) -> Unit = { _, _, _ -> },
 ) {
+    private data class QueuedEvent(
+        val event: PlayerEvent,
+        val ownership: PlayerSessionErrorGuard.BridgeEventOwnership?,
+    )
+
     init {
         require(compactionWatermark > 0) { "compactionWatermark must be positive: $compactionWatermark" }
     }
 
     private val lock = Any()
-    private val pending = ArrayDeque<PlayerEvent>()
+    private val pending = ArrayDeque<QueuedEvent>()
     private var awaitingSessionStartState: Boolean = awaitingSessionStart
     private var boundSessionEpoch: Long? = expectedSessionEpoch
     private val supersededSessionEpochState: Long? = supersededSessionEpoch
@@ -79,9 +91,14 @@ internal class PlayerPlaybackEventQueue(
 
     private val workerJob: Job = scope.launch {
         while (true) {
-            val event = pollNext()
-            if (event != null) {
+            val queued = pollNext()
+            if (queued != null) {
                 ensureActive()
+                val event = queued.event
+                val ownership = queued.ownership
+                if (!shouldDispatchEvent(event, ownership)) {
+                    continue
+                }
                 val isUserTrackEvent =
                     event is PlayerEvent.TracksChanged && event.origin == TrackChangeOrigin.User
                 if (isUserTrackEvent && isSupersededUserTrackSelection(event)) {
@@ -90,13 +107,15 @@ internal class PlayerPlaybackEventQueue(
                 if (isUserTrackEvent) {
                     markUserTrackWriteStarted()
                 }
-                val result = bridge.onEvent(event)
+                val outcome = bridge.onEventWithOutcome(event)
+                val result = outcome.result
                 if (isUserTrackEvent && result is DomainResult.Success) {
                     markUserTrackSelectionCompleted(event)
                 }
                 ensureActive()
                 val isClosed = withPlayerEventQueueLock(lock) { closed }
                 if (!isClosed) {
+                    onEventOutcome?.invoke(bridge, event, outcome, ownership)
                     onEventResult(bridge, event, result)
                 }
             } else {
@@ -122,7 +141,10 @@ internal class PlayerPlaybackEventQueue(
      * 返回 `true` 表示事件已归属本会话；返回 `false` 表示队列已关闭，或该事件是在换集边界前
      * 到达的旧会话迟到事件而被隔离丢弃。
      */
-    fun enqueue(event: PlayerEvent): Boolean {
+    fun enqueue(
+        event: PlayerEvent,
+        ownership: PlayerSessionErrorGuard.BridgeEventOwnership? = null,
+    ): Boolean {
         var overloadSizeToReport: Int? = null
         val shouldWake = withPlayerEventQueueLock(lock) {
             if (closed) return false
@@ -140,7 +162,7 @@ internal class PlayerPlaybackEventQueue(
             if (!event.requiresBridgeDispatch()) {
                 return true
             }
-            enqueueBridgeEventLocked(event)
+            enqueueBridgeEventLocked(QueuedEvent(event = event, ownership = ownership))
             if (pending.size > nextCompactionThreshold && hasCompactableEntriesLocked()) {
                 compactPendingLocked()
             }
@@ -361,15 +383,16 @@ internal class PlayerPlaybackEventQueue(
             true
         }
 
-    private fun pollNext(): PlayerEvent? = withPlayerEventQueueLock(lock) {
+    private fun pollNext(): QueuedEvent? = withPlayerEventQueueLock(lock) {
         if (closed) return null
         val next = pending.removeFirstOrNull() ?: return null
-        if (next is PlayerEvent.TracksChanged && next.origin == TrackChangeOrigin.User) {
+        val nextEvent = next.event
+        if (nextEvent is PlayerEvent.TracksChanged && nextEvent.origin == TrackChangeOrigin.User) {
             pendingUserTrackCount = (pendingUserTrackCount - 1).coerceAtLeast(0)
-        } else if (next is PlayerEvent.StateChanged && next.to == PlayerState.Playing) {
+        } else if (nextEvent is PlayerEvent.StateChanged && nextEvent.to == PlayerState.Playing) {
             pendingRedundantPlayingCount = (pendingRedundantPlayingCount - 1).coerceAtLeast(0)
-        } else if (next is PlayerEvent.PositionChanged) {
-            val following = pending.firstOrNull()
+        } else if (nextEvent is PlayerEvent.PositionChanged) {
+            val following = pending.firstOrNull()?.event
             if (following is PlayerEvent.SeekCompleted || following is PlayerEvent.PauseCheckpoint) {
                 pendingSupersededPositionCount = (pendingSupersededPositionCount - 1).coerceAtLeast(0)
             }
@@ -415,23 +438,24 @@ internal class PlayerPlaybackEventQueue(
             pendingUserTrackCount > 1 ||
             pendingRedundantPlayingCount > 0
 
-    private fun enqueueBridgeEventLocked(event: PlayerEvent) {
-        val tail = pending.lastOrNull()
+    private fun enqueueBridgeEventLocked(queued: QueuedEvent) {
+        val event = queued.event
+        val tail = pending.lastOrNull()?.event
         when {
             event is PlayerEvent.PositionChanged && tail is PlayerEvent.PositionChanged -> {
-                pending[pending.lastIndex] = event
+                pending[pending.lastIndex] = queued
             }
             event is PlayerEvent.StateChanged &&
                 event.to == PlayerState.Playing &&
                 tail is PlayerEvent.StateChanged &&
                 tail.to == PlayerState.Playing -> {
-                pending[pending.lastIndex] = event
+                pending[pending.lastIndex] = queued
             }
             pending.size >= compactionWatermark &&
                 tail is PlayerEvent.PositionChanged &&
                 (event is PlayerEvent.SeekCompleted || event is PlayerEvent.PauseCheckpoint) -> {
                 // 达到水位后，紧跟周期 PositionChanged 的显式位置检查点直接 O(1) 原地覆盖，避免额外全队列扫描。
-                pending[pending.lastIndex] = event
+                pending[pending.lastIndex] = queued
                 if (event.closesPlayingInterval()) {
                     hasPlayingInCurrentPendingSegment = false
                 }
@@ -454,7 +478,7 @@ internal class PlayerPlaybackEventQueue(
                 } else if (event.closesPlayingInterval()) {
                     hasPlayingInCurrentPendingSegment = false
                 }
-                pending.addLast(event)
+                pending.addLast(queued)
             }
         }
     }
@@ -486,10 +510,10 @@ internal class PlayerPlaybackEventQueue(
         var seenPlayingInInterval = false
         var hasSupersededPosition = false
         for (i in 0 until size) {
-            val item = pending[i]
+            val item = pending[i].event
             when {
                 item is PlayerEvent.PositionChanged -> {
-                    val next = if (i + 1 < size) pending[i + 1] else null
+                    val next = if (i + 1 < size) pending[i + 1].event else null
                     if (
                         next is PlayerEvent.SeekCompleted ||
                         next is PlayerEvent.PauseCheckpoint ||
@@ -524,14 +548,15 @@ internal class PlayerPlaybackEventQueue(
             return
         }
 
-        val compacted = ArrayDeque<PlayerEvent>(size)
+        val compacted = ArrayDeque<QueuedEvent>(size)
         var newUserTrackCount = 0
         var seenPlayingInCompactedInterval = false
         for (i in 0 until size) {
-            val item = pending[i]
+            val entry = pending[i]
+            val item = entry.event
             val keep = when {
                 item is PlayerEvent.PositionChanged -> {
-                    val next = if (i + 1 < size) pending[i + 1] else null
+                    val next = if (i + 1 < size) pending[i + 1].event else null
                     // 仅当下一条事件自带显式位置（SeekCompleted / PauseCheckpoint / PositionChanged）时，
                     // 该中间周期快照已被严格覆盖，可无损折叠；若下一条是 Paused / Stopped / Completed /
                     // 有效恢复 Playing 等依赖 currentPosition 的事件，或位于队尾，必须保留。
@@ -557,16 +582,16 @@ internal class PlayerPlaybackEventQueue(
                 else -> true
             }
             if (keep) {
-                val prev = compacted.lastOrNull()
+                val prev = compacted.lastOrNull()?.event
                 if (
                     prev is PlayerEvent.PositionChanged &&
                     (item is PlayerEvent.PositionChanged ||
                         item is PlayerEvent.SeekCompleted ||
                         item is PlayerEvent.PauseCheckpoint)
                 ) {
-                    compacted[compacted.lastIndex] = item
+                    compacted[compacted.lastIndex] = entry
                 } else {
-                    compacted.addLast(item)
+                    compacted.addLast(entry)
                 }
                 if (item is PlayerEvent.TracksChanged && item.origin == TrackChangeOrigin.User) {
                     newUserTrackCount++
@@ -589,7 +614,7 @@ internal class PlayerPlaybackEventQueue(
     private fun PlayerEvent.closesPlayingInterval(): Boolean = when (this) {
         is PlayerEvent.StateChanged -> to == PlayerState.Paused || to == PlayerState.Stopped
         is PlayerEvent.PauseCheckpoint,
-        PlayerEvent.PlaybackCompleted,
+        is PlayerEvent.PlaybackCompleted,
         -> true
         else -> false
     }
@@ -604,7 +629,7 @@ internal class PlayerPlaybackEventQueue(
         is PlayerEvent.PositionChanged,
         is PlayerEvent.SeekCompleted,
         is PlayerEvent.PauseCheckpoint,
-        PlayerEvent.PlaybackCompleted,
+        is PlayerEvent.PlaybackCompleted,
         -> true
         is PlayerEvent.StateChanged -> to == PlayerState.Playing ||
             to == PlayerState.Paused ||
@@ -614,7 +639,7 @@ internal class PlayerPlaybackEventQueue(
         is PlayerEvent.SourceChanged,
         is PlayerEvent.SurfaceChanged,
         is PlayerEvent.SpeedChanged,
-        PlayerEvent.FirstFrameRendered,
+        is PlayerEvent.FirstFrameRendered,
         is PlayerEvent.ErrorOccurred,
         is PlayerEvent.ActionFailed,
         -> false

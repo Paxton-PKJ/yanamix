@@ -29,6 +29,8 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 
@@ -323,11 +325,21 @@ internal fun serverCardLastPlayedText(
     return strings.lastPlayedDays(days)
 }
 
-internal fun serverCardMovieCountText(state: ServerCardFieldState<ServerCardCollectionCounts>): String =
-    (state as? ServerCardFieldState.Ready)?.value?.movieCount?.toString() ?: "—"
+internal fun serverCardMovieCountText(
+    state: ServerCardFieldState<ServerCardCollectionCounts>,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String =
+    (state as? ServerCardFieldState.Ready)?.value?.movieCount?.let {
+        LocaleFormatters.formatInteger(it, language)
+    } ?: "—"
 
-internal fun serverCardSeriesCountText(state: ServerCardFieldState<ServerCardCollectionCounts>): String =
-    (state as? ServerCardFieldState.Ready)?.value?.seriesCount?.toString() ?: "—"
+internal fun serverCardSeriesCountText(
+    state: ServerCardFieldState<ServerCardCollectionCounts>,
+    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+): String =
+    (state as? ServerCardFieldState.Ready)?.value?.seriesCount?.let {
+        LocaleFormatters.formatInteger(it, language)
+    } ?: "—"
 
 @Composable
 internal fun ServerCollectionCountsRow(
@@ -335,8 +347,9 @@ internal fun ServerCollectionCountsRow(
     strings: ServerCardStatusStrings,
     layout: ServerCollectionCountsLayout = ServerCollectionCountsLayout.SpaceBetween,
 ) {
-    val movieCount = serverCardMovieCountText(state)
-    val seriesCount = serverCardSeriesCountText(state)
+    val displayLanguage = LocalAppDisplayLanguage.current
+    val movieCount = serverCardMovieCountText(state, displayLanguage)
+    val seriesCount = serverCardSeriesCountText(state, displayLanguage)
     val equalColumns = layout == ServerCollectionCountsLayout.EqualColumns
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -413,7 +426,7 @@ internal fun serverCardStatusStrings(
             showLastPlayed = "显示上次观看时间",
             signedOut = "未登录",
             loginExpired = "登录失效",
-            lastPlayedDays = { days -> "${days}天前" },
+            lastPlayedDays = { days -> "${LocaleFormatters.formatInteger(days.coerceAtLeast(0L), language)}天前" },
             movies = "电影数量",
             series = "剧集数量",
             type = { type ->
@@ -425,7 +438,7 @@ internal fun serverCardStatusStrings(
                     ServerType.Unknown -> "未知"
                 }
             },
-            alternateLines = { "另有 ${it} 条备选线路" },
+            alternateLines = { "另有 ${LocaleFormatters.formatInteger(it, language)} 条备选线路" },
         )
         else -> ServerCardStatusStrings(
             aggregation = "Aggregate",
@@ -434,7 +447,7 @@ internal fun serverCardStatusStrings(
             showLastPlayed = "Show last watched",
             signedOut = "Signed out",
             loginExpired = "Login expired",
-            lastPlayedDays = { days -> "${days}d ago" },
+            lastPlayedDays = { days -> "${LocaleFormatters.formatInteger(days.coerceAtLeast(0L), language)}d ago" },
             movies = "Movie count",
             series = "Series count",
             type = { type ->
@@ -446,7 +459,7 @@ internal fun serverCardStatusStrings(
                     ServerType.Unknown -> "Unknown"
                 }
             },
-            alternateLines = { "$it alternate ${if (it == 1) "line" else "lines"}" },
+            alternateLines = { "${LocaleFormatters.formatInteger(it, language)} alternate ${if (it == 1) "line" else "lines"}" },
         )
     }
 

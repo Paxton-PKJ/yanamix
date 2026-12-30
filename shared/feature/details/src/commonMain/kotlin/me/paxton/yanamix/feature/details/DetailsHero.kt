@@ -54,8 +54,10 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
+import me.paxton.yanamix.ui.foundation.media.formatProductionYearRange
 import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
 import me.paxton.yanamix.ui.foundation.theme.pageOverlayTextShadow
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -339,7 +341,7 @@ internal fun detailsTopButtonUseLightButtons(
 @Composable
 private fun DetailsMetaLine(detail: MediaDetail, appDisplayLanguage: AppDisplayLanguage) {
     val metaParts = buildList {
-        detail.communityRating?.let { add("★ ${formatRating(it)}") }
+        detail.communityRating?.let { add("★ ${LocaleFormatters.formatRating(it, appDisplayLanguage)}") }
         detail.productionYearRangeLabel(appDisplayLanguage)?.let { add(it) }
         detail.runtime?.let { add(formatRuntimeCompact(it, appDisplayLanguage)) }
         detail.contentRating?.let { add(it) }
@@ -354,23 +356,14 @@ private fun DetailsMetaLine(detail: MediaDetail, appDisplayLanguage: AppDisplayL
     )
 }
 
-// 详情页年份：与媒体卡片（LibraryScreen.productionYearRangeLabel）保持同一口径。
-// - 剧集：显示整部剧的年份区间（起始年-结束年），无结束年时用「至今/Present」；不随所选季变化。
-// - 电影/无区间条目：显示单一年份（productionYear 缺失时 mapper 已用 PremiereDate 回退）。
-private fun MediaDetail.productionYearRangeLabel(language: AppDisplayLanguage): String? {
-    val startYear = productionYear ?: return productionEndYear?.toString()
-    val endYear = productionEndYear
-    return when {
-        endYear != null && endYear != startYear -> "$startYear-$endYear"
-        endYear == null && type == MediaType.Series -> "$startYear-${language.ongoingYearLabel()}"
-        else -> startYear.toString()
-    }
-}
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
-    AppDisplayLanguage.SimplifiedChinese -> "至今"
-    else -> "Present"
-}
+// 详情页年份：与媒体卡片（MediaCardPresentation.formatProductionYearRange）保持同一口径。
+private fun MediaDetail.productionYearRangeLabel(language: AppDisplayLanguage): String? =
+    formatProductionYearRange(
+        startYear = productionYear,
+        endYear = productionEndYear,
+        isSeries = type == MediaType.Series,
+        language = language,
+    )
 
 // 精简时长：有小时显示「X小时Y分」（省秒），不足一小时显示「Y分」，不足一分显示「Z秒」。
 // meta 行为一眼概览，不需要秒级精度。
@@ -464,11 +457,4 @@ private fun DetailsGenreLabel(
                 onClick = onClick,
             ),
     )
-}
-
-private fun formatRating(value: Double): String {
-    // 用 round 四舍五入而非 toLong 截断：浮点下 8.7 实存为 8.6999…，截断会得 8.6；
-    // CriticRating/10 归一化后同样受影响。与 MediaPosterBadges.formatRatingOneDecimal 同步修正，见 ADR-0040 v1.3。
-    val rounded = kotlin.math.round(value * 10) / 10.0
-    return rounded.toString()
 }

@@ -41,6 +41,7 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.matchesSessionEpoch
 
 private const val TAG = "PlayerDanmakuEffect"
 
@@ -76,6 +77,7 @@ internal fun rememberPlayerDanmakuController(
     diagnosticStrokeOff: Boolean = false,
     onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
     onSettingsReadFailure: ((String, Throwable) -> Unit)? = null,
+    shouldAcceptEvent: (PlayerEvent) -> Boolean = { it.matchesSessionEpoch(player.currentSessionEpoch) },
 ): PlayerDanmakuController {
     val panelState = remember { DanmakuPanelState() }
     val latestWriteFailure by rememberUpdatedState(onSettingsWriteFailure)
@@ -175,10 +177,17 @@ internal fun rememberPlayerDanmakuController(
     // 播放器事件同步。弹幕时钟只在「播放器想播 && 首帧已渲染 && 未在缓冲」时推进：mpv 在
     // file-loaded 即报 Playing（此时视频输出尚未配置、画面还在加载转圈），且播放中途 buffering 时
     // 画面卡住，若此刻仍放行弹幕会出现「视频未加载/缓冲中弹幕仍在播」。与桌面视频遮罩同口径。
+    // 经统一会话来源过滤（默认 matchesSessionEpoch，在 PlayerRoute 中接入同一 PlayerSessionErrorGuard），
+    // 确保旧会话滞留的 Loading / SeekCompleted / PositionChanged / FirstFrameRendered / BufferingChanged
+    // 不会归零当前时钟、清空并重拉当前弹幕或提前解除首帧门控。
+    val currentShouldAcceptEvent by rememberUpdatedState(shouldAcceptEvent)
     LaunchedEffect(player, playbackClock, danmakuLoader) {
-        player.events.collect { event ->
-            playbackClock.onEvent(event, danmakuLoader::onPlaybackLoading)
-        }
+        collectPlayerDanmakuEvents(
+            player = player,
+            playbackClock = playbackClock,
+            onPlaybackLoading = danmakuLoader::onPlaybackLoading,
+            shouldAcceptEvent = { event -> currentShouldAcceptEvent(event) },
+        )
     }
 
     // 屏蔽词谓词注入：在父组合作用域用 LaunchedEffect(blocklist) 编译谓词并直接 setBlockPredicate 到 state。
@@ -395,7 +404,7 @@ internal fun PlayerEvent.toDanmakuPlaybackDiagnosticEvent(): DanmakuPlaybackDiag
         PlayerState.Error -> DanmakuPlaybackDiagnosticEvent.StateError
         PlayerState.Released -> DanmakuPlaybackDiagnosticEvent.StateReleased
     }
-    PlayerEvent.FirstFrameRendered -> DanmakuPlaybackDiagnosticEvent.FirstFrameRendered
+    is PlayerEvent.FirstFrameRendered -> DanmakuPlaybackDiagnosticEvent.FirstFrameRendered
     is PlayerEvent.BufferingChanged ->
         if (buffering.isBuffering) {
             DanmakuPlaybackDiagnosticEvent.BufferingStarted
@@ -430,6 +439,18 @@ internal fun PlayerEvent.danmakuPlaybackDiagnosticSpeed(): Float? = when (this) 
  * 页面归属无需填：控制器的 `coroutineScope` 已绑定 `PlayerPageScope`（ADR-0048 决策 18），经协程上下文
  * 自动注入。
  */
+internal suspend fun collectPlayerDanmakuEvents(
+    player: MediaPlayer,
+    playbackClock: PlayerDanmakuPlaybackClock,
+    onPlaybackLoading: () -> Unit,
+    shouldAcceptEvent: (PlayerEvent) -> Boolean = { it.matchesSessionEpoch(player.currentSessionEpoch) },
+) {
+    player.events.collect { event ->
+        if (!shouldAcceptEvent(event)) return@collect
+        playbackClock.onEvent(event, onPlaybackLoading)
+    }
+}
+
 internal fun danmakuUiLogContext(): LogContext = LogContext(domain = LogDomain.Danmaku)
 
 /**

@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -45,12 +48,14 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
 import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
+import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
@@ -103,7 +108,7 @@ class PlayerRouteSessionHandoverTest {
                 ),
             )
             fixture.player.emitSessionEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed))
-            fixture.player.emitSessionEvent(PlayerEvent.PlaybackCompleted)
+            fixture.player.emitSessionEvent(PlayerEvent.PlaybackCompleted())
 
             // 切到 ep2：旧队列按精确绑定的 ep1 sessionEpoch 吸收快照，恰好交接一次最终位置与选轨。
             fixture.currentRef = ref("ep2")
@@ -160,7 +165,7 @@ class PlayerRouteSessionHandoverTest {
                 ),
             )
             fixture.player.emitSessionEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed))
-            fixture.player.emitSessionEvent(PlayerEvent.PlaybackCompleted)
+            fixture.player.emitSessionEvent(PlayerEvent.PlaybackCompleted())
 
             // 切集到 ep2。
             fixture.currentRef = ref("ep2")
@@ -332,6 +337,145 @@ class PlayerRouteSessionHandoverTest {
         )
     }
 
+    @Test
+    fun exitHandoverAfterSameEpisodeSourceSwitchBindsNewSnapshotEpochAndPersistsNewSourceState() = runComposeUiTest {
+        val sourceMenuLabel = currentLocalizedAppText(simplifiedChinese = "版本", english = "Version")
+        val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+        val fixture = HandoverFixture(medias, startRef = ref("ep1"))
+        setContent {
+            if (fixture.mounted) {
+                fixture.Content()
+            }
+        }
+        waitUntil(timeoutMillis = 5_000) {
+            fixture.useCase.callsFor("session-ep1").contains("session-ep1:start:0s")
+        }
+        val epochBeforeSwitch = fixture.player.currentSessionSnapshot().sessionEpoch
+
+        // 同集换源：后端快照 sessionEpoch 递增，事件仍保持双 null 兼容（currentSessionEpoch == null）。
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitUntil(timeoutMillis = 5_000) {
+            fixture.player.selectSourceSuccessCount == 1 &&
+                fixture.player.currentSessionSnapshot().sessionEpoch > epochBeforeSwitch
+        }
+        waitForIdle()
+
+        // 换源后暂停事件消费者，在新源上推进位置与用户选轨，随后直接退出 PlayerRoute。
+        val pauseGate = CompletableDeferred<Unit>()
+        fixture.player.pauseNextEvents(pauseGate)
+        fixture.player.emitSessionEvent(PlayerEvent.PositionChanged(PlayerPosition(77.seconds, 120.seconds)))
+        waitUntil(timeoutMillis = 5_000) { fixture.player.consumerPausedOnGate }
+        fixture.player.emitSessionEvent(
+            PlayerEvent.TracksChanged(
+                tracks = PlayerTracks(),
+                selected = SelectedTrackState(audioTrackId = "11", subtitleTrackId = "12"),
+                origin = TrackChangeOrigin.User,
+            ),
+        )
+
+        fixture.mounted = false
+        waitUntil(timeoutMillis = 5_000) {
+            fixture.useCase.callsFor("session-ep1").contains("session-ep1:stopped:77s")
+        }
+        pauseGate.complete(Unit)
+        waitForIdle()
+
+        assertEquals(
+            1,
+            fixture.useCase.callsFor("session-ep1").count { it == "session-ep1:stopped:77s" },
+            "同集换源成功后队列必须绑定新源快照 epoch，退出时恰好交接新源最终位置 77s",
+        )
+        assertEquals(
+            listOf(ref("ep1") to UserTrackSelection(audioTrackId = "11", subtitleTrackId = "12")),
+            fixture.trackRepo.writes,
+            "同集换源后未及消费的新源用户选轨必须在退出时恰好持久化一次",
+        )
+    }
+
+    @Test
+    fun sourceSwitchPrecheckFailurePreservesOldSourceSnapshotEpochForExitHandover() = runComposeUiTest {
+        val sourceMenuLabel = currentLocalizedAppText(simplifiedChinese = "版本", english = "Version")
+        val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+        val fixture = HandoverFixture(medias, startRef = ref("ep1"))
+        setContent {
+            if (fixture.mounted) {
+                fixture.Content()
+            }
+        }
+        waitUntil(timeoutMillis = 5_000) {
+            fixture.useCase.callsFor("session-ep1").contains("session-ep1:start:0s")
+        }
+        val epochBeforeSwitch = fixture.player.currentSessionSnapshot().sessionEpoch
+
+        // 换源前置校验失败：未触发后端重载，快照 epoch 保持原源不变，不进入整页错误恢复边界。
+        fixture.player.nextSelectSourcePrecheckFailure = PlayerError.InvalidState("precheck rejected")
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitForIdle()
+        assertEquals(epochBeforeSwitch, fixture.player.currentSessionSnapshot().sessionEpoch)
+        onNodeWithText("重试").assertDoesNotExist()
+
+        // 原源继续播放并在消费者暂停后退出：必须沿用原源快照 epoch 交接最终位置与选轨。
+        val pauseGate = CompletableDeferred<Unit>()
+        fixture.player.pauseNextEvents(pauseGate)
+        fixture.player.emitSessionEvent(PlayerEvent.PositionChanged(PlayerPosition(55.seconds, 120.seconds)))
+        waitUntil(timeoutMillis = 5_000) { fixture.player.consumerPausedOnGate }
+        fixture.player.emitSessionEvent(
+            PlayerEvent.TracksChanged(
+                tracks = PlayerTracks(),
+                selected = SelectedTrackState(audioTrackId = "6"),
+                origin = TrackChangeOrigin.User,
+            ),
+        )
+
+        fixture.mounted = false
+        waitUntil(timeoutMillis = 5_000) {
+            fixture.useCase.callsFor("session-ep1").contains("session-ep1:stopped:55s")
+        }
+        pauseGate.complete(Unit)
+        waitForIdle()
+
+        assertEquals(
+            1,
+            fixture.useCase.callsFor("session-ep1").count { it == "session-ep1:stopped:55s" },
+        )
+        assertEquals(
+            listOf(ref("ep1") to UserTrackSelection(audioTrackId = "6")),
+            fixture.trackRepo.writes,
+        )
+    }
+
+    @Test
+    fun sourceSwitchReloadFailureOnSnapshotBackendRoutesToRecoveryBoundary() = runComposeUiTest {
+        val sourceMenuLabel = currentLocalizedAppText(simplifiedChinese = "版本", english = "Version")
+        val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+        val fixture = HandoverFixture(medias, startRef = ref("ep1"))
+        setContent {
+            if (fixture.mounted) {
+                fixture.Content()
+            }
+        }
+        waitUntil(timeoutMillis = 5_000) {
+            fixture.useCase.callsFor("session-ep1").contains("session-ep1:start:0s")
+        }
+        val epochBeforeSwitch = fixture.player.currentSessionSnapshot().sessionEpoch
+
+        // 即使事件层未暴露 currentSessionEpoch（双 null 兼容），只要快照 epoch 已推进且重载失败，
+        // 也必须识别为重载失败并路由到错误恢复边界。
+        fixture.player.nextSelectSourceReloadFailure = PlayerError.PlaybackFailed("snapshot reload failed")
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitForIdle()
+
+        assertTrue(fixture.player.currentSessionSnapshot().sessionEpoch > epochBeforeSwitch)
+        onNodeWithText("snapshot reload failed").assertExists()
+        onNodeWithText("重试").assertExists()
+    }
+
     // ---------------------------------------------------------------- Fixtures
 
     private class HandoverFixture(
@@ -379,6 +523,7 @@ class PlayerRouteSessionHandoverTest {
      */
     private class ControllableSnapshotMediaPlayer : MediaPlayer, PlayerSessionSnapshotSupport {
         override val capabilities = PlayerCapabilities(
+            supportsSourceSelection = true,
             supportsSurfaceBinding = true,
             surfaceCapabilities = PlayerSurfaceCapabilities(
                 supportedHosts = setOf(PlayerSurfaceHost.DesktopComposeCanvas),
@@ -416,6 +561,15 @@ class PlayerRouteSessionHandoverTest {
 
         @Volatile
         var loadSuspendedBeforeBeginSession: Boolean = false
+
+        @Volatile
+        var selectSourceSuccessCount: Int = 0
+
+        @Volatile
+        var nextSelectSourcePrecheckFailure: PlayerError? = null
+
+        @Volatile
+        var nextSelectSourceReloadFailure: PlayerError? = null
 
         fun pauseNextEvents(gate: CompletableDeferred<Unit>) {
             nextEventsGate = gate
@@ -497,7 +651,7 @@ class PlayerRouteSessionHandoverTest {
                             terminalEvent = event
                         }
                     }
-                    PlayerEvent.PlaybackCompleted -> terminalEvent = event
+                    is PlayerEvent.PlaybackCompleted -> terminalEvent = event
                     is PlayerEvent.ErrorOccurred -> terminalEvent = event
                     is PlayerEvent.TracksChanged -> {
                         if (event.origin == TrackChangeOrigin.User) {
@@ -561,7 +715,43 @@ class PlayerRouteSessionHandoverTest {
         override suspend fun selectAudioTrack(trackId: String): PlayerResult<Unit> = PlayerResult.Success(Unit)
         override suspend fun selectSubtitleTrack(trackId: String?): PlayerResult<Unit> = PlayerResult.Success(Unit)
         override suspend fun selectVideoTrack(trackId: String): PlayerResult<Unit> = PlayerResult.Success(Unit)
-        override suspend fun selectSource(sourceId: String): PlayerResult<Unit> = PlayerResult.Success(Unit)
+        override suspend fun selectSource(sourceId: String): PlayerResult<Unit> {
+            nextSelectSourcePrecheckFailure?.let { failure ->
+                nextSelectSourcePrecheckFailure = null
+                return PlayerResult.Failure(failure)
+            }
+            synchronized(lock) {
+                sessionEpoch += 1L
+                playingObserved = false
+                latestPosition = null
+                latestUserTracks = null
+                terminalEvent = null
+                val latestSurface = replay.lastOrNull { it is PlayerEvent.SurfaceChanged }
+                replay.clear()
+                if (latestSurface != null) replay.addLast(latestSurface)
+                for (sub in subscribers) {
+                    val subSurface = sub.queue.lastOrNull { it is PlayerEvent.SurfaceChanged }
+                    sub.queue.clear()
+                    sub.droppedCurrentDelivery = true
+                    if (subSurface != null) {
+                        sub.queue.addLast(subSurface)
+                        sub.wakeup.trySend(Unit)
+                    }
+                }
+            }
+            nextSelectSourceReloadFailure?.let { failure ->
+                nextSelectSourceReloadFailure = null
+                val prev = _state.value
+                emitSessionEvent(PlayerEvent.StateChanged(prev, PlayerState.Error))
+                return PlayerResult.Failure(failure)
+            }
+            selectSourceSuccessCount++
+            val prev = _state.value
+            emitSessionEvent(PlayerEvent.StateChanged(prev, PlayerState.Loading))
+            emitSessionEvent(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
+            emitSessionEvent(PlayerEvent.SourceChanged(sourceId))
+            return PlayerResult.Success(Unit)
+        }
         override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): PlayerResult<Unit> = PlayerResult.Success(Unit)
         override suspend fun toggleStatsOverlay(): PlayerResult<Unit> = PlayerResult.Success(Unit)
         override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> {
@@ -663,6 +853,25 @@ class PlayerRouteSessionHandoverTest {
     }
 
     private fun ref(id: String) = MediaRef(ServerId("server-1"), MediaId(id))
+
+    private fun episodeMediaWithTwoSources(id: String): PlayerMedia = seriesMedias().getValue(ref(id)).copy(
+        sources = listOf(
+            PlayerMediaSource(
+                id = "src-$id-primary",
+                uri = "https://example.invalid/$id/primary.mkv",
+                tracks = PlayerTracks(
+                    video = listOf(PlayerVideoTrack(id = "v-a", displayName = "1080p", title = "PrimaryVersion")),
+                ),
+            ),
+            PlayerMediaSource(
+                id = "src-$id-alt",
+                uri = "https://example.invalid/$id/alt.mkv",
+                tracks = PlayerTracks(
+                    video = listOf(PlayerVideoTrack(id = "v-b", displayName = "4K", title = "AltVersion")),
+                ),
+            ),
+        ),
+    )
 
     private fun seriesMedias(): Map<MediaRef, PlayerMedia> {
         val all = listOf(
