@@ -24,6 +24,7 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -1035,33 +1036,9 @@ private fun ServerManagementUiState.Content?.displayModeOrDefault(): ServerDispl
 private fun ServerManagementUiState.Content?.iconPresentationOrDefault(): ServerIconPresentation =
     this?.iconPresentation ?: ServerIconPresentation.Leading
 
-private fun DomainError.toDisplayMessage(): String = when (this) {
-    is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
-    else -> message
-}
+private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
-private const val LocalLogoutSessionClearFailure = "Failed to clear local Emby session."
-
-private fun logoutFailedMessage(error: DomainError): String {
-    if (error !is DomainError.ExternalFailure || error.message != LocalLogoutSessionClearFailure) {
-        return error.toDisplayMessage()
-    }
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> buildString {
-            append("退出登录失败：无法清除本地 Emby 会话。")
-            error.cause?.takeIf { it.isNotBlank() }?.let { cause ->
-                append(' ')
-                append(cause.toSimplifiedChineseLogoutStorageDiagnostic())
-            }
-        }
-        else -> error.toDisplayMessage()
-    }
-}
-
-private fun String.toSimplifiedChineseLogoutStorageDiagnostic(): String =
-    replace("; rollback: ", "；回滚失败：")
-        .replace("token rollback failed: ", "令牌回滚失败：")
-        .replace("server rollback failed: ", "服务器记录回滚失败：")
+private fun logoutFailedMessage(error: DomainError): String = presentDomainError(error)
 
 private fun serverOrderSaveFailedMessage(error: DomainError): String {
     val detail = error.toDisplayMessage()
