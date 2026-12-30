@@ -176,6 +176,50 @@ class RealPlaybackUseCaseTest {
     }
 
     @Test
+    fun prepareAndResolvePlaybackUseResolveCapabilitiesOncePerCall() = runTest {
+        val datasource = FakePlaybackDatasource()
+        val expectedCapabilities = mpvDesktopPlayerCapabilitiesFixture()
+        var resolveCalls = 0
+        val playerFactory = object : me.paxton.yanamix.videoplayer.api.MediaPlayerFactory {
+            override val capabilities: me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+                get() = error("Expected RealPlaybackUseCase to call resolveCapabilities() instead of synchronous capabilities")
+
+            override suspend fun resolveCapabilities(): me.paxton.yanamix.videoplayer.api.PlayerCapabilities {
+                resolveCalls += 1
+                return expectedCapabilities
+            }
+
+            override suspend fun createPlayer(): me.paxton.yanamix.videoplayer.api.MediaPlayer =
+                error("Not needed in this test")
+        }
+        val useCase = useCase(
+            datasource = datasource,
+            playerFactory = playerFactory,
+        )
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false)),
+        ).value
+        assertEquals("media-1", prepared.media.id)
+        assertEquals(1, resolveCalls)
+
+        val resolved = assertIs<DomainResult.Success<me.paxton.yanamix.videoplayer.api.PlayerMedia>>(
+            useCase.resolvePlayback(mediaRef),
+        ).value
+        assertEquals("media-1", resolved.id)
+        assertEquals(2, resolveCalls)
+        assertEquals(2, datasource.playbackRequests.size)
+        assertEquals(
+            expectedCapabilities.toDatasourcePlaybackProfile(),
+            datasource.playbackRequests[0].profile,
+        )
+        assertEquals(
+            expectedCapabilities.toDatasourcePlaybackProfile(),
+            datasource.playbackRequests[1].profile,
+        )
+    }
+
+    @Test
     fun prepareUsesStoredPlaybackLanguagePreferencesForDefaultTracks() = runTest {
         val datasource = FakePlaybackDatasource()
         val useCase = useCase(
@@ -869,7 +913,7 @@ class RealPlaybackUseCaseTest {
     private suspend fun useCase(
         datasource: MediaDatasource,
         writeSession: Boolean = true,
-        playerFactory: PlaybackTestMediaPlayerFactory = PlaybackTestMediaPlayerFactory(),
+        playerFactory: me.paxton.yanamix.videoplayer.api.MediaPlayerFactory = PlaybackTestMediaPlayerFactory(),
         systemLanguageTag: String? = "en",
         settings: Map<String, String> = emptyMap(),
         settingsStore: MemorySettingsStore = MemorySettingsStore(),

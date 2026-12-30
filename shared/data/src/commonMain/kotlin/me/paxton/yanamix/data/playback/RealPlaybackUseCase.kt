@@ -66,9 +66,10 @@ class RealPlaybackUseCase(
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
+        val capabilities = playerFactory.resolveCapabilities()
         val playbackRequest = DatasourcePlaybackRequest(
             ref = request.ref,
-            profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
+            profile = capabilities.toDatasourcePlaybackProfile(),
         )
         coroutineScope {
             // Both playback negotiation and episode/movie details depend only on session and
@@ -94,7 +95,7 @@ class RealPlaybackUseCase(
                 val result = resolver.resolve(
                     playback = playback,
                     preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
-                    capabilities = playerFactory.capabilities,
+                    capabilities = capabilities,
                     userSelection = userSelection,
                 )
             ) {
@@ -168,9 +169,10 @@ class RealPlaybackUseCase(
                 cacheKey = ref.mediaId.value,
             )
             playbackCacheCoordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { commitIfCurrent ->
+                val capabilities = playerFactory.resolveCapabilities()
                 val playbackRequest = DatasourcePlaybackRequest(
                     ref = ref,
-                    profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
+                    profile = capabilities.toDatasourcePlaybackProfile(),
                 )
                 val playback = when (val result = datasource.playback(session, playbackRequest)) {
                     is DatasourceResult.Success -> result.value
@@ -184,7 +186,7 @@ class RealPlaybackUseCase(
                     val result = resolver.resolve(
                         playback = playback,
                         preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
-                        capabilities = playerFactory.capabilities,
+                        capabilities = capabilities,
                         userSelection = userSelection,
                     )
                 ) {
