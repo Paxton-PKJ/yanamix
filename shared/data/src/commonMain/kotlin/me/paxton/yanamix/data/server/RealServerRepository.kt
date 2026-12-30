@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.server
 
 import me.paxton.yanamix.data.mapStorageErrors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -234,10 +235,7 @@ class RealServerRepository(
                     // 与「启动成员同步」，是恢复本地一致性的必要后续。区间内没有网络请求，也不含登录
                     // 流程；唯一可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句
                     // （PendingOperationStore.drainBucket 的锁段），故等待不是无限期的。
-                    withContext(NonCancellable) { onSessionUpdated(serverId) }
-                    // 已经被取消的旧恢复流程拿不到 Success，也就不会把旧结果写回 activeServerUserId、
-                    // aggregateUserIds 这类共享状态。
-                    currentCoroutineContext().ensureActive()
+                    runNonCancellableLocalTransaction { onSessionUpdated(serverId) }
                 }
                 result
             }
@@ -338,7 +336,8 @@ class RealServerRepository(
                 if (persisted is DomainResult.Success) {
                     // ── 最小不可取消区（同 currentUser）──：登录结果已持久化，钩子是恢复本地一致性的
                     // 必要后续；区间内没有网络请求、也没有整个登录流程。
-                    withContext(NonCancellable) { onSessionUpdated(serverId) }
+                    runNonCancellableLocalTransaction { onSessionUpdated(serverId) }
+                } else {
                     currentCoroutineContext().ensureActive()
                 }
                 persisted
@@ -400,30 +399,41 @@ class RealServerRepository(
             if (currentRecord.session != session || currentToken != token) {
                 return@withLock DomainResult.Success(Unit)
             }
-            var tokenWriteAttempted = false
-            var recordsWriteAttempted = false
-            try {
-                tokenWriteAttempted = true
-                tokenStore.write(storageTokenKey, null)
-                authSessionLifecycle.advance(serverId)
-                recordsWriteAttempted = true
-                writeRecords(currentRecords.map { item ->
-                    if (item.id == serverId.value) currentRecord.copy(session = null) else item
-                })
-                authSessionLifecycle.advance(serverId)
-            } catch (error: Throwable) {
-                // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败都必须恢复二者，
-                // 否则会留下“记录仍显示已登录但凭据已丢失”的半提交状态。该回滚只进入失败路径。
-                val rollbackFailure = rollbackLogoutStorage(
-                    storageTokenKey = storageTokenKey,
-                    previousToken = currentToken,
-                    previousRecords = currentRecords,
-                    tokenWriteAttempted = tokenWriteAttempted,
-                    recordsWriteAttempted = recordsWriteAttempted,
-                )
-                return@withLock storageFailure("Failed to clear local Emby session.", error, rollbackFailure)
+            // ── 最小不可取消区（同 deleteServer）──
+            // token 与服务器记录中的 session 共同表示同一份本地登录状态；清空 token 后若被取消，
+            // 必须让记录写回（或失败时的完整回滚）在 NonCancellable 中跑完，随后再向调用方传播取消。
+            runNonCancellableLocalTransaction {
+                var tokenWriteAttempted = false
+                var recordsWriteAttempted = false
+                try {
+                    tokenWriteAttempted = true
+                    tokenStore.write(storageTokenKey, null)
+                    authSessionLifecycle.advance(serverId)
+                    recordsWriteAttempted = true
+                    writeRecords(currentRecords.map { item ->
+                        if (item.id == serverId.value) currentRecord.copy(session = null) else item
+                    })
+                    authSessionLifecycle.advance(serverId)
+                } catch (error: Throwable) {
+                    // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败（含存储层
+                    // 主动抛出 CancellationException）都必须先完成完整回滚，否则会留下“记录仍显示已登录
+                    // 但凭据已丢失”的半提交状态。若主异常或回滚过程中出现 CancellationException，则在所有
+                    // 回滚步骤执行完毕后重抛取消，避免取消被伪装成存储失败。
+                    val rollback = rollbackLogoutStorage(
+                        storageTokenKey = storageTokenKey,
+                        previousToken = currentToken,
+                        previousRecords = currentRecords,
+                        tokenWriteAttempted = tokenWriteAttempted,
+                        recordsWriteAttempted = recordsWriteAttempted,
+                    )
+                    return@runNonCancellableLocalTransaction handleMutationFailure(
+                        message = "Failed to clear local Emby session.",
+                        primaryError = error,
+                        rollback = rollback,
+                    )
+                }
+                DomainResult.Success(Unit)
             }
-            DomainResult.Success(Unit)
         }
     }
 
@@ -453,7 +463,7 @@ class RealServerRepository(
             // records → token）若被打断，都会留下半套本地状态——最典型的是「服务器还在，它的待同步
             // 意图却没了」，或「记录还在、token 已清」。区间内没有网络请求，也不含登录流程；唯一
             // 可能的等待是 PendingOperationStore.writeMutex，而它只包住本地语句，故等待不是无限期的。
-            withContext(NonCancellable) {
+            runNonCancellableLocalTransaction {
                 // Cache invalidation precedes account-storage mutation: if it fails, the server, token,
                 // active selection, and sidebar pins remain untouched. Losing cache before a later storage
                 // rollback is safe because cache data is disposable and can be fetched again.
@@ -484,7 +494,7 @@ class RealServerRepository(
                     tokenStore.write(storageTokenKey, null)
                     authSessionLifecycle.advance(serverId)
                 } catch (error: Throwable) {
-                    val rollbackFailure = rollbackDeletedServerStorage(
+                    val rollback = rollbackDeletedServerStorage(
                         storageTokenKey = storageTokenKey,
                         previousToken = previousToken,
                         previousRecords = records,
@@ -495,7 +505,11 @@ class RealServerRepository(
                         pinsWriteAttempted = pinsWriteAttempted,
                         activeWriteAttempted = activeWriteAttempted,
                     )
-                    return@withContext storageFailure("Failed to delete Emby server.", error, rollbackFailure)
+                    return@runNonCancellableLocalTransaction handleMutationFailure(
+                        message = "Failed to delete Emby server.",
+                        primaryError = error,
+                        rollback = rollback,
+                    )
                 }
                 remoteLogoutSession = if (session != null && previousToken != null) {
                     session.toDatasourceSession(serverId, record.baseUrl, previousToken)
@@ -505,9 +519,6 @@ class RealServerRepository(
                 DomainResult.Success(Unit)
             }
         }
-        // 本地段整段完成（或整段回滚）之后才让已被取消的调用方收到取消：它拿不到代表本地状态的返回值。
-        // 远端登出仍在区间之外，可以被取消。
-        currentCoroutineContext().ensureActive()
         if (localResult is DomainResult.Failure) return@withStorageErrorMapping localResult
 
         // 本地事务成功并释放存储锁后再通知服务端退出，避免网络等待阻塞钉选、排序和本地读取；
@@ -610,43 +621,91 @@ class RealServerRepository(
         val storageTokenKey = tokenKey(serverId)
         val previousRecords = try {
             readRecords()
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             return storageFailure("Failed to read saved Emby servers before login.", error)
         }
         val previousToken = try {
             tokenStore.read(storageTokenKey)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             return storageFailure("Failed to read saved Emby token before login.", error)
         }
         val previousLastActiveServer = try {
             settingsStore.readString(lastActiveServerKey)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             return storageFailure("Failed to read active Emby server before login.", error)
         }
 
-        try {
-            tokenStore.write(storageTokenKey, token)
-            authSessionLifecycle.advance(serverId)
-        } catch (error: Throwable) {
-            return storageFailure("Failed to store Emby login token.", error)
-        }
+        // ── 最小不可取消区（同 deleteServer / logout）──
+        // token、服务器记录与当前激活服务器构成同一份本地登录状态；写入期间不得因取消中断，
+        // 失败时回滚也必须在 NonCancellable 中完成。ensureActive() 交由 login() 在释放存储锁并
+        // 执行完 onSessionUpdated 钩子后统一检查。
+        return runNonCancellableLocalTransaction(ensureActiveAfter = false) {
+            try {
+                tokenStore.write(storageTokenKey, token)
+                authSessionLifecycle.advance(serverId)
+            } catch (error: Throwable) {
+                // TokenStore 契约不保证抛出存储异常或 CancellationException 前未落盘新凭据（例如底层先写入
+                // 再在提交/返回阶段失败），因此首次 token 写入失败也必须先补偿恢复原凭据，避免旧服务器记录配到新凭据。
+                val rollback = rollbackLoginStorage(
+                    storageTokenKey = storageTokenKey,
+                    previousToken = previousToken,
+                    previousRecords = previousRecords,
+                    previousLastActiveServer = previousLastActiveServer,
+                    recordsWriteAttempted = false,
+                    activeWriteAttempted = false,
+                )
+                return@runNonCancellableLocalTransaction handleMutationFailure(
+                    message = "Failed to store Emby login token.",
+                    primaryError = error,
+                    rollback = rollback,
+                )
+            }
 
-        try {
-            writeRecords(previousRecords.filterNot { it.id == record.id } + record)
-            authSessionLifecycle.advance(serverId)
-        } catch (error: Throwable) {
-            val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
-            return storageFailure("Failed to store Emby server session.", error, rollback)
-        }
+            try {
+                writeRecords(previousRecords.filterNot { it.id == record.id } + record)
+                authSessionLifecycle.advance(serverId)
+            } catch (error: Throwable) {
+                val rollback = rollbackLoginStorage(
+                    storageTokenKey = storageTokenKey,
+                    previousToken = previousToken,
+                    previousRecords = previousRecords,
+                    previousLastActiveServer = previousLastActiveServer,
+                    recordsWriteAttempted = true,
+                    activeWriteAttempted = false,
+                )
+                return@runNonCancellableLocalTransaction handleMutationFailure(
+                    message = "Failed to store Emby server session.",
+                    primaryError = error,
+                    rollback = rollback,
+                )
+            }
 
-        try {
-            settingsStore.writeString(lastActiveServerKey, serverId.value)
-        } catch (error: Throwable) {
-            val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
-            return storageFailure("Failed to store active Emby server.", error, rollback)
-        }
+            try {
+                settingsStore.writeString(lastActiveServerKey, serverId.value)
+            } catch (error: Throwable) {
+                val rollback = rollbackLoginStorage(
+                    storageTokenKey = storageTokenKey,
+                    previousToken = previousToken,
+                    previousRecords = previousRecords,
+                    previousLastActiveServer = previousLastActiveServer,
+                    recordsWriteAttempted = true,
+                    activeWriteAttempted = true,
+                )
+                return@runNonCancellableLocalTransaction handleMutationFailure(
+                    message = "Failed to store active Emby server.",
+                    primaryError = error,
+                    rollback = rollback,
+                )
+            }
 
-        return DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar, token)!!)
+            DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar, token)!!)
+        }
     }
 
     private suspend fun rollbackLogoutStorage(
@@ -655,23 +714,15 @@ class RealServerRepository(
         previousRecords: List<ServerRecordDto>,
         tokenWriteAttempted: Boolean,
         recordsWriteAttempted: Boolean,
-    ): String? {
-        val failures = mutableListOf<String>()
+    ): RollbackOutcome {
+        val recorder = RollbackRecorder()
         if (tokenWriteAttempted) {
-            try {
-                tokenStore.write(storageTokenKey, previousToken)
-            } catch (error: Throwable) {
-                failures += "token rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("token") { tokenStore.write(storageTokenKey, previousToken) }
         }
         if (recordsWriteAttempted) {
-            try {
-                writeRecords(previousRecords)
-            } catch (error: Throwable) {
-                failures += "server rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("server") { writeRecords(previousRecords) }
         }
-        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        return recorder.finish()
     }
 
     private suspend fun rollbackDeletedServerStorage(
@@ -684,37 +735,21 @@ class RealServerRepository(
         recordsWriteAttempted: Boolean,
         pinsWriteAttempted: Boolean,
         activeWriteAttempted: Boolean,
-    ): String? {
-        val failures = mutableListOf<String>()
+    ): RollbackOutcome {
+        val recorder = RollbackRecorder()
         if (tokenWriteAttempted) {
-            try {
-                tokenStore.write(storageTokenKey, previousToken)
-            } catch (error: Throwable) {
-                failures += "token rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("token") { tokenStore.write(storageTokenKey, previousToken) }
         }
         if (recordsWriteAttempted) {
-            try {
-                writeRecords(previousRecords)
-            } catch (error: Throwable) {
-                failures += "server rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("server") { writeRecords(previousRecords) }
         }
         if (pinsWriteAttempted) {
-            try {
-                writeSidebarPinnedIds(previousPinnedIds)
-            } catch (error: Throwable) {
-                failures += "sidebar pin rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("sidebar pin") { writeSidebarPinnedIds(previousPinnedIds) }
         }
         if (activeWriteAttempted) {
-            try {
-                settingsStore.writeString(lastActiveServerKey, previousActiveServer)
-            } catch (error: Throwable) {
-                failures += "active server rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("active server") { settingsStore.writeString(lastActiveServerKey, previousActiveServer) }
         }
-        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        return recorder.finish()
     }
 
     private suspend fun rollbackLoginStorage(
@@ -722,24 +757,76 @@ class RealServerRepository(
         previousToken: String?,
         previousRecords: List<ServerRecordDto>,
         previousLastActiveServer: String?,
-    ): String? {
-        val failures = mutableListOf<String>()
-        try {
-            tokenStore.write(storageTokenKey, previousToken)
-        } catch (error: Throwable) {
-            failures += "token rollback failed: ${error.toStorageCause()}"
+        recordsWriteAttempted: Boolean,
+        activeWriteAttempted: Boolean,
+    ): RollbackOutcome {
+        val recorder = RollbackRecorder()
+        recorder.attempt("token") { tokenStore.write(storageTokenKey, previousToken) }
+        if (recordsWriteAttempted) {
+            recorder.attempt("server") { writeRecords(previousRecords) }
         }
-        try {
-            writeRecords(previousRecords)
-        } catch (error: Throwable) {
-            failures += "server rollback failed: ${error.toStorageCause()}"
+        if (activeWriteAttempted) {
+            recorder.attempt("active server") { settingsStore.writeString(lastActiveServerKey, previousLastActiveServer) }
         }
-        try {
-            settingsStore.writeString(lastActiveServerKey, previousLastActiveServer)
-        } catch (error: Throwable) {
-            failures += "active server rollback failed: ${error.toStorageCause()}"
+        return recorder.finish()
+    }
+
+    /**
+     * 汇总本地事务失败与补偿回滚结果：
+     * - 任何一步回滚都不会因存储层主动抛出 [CancellationException] 而提前中断；
+     * - 若主写入或回滚期间出现 [CancellationException]，在所有回滚步骤完成后保留关联诊断异常并重抛取消；
+     * - 否则返回包含完整回滚诊断的存储失败。
+     */
+    private fun <T> handleMutationFailure(
+        message: String,
+        primaryError: Throwable,
+        rollback: RollbackOutcome,
+    ): DomainResult<T> {
+        if (primaryError is CancellationException) {
+            rollback.cancellation?.let { if (it !== primaryError) primaryError.addSuppressed(it) }
+            rollback.suppressedErrors.forEach { if (it !== primaryError) primaryError.addSuppressed(it) }
+            throw primaryError
         }
-        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        rollback.cancellation?.let { cancellation ->
+            if (primaryError !== cancellation) cancellation.addSuppressed(primaryError)
+            rollback.suppressedErrors.forEach { if (it !== cancellation) cancellation.addSuppressed(it) }
+            throw cancellation
+        }
+        return storageFailure(message, primaryError, rollback.failureSummary)
+    }
+
+    private data class RollbackOutcome(
+        val failureSummary: String?,
+        val cancellation: CancellationException?,
+        val suppressedErrors: List<Throwable>,
+    )
+
+    private class RollbackRecorder {
+        private val failures = mutableListOf<String>()
+        private val errors = mutableListOf<Throwable>()
+        private var cancellation: CancellationException? = null
+
+        suspend inline fun attempt(label: String, block: suspend () -> Unit) {
+            try {
+                block()
+            } catch (error: CancellationException) {
+                if (cancellation == null) {
+                    cancellation = error
+                } else if (cancellation !== error) {
+                    cancellation?.addSuppressed(error)
+                }
+                failures += "$label rollback failed: ${error.toStorageCause()}"
+            } catch (error: Throwable) {
+                errors += error
+                failures += "$label rollback failed: ${error.toStorageCause()}"
+            }
+        }
+
+        fun finish(): RollbackOutcome = RollbackOutcome(
+            failureSummary = failures.takeIf { it.isNotEmpty() }?.joinToString("; "),
+            cancellation = cancellation,
+            suppressedErrors = errors.toList(),
+        )
     }
 
     /**
@@ -777,6 +864,21 @@ class RealServerRepository(
             sidebarPinnedServersKey,
             json.encodeToString(SidebarPinnedServersDto(serverIds)),
         )
+    }
+
+    /**
+     * 在 [NonCancellable] 上下文中执行多步本地持久化提交或回滚，并在退出后按需调用
+     * [ensureActive] 向已被取消的调用方传播取消，避免半提交落盘或返回过期结果。
+     */
+    private suspend inline fun <T> runNonCancellableLocalTransaction(
+        ensureActiveAfter: Boolean = true,
+        crossinline block: suspend () -> T,
+    ): T {
+        val result = withContext(NonCancellable) { block() }
+        if (ensureActiveAfter) {
+            currentCoroutineContext().ensureActive()
+        }
+        return result
     }
 
     // ADR-0068 §12 的 P4d 先例：取消不得伪装成用户可见的存储失败（由 mapStorageErrors 重抛）。

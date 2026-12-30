@@ -49,27 +49,21 @@ internal fun CachedMediaItem.toDomain(
     userState: CachedMediaUserState? = null,
 ): MediaItem? {
     if (aggregate_version != CachedMediaAggregateVersion || projected_commit_id <= 0L) return null
-    // P7.3：观看态唯一真相是独立表（ADR-0065）；无独立行 = 无观看记录（watchedState == null，
-    // ADR-0065 §5 第一条），与「有记录但 Unwatched」由行的存在与否区分。
-    val rawWatchedStatus = userState?.watched_status
-    val rawPositionMs = userState?.playback_position_ms
-    val rawDurationMs = userState?.playback_duration_ms
-    val rawLastPlayedMs = userState?.last_played_epoch_ms
-    // 四列全为 null ⇔ 无观看记录。只要 watched_status 有值就必须解析成功，否则该行损坏。
-    val watched = if (rawWatchedStatus == null) {
-        null
-    } else {
-        val status = WatchStatus.entries.firstOrNull { it.name == rawWatchedStatus } ?: return null
-        WatchedState(
+    // P7.3：观看态唯一真相是独立表（ADR-0065）；无独立行或 watched_status 为 null 且无正进度
+    // （四列全空、零/非正位置、仅时长、仅时间戳）= 未知/无观看记录（watchedState == null），
+    // 不得把未知伪装为明确的 Unwatched。当 watched_status 为 null 且 playback_position_ms > 0
+    // （如待同步/已确认的 SetProgress）时，仅在读侧派生 InProgress 供展示与续播，不写回伪造的
+    // watched_status；非空但无法解析则判损坏。
+    val watched = when (
+        val restored = userState?.toRestoredWatchedState(
             serverId = ServerId(server_id),
             userId = UserId(user_id),
             mediaId = MediaId(media_id),
-            status = status,
-            position = rawPositionMs?.let {
-                PlaybackPosition(position = it.milliseconds, duration = rawDurationMs?.milliseconds)
-            },
-            lastPlayedDate = rawLastPlayedMs?.let { Instant.fromEpochMilliseconds(it) },
         )
+    ) {
+        null -> null
+        is RestoredWatchedState.Valid -> restored.value
+        RestoredWatchedState.Corrupt -> return null
     }
     val favorite = userState?.is_favorite ?: return null
     val mediaType = MediaType.entries.firstOrNull { it.name == type } ?: return null
@@ -97,6 +91,41 @@ internal fun CachedMediaItem.toDomain(
         seriesTitle = series_title,
         seasonNumber = season_number?.toInt(),
         episodeNumber = episode_number?.toInt(),
+    )
+}
+
+internal sealed interface RestoredWatchedState {
+    data class Valid(val value: WatchedState?) : RestoredWatchedState
+    data object Corrupt : RestoredWatchedState
+}
+
+internal fun CachedMediaUserState.toRestoredWatchedState(
+    serverId: ServerId,
+    userId: UserId,
+    mediaId: MediaId,
+): RestoredWatchedState {
+    val status = when (val raw = watched_status) {
+        null -> {
+            if (playback_position_ms != null && playback_position_ms > 0L) {
+                WatchStatus.InProgress
+            } else {
+                return RestoredWatchedState.Valid(null)
+            }
+        }
+        else -> WatchStatus.entries.firstOrNull { it.name == raw }
+            ?: return RestoredWatchedState.Corrupt
+    }
+    return RestoredWatchedState.Valid(
+        WatchedState(
+            serverId = serverId,
+            userId = userId,
+            mediaId = mediaId,
+            status = status,
+            position = playback_position_ms?.let {
+                PlaybackPosition(position = it.milliseconds, duration = playback_duration_ms?.milliseconds)
+            },
+            lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) },
+        ),
     )
 }
 

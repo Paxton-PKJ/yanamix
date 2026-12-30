@@ -46,9 +46,12 @@ abstract class JvmAppFileSystem : AppFileSystem {
 private fun FileRef.toFile(): File = File(value)
 
 private fun File.ensureDirectory() {
+    if (isDirectory) return
     if (exists()) {
         check(isDirectory) { "Path is not a directory: $absolutePath" }
-    } else {
-        check(mkdirs()) { "Failed to create directory: $absolutePath" }
+    }
+    if (!mkdirs() && !isDirectory) {
+        check(!exists()) { "Path is not a directory: $absolutePath" }
+        error("Failed to create directory: $absolutePath")
     }
 }
