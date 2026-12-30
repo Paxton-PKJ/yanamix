@@ -191,6 +191,9 @@ val dataRealServerModule get() = module {
                 get<PendingOperationSynchronizer>().onSessionUpdated(serverId)
                 get<CachingMediaRepository>().onSessionUpdated(serverId)
             },
+            onSessionIdentityChanged = { serverId ->
+                get<CachingMediaRepository>().onSessionChanged(serverId)
+            },
         )
     } bind ServerRepository::class
     single {

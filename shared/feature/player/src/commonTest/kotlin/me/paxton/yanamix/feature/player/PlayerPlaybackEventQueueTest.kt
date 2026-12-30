@@ -84,7 +84,7 @@ class PlayerPlaybackEventQueueTest {
             assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(sec.seconds))))
         }
         assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
-        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted))
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted()))
 
         // 相邻位置更新合并为单槽：队列长度保持 O(关键事件数)（5 项），绝不产生 1,000+ 无界积压。
         assertEquals(
@@ -110,7 +110,7 @@ class PlayerPlaybackEventQueueTest {
             useCase.calls,
         )
         assertEquals(6, callbackEvents.size)
-        assertEquals(PlayerEvent.PlaybackCompleted, callbackEvents.last())
+        assertEquals(PlayerEvent.PlaybackCompleted(), callbackEvents.last())
 
         // Completed 已上报终态，随后 close() 必须幂等不重复上报 stop。
         assertIs<DomainResult.Success<Unit>>(queue.close())
@@ -155,7 +155,7 @@ class PlayerPlaybackEventQueueTest {
         // 幂等关闭：二次调用不再重复触发 stop。
         assertIs<DomainResult.Success<Unit>>(queue.close())
         // 关闭后再入队必须返回 false 并被忽略。
-        assertFalse(queue.enqueue(PlayerEvent.PlaybackCompleted))
+        assertFalse(queue.enqueue(PlayerEvent.PlaybackCompleted()))
         advanceUntilIdle()
 
         assertEquals(listOf("native-release", "session-closed"), executionOrder)
@@ -266,7 +266,7 @@ class PlayerPlaybackEventQueueTest {
         assertFalse(queue2.enqueue(PlayerEvent.PositionChanged(PlayerPosition(88.seconds))))
         assertFalse(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Buffering, PlayerState.Playing)))
         assertFalse(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped)))
-        assertFalse(queue2.enqueue(PlayerEvent.PlaybackCompleted))
+        assertFalse(queue2.enqueue(PlayerEvent.PlaybackCompleted()))
         assertFalse(queue2.enqueue(PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("stale error"))))
         advanceUntilIdle()
         assertTrue(ep2UseCase.calls.isEmpty(), "旧会话迟到事件不得触发新会话任何上报")
@@ -336,8 +336,8 @@ class PlayerPlaybackEventQueueTest {
 
         collectLikeRoute(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing))
         // 即使 reportStarted 仍挂起，Playing 已同步激活会话；随后连续两个 PlaybackCompleted 入队。
-        collectLikeRoute(PlayerEvent.PlaybackCompleted)
-        collectLikeRoute(PlayerEvent.PlaybackCompleted)
+        collectLikeRoute(PlayerEvent.PlaybackCompleted())
+        collectLikeRoute(PlayerEvent.PlaybackCompleted())
         advanceUntilIdle()
         assertEquals(listOf("start:0s"), useCase.calls)
 
@@ -400,7 +400,7 @@ class PlayerPlaybackEventQueueTest {
             )
         }
         assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
-        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted))
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted()))
 
         // 交替 PositionChanged + BufferingChanged 不得破坏合并，队列长度只等于 6 个有效桥事件。
         assertEquals(
@@ -511,7 +511,7 @@ class PlayerPlaybackEventQueueTest {
         assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
         autoNextController.markPlaying(bridge)
         assertTrue(queue.enqueue(PlayerEvent.PositionChanged(PlayerPosition(300.seconds))))
-        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted))
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted()))
         advanceUntilIdle()
         // worker 正停在等待服务端确认的 reportCompleted 上。
         assertEquals(
@@ -597,7 +597,7 @@ class PlayerPlaybackEventQueueTest {
         )
         assertFalse(queue2.enqueue(PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = true))))
         assertFalse(queue2.enqueue(PlayerEvent.PositionChanged(PlayerPosition(40.seconds))))
-        assertFalse(queue2.enqueue(PlayerEvent.PlaybackCompleted))
+        assertFalse(queue2.enqueue(PlayerEvent.PlaybackCompleted()))
 
         assertTrue(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading)))
         assertTrue(queue2.enqueue(PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
@@ -897,7 +897,7 @@ class PlayerPlaybackEventQueueTest {
             playingObserved = true,
             latestPosition = 88.seconds,
             latestUserTrackSelection = ep1Tracks,
-            terminalEvent = PlayerEvent.PlaybackCompleted,
+            terminalEvent = PlayerEvent.PlaybackCompleted(),
         )
 
         // 换集：PlayerRoute 在切集前将总线侧旧会话快照交接给 queue1.close(...)，确保旧集最终位置与选轨可靠落盘。
@@ -930,7 +930,7 @@ class PlayerPlaybackEventQueueTest {
         // 此时若新集尚未发出自身 Loading/Playing，旧集的迟到位置、seek、终态不得激活新 bridge 或触发自动续播。
         assertFalse(queue2.enqueue(PlayerEvent.PositionChanged(PlayerPosition(88.seconds))))
         assertFalse(queue2.enqueue(PlayerEvent.SeekCompleted(PlayerPosition(60.seconds))))
-        assertFalse(queue2.enqueue(PlayerEvent.PlaybackCompleted))
+        assertFalse(queue2.enqueue(PlayerEvent.PlaybackCompleted()))
         advanceUntilIdle()
         assertTrue(ep2UseCase.calls.isEmpty(), "新 bridge 不得被旧集事件激活或收到旧位置")
         assertNull(autoNextClaimed, "旧集 PlaybackCompleted 不得触发新会话自动续播")
@@ -1036,7 +1036,7 @@ class PlayerPlaybackEventQueueTest {
             playingObserved = true,
             latestPosition = 90.seconds,
             latestUserTrackSelection = ep1Tracks,
-            terminalEvent = PlayerEvent.PlaybackCompleted,
+            terminalEvent = PlayerEvent.PlaybackCompleted(),
         )
 
         // 1. 绑定代际为 2L 的队列（ep2）拒绝来自 ep1（sessionEpoch = 1L）与未来会话（sessionEpoch = 3L）的快照。
@@ -1877,6 +1877,54 @@ class PlayerPlaybackEventQueueTest {
             advanceUntilIdle()
             assertIs<DomainResult.Success<Unit>>(queue.close())
         }
+    }
+
+    @Test
+    fun onEventOutcomeDistinguishesNoOpDuplicateCompletionAndShouldDispatchSkipsStaleQueuedEvents() = runTest {
+        val useCase = GatedPlaybackUseCase().apply {
+            startGate = CompletableDeferred()
+        }
+        val bridge = PlayerPlaybackEventBridge(
+            playbackUseCase = useCase,
+            session = session,
+            ref = ref,
+            trackSelectionRepository = NoopTrackSelectionRepository,
+        )
+        var allowDispatch = true
+        val outcomes = mutableListOf<Pair<PlayerEvent, PlayerPlaybackEventBridge.BridgeEventOutcome>>()
+        val queue = PlayerPlaybackEventQueue(
+            bridge = bridge,
+            scope = this,
+            shouldDispatchEvent = { _, _ -> allowDispatch },
+            onEventOutcome = { _, event, outcome, _ -> outcomes += event to outcome },
+        )
+
+        // 1) start 挂起期间入队一条待派发事件，随后在派发前将其标记为失效（模拟同集换源后队列里残留旧源事件）。
+        assertTrue(queue.enqueue(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        advanceUntilIdle()
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted()))
+        allowDispatch = false
+        useCase.startGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(
+            useCase.calls.none { it.startsWith("completed:") },
+            "shouldDispatchEvent 返回 false 时不得派发已入队的旧源事件",
+        )
+        assertEquals(1, outcomes.size, "仅已派发的 Playing 应收到 outcome 回调")
+
+        // 2) 恢复派发：首次真实完成上报 completionReported == true，重复 PlaybackCompleted 走 no-op 时为 false。
+        allowDispatch = true
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted()))
+        assertTrue(queue.enqueue(PlayerEvent.PlaybackCompleted()))
+        advanceUntilIdle()
+
+        val completedOutcomes = outcomes.filter { it.first is PlayerEvent.PlaybackCompleted }
+        assertEquals(2, completedOutcomes.size)
+        assertTrue(completedOutcomes[0].second.completionReported, "首次真实完成上报应返回 completionReported=true")
+        assertFalse(completedOutcomes[1].second.completionReported, "重复 no-op 成功不得返回 completionReported=true")
+        assertEquals(1, useCase.calls.count { it.startsWith("completed:") })
+        assertIs<DomainResult.Success<Unit>>(queue.close())
     }
 
     private class GatedPlaybackUseCase : PlaybackUseCase {
