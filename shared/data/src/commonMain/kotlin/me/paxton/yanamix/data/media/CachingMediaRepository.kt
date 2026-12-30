@@ -1000,12 +1000,13 @@ class CachingMediaRepository internal constructor(
         // 贡献了剩余 10 条素行中的 3 条。嵌套顺序沿用 `cachedDetail` / `cachedSummary` 的既有写法：
         // 错误映射在外、trace 在内。
         withNewTrace {
-            val session = readSession(ref.serverId) ?: return@withNewTrace unauthorized(ref.serverId)
             val store = pendingOperationStore
                 ?: return@withNewTrace DomainResult.Failure(
                     DomainError.StorageFailure("Pending operation store is not configured."),
                 )
-            store.enqueue(
+            val deletionEpoch = store.currentDeletionEpoch(ref.serverId.value)
+            val session = readSession(ref.serverId) ?: return@withNewTrace unauthorized(ref.serverId)
+            val enqueued = store.enqueueIfCurrent(
                 PendingOperationInput(
                     serverId = session.serverId.value,
                     userId = session.user.id.value,
@@ -1013,11 +1014,13 @@ class CachingMediaRepository internal constructor(
                     kind = PendingOperationKind.SetFavorite,
                     payload = favorite.toString(),
                 ),
+                expectedDeletionEpoch = deletionEpoch,
             ) {
                 // 回调在存储块内、事务提交之后执行（ADR-0051 v1.2 §3.2 手段 1）：调用方此刻被取消
                 // 也丢不掉这条通知，而它拿不到返回值、不会用旧结果覆盖新状态。
                 dataChangeBus.emit(DataChangeEvent.FavoriteChanged(ref, favorite))
             }
+            if (enqueued == null) return@withNewTrace unauthorized(ref.serverId)
             DomainResult.Success(Unit)
         }
     }

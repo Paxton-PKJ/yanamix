@@ -9,6 +9,7 @@ import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
@@ -60,8 +61,10 @@ class RealPlaybackUseCase(
     private val playbackTracksCache: PlaybackTracksCache? = null,
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
     private val sqlCacheLifecycle: SqlCacheLifecycle? = null,
+    private val pendingOperationStore: PendingOperationStore? = null,
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
+        val serverDeletionEpoch = pendingOperationStore?.currentDeletionEpoch(request.ref.serverId.value)
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
         val capabilities = playerFactory.resolveCapabilities()
         val playbackRequest = DatasourcePlaybackRequest(
@@ -114,6 +117,7 @@ class RealPlaybackUseCase(
                 playSessionId = playback.playSessionId,
                 mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
                 resumePosition = resumePosition,
+                serverDeletionEpoch = serverDeletionEpoch,
             )
         )
         when (prepared) {

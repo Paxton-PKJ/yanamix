@@ -886,24 +886,77 @@ class PendingOperationSynchronizer(
     }
 
     private suspend fun restoreBlockedServers() {
-        val pendingCleanups = RealServerRepository.readPendingDeletedServerCleanups(settingsStore)
-        val orphanedServerIds = if (pendingCleanups.isEmpty()) {
+        // Capture per-server session generation and store deletion epoch BEFORE reading persisted
+        // cleanup markers and server records so any concurrent login/delete/discard is detected.
+        val generationSnapshot = sessionGenerations.value
+        val deletionEpochSnapshot = store.deletionEpochsSnapshot()
+        val pendingCleanups = RealServerRepository.readPendingDeletedServerCleanupTokens(settingsStore)
+        val candidates = if (pendingCleanups.isEmpty()) {
             emptyList()
         } else {
             val existingServerIds = ServerRecordStore(settingsStore).read().mapTo(mutableSetOf()) { it.id }
-            pendingCleanups.filter { it !in existingServerIds }
+            pendingCleanups.entries.mapNotNull { (serverId, cleanupToken) ->
+                if (serverId in existingServerIds) {
+                    null
+                } else {
+                    OrphanCleanupCandidate(
+                        serverId = serverId,
+                        cleanupToken = cleanupToken,
+                        expectedSessionGeneration = generationSnapshot[serverId] ?: 0L,
+                        expectedDeletionEpoch = deletionEpochSnapshot[serverId] ?: 0L,
+                    )
+                }
+            }
         }
-        // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存。
+        // 从读取到发布必须与登录、删除互斥，避免把已清除的持久快照重新放回内存，
+        // 并在实际删除点核对同一次清理的所有权与代际，避免误删重新登录后的新行或可回滚中间态。
         blockStateMutex.withLock {
             if (blockedServersRestored) return
-            if (orphanedServerIds.isNotEmpty()) {
-                orphanedServerIds.forEach { serverId ->
-                    advanceSessionGeneration(serverId)
-                    store.deleteByServer(serverId)
+            var deferredActiveCleanup = false
+            if (candidates.isNotEmpty()) {
+                val eligible = mutableListOf<OrphanCleanupCandidate>()
+                candidates.forEach { candidate ->
+                    val currentGeneration = sessionGenerations.value[candidate.serverId] ?: 0L
+                    val currentDeletionEpoch = store.currentDeletionEpoch(candidate.serverId)
+                    if (currentGeneration != candidate.expectedSessionGeneration ||
+                        currentDeletionEpoch != candidate.expectedDeletionEpoch
+                    ) {
+                        return@forEach
+                    }
+                    if (RealServerRepository.isCleanupTokenActive(candidate.cleanupToken)) {
+                        deferredActiveCleanup = true
+                        return@forEach
+                    }
+                    eligible += candidate
                 }
-                val orphanedSet = orphanedServerIds.toSet()
-                blockedScopes.update { scopes -> scopes.filterNot { it.serverId in orphanedSet }.toSet() }
-                _blockedServers.update { it - orphanedSet }
+                if (eligible.isNotEmpty()) {
+                    val currentCleanups = RealServerRepository.readPendingDeletedServerCleanupTokens(settingsStore)
+                    val currentServerIds = ServerRecordStore(settingsStore).read().mapTo(mutableSetOf()) { it.id }
+                    val cleanedServerIds = mutableSetOf<String>()
+                    eligible.forEach { candidate ->
+                        if (RealServerRepository.isCleanupTokenActive(candidate.cleanupToken)) {
+                            deferredActiveCleanup = true
+                            return@forEach
+                        }
+                        if (currentCleanups[candidate.serverId] != candidate.cleanupToken ||
+                            candidate.serverId in currentServerIds
+                        ) {
+                            return@forEach
+                        }
+                        val deleted = store.deleteByServerIfEpochMatches(
+                            serverId = candidate.serverId,
+                            expectedDeletionEpoch = candidate.expectedDeletionEpoch,
+                        )
+                        if (deleted) {
+                            advanceSessionGeneration(candidate.serverId)
+                            cleanedServerIds += candidate.serverId
+                        }
+                    }
+                    if (cleanedServerIds.isNotEmpty()) {
+                        blockedScopes.update { scopes -> scopes.filterNot { it.serverId in cleanedServerIds }.toSet() }
+                        _blockedServers.update { it - cleanedServerIds }
+                    }
+                }
             }
             val persisted = store.pendingOperations()
                 .asSequence()
@@ -915,9 +968,18 @@ class PendingOperationSynchronizer(
                 // 持久行不记录受阻时是否为当前登录用户，首次排空时再按实际会话收窄。
                 _blockedServers.update { it + persisted.map { scope -> scope.serverId } }
             }
-            blockedServersRestored = true
+            if (!deferredActiveCleanup) {
+                blockedServersRestored = true
+            }
         }
     }
+
+    private data class OrphanCleanupCandidate(
+        val serverId: String,
+        val cleanupToken: String,
+        val expectedSessionGeneration: Long,
+        val expectedDeletionEpoch: Long,
+    )
 
     private data class Bucket(
         val serverId: String,

@@ -7,6 +7,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -296,23 +299,26 @@ class RealServerRepository(
                     val pinnedIds = readSidebarPinnedIds(existingRecords)
                     // previousRecord 必是同一地址的那台：resolveServerId 不会把别的地址的 ID 交给本次登录。
                     val previousRecord = existingRecords.find { it.id == serverId.value }
-                    val pendingCleanups = readPendingDeletedServerCleanups()
-                    if (previousRecord == null && serverId.value in pendingCleanups) {
+                    val pendingCleanups = readPendingDeletedServerCleanupTokens()
+                    val pendingCleanupToken = pendingCleanups[serverId.value]
+                    if (previousRecord == null && pendingCleanupToken != null) {
                         val cleanupFailure = withContext(NonCancellable) {
-                            try {
-                                tokenStore.write(tokenKey(serverId), null)
-                                invalidateInFlightCache(serverId)
-                                invalidateServerCache(serverId)
-                                discardPendingOperations(serverId)
-                                writePendingDeletedServerCleanups(pendingCleanups.filterNot { it == serverId.value })
-                                null
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (error: Throwable) {
-                                storageFailure<AuthenticatedUser>(
-                                    "Failed to clean up residual state before re-adding Emby server.",
-                                    error,
-                                )
+                            withActiveCleanupToken(pendingCleanupToken) {
+                                try {
+                                    tokenStore.write(tokenKey(serverId), null)
+                                    invalidateInFlightCache(serverId)
+                                    invalidateServerCache(serverId)
+                                    discardPendingOperations(serverId)
+                                    writePendingDeletedServerCleanups(pendingCleanups - serverId.value)
+                                    null
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Throwable) {
+                                    storageFailure<AuthenticatedUser>(
+                                        "Failed to clean up residual state before re-adding Emby server.",
+                                        error,
+                                    )
+                                }
                             }
                         }
                         if (cleanupFailure != null) {
@@ -451,23 +457,24 @@ class RealServerRepository(
         var remoteLogoutSession: DatasourceAuthSession? = null
         val localResult = sidebarStorageMutex.withLock {
             val initialRecords = readRecords()
-            val initialPendingCleanups = readPendingDeletedServerCleanups()
+            val initialPendingCleanups = readPendingDeletedServerCleanupTokens()
             if (initialRecords.none { it.id == serverId.value }) {
-                if (serverId.value !in initialPendingCleanups) {
-                    return@withLock DomainResult.Success(Unit)
-                }
+                val existingCleanupToken = initialPendingCleanups[serverId.value]
+                    ?: return@withLock DomainResult.Success(Unit)
                 return@withLock withContext(NonCancellable) {
-                    try {
-                        tokenStore.write(tokenKey(serverId), null)
-                        invalidateInFlightCache(serverId)
-                        invalidateServerCache(serverId)
-                        discardPendingOperations(serverId)
-                        writePendingDeletedServerCleanups(initialPendingCleanups.filterNot { it == serverId.value })
-                        DomainResult.Success(Unit)
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Throwable) {
-                        storageFailure("Failed to complete pending cleanup for deleted Emby server.", error)
+                    withActiveCleanupToken(existingCleanupToken) {
+                        try {
+                            tokenStore.write(tokenKey(serverId), null)
+                            invalidateInFlightCache(serverId)
+                            invalidateServerCache(serverId)
+                            discardPendingOperations(serverId)
+                            writePendingDeletedServerCleanups(initialPendingCleanups - serverId.value)
+                            DomainResult.Success(Unit)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Throwable) {
+                            storageFailure("Failed to complete pending cleanup for deleted Emby server.", error)
+                        }
                     }
                 }
             }
@@ -484,76 +491,90 @@ class RealServerRepository(
 
             // ── 最小不可取消区（ADR-0051 v1.2 §3.2 手段 2）──
             // 依据：pendingCleanupMarker → active → pins → records → token → 失效在途与 SQL 缓存 → 丢弃待同步队列 → 清除标记。
-            // 1. 先落盘待清理标记，确保跨存储故障（回滚失败或进程中断）后，重试、重启或同地址重新添加仍能识别并完成队列清理；
+            // 1. 先落盘带唯一所有权令牌的待清理标记并登记为活跃清理，确保：
+            //    - 删除仍在可回滚中间态时，启动恢复不会将其误判为孤儿并提前删队；
+            //    - 跨存储故障（回滚失败或进程中断）后，重试、重启或同地址重新添加仍能识别并完成队列清理；
             // 2. 先移除服务器记录与 token，再失效在途/SQL 缓存并丢弃待同步队列（都在同一 try/catch 回滚边界内）：
             //    既保证移除后不再有并发写入通过 readSession(serverId) 校验，又避免「先丢队列、后删记录失败」造成待同步意图丢失；
-            // 3. 若任一步失败：回滚 token/records/pins/active；仅当 records 未被改写或已成功恢复时才撤回待清理标记，
-            //    若 records 回滚也失败则保留标记，让后续重试/重启/重加绝不伪装成功且绝不重放旧队列。
+            // 3. 若任一步失败（含存储实现主动抛出 CancellationException）：通过 RollbackRecorder 执行全部剩余回滚步骤，
+            //    不因某步回滚抛出取消而跳过后续恢复；仅当 records 未被改写或已成功恢复时才撤回待清理标记，
+            //    并在保留主异常与补偿诊断后传播取消或返回存储失败；
+            // 4. 一旦 discardPendingOperations 成功，队列已不可逆丢弃：后续清除标记失败或取消不再回滚服务器记录，
+            //    避免恢复出假完整的会话，而是保留标记让重试/重加幂等收尾。
             withContext(NonCancellable) {
                 val session = record.session
+                val cleanupToken = initialPendingCleanups[serverId.value] ?: nextCleanupToken()
 
-                val remaining = records.filterNot { it.id == serverId.value }
-                val remainingPinnedIds = previousPinnedIds.filterNot { it == serverId.value }
-                var cleanupMarkerWriteAttempted = false
-                var activeWriteAttempted = false
-                var pinsWriteAttempted = false
-                var recordsWriteAttempted = false
-                var tokenWriteAttempted = false
-                try {
-                    if (serverId.value !in initialPendingCleanups) {
-                        cleanupMarkerWriteAttempted = true
-                        writePendingDeletedServerCleanups(initialPendingCleanups + serverId.value)
+                withActiveCleanupToken(cleanupToken) {
+                    val remaining = records.filterNot { it.id == serverId.value }
+                    val remainingPinnedIds = previousPinnedIds.filterNot { it == serverId.value }
+                    var cleanupMarkerWriteAttempted = false
+                    var activeWriteAttempted = false
+                    var pinsWriteAttempted = false
+                    var recordsWriteAttempted = false
+                    var tokenWriteAttempted = false
+                    try {
+                        if (initialPendingCleanups[serverId.value] != cleanupToken) {
+                            cleanupMarkerWriteAttempted = true
+                            writePendingDeletedServerCleanups(initialPendingCleanups + (serverId.value to cleanupToken))
+                        }
+                        // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
+                        if (effectiveActiveServerId == serverId.value) {
+                            activeWriteAttempted = true
+                            settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                        }
+                        pinsWriteAttempted = true
+                        writeSidebarPinnedIds(remainingPinnedIds)
+                        recordsWriteAttempted = true
+                        writeRecords(remaining)
+                        tokenWriteAttempted = true
+                        tokenStore.write(storageTokenKey, null)
+                        // 记录与 token 已移除：readSession(serverId) 此后恒返回 null。再次撤销在途提交权并清空
+                        // 该服务器所有 SQL 缓存表，彻底关闭「先清缓存、后删记录」窗口期的孤儿行复活。
+                        invalidateInFlightCache(serverId)
+                        invalidateServerCache(serverId)
+                        // 删除服务器明确丢弃该服务器所有用户的待同步意图；登出路径不调用此回调，因此保留队列。
+                        // 放在同一回滚边界内：若队列清理失败（含直接抛出取消），先完成补偿回滚再传播。
+                        discardPendingOperations(serverId)
+                    } catch (error: Throwable) {
+                        val rollback = rollbackDeletedServerStorage(
+                            storageTokenKey = storageTokenKey,
+                            previousToken = previousToken,
+                            previousRecords = records,
+                            previousPinnedIds = previousPinnedIds,
+                            previousActiveServer = previousActiveServer,
+                            previousPendingCleanups = initialPendingCleanups,
+                            tokenWriteAttempted = tokenWriteAttempted,
+                            recordsWriteAttempted = recordsWriteAttempted,
+                            pinsWriteAttempted = pinsWriteAttempted,
+                            activeWriteAttempted = activeWriteAttempted,
+                            cleanupMarkerWriteAttempted = cleanupMarkerWriteAttempted,
+                        )
+                        return@withActiveCleanupToken handleMutationFailure(
+                            message = "Failed to delete Emby server.",
+                            primaryError = error,
+                            rollback = rollback,
+                        )
                     }
-                    // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
-                    if (effectiveActiveServerId == serverId.value) {
-                        activeWriteAttempted = true
-                        settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                    // 队列已确认不可逆丢弃，不再回滚服务器记录（避免恢复出假完整会话）；
+                    // 若清除待清理标记失败或被取消，保留标记让重试/重加幂等收尾。
+                    try {
+                        writePendingDeletedServerCleanups(initialPendingCleanups - serverId.value)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        return@withActiveCleanupToken storageFailure(
+                            "Failed to clear pending server cleanup marker.",
+                            error,
+                        )
                     }
-                    pinsWriteAttempted = true
-                    writeSidebarPinnedIds(remainingPinnedIds)
-                    recordsWriteAttempted = true
-                    writeRecords(remaining)
-                    tokenWriteAttempted = true
-                    tokenStore.write(storageTokenKey, null)
-                    // 记录与 token 已移除：readSession(serverId) 此后恒返回 null。再次撤销在途提交权并清空
-                    // 该服务器所有 SQL 缓存表，彻底关闭「先清缓存、后删记录」窗口期的孤儿行复活。
-                    invalidateInFlightCache(serverId)
-                    invalidateServerCache(serverId)
-                    // 删除服务器明确丢弃该服务器所有用户的待同步意图；登出路径不调用此回调，因此保留队列。
-                    // 放在同一回滚边界内：若队列清理失败，回滚服务器记录与凭据（若回滚也失败则保留待清理标记）。
-                    discardPendingOperations(serverId)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    val rollbackFailure = rollbackDeletedServerStorage(
-                        storageTokenKey = storageTokenKey,
-                        previousToken = previousToken,
-                        previousRecords = records,
-                        previousPinnedIds = previousPinnedIds,
-                        previousActiveServer = previousActiveServer,
-                        previousPendingCleanups = initialPendingCleanups,
-                        tokenWriteAttempted = tokenWriteAttempted,
-                        recordsWriteAttempted = recordsWriteAttempted,
-                        pinsWriteAttempted = pinsWriteAttempted,
-                        activeWriteAttempted = activeWriteAttempted,
-                        cleanupMarkerWriteAttempted = cleanupMarkerWriteAttempted,
-                    )
-                    return@withContext storageFailure("Failed to delete Emby server.", error, rollbackFailure)
+                    remoteLogoutSession = if (session != null && previousToken != null) {
+                        session.toDatasourceSession(serverId, record.baseUrl, previousToken)
+                    } else {
+                        null
+                    }
+                    DomainResult.Success(Unit)
                 }
-                // 队列已确认丢弃，不再回滚服务器记录；若清除待清理标记失败，保留标记让重试幂等收尾并显式报错。
-                try {
-                    writePendingDeletedServerCleanups(initialPendingCleanups.filterNot { it == serverId.value })
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    return@withContext storageFailure("Failed to clear pending server cleanup marker.", error)
-                }
-                remoteLogoutSession = if (session != null && previousToken != null) {
-                    session.toDatasourceSession(serverId, record.baseUrl, previousToken)
-                } else {
-                    null
-                }
-                DomainResult.Success(Unit)
             }
         }
         // 本地段整段完成（或整段回滚）之后才让已被取消的调用方收到取消：它拿不到代表本地状态的返回值。
@@ -729,63 +750,95 @@ class RealServerRepository(
         previousRecords: List<ServerRecordDto>,
         previousPinnedIds: List<String>,
         previousActiveServer: String?,
-        previousPendingCleanups: List<String>,
+        previousPendingCleanups: Map<String, String>,
         tokenWriteAttempted: Boolean,
         recordsWriteAttempted: Boolean,
         pinsWriteAttempted: Boolean,
         activeWriteAttempted: Boolean,
         cleanupMarkerWriteAttempted: Boolean,
-    ): String? {
-        val failures = mutableListOf<String>()
+    ): RollbackOutcome {
+        val recorder = RollbackRecorder()
         var recordsRestored = !recordsWriteAttempted
         if (tokenWriteAttempted) {
-            try {
-                tokenStore.write(storageTokenKey, previousToken)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                failures += "token rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("token") { tokenStore.write(storageTokenKey, previousToken) }
         }
         if (recordsWriteAttempted) {
-            try {
+            recorder.attempt("server") {
                 writeRecords(previousRecords)
                 recordsRestored = true
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                failures += "server rollback failed: ${error.toStorageCause()}"
             }
         }
         if (pinsWriteAttempted) {
-            try {
-                writeSidebarPinnedIds(previousPinnedIds)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                failures += "sidebar pin rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("sidebar pin") { writeSidebarPinnedIds(previousPinnedIds) }
         }
         if (activeWriteAttempted) {
-            try {
-                settingsStore.writeString(lastActiveServerKey, previousActiveServer)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                failures += "active server rollback failed: ${error.toStorageCause()}"
-            }
+            recorder.attempt("active server") { settingsStore.writeString(lastActiveServerKey, previousActiveServer) }
         }
         // 仅当服务器记录未被删除或已成功恢复时，才撤回待清理标记；若记录回滚失败，必须保留标记以便重试/重启/重加完成清理。
         if (cleanupMarkerWriteAttempted && recordsRestored) {
-            try {
+            recorder.attempt("pending cleanup marker") {
                 writePendingDeletedServerCleanups(previousPendingCleanups)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                failures += "pending cleanup marker rollback failed: ${error.toStorageCause()}"
             }
         }
-        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        return recorder.finish()
+    }
+
+    /**
+     * 汇总本地事务失败与补偿回滚结果：
+     * - 任何一步回滚都不会因存储层主动抛出 [CancellationException] 而提前中断；
+     * - 若主写入或回滚期间出现 [CancellationException]，在所有回滚步骤完成后保留关联诊断异常并重抛取消；
+     * - 否则返回包含完整回滚诊断的存储失败。
+     */
+    private fun <T> handleMutationFailure(
+        message: String,
+        primaryError: Throwable,
+        rollback: RollbackOutcome,
+    ): DomainResult<T> {
+        if (primaryError is CancellationException) {
+            rollback.cancellation?.let { if (it !== primaryError) primaryError.addSuppressed(it) }
+            rollback.suppressedErrors.forEach { if (it !== primaryError) primaryError.addSuppressed(it) }
+            throw primaryError
+        }
+        rollback.cancellation?.let { cancellation ->
+            if (primaryError !== cancellation) cancellation.addSuppressed(primaryError)
+            rollback.suppressedErrors.forEach { if (it !== cancellation) cancellation.addSuppressed(it) }
+            throw cancellation
+        }
+        return storageFailure(message, primaryError, rollback.failureSummary)
+    }
+
+    private data class RollbackOutcome(
+        val failureSummary: String?,
+        val cancellation: CancellationException?,
+        val suppressedErrors: List<Throwable>,
+    )
+
+    private class RollbackRecorder {
+        private val failures = mutableListOf<String>()
+        private val errors = mutableListOf<Throwable>()
+        private var cancellation: CancellationException? = null
+
+        suspend inline fun attempt(label: String, block: suspend () -> Unit) {
+            try {
+                block()
+            } catch (error: CancellationException) {
+                if (cancellation == null) {
+                    cancellation = error
+                } else if (cancellation !== error) {
+                    cancellation?.addSuppressed(error)
+                }
+                failures += "$label rollback failed: ${error.toStorageCause()}"
+            } catch (error: Throwable) {
+                errors += error
+                failures += "$label rollback failed: ${error.toStorageCause()}"
+            }
+        }
+
+        fun finish(): RollbackOutcome = RollbackOutcome(
+            failureSummary = failures.takeIf { it.isNotEmpty() }?.joinToString("; "),
+            cancellation = cancellation,
+            suppressedErrors = errors.toList(),
+        )
     }
 
     private suspend fun rollbackLoginStorage(
@@ -850,14 +903,22 @@ class RealServerRepository(
         )
     }
 
-    private suspend fun readPendingDeletedServerCleanups(): List<String> =
-        readPendingDeletedServerCleanups(settingsStore)
+    private suspend fun readPendingDeletedServerCleanupTokens(): Map<String, String> =
+        readPendingDeletedServerCleanupTokens(settingsStore)
 
-    private suspend fun writePendingDeletedServerCleanups(serverIds: List<String>) {
-        val distinct = serverIds.distinct()
+    private suspend fun writePendingDeletedServerCleanups(cleanups: Map<String, String>) {
         settingsStore.writeString(
             pendingDeletedServerCleanupsKey,
-            if (distinct.isEmpty()) null else json.encodeToString(PendingDeletedServerCleanupsDto(distinct)),
+            if (cleanups.isEmpty()) {
+                null
+            } else {
+                json.encodeToString(
+                    PendingDeletedServerCleanupsDto(
+                        serverIds = cleanups.keys.toList(),
+                        cleanupTokens = cleanups,
+                    ),
+                )
+            },
         )
     }
 
@@ -906,11 +967,37 @@ class RealServerRepository(
         private const val LegacySidebarVisibleServerCount = 6
 
         private val json = DataJson.preferences
+        private val cleanupTokenSequence = MutableStateFlow(0L)
+        private val activeCleanupTokens = MutableStateFlow<Set<String>>(emptySet())
 
-        internal suspend fun readPendingDeletedServerCleanups(settingsStore: SettingsStore): List<String> {
-            val stored = settingsStore.readString(pendingDeletedServerCleanupsKey) ?: return emptyList()
-            return json.decodeFromString<PendingDeletedServerCleanupsDto>(stored).serverIds.distinct()
+        private fun nextCleanupToken(): String = "cleanup-${cleanupTokenSequence.updateAndGet { it + 1L }}"
+
+        private suspend inline fun <T> withActiveCleanupToken(token: String, block: suspend () -> T): T {
+            activeCleanupTokens.update { it + token }
+            return try {
+                block()
+            } finally {
+                activeCleanupTokens.update { it - token }
+            }
         }
+
+        internal fun isCleanupTokenActive(token: String): Boolean = token in activeCleanupTokens.value
+
+        internal suspend fun readPendingDeletedServerCleanupTokens(settingsStore: SettingsStore): Map<String, String> {
+            val stored = settingsStore.readString(pendingDeletedServerCleanupsKey) ?: return emptyMap()
+            val dto = json.decodeFromString<PendingDeletedServerCleanupsDto>(stored)
+            return buildMap {
+                dto.cleanupTokens.forEach { (serverId, token) -> put(serverId, token) }
+                dto.serverIds.forEach { serverId ->
+                    if (serverId !in this) {
+                        put(serverId, "legacy:$serverId")
+                    }
+                }
+            }
+        }
+
+        internal suspend fun readPendingDeletedServerCleanups(settingsStore: SettingsStore): List<String> =
+            readPendingDeletedServerCleanupTokens(settingsStore).keys.toList()
 
         fun tokenKey(serverId: ServerId): String = "emby.token.${serverId.value}"
 
@@ -930,6 +1017,7 @@ private data class SidebarPinnedServersDto(
 @Serializable
 private data class PendingDeletedServerCleanupsDto(
     @SerialName("serverIds") val serverIds: List<String> = emptyList(),
+    @SerialName("cleanupTokens") val cleanupTokens: Map<String, String> = emptyMap(),
 )
 
 private fun ServerRecordDto.toProfile(pinnedToSidebar: Boolean = false): ServerProfile = ServerProfile(
