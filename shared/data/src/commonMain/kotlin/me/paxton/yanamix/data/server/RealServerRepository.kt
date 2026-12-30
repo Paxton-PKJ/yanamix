@@ -57,6 +57,7 @@ class RealServerRepository(
     private val invalidateInFlightCache: suspend (ServerId) -> Unit = {},
     private val discardPendingOperations: suspend (ServerId) -> Unit = {},
     private val cpuDispatcher: CoroutineDispatcher,
+    private val onSessionCleared: suspend (ServerId) -> Unit = {},
     private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
     private val onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
@@ -78,6 +79,7 @@ class RealServerRepository(
         invalidateInFlightCache = invalidateInFlightCache,
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = Dispatchers.Default,
+        onSessionCleared = {},
         authSessionLifecycle = AuthSessionLifecycle(),
         onSessionUpdated = onSessionUpdated,
         onSessionIdentityChanged = {},
@@ -503,7 +505,12 @@ class RealServerRepository(
             }
         }
         if (clearedLocalSession) {
-            runNonCancellableLocalTransaction { onSessionIdentityChanged(serverId) }
+            // ── 最小不可取消区（同 login / currentUser）──：登出已在本地提交，及时撤销同步器中的
+            // 活跃登录身份与旧停止确认等待资格，并通知缓存层会话身份变更，但不删除待同步队列、也不持锁等网络。
+            runNonCancellableLocalTransaction {
+                onSessionCleared(serverId)
+                onSessionIdentityChanged(serverId)
+            }
         } else {
             currentCoroutineContext().ensureActive()
         }

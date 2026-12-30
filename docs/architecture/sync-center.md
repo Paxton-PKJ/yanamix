@@ -1,6 +1,6 @@
 # 同步中心：队列状态与覆盖层契约
 
-<!-- agent-docs {"kind":"guide","status":"accepted","scope":["feature/sync-center","data/sync-queue-presentation"],"sources":["docs/history/legacy/adr/0072-sync-center-side-sheet.md","docs/history/legacy/adr/0068-local-first-write-queue-and-overlay.md","docs/development/data/local-membership.md","docs/adr/fda442c3-d651-4b68-ad56-19b9aa094fe0-queue-user-scope-blocking-and-permission-errors.md"]} -->
+<!-- agent-docs {"kind":"guide","status":"accepted","scope":["feature/sync-center","data/sync-queue-presentation"],"sources":["docs/history/legacy/adr/0072-sync-center-side-sheet.md","docs/history/legacy/adr/0068-local-first-write-queue-and-overlay.md","docs/development/data/local-membership.md","docs/adr/fda442c3-d651-4b68-ad56-19b9aa094fe0-queue-user-scope-blocking-and-permission-errors.md","docs/adr/ba067df7-ee21-4dcd-ac41-b4949024a801-unified-playback-stop-reporting-and-persistence.md"]} -->
 
 本专题收敛 [同步中心 ADR](../history/legacy/adr/0072-sync-center-side-sheet.md) A–H 及 v1.1–v1.8 修订。Stage 体系已退役，原阶段目标、交付、验收和真机反馈留在 [历史计划（归档索引）](../history/archive.md#source-cdc37103911919e133fbc81f84c748bfe2eb11e0) 与 [原报告（归档索引）](../history/archive.md#source-ba58a054d02e0147e9b836d1d7b2321d39a2e080)；后续按独立功能工作接续。源码核对基线 `2bb0083d`，本次未运行业务测试或操作真实队列。
 
@@ -15,7 +15,7 @@
 ## 取消、清空与本机意图
 
 - Pending 可取消：同一 DELETE 核对 id 与 Pending 状态；与 markInFlight 使用同一写互斥，删除和 `SELECT changes()` 在同事务、同连接背靠背执行。不能先查后删制造竞态。
-- InFlight 不可取消；清空只删 Pending + Failed，不动 InFlight。Failed 沿用重试/丢弃；不发反向请求伪装 InFlight 撤销。
+- InFlight 不可取消；清空只删 Pending + Failed，不动 InFlight。Failed 沿用重试/丢弃；不发反向请求伪装 InFlight 撤销。`ReportStop` 同样遵守本契约：Pending `ReportStop` 可单独取消且不影响同媒体的其他待发意图，InFlight `ReportStop` 不可取消且不受清空影响（见[统一停止上报决定](../adr/ba067df7-ee21-4dcd-ac41-b4949024a801-unified-playback-stop-reporting-and-persistence.md)）。
 - Failed 的同键取代、原 id 保留与离线/Blocked 门控统一见[本地意图处置](../development/data/local-membership.md)；UI 不把重试解释为必然新增一行、立即联网或自动重新登录。
 - 清空必须由真实确认触发；打开确认框时锁定 InFlight 数，零时不显示“正在发送”补充句。快照更新不改正在展示的确认数字；实际删除仍按执行时 SQL 状态，不能把锁定数字当作可删除集合。
 - 取消后 effective 用户态由 SQL 重新派生，页面无需手动逐个刷新。删除的是待同步意图，不是成功写入服务器；不得把“行消失”的存储形状相同误解为两动作业务语义相同。

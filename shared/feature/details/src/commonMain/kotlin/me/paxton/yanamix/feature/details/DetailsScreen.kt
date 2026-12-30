@@ -588,11 +588,13 @@ internal fun failedOperationLabel(
             PendingOperationKind.SetFavorite -> "收藏同步失败"
             PendingOperationKind.SetWatched -> "观看状态同步失败"
             PendingOperationKind.SetProgress -> "播放进度同步失败"
+            PendingOperationKind.ReportStop -> "播放停止同步失败"
         }
         else -> when (operation.kind) {
             PendingOperationKind.SetFavorite -> "Favorite sync failed"
             PendingOperationKind.SetWatched -> "Watched state sync failed"
             PendingOperationKind.SetProgress -> "Playback progress sync failed"
+            PendingOperationKind.ReportStop -> "Playback stop sync failed"
         }
     }
     return prefix + detail
