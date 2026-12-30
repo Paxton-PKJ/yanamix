@@ -134,30 +134,43 @@ internal class PlayerSessionErrorGuard {
     }
 
     /**
-     * 是否接受来自事件流的非 `ErrorOccurred` 会话事件（如 `StateChanged`）：
-     * - `Loading` 阶段拒绝明确属于已作废底层代际（`<= supersededBackendSessionEpoch`）的迟到事件；
-     * - `Active` 阶段当底层与事件均携带代际时，要求 `eventSessionEpoch == backendSessionEpoch`，
-     *   避免旧会话缓冲的 `StateChanged(→Error/Stopped)` 在新会话激活后误作废新会话的自动续播资格或污染新 bridge。
+     * 是否接受来自事件流的非 `ErrorOccurred` 会话事件（如 `StateChanged` / `PlaybackCompleted` /
+     * `PositionChanged` / `SeekCompleted` / `PauseCheckpoint` / `TracksChanged`）：
+     * - [isSessionScoped] 为 `true` 时，对会话归属事件实施严格代际校验：
+     *   - `Loading` 阶段若存在已作废的底层代际（`supersededBackendSessionEpoch != null`），
+     *     拒绝 `eventSessionEpoch == null` 或 `<= supersededBackendSessionEpoch` 的旧/未打标事件；
+     *   - `Active` 阶段当底层提供 `backendSessionEpoch` 时，**严格**要求 `eventSessionEpoch == backendSessionEpoch`
+     *     （同步拦截旧代际事件与未打标的 `null` 事件），防止旧会话缓冲的 `PlaybackCompleted` / `StateChanged` /
+     *     进度事件在新会话激活后污染新 bridge 或误触发自动续播。
+     * - [isSessionScoped] 为 `false` 时（如 `BufferingChanged`、`FirstFrameRendered`、`SurfaceChanged` 等
+     *   播放器级事件），在 `Loading` / `Active` 且 `bridgeIdentity` 匹配时放行。
      */
     fun shouldAcceptSessionEvent(
         bridgeIdentity: Any?,
         eventSessionEpoch: Long?,
+        isSessionScoped: Boolean = true,
     ): Boolean {
         if (bridgeIdentity == null) return false
         return when (val current = phase) {
             SessionPhase.Idle, is SessionPhase.Preparing -> false
             is SessionPhase.Loading -> {
                 if (current.identity !== bridgeIdentity) return false
+                if (!isSessionScoped) return true
                 val superseded = supersededBackendSessionEpoch
-                eventSessionEpoch == null || superseded == null || eventSessionEpoch > superseded
+                if (superseded != null) {
+                    eventSessionEpoch != null && eventSessionEpoch > superseded
+                } else {
+                    true
+                }
             }
             is SessionPhase.Active -> {
                 if (current.identity !== bridgeIdentity) return false
+                if (!isSessionScoped) return true
                 val activeBackendEpoch = current.backendSessionEpoch
-                if (activeBackendEpoch != null && eventSessionEpoch != null) {
+                if (activeBackendEpoch != null) {
                     eventSessionEpoch == activeBackendEpoch
                 } else {
-                    true
+                    eventSessionEpoch == null
                 }
             }
         }

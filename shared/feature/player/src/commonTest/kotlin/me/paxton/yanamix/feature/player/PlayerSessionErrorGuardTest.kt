@@ -57,7 +57,7 @@ class PlayerSessionErrorGuardTest {
     }
 
     @Test
-    fun sessionEventsRejectStaleBufferedEpochDuringLoadingAndActive() {
+    fun sessionEventsRejectStaleBufferedEpochAndUntaggedSessionEventsDuringLoadingAndActive() {
         val guard = PlayerSessionErrorGuard()
         val bridge1 = Any()
         val bridge2 = Any()
@@ -70,16 +70,33 @@ class PlayerSessionErrorGuardTest {
         val epoch2 = guard.beginMediaSession(supersededBackendSessionEpoch = 1L)
         assertTrue(guard.markSessionLoading(epoch2, bridge2))
 
-        // During Loading, stale epoch 1L events are rejected while new epoch 2L (and untagged) events pass
-        assertFalse(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 1L))
-        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 2L))
-        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = null))
+        // During Loading, stale epoch 1L and untagged null session-scoped events are rejected while epoch 2L passes.
+        // Player-level (non-session-scoped) events with null epoch still pass.
+        assertFalse(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 1L, isSessionScoped = true))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = null, isSessionScoped = true))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 2L, isSessionScoped = true))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = null, isSessionScoped = false))
 
-        // Once Active with backendSessionEpoch = 2L, stale epoch 1L events are still rejected
+        // Once Active with backendSessionEpoch = 2L, stale epoch 1L and untagged null session-scoped events are rejected.
         assertTrue(guard.markSessionActive(epoch2, bridge2, backendSessionEpoch = 2L))
-        assertFalse(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 1L))
-        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 2L))
-        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = null))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 1L, isSessionScoped = true))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = null, isSessionScoped = true))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = 2L, isSessionScoped = true))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge2, eventSessionEpoch = null, isSessionScoped = false))
+    }
+
+    @Test
+    fun sessionEventsFallbackForBackendWithoutSessionEpochAcceptsOnlyUntaggedActiveEvent() {
+        val guard = PlayerSessionErrorGuard()
+        val bridge = Any()
+
+        val epoch = guard.beginMediaSession()
+        assertTrue(guard.markSessionLoading(epoch, bridge))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = null, isSessionScoped = true))
+
+        assertTrue(guard.markSessionActive(epoch, bridge, backendSessionEpoch = null))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = null, isSessionScoped = true))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 1L, isSessionScoped = true))
     }
 
     @Test

@@ -63,7 +63,7 @@ class PlayerPlaybackEventBridge(
             PlayerState.Stopped -> reportStoppedOnce()
             else -> DomainResult.Success(Unit)
         }
-        PlayerEvent.PlaybackCompleted -> reportCompletedOnce()
+        is PlayerEvent.PlaybackCompleted -> reportCompletedOnce()
         is PlayerEvent.TracksChanged -> persistUserTrackSelection(event)
         is PlayerEvent.BufferingChanged,
         is PlayerEvent.SourceChanged,

@@ -17,6 +17,7 @@ sealed interface PlayerEvent {
 
     data class PositionChanged(
         val position: PlayerPosition,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class BufferingChanged(
@@ -27,6 +28,7 @@ sealed interface PlayerEvent {
         val tracks: PlayerTracks,
         val selected: SelectedTrackState,
         val origin: TrackChangeOrigin = TrackChangeOrigin.System,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class SourceChanged(
@@ -35,10 +37,12 @@ sealed interface PlayerEvent {
 
     data class SeekCompleted(
         val position: PlayerPosition,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class PauseCheckpoint(
         val position: PlayerPosition,
+        override val sessionEpoch: Long? = null,
     ) : PlayerEvent
 
     data class SurfaceChanged(
@@ -77,5 +81,7 @@ sealed interface PlayerEvent {
         val speed: PlaybackSpeed,
     ) : PlayerEvent
 
-    data object PlaybackCompleted : PlayerEvent
+    data class PlaybackCompleted(
+        override val sessionEpoch: Long? = null,
+    ) : PlayerEvent
 }

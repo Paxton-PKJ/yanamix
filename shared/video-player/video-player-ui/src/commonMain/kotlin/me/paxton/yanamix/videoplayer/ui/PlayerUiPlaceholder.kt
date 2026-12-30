@@ -210,7 +210,17 @@ fun VideoPlayerUi(
                 // 后端异步发现的动作级失败（如 file-loaded 时外挂字幕被拒）：与同步命令失败同口径，进 overlay
                 // 的命令错误提示，不替换视频。
                 is PlayerEvent.ActionFailed -> commandError = event.error
-                PlayerEvent.PlaybackCompleted -> commandError = null
+                is PlayerEvent.PlaybackCompleted -> {
+                    val activeEpoch = player.currentSessionEpoch
+                    val matchesSession = when {
+                        event.sessionEpoch != null && activeEpoch != null -> event.sessionEpoch == activeEpoch
+                        event.sessionEpoch == null && activeEpoch == null -> true
+                        else -> false
+                    }
+                    if (matchesSession) {
+                        commandError = null
+                    }
+                }
                 PlayerEvent.FirstFrameRendered -> hasRenderedFirstFrame = true
                 is PlayerEvent.StateChanged -> {
                     // A new load restarts the render lifecycle. Reset every per-episode state to the

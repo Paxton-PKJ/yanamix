@@ -111,7 +111,7 @@ class FakeMediaPlayer(
         val from = _state.value
         _state.value = PlayerState.Completed
         emitEvent(PlayerEvent.StateChanged(from, PlayerState.Completed, sessionEpoch = epoch))
-        emitEvent(PlayerEvent.PlaybackCompleted)
+        emitEvent(PlayerEvent.PlaybackCompleted(sessionEpoch = epoch))
     }
 
     override suspend fun load(media: PlayerMedia, startPosition: PlayerPosition?): PlayerResult<Unit> {
@@ -142,7 +142,7 @@ class FakeMediaPlayer(
         val loadedState = if (desiredPlaying) PlayerState.Playing else PlayerState.Ready
         _state.value = loadedState
         emitEvent(PlayerEvent.StateChanged(from, loadedState, sessionEpoch = epoch))
-        if (desiredPlaying) startPositionAdvancement()
+        if (desiredPlaying) startPositionAdvancement(epoch)
 
         val tracks = if (media.tracks.audio.isNotEmpty() || media.tracks.subtitles.isNotEmpty()) {
             media.tracks
@@ -155,7 +155,7 @@ class FakeMediaPlayer(
         } else {
             sourceSelection ?: SelectedTrackState()
         }
-        emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks, origin = TrackChangeOrigin.System))
+        emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks, origin = TrackChangeOrigin.System, sessionEpoch = epoch))
         emitEvent(PlayerEvent.FirstFrameRendered)
 
         return PlayerResult.Success(Unit)
@@ -165,10 +165,11 @@ class FakeMediaPlayer(
         when (_state.value) {
             PlayerState.Ready, PlayerState.Paused, PlayerState.Completed -> {
                 desiredPlaying = true
+                val epoch = currentSessionEpoch
                 val from = _state.value
                 _state.value = PlayerState.Playing
-                emitEvent(PlayerEvent.StateChanged(from, PlayerState.Playing, sessionEpoch = currentSessionEpoch))
-                startPositionAdvancement()
+                emitEvent(PlayerEvent.StateChanged(from, PlayerState.Playing, sessionEpoch = epoch))
+                startPositionAdvancement(epoch)
                 return PlayerResult.Success(Unit)
             }
             else -> return PlayerResult.Failure(
@@ -212,7 +213,7 @@ class FakeMediaPlayer(
             )
         }
         currentPosition = position.position.coerceIn(Duration.ZERO, duration)
-        emitEvent(PlayerEvent.PositionChanged(PlayerPosition(currentPosition, duration)))
+        emitEvent(PlayerEvent.PositionChanged(PlayerPosition(currentPosition, duration), sessionEpoch = currentSessionEpoch))
         return PlayerResult.Success(Unit)
     }
 
@@ -269,20 +270,20 @@ class FakeMediaPlayer(
         return PlayerResult.Success(Unit)
     }
 
-    private fun startPositionAdvancement() {
+    private fun startPositionAdvancement(epoch: Long?) {
         positionJob?.cancel()
         positionJob = scope.launch {
             while (currentPosition < duration) {
                 delay(250)
                 currentPosition = (currentPosition + 250.milliseconds * playbackSpeed.rate.toDouble())
                     .coerceAtMost(duration)
-                emitEvent(PlayerEvent.PositionChanged(PlayerPosition(currentPosition, duration)))
+                emitEvent(PlayerEvent.PositionChanged(PlayerPosition(currentPosition, duration), sessionEpoch = epoch))
             }
             if (currentPosition >= duration) {
                 val from = _state.value
                 _state.value = PlayerState.Completed
-                emitEvent(PlayerEvent.StateChanged(from, PlayerState.Completed))
-                emitEvent(PlayerEvent.PlaybackCompleted)
+                emitEvent(PlayerEvent.StateChanged(from, PlayerState.Completed, sessionEpoch = epoch))
+                emitEvent(PlayerEvent.PlaybackCompleted(sessionEpoch = epoch))
             }
         }
     }
@@ -298,7 +299,7 @@ class FakeMediaPlayer(
         } else {
             fakeTracks
         }
-        emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks, origin = origin))
+        emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks, origin = origin, sessionEpoch = currentSessionEpoch))
     }
 
     private fun emitEvent(event: PlayerEvent) {

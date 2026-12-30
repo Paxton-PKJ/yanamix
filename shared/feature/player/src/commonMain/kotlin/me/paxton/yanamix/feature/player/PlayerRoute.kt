@@ -265,7 +265,13 @@ fun PlayerRoute(
                         }
                         switching = false
                         error = event.error.displayMessage()
-                    } else if (!errorGuard.shouldAcceptSessionEvent(eventBridge, event.sessionEpoch)) {
+                    } else if (
+                        !errorGuard.shouldAcceptSessionEvent(
+                            bridgeIdentity = eventBridge,
+                            eventSessionEpoch = event.sessionEpoch,
+                            isSessionScoped = event.isSessionScopedEvent(),
+                        )
+                    ) {
                         return@collect
                     }
                     val bridge = eventBridge ?: return@collect
@@ -878,6 +884,29 @@ private fun PlayerEvent.endsAutoNextEligibility(): Boolean = when (this) {
         to == PlayerState.Error ||
         to == PlayerState.Released
     else -> false
+}
+
+/**
+ * 该事件是否归属于某次具体媒体装载会话（影响终态上报、进度、自动续播或轨状态），在后端提供
+ * `currentSessionEpoch` 时必须严格校验 `event.sessionEpoch == backendSessionEpoch`（未打标的 `null`
+ * 同样拒绝）；播放器级事件（缓冲、倍速、表面、首帧等）不强制要求携带会话代际。
+ */
+private fun PlayerEvent.isSessionScopedEvent(): Boolean = when (this) {
+    is PlayerEvent.StateChanged,
+    is PlayerEvent.PlaybackCompleted,
+    is PlayerEvent.ErrorOccurred,
+    is PlayerEvent.PositionChanged,
+    is PlayerEvent.SeekCompleted,
+    is PlayerEvent.PauseCheckpoint,
+    is PlayerEvent.TracksChanged,
+    -> true
+    is PlayerEvent.BufferingChanged,
+    is PlayerEvent.SourceChanged,
+    is PlayerEvent.SurfaceChanged,
+    PlayerEvent.FirstFrameRendered,
+    is PlayerEvent.ActionFailed,
+    is PlayerEvent.SpeedChanged,
+    -> false
 }
 
 private const val PlayerRouteLogTag = "PlayerRoute"

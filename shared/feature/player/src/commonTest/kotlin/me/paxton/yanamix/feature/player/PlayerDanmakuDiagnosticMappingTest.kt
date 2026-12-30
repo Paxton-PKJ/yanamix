@@ -87,7 +87,7 @@ class PlayerDanmakuDiagnosticMappingTest {
     fun highFrequencyAndUnrelatedEvents_areNotRecorded() {
         assertNull(PlayerEvent.PositionChanged(PlayerPosition(12.seconds)).toDanmakuPlaybackDiagnosticEvent())
         assertNull(PlayerEvent.PauseCheckpoint(PlayerPosition(12.seconds)).toDanmakuPlaybackDiagnosticEvent())
-        assertNull(PlayerEvent.PlaybackCompleted.toDanmakuPlaybackDiagnosticEvent())
+        assertNull(PlayerEvent.PlaybackCompleted().toDanmakuPlaybackDiagnosticEvent())
         assertNull(PlayerEvent.SourceChanged(sourceId = "s").toDanmakuPlaybackDiagnosticEvent())
     }
 

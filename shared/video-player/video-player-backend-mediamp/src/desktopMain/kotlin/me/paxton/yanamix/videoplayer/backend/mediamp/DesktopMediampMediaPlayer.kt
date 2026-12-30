@@ -792,7 +792,7 @@ internal class DesktopMediampMediaPlayer(
         scope.launch {
             mediamp.events.collect { event ->
                 when (event) {
-                    is PlaybackEvent.MediaEnded -> emit(PlayerEvent.PlaybackCompleted)
+                    is PlaybackEvent.MediaEnded -> emit(PlayerEvent.PlaybackCompleted())
                     is PlaybackEvent.SeekCompleted -> {
                         val duration = mediamp.mediaProperties.value?.durationMillis
                             ?.takeIf { it > 0 }?.milliseconds

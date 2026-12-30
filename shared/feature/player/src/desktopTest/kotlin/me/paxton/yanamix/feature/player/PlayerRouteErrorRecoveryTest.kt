@@ -12,6 +12,7 @@ import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -502,6 +503,127 @@ class PlayerRouteErrorRecoveryTest {
             onNodeWithText(retryLabel).assertDoesNotExist()
         }
 
+    @Test
+    fun bufferedOldSessionPlaybackCompletedAfterNewSessionActiveDoesNotReportOrAutoNextAndNewCompletionRunsOnce() =
+        runComposeUiTest {
+            val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // A (ep1) 的完成事件已进入可控缓冲区，滞留至 B (ep2) Active 后才被消费。
+            // 同时覆盖携带旧 sessionEpoch 的事件与未打标（sessionEpoch == null）的旧完成事件。
+            val ep1Epoch = f.player.currentSessionEpoch
+            val bufferedOldCompletionEvents = listOf(
+                PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed, sessionEpoch = ep1Epoch),
+                PlayerEvent.PlaybackCompleted(sessionEpoch = ep1Epoch),
+                PlayerEvent.PlaybackCompleted(sessionEpoch = null),
+            )
+
+            // 切到 B (ep2) 并等待新会话完全激活且进入播放。
+            f.currentRef = ref("ep2")
+            waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            // 释放滞留在缓冲区中的 A 完成事件：B 不得收到错误的终态上报，也不得跳集。
+            bufferedOldCompletionEvents.forEach { f.player.injectBufferedEvent(it) }
+            waitForIdle()
+
+            assertEquals(emptyList(), f.useCase.completedSessions)
+            assertEquals(ref("ep2"), f.currentRef)
+            assertEquals(emptyList(), f.episodeSwitchTargets)
+
+            // 随后 B 自身自然播完：只上报完成一次、只切集到 ep3 一次。
+            f.player.completePlayback()
+            waitUntil { f.currentRef == ref("ep3") && f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            assertEquals(listOf(PlaybackSessionId("session-ep2-2")), f.useCase.completedSessions.map { it.id })
+            assertEquals(listOf(ref("ep3")), f.episodeSwitchTargets)
+        }
+
+    @Test
+    fun bufferedOldSessionErrorStopLoadFailureAndProgressAfterNewSessionActiveDoNotPolluteNewSession() =
+        runComposeUiTest {
+            val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+            setContent { f.Content() }
+            waitUntil { f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            val ep1Epoch = f.player.currentSessionEpoch
+
+            // 切到 B (ep2) 并等待新会话完全激活且进入播放。
+            f.currentRef = ref("ep2")
+            waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+            val ep2Epoch = f.player.currentSessionEpoch
+
+            val stoppedBefore = f.useCase.stoppedSessions.size
+            val progressBefore = f.useCase.progressReports.size
+
+            // 释放覆盖旧错误、stop、装载失败、进度/seek/暂停检查点/轨切换与未打标事件的滞留旧会话事件。
+            listOf(
+                PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped, sessionEpoch = ep1Epoch),
+                PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Error, sessionEpoch = ep1Epoch),
+                PlayerEvent.ErrorOccurred(
+                    PlayerError.MediaLoadFailed("ep1 buffered load failure"),
+                    sessionEpoch = ep1Epoch,
+                ),
+                PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Error, sessionEpoch = ep1Epoch),
+                PlayerEvent.ErrorOccurred(
+                    PlayerError.PlaybackFailed("ep1 buffered playback error"),
+                    sessionEpoch = ep1Epoch,
+                ),
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(29.seconds, 30.seconds),
+                    sessionEpoch = ep1Epoch,
+                ),
+                PlayerEvent.SeekCompleted(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(28.seconds, 30.seconds),
+                    sessionEpoch = ep1Epoch,
+                ),
+                PlayerEvent.PauseCheckpoint(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(27.seconds, 30.seconds),
+                    sessionEpoch = ep1Epoch,
+                ),
+                PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped, sessionEpoch = null),
+                PlayerEvent.PositionChanged(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(26.seconds, 30.seconds),
+                    sessionEpoch = null,
+                ),
+            ).forEach { f.player.injectBufferedEvent(it) }
+            waitForIdle()
+
+            // 旧会话的错误、stop、装载失败、进度事件均不得污染 B 的 UI、上报或自动续播资格。
+            onNodeWithText("ep1 buffered load failure").assertDoesNotExist()
+            onNodeWithText("ep1 buffered playback error").assertDoesNotExist()
+            onNodeWithText(retryLabel).assertDoesNotExist()
+            assertEquals(stoppedBefore, f.useCase.stoppedSessions.size)
+            assertEquals(progressBefore, f.useCase.progressReports.size)
+            assertEquals(emptyList(), f.useCase.completedSessions)
+            assertEquals(ref("ep2"), f.currentRef)
+
+            // B 自身的正常进度与自然播完事件应正常上报并触发一次续播到 ep3。
+            f.player.injectBufferedEvent(
+                PlayerEvent.SeekCompleted(
+                    me.paxton.yanamix.videoplayer.api.PlayerPosition(15.seconds, 30.seconds),
+                    sessionEpoch = ep2Epoch,
+                ),
+            )
+            waitForIdle()
+            assertTrue(
+                f.useCase.progressReports.any { it.first.id == PlaybackSessionId("session-ep2-2") && it.second == 15.seconds },
+                "B 自身的 SeekCompleted 进度应正常落盘上报",
+            )
+
+            f.player.completePlayback()
+            waitUntil { f.currentRef == ref("ep3") && f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }
+            waitForIdle()
+
+            assertEquals(listOf(PlaybackSessionId("session-ep2-2")), f.useCase.completedSessions.map { it.id })
+            assertEquals(listOf(ref("ep3")), f.episodeSwitchTargets)
+        }
+
     // ---------------------------------------------------------------- Fixtures
 
     private fun ref(id: String): MediaRef = MediaRef(ServerId("srv"), MediaId(id))
@@ -541,6 +663,7 @@ class PlayerRouteErrorRecoveryTest {
         val factory = FalliblePlayerFactory()
         var currentRef by mutableStateOf(startRef)
         var exitCount = 0
+        val episodeSwitchTargets = mutableListOf<MediaRef>()
 
         val player: ComposeCanvasFakePlayer get() = factory.player!!
 
@@ -558,7 +681,10 @@ class PlayerRouteErrorRecoveryTest {
                 playerInteractionSettingsRepository = NoopInteractionSettingsRepository,
                 onExit = { exitCount++ },
                 pageLock = lockState,
-                onPlayEpisode = { target -> currentRef = target },
+                onPlayEpisode = { target ->
+                    episodeSwitchTargets += target
+                    currentRef = target
+                },
                 videoSurface = { _, _ -> },
             )
         }
@@ -684,6 +810,9 @@ class PlayerRouteErrorRecoveryTest {
         var completedReportGate: CompletableDeferred<Unit>? = null
         var completedReportSuspended = false
         var failReportCompleted = false
+        val completedSessions = mutableListOf<PlaybackSessionRef>()
+        val stoppedSessions = mutableListOf<PlaybackSessionRef>()
+        val progressReports = mutableListOf<Pair<PlaybackSessionRef, kotlin.time.Duration>>()
 
         override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> {
             prepareCalls++
@@ -734,12 +863,16 @@ class PlayerRouteErrorRecoveryTest {
             position: kotlin.time.Duration,
             reason: PlaybackProgressReason,
             isPaused: Boolean,
-        ) = DomainResult.Success(Unit)
+        ): DomainResult<Unit> {
+            progressReports += session to position
+            return DomainResult.Success(Unit)
+        }
 
         override suspend fun reportCompleted(
             session: PlaybackSessionRef,
             position: kotlin.time.Duration,
         ): DomainResult<Unit> {
+            completedSessions += session
             completedReportGate?.let { gate ->
                 completedReportGate = null
                 completedReportSuspended = true
@@ -756,8 +889,13 @@ class PlayerRouteErrorRecoveryTest {
             }
         }
 
-        override suspend fun reportStopped(session: PlaybackSessionRef, position: kotlin.time.Duration) =
-            DomainResult.Success(Unit)
+        override suspend fun reportStopped(
+            session: PlaybackSessionRef,
+            position: kotlin.time.Duration,
+        ): DomainResult<Unit> {
+            stoppedSessions += session
+            return DomainResult.Success(Unit)
+        }
 
         override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
             nextCloseException?.let { ex ->

@@ -97,7 +97,7 @@ class PlayerPlaybackEventBridgeTest {
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped)))
-        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PlaybackCompleted))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PlaybackCompleted()))
 
         assertEquals(listOf(12.seconds), useCase.startedPositions)
         assertEquals(listOf(12.seconds), useCase.stoppedPositions)
