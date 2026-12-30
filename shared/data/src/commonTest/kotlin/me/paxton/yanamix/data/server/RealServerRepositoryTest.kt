@@ -1256,6 +1256,615 @@ class RealServerRepositoryTest {
         assertEquals(1, datasource.logoutCalls.size, "远端登出已经发起，取消它不撤销已完成的本地删除")
     }
 
+    @Test
+    fun loginCancelledMidWriteCompletesLocalCommitAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+
+        var result: DomainResult<me.paxton.yanamix.domain.server.AuthenticatedUser>? = null
+        val caller = async {
+            result = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+        writeStarted.await()
+        caller.cancel()
+        continueWrite.complete(Unit)
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertNull(result, "调用方在本地写入期间被取消后不得收到 Success 或 Failure 返回值")
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(newServerId)), "token 必须已持久化")
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.servers(),
+        ).value
+        assertTrue(servers.any { it.id == newServerId && it.loggedIn }, "服务器记录与登录态必须一并提交")
+        assertEquals(newServerId.value, settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须一致更新")
+        assertEquals(listOf(newServerId), updated, "已提交的登录必须补齐 onSessionUpdated 钩子")
+    }
+
+    @Test
+    fun loginCancelledDuringPreMutationReadLeavesStorageUntouchedAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val readStarted = CompletableDeferred<Unit>()
+        val continueRead = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringRead("emby.lastActiveServer", readStarted, continueRead)
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+
+        var result: DomainResult<me.paxton.yanamix.domain.server.AuthenticatedUser>? = null
+        val caller = async {
+            result = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+        readStarted.await()
+        caller.cancel()
+        assertFailsWith<CancellationException> { caller.await() }
+        continueRead.complete(Unit)
+
+        assertNull(result, "写前读取被取消不得伪装成 DomainResult.Failure")
+        assertTrue(updated.isEmpty(), "未写入任何数据时不得触发 onSessionUpdated")
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(newServerId)), "不得写入新 token")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录不得变化")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器不得变化")
+    }
+
+    @Test
+    fun loginCancelledDuringMidWriteStorageFailureRollsBackAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
+        settingsStore.failNextStringWrite("emby.servers")
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+
+        var result: DomainResult<me.paxton.yanamix.domain.server.AuthenticatedUser>? = null
+        val caller = async {
+            result = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+        writeStarted.await()
+        caller.cancel()
+        continueWrite.complete(Unit)
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertNull(result, "调用方被取消后不得收到过期 Failure 结果")
+        assertTrue(updated.isEmpty(), "回滚后不得触发 onSessionUpdated")
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(newServerId)), "失败回滚必须清除已写入的新 token")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须恢复为写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun logoutCancelledMidWriteCompletesLocalCleanupAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        var result: DomainResult<Unit>? = null
+        val caller = async { result = repository.logout(ServerId("s1")) }
+        writeStarted.await()
+        caller.cancel()
+        continueWrite.complete(Unit)
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertNull(result, "调用方在登出本地写入期间被取消后不得拿到返回值")
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "token 必须已清除")
+        assertFalse(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.single().loggedIn,
+            "服务器记录中的 session 必须同步清除，避免半提交",
+        )
+    }
+
+    @Test
+    fun logoutCancelledDuringRemoteLogoutRemainsCancellableAndLeavesLocalSessionIntact() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val logoutStarted = CompletableDeferred<Unit>()
+        val continueLogout = CompletableDeferred<Unit>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(
+                logoutStarted = logoutStarted,
+                continueLogout = continueLogout,
+            ),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        var result: DomainResult<Unit>? = null
+        val caller = async { result = repository.logout(ServerId("s1")) }
+        logoutStarted.await()
+        caller.cancel()
+        assertFailsWith<CancellationException> { caller.await() }
+        continueLogout.complete(Unit)
+
+        assertNull(result, "远端登出被取消不得伪装成存储失败")
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "本地 token 不得被清除")
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.single().loggedIn,
+            "本地会话记录不得被清除",
+        )
+    }
+
+    @Test
+    fun logoutCancelledDuringMidWriteStorageFailureRollsBackAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
+        settingsStore.failNextStringWrite("emby.servers")
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        var result: DomainResult<Unit>? = null
+        val caller = async { result = repository.logout(ServerId("s1")) }
+        writeStarted.await()
+        caller.cancel()
+        continueWrite.complete(Unit)
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertNull(result, "调用方被取消后不得收到过期 Failure 结果")
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "NonCancellable 回滚必须恢复 token")
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.single().loggedIn,
+            "NonCancellable 回滚必须保持原登录态一致",
+        )
+    }
+
+    @Test
+    fun loginStorageCancellationOnRecordsWriteRollsBackTokenAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        settingsStore.queueStringWriteOutcomes("emby.servers", CancellationException("records store cancelled"))
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+
+        assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+
+        assertTrue(updated.isEmpty(), "存储层抛出取消后不得触发 onSessionUpdated")
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(newServerId)), "已写入的新 token 必须被回滚清除")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginStorageCancellationOnActiveServerWriteRollsBackTokenAndRecordsAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        settingsStore.queueStringWriteOutcomes("emby.lastActiveServer", CancellationException("active server store cancelled"))
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+
+        assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+
+        assertTrue(updated.isEmpty(), "存储层抛出取消后不得触发 onSessionUpdated")
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(newServerId)), "已写入的新 token 必须被回滚清除")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "已写入的新服务器记录必须被回滚")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginStorageCancellationDuringRollbackStillCompletesRemainingRollbackSteps() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+        // 第 1 次 token 写入成功；第 2 次（回滚阶段）主动抛出 CancellationException。
+        tokenStore.queueWriteOutcomes(
+            RealServerRepository.tokenKey(newServerId),
+            null,
+            CancellationException("token rollback cancelled"),
+        )
+        // activeServer 写入抛普通存储异常，触发 rollbackLoginStorage。
+        settingsStore.queueStringWriteOutcomes("emby.lastActiveServer", IllegalStateException("disk full"))
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val thrown = assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+
+        assertTrue(
+            thrown.hasSuppressedMatching { it is IllegalStateException && it.message == "disk full" },
+            "重抛回滚取消时必须保留主存储异常作为 suppressed 诊断信息",
+        )
+        assertTrue(updated.isEmpty(), "回滚后不得触发 onSessionUpdated")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "token 回滚抛取消后仍必须回滚服务器记录")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "token 回滚抛取消后仍必须回滚当前激活服务器")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsStorageErrorRestoresExistingToken() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        tokenStore.queueWriteOutcomesWithEffects(
+            tokenKey,
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token store flush failed"),
+                applyBeforeFailure = true,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val result = repository.login(ServerLoginRequest("https://one.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store Emby login token.", error.message)
+        assertTrue(error.cause?.contains("token store flush failed") == true)
+        assertTrue(updated.isEmpty(), "登录失败后不得触发 onSessionUpdated")
+        assertEquals("token-s1", tokenStore.read(tokenKey), "首次 token 写入已生效后抛存储错误时必须恢复原凭据")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsStorageErrorClearsWhenNoPreviousToken() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+        val newTokenKey = RealServerRepository.tokenKey(newServerId)
+        tokenStore.queueWriteOutcomesWithEffects(
+            newTokenKey,
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token store flush failed"),
+                applyBeforeFailure = true,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val result = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store Emby login token.", error.message)
+        assertTrue(error.cause?.contains("token store flush failed") == true)
+        assertTrue(updated.isEmpty(), "登录失败后不得触发 onSessionUpdated")
+        assertNull(tokenStore.read(newTokenKey), "原凭据不存在时，首次 token 写入已生效后抛错必须清除残留新凭据")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsCancellationRestoresExistingTokenAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        tokenStore.queueWriteOutcomesWithEffects(
+            tokenKey,
+            QueuedTokenWriteOutcome(
+                failure = CancellationException("token store cancelled after write"),
+                applyBeforeFailure = true,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://one.test", "demo", "secret"))
+        }
+
+        assertTrue(updated.isEmpty(), "存储层抛出取消后不得触发 onSessionUpdated")
+        assertEquals("token-s1", tokenStore.read(tokenKey), "首次 token 写入已生效后抛取消时必须恢复原凭据")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsCancellationClearsWhenNoPreviousTokenAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val newServerId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+        val newTokenKey = RealServerRepository.tokenKey(newServerId)
+        tokenStore.queueWriteOutcomesWithEffects(
+            newTokenKey,
+            QueuedTokenWriteOutcome(
+                failure = CancellationException("token store cancelled after write"),
+                applyBeforeFailure = true,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+        }
+
+        assertTrue(updated.isEmpty(), "存储层抛出取消后不得触发 onSessionUpdated")
+        assertNull(tokenStore.read(newTokenKey), "原凭据不存在时，首次 token 写入已生效后抛取消必须清除残留新凭据")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsStorageErrorReportsRollbackFailure() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        tokenStore.queueWriteOutcomesWithEffects(
+            tokenKey,
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token store flush failed"),
+                applyBeforeFailure = true,
+            ),
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token rollback denied"),
+                applyBeforeFailure = false,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val result = repository.login(ServerLoginRequest("https://one.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store Emby login token.", error.message)
+        assertTrue(error.cause?.contains("token store flush failed") == true)
+        assertTrue(
+            error.cause?.contains("token rollback failed: IllegalStateException: token rollback denied") == true,
+            "回滚失败原因必须保留在外部失败诊断中：${error.cause}",
+        )
+        assertTrue(updated.isEmpty(), "登录失败后不得触发 onSessionUpdated")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun loginTokenWriteMutatesThenThrowsCancellationPreservesRollbackFailureAsSuppressed() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        tokenStore.queueWriteOutcomesWithEffects(
+            tokenKey,
+            QueuedTokenWriteOutcome(
+                failure = CancellationException("token store cancelled after write"),
+                applyBeforeFailure = true,
+            ),
+            QueuedTokenWriteOutcome(
+                failure = IllegalStateException("token rollback denied"),
+                applyBeforeFailure = false,
+            ),
+        )
+        val updated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionUpdated = { updated += it },
+        )
+
+        val thrown = assertFailsWith<CancellationException> {
+            repository.login(ServerLoginRequest("https://one.test", "demo", "secret"))
+        }
+
+        assertTrue(
+            thrown.hasSuppressedMatching { it is IllegalStateException && it.message == "token rollback denied" },
+            "重抛取消异常时必须保留 token 回滚失败作为 suppressed 诊断信息",
+        )
+        assertTrue(updated.isEmpty(), "存储层抛出取消后不得触发 onSessionUpdated")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "服务器记录必须保持写入前状态")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须保持原值")
+    }
+
+    @Test
+    fun logoutStorageCancellationMidWriteRollsBackTokenAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        settingsStore.queueStringWriteOutcomes("emby.servers", CancellationException("records write cancelled"))
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        assertFailsWith<CancellationException> {
+            repository.logout(ServerId("s1"))
+        }
+
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "登出写记录抛取消时必须回滚已清除的 token")
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.single().loggedIn,
+            "登出回滚后原登录态必须保持一致",
+        )
+    }
+
+    @Test
+    fun logoutStorageCancellationDuringRollbackStillRestoresServerRecords() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val tokenKey = RealServerRepository.tokenKey(ServerId("s1"))
+        // 第 1 次清空 token 成功；第 2 次（回滚阶段）主动抛出 CancellationException。
+        tokenStore.queueWriteOutcomes(tokenKey, null, CancellationException("token rollback cancelled"))
+        // 第 1 次写 emby.servers 抛普通存储异常，触发 rollbackLogoutStorage。
+        settingsStore.queueStringWriteOutcomes("emby.servers", IllegalStateException("records write failed"))
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        val thrown = assertFailsWith<CancellationException> {
+            repository.logout(ServerId("s1"))
+        }
+
+        assertTrue(
+            thrown.hasSuppressedMatching { it is IllegalStateException && it.message == "records write failed" },
+            "重抛回滚取消时必须保留主存储异常作为 suppressed 诊断信息",
+        )
+        assertEquals(
+            2,
+            settingsStore.stringWriteAttempts.count { it == "emby.servers" },
+            "token 回滚抛取消后仍必须继续执行服务器记录回滚写入",
+        )
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.single().loggedIn,
+            "服务器记录必须保持已登录状态",
+        )
+    }
+
+    @Test
+    fun deleteServerStorageCancellationMidWriteRollsBackAllStateAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val beforePins = settingsStore.readString("emby.sidebarPinnedServers")
+        val datasource = FakeAuthDatasource()
+        tokenStore.queueWriteOutcomes(
+            RealServerRepository.tokenKey(ServerId("s1")),
+            CancellationException("token delete cancelled"),
+        )
+        val repository = newRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        assertFailsWith<CancellationException> {
+            repository.deleteServer(ServerId("s1"))
+        }
+
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "token 必须保持原值")
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "已删除的服务器记录必须回滚")
+        assertEquals(beforePins, settingsStore.readString("emby.sidebarPinnedServers"), "侧栏钉选记录必须回滚")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "当前激活服务器必须回滚")
+        assertTrue(datasource.logoutCalls.isEmpty(), "本地删除未提交时不得发起远端登出")
+    }
+
+    @Test
+    fun deleteServerStorageCancellationDuringRollbackStillCompletesRemainingRollbackSteps() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val beforeRecords = settingsStore.readString("emby.servers")
+        val beforePins = settingsStore.readString("emby.sidebarPinnedServers")
+        val datasource = FakeAuthDatasource()
+        // 第 1 次删除 token 抛普通异常触发回滚；第 2 次（回滚阶段）主动抛 CancellationException。
+        tokenStore.queueWriteOutcomes(
+            RealServerRepository.tokenKey(ServerId("s1")),
+            IllegalStateException("token delete failed"),
+            CancellationException("token rollback cancelled"),
+        )
+        val repository = newRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        val thrown = assertFailsWith<CancellationException> {
+            repository.deleteServer(ServerId("s1"))
+        }
+
+        assertTrue(
+            thrown.hasSuppressedMatching { it is IllegalStateException && it.message == "token delete failed" },
+            "重抛回滚取消时必须保留主存储异常作为 suppressed 诊断信息",
+        )
+        assertEquals(beforeRecords, settingsStore.readString("emby.servers"), "token 回滚抛取消后仍必须恢复服务器记录")
+        assertEquals(beforePins, settingsStore.readString("emby.sidebarPinnedServers"), "token 回滚抛取消后仍必须恢复侧栏钉选")
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "token 回滚抛取消后仍必须恢复当前激活服务器")
+        assertTrue(datasource.logoutCalls.isEmpty(), "本地删除回滚后不得发起远端登出")
+    }
+
     // 分支 2 第 1 项：两个地址按旧规则得到同一 ID（只保留字母数字）。修复前第二次登录静默覆盖第一台的
     // 记录与 token 键（servers 只剩一台，第一台 baseUrl 被改写）。
     @Test
@@ -1377,6 +1986,15 @@ class RealServerRepositoryTest {
         assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
     }
 
+    private fun Throwable.hasSuppressedMatching(predicate: (Throwable) -> Boolean): Boolean {
+        var current: Throwable? = this
+        while (current != null) {
+            if (current.suppressedExceptions.any(predicate)) return true
+            current = current.cause
+        }
+        return false
+    }
+
     private fun seededServerStore(): MemorySettingsStore = MemorySettingsStore().apply {
         seedString(
             "emby.servers",
@@ -1494,16 +2112,45 @@ class RealServerRepositoryTest {
         private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
     }
 
+    private data class QueuedTokenWriteOutcome(
+        val failure: Throwable? = null,
+        val applyBeforeFailure: Boolean = false,
+    )
+
     private class MemoryTokenStore(
         private val writeFailure: Throwable? = null,
     ) : TokenStore {
         private val values = mutableMapOf<String, String>()
+        private val queuedWriteOutcomes = mutableMapOf<String, ArrayDeque<QueuedTokenWriteOutcome>>()
         fun seed(key: String, value: String) {
             values[key] = value
         }
+        fun queueWriteOutcomes(key: String, vararg failures: Throwable?) {
+            val queue = queuedWriteOutcomes.getOrPut(key) { ArrayDeque() }
+            failures.forEach { queue.addLast(QueuedTokenWriteOutcome(failure = it)) }
+        }
+        fun queueWriteOutcomesWithEffects(key: String, vararg outcomes: QueuedTokenWriteOutcome) {
+            val queue = queuedWriteOutcomes.getOrPut(key) { ArrayDeque() }
+            outcomes.forEach { queue.addLast(it) }
+        }
         override suspend fun read(key: String): String? = values[key]
         override suspend fun write(key: String, value: String?) {
+            val queued = queuedWriteOutcomes[key]
+            if (queued != null && queued.isNotEmpty()) {
+                val outcome = queued.removeFirst()
+                if (outcome.failure != null) {
+                    if (outcome.applyBeforeFailure) {
+                        applyWrite(key, value)
+                    }
+                    throw outcome.failure
+                }
+                applyWrite(key, value)
+                return
+            }
             writeFailure?.let { throw it }
+            applyWrite(key, value)
+        }
+        private fun applyWrite(key: String, value: String?) {
             if (value == null) values.remove(key) else values[key] = value
         }
     }
@@ -1513,10 +2160,20 @@ class RealServerRepositoryTest {
     ) : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()
+        private val blockedStringReads = mutableMapOf<String, Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>>()
         private val blockedStringWrites = mutableMapOf<String, Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>>()
         private val nextStringWriteFailures = mutableSetOf<String>()
+        private val queuedStringWriteFailures = mutableMapOf<String, ArrayDeque<Throwable?>>()
+        val stringWriteAttempts = mutableListOf<String>()
         fun seedString(key: String, value: String) {
             strings[key] = value
+        }
+        fun blockNextStringRead(
+            key: String,
+            started: CompletableDeferred<Unit>,
+            proceed: CompletableDeferred<Unit>,
+        ) {
+            blockedStringReads[key] = started to proceed
         }
         fun blockNextStringWrite(
             key: String,
@@ -1528,11 +2185,26 @@ class RealServerRepositoryTest {
         fun failNextStringWrite(key: String) {
             nextStringWriteFailures += key
         }
-        override suspend fun readString(key: String): String? = strings[key]
+        fun queueStringWriteOutcomes(key: String, vararg failures: Throwable?) {
+            val queue = queuedStringWriteFailures.getOrPut(key) { ArrayDeque() }
+            failures.forEach { queue.addLast(it) }
+        }
+        override suspend fun readString(key: String): String? {
+            blockedStringReads.remove(key)?.let { (started, proceed) ->
+                started.complete(Unit)
+                proceed.await()
+            }
+            return strings[key]
+        }
         override suspend fun writeString(key: String, value: String?) {
+            stringWriteAttempts += key
             blockedStringWrites.remove(key)?.let { (started, proceed) ->
                 started.complete(Unit)
                 proceed.await()
+            }
+            val queued = queuedStringWriteFailures[key]
+            if (queued != null && queued.isNotEmpty()) {
+                queued.removeFirst()?.let { throw it }
             }
             if (nextStringWriteFailures.remove(key) || key in writeStringFailureKeys) {
                 error("write failed for $key")

@@ -204,7 +204,7 @@ fun LogViewerTrailingActions(
                 IconButton(onClick = { showFilterMenu = true }) {
                     Icon(
                         imageVector = Icons.Default.FilterList,
-                        contentDescription = "筛选日志等级",
+                        contentDescription = localizedAppText("筛选日志等级", "Filter log level"),
                     )
                 }
 
@@ -243,7 +243,7 @@ fun LogViewerTrailingActions(
         IconButton(onClick = { showClearDialog = true }) {
             Icon(
                 imageVector = Icons.Default.Delete,
-                contentDescription = "清空日志",
+                contentDescription = localizedAppText("清空日志", "Clear logs"),
             )
         }
     }

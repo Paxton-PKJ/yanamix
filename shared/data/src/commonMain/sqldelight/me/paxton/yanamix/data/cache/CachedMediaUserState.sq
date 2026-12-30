@@ -209,7 +209,7 @@ WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 selectResumableIdsForReconciliation:
 SELECT media_id FROM CachedMediaUserState
 WHERE server_id = :serverId AND user_id = :userId
-  AND playback_position_ms > 0
+  AND (playback_position_ms > 0 OR watched_status = 'InProgress')
   AND cached_at_epoch_ms < :responseReceivedAtEpochMs
   AND media_id IN (
       SELECT media_id FROM CachedMediaLibraryMembership
@@ -217,7 +217,9 @@ WHERE server_id = :serverId AND user_id = :userId
   );
 
 clearResumePositionByMediaIds:
-UPDATE CachedMediaUserState SET playback_position_ms = 0
+UPDATE CachedMediaUserState
+SET playback_position_ms = 0,
+    watched_status = CASE WHEN watched_status = 'InProgress' THEN NULL ELSE watched_status END
 WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
 countAll:

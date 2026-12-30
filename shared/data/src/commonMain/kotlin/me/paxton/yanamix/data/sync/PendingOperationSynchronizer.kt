@@ -25,6 +25,7 @@ import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.data.ownedChildScope
 import me.paxton.yanamix.data.media.readStoredSession
+import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.WatchStateReport
@@ -166,6 +167,19 @@ class PendingOperationSynchronizer(
                 rescheduleDeferredRetries()
                 launch {
                     store.enqueueEvents.collect { wakeups.send(Unit) }
+                }
+                launch {
+                    store.stateChanges.collect {
+                        if (blockedScopes.value.isNotEmpty()) {
+                            try {
+                                refreshBlockedServers()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                logDrainFailed(e)
+                            }
+                        }
+                    }
                 }
                 launch {
                     networkMonitor.state.collect { state -> if (state.isOnline) wakeups.send(Unit) }
@@ -1316,6 +1330,9 @@ class PendingOperationSynchronizer(
                 continueImmediately = true,
             )
         }
+        if (storedSessionUserId != null) {
+            tokenStore.invalidate(RealServerRepository.tokenKey(ServerId(operation.serverId)))
+        }
         logBlocked(operation, status, blockedErrorKind, detail)
         return blocked
     }
@@ -1336,8 +1353,9 @@ class PendingOperationSynchronizer(
     }
 
     /**
-     * 按当前持久会话重算对外 [blockedServers]：登出、换用户登录或重启恢复后，阻塞键是否属于「当前登录」
-     * 可能已变。每次排空开头执行；读失败与其它排空层异常同样由消费循环记 `drain_failed`。
+     * 按当前队列与持久会话重算阻塞键与对外 [blockedServers]：取消或清空队列后不再有 Pending 行的阻塞键
+     * 会被即时剪除；登出、换用户登录或重启恢复后，阻塞键是否属于「当前登录」也可能已变。每次排空开头
+     * 及队列状态变化时执行；读失败与其它排空层异常同样由消费循环记 `drain_failed`。
      */
     private suspend fun refreshBlockedServers() {
         val snapshot = blockedScopes.value
@@ -1348,12 +1366,21 @@ class PendingOperationSynchronizer(
         }
         blockStateMutex.withLock {
             // 锁外读会话期间，其它协程可能已为某服务器写入新阻塞键（block 已按它读到的会话正确投影）
-            // 或清除了它（onSessionUpdated / discardServer）。只重算阻塞键与快照完全一致的服务器，
-            // 其余保持锁内现值；没有任何阻塞键的服务器移出对外集合。
-            val currentByServer = blockedScopes.value.groupBy { it.serverId }.mapValues { (_, scopes) -> scopes.toSet() }
+            // 或清除了它（onSessionUpdated / discardServer）。先记录剪枝前的锁内快照以区分并发修改，
+            // 再按当前 Pending 行剪除已清空的阻塞键（保持 blockStateMutex → store.writeMutex 锁序）。
+            val prePruneByServer = blockedScopes.value.groupBy { it.serverId }.mapValues { (_, scopes) -> scopes.toSet() }
+            val remainingScopes = if (blockedScopes.value.isEmpty()) {
+                emptySet()
+            } else {
+                val activePendingScopes = store.pendingOperations()
+                    .mapTo(mutableSetOf()) { BlockedScope(it.serverId, it.userId) }
+                blockedScopes.value.filterTo(mutableSetOf()) { it in activePendingScopes }
+            }
+            blockedScopes.value = remainingScopes
+            val currentByServer = remainingScopes.groupBy { it.serverId }.mapValues { (_, scopes) -> scopes.toSet() }
             _blockedServers.value = currentByServer.keys.filterTo(mutableSetOf()) { serverId ->
                 val scopes = currentByServer.getValue(serverId)
-                if (scopes != snapshotByServer[serverId]) {
+                if (prePruneByServer[serverId] != snapshotByServer[serverId]) {
                     serverId in _blockedServers.value
                 } else {
                     val sessionUser = sessionUsers[serverId]

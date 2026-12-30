@@ -2,14 +2,22 @@ package me.paxton.yanamix.feature.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.currentPageScope
 import me.paxton.yanamix.platform.api.logging.currentTraceId
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 class PlayerVideoEnhancementLoggingTest {
@@ -34,6 +42,49 @@ class PlayerVideoEnhancementLoggingTest {
         assertTrue("失败" in records.single().message)
     }
 
+    @Test
+    fun cancelledModeChangeUpdatePropagatesCancellationWithoutLoggingWarning() = runTest {
+        val records = mutableListOf<Record>()
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        val repository = FakePlayerEngineSettingsRepository(
+            writeStarted = writeStarted,
+            continueWrite = continueWrite,
+        )
+
+        val job = async {
+            updateVideoEnhancementMode(
+                repository = repository,
+                mode = VideoEnhancementMode.Quality,
+                appLogger = CapturingLogger(records),
+            )
+        }
+        writeStarted.await()
+        job.cancel()
+        assertFailsWith<CancellationException> { job.await() }
+        continueWrite.complete(Unit)
+
+        assertTrue(records.isEmpty(), "取消设置更新时不得记录失败警告")
+    }
+
+    @Test
+    fun failedModeChangeUpdateLogsWarning() = runTest {
+        val records = mutableListOf<Record>()
+        val repository = FakePlayerEngineSettingsRepository(
+            writeFailure = IllegalStateException("disk full"),
+        )
+
+        updateVideoEnhancementMode(
+            repository = repository,
+            mode = VideoEnhancementMode.Performance,
+            appLogger = CapturingLogger(records),
+        )
+
+        val record = records.single()
+        assertEquals(LogLevel.Warning, record.level)
+        assertTrue("失败" in record.message)
+    }
+
     private data class Record(
         val level: LogLevel,
         val message: String,
@@ -46,5 +97,24 @@ class PlayerVideoEnhancementLoggingTest {
         override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
             records += Record(level, message, context, currentTraceId(), currentPageScope())
         }
+    }
+
+    private class FakePlayerEngineSettingsRepository(
+        private val writeStarted: CompletableDeferred<Unit>? = null,
+        private val continueWrite: CompletableDeferred<Unit>? = null,
+        private val writeFailure: Throwable? = null,
+    ) : PlayerEngineSettingsRepository {
+        private var current = PlayerEngineSettings()
+
+        override suspend fun getSettings(): PlayerEngineSettings = current
+
+        override suspend fun setSettings(settings: PlayerEngineSettings) {
+            writeStarted?.complete(Unit)
+            continueWrite?.await()
+            writeFailure?.let { throw it }
+            current = settings
+        }
+
+        override fun observeSettings(): Flow<PlayerEngineSettings> = emptyFlow()
     }
 }

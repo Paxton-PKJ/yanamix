@@ -320,14 +320,16 @@ class PendingOperationStore(
         cache.transaction {
             val queries = cache.pendingOperationQueries
             beforeEnqueueInTransaction(queries)
-            val pending = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOneOrNull()
+            val existing = queries.selectPendingAndFailedByCoalesceKey(coalesceKey).executeAsList()
+            val pending = existing.firstOrNull { it.state == PendingOperationState.Pending.name }
+            val hasFailed = existing.any { it.state == PendingOperationState.Failed.name }
             if (pending != null) {
                 // Coalescing is a new user intent. Reinsert the row so AUTOINCREMENT id order remains
                 // the single ordering source for overlay precedence and FIFO replay. Preserve the
                 // original creation time and accumulated attempts so repeated progress updates do not
                 // reset backoff; retain a durable Blocked marker until session recovery clears it.
                 replacedPendingId = pending.id
-                queries.deleteCoalescedPending(pending.id)
+                queries.deletePendingAndFailedByCoalesceKey(coalesceKey)
                 queries.insertReplacement(
                     server_id = pending.server_id,
                     user_id = pending.user_id,
@@ -346,6 +348,9 @@ class PendingOperationStore(
                 result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
                 coalesced = true
             } else {
+                if (hasFailed) {
+                    queries.deleteFailedByCoalesceKey(coalesceKey)
+                }
                 queries.insert(
                     server_id = input.serverId,
                     user_id = input.userId,
@@ -708,6 +713,10 @@ class PendingOperationStore(
         }
     }
 
+    /**
+     * InFlight → Failed（不可重试失败）。若请求在途期间同键已入队 Pending 后继，本行已被后继取代，
+     * 删除本行并返回 null，避免过期失败行滞留队列并在后继成功后被误重试。
+     */
     suspend fun markFailed(
         id: Long,
         errorKind: String,
@@ -717,8 +726,14 @@ class PendingOperationStore(
         withContext(storageContext) {
             val now = clock()
             val queries = cache.pendingOperationQueries
-            queries.markFailed(now, responseReceivedAtEpochMs, errorKind, errorDetail, id)
-            queries.selectById(id).executeAsOneOrNull()?.toRecord().also { stateChangeFlow.tryEmit(Unit) }
+            var record: PendingOperationRecord? = null
+            cache.transaction {
+                if (deleteIfSuperseded(id) != null) return@transaction
+                queries.markFailed(now, responseReceivedAtEpochMs, errorKind, errorDetail, id)
+                record = queries.selectById(id).executeAsOneOrNull()?.toRecord()
+            }
+            stateChangeFlow.tryEmit(Unit)
+            record
         }
     }
 
@@ -731,8 +746,9 @@ class PendingOperationStore(
     /**
      * Requeue one Failed row without violating the partial unique index.
      * If a newer Pending/InFlight intent already owns the coalesce key, the Failed row is obsolete and
-     * is deleted inside the same transaction. Otherwise the row keeps its id and attempt count and is
-     * made immediately eligible by clearing next_attempt_at_epoch_ms.
+     * is deleted inside the same transaction. Otherwise the row keeps its id, created_at_epoch_ms,
+     * and attempt count in place and is made immediately eligible by clearing next_attempt_at_epoch_ms,
+     * response_received_at_epoch_ms, last_error_kind, and last_error_detail.
      */
     suspend fun retryFailed(id: Long): FailedRetryResult = writeMutex.withLock {
         withContext(storageContext) {

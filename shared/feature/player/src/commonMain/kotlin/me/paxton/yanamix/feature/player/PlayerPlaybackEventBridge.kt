@@ -85,12 +85,29 @@ class PlayerPlaybackEventBridge(
         -> DomainResult.Success(Unit)
     }
 
-    suspend fun close(): DomainResult<Unit> = withPageScope(PlayerPageScope) {
-        closeInner()
+    suspend fun close(
+        finalPosition: Duration? = null,
+        playbackStarted: Boolean = false,
+    ): DomainResult<Unit> = withPageScope(PlayerPageScope) {
+        closeInner(finalPosition = finalPosition, playbackStarted = playbackStarted)
     }
 
-    private suspend fun closeInner(): DomainResult<Unit> = reportTerminalNonBlocking {
-        playbackUseCase.close(session)
+    private suspend fun closeInner(
+        finalPosition: Duration?,
+        playbackStarted: Boolean,
+    ): DomainResult<Unit> = reportTerminalNonBlocking(
+        overrideFinalPosition = finalPosition,
+        overridePlaybackStarted = playbackStarted,
+    ) { resolvedPosition, hasPlaybackActivity ->
+        // 退出与换集时若本会话已进入播放且尚未终态上报，显式通过 reportStopped 持久化最终播放位置；
+        // 未起播的预备会话仍走 playbackUseCase.close(session) 清理，不伪造停止上报。
+        // 若关闭返回 Failure 或抛出异常（含 CancellationException），terminalReported 保持未置位，
+        // 确保后续重试关闭不会假报已完成。
+        if (hasPlaybackActivity) {
+            playbackUseCase.reportStopped(session, resolvedPosition)
+        } else {
+            playbackUseCase.close(session)
+        }
     }
 
     // Player-internal track changes are a valid selection origin (see ADR-0023). Only persist when
@@ -110,6 +127,15 @@ class PlayerPlaybackEventBridge(
         )
     }
 
+    /**
+     * 读取当前媒体在原账号归属（[ref]）下已持久化的选轨状态，用于在在途写入结果不确定（例如被取消）
+     * 时核实磁盘实际状态，避免把取消等同于写入未发生。
+     */
+    internal suspend fun readPersistedUserTrackSelection(): DomainResult<UserTrackSelection?> =
+        withPageScope(PlayerPageScope) {
+            trackSelectionRepository.get(ref)
+        }
+
     private suspend fun reportStartedOnce(): DomainResult<Unit> {
         if (started || terminalReported || terminalInFlight) return DomainResult.Success(Unit)
         return when (val result = playbackUseCase.reportStarted(session, currentPosition)) {
@@ -121,7 +147,7 @@ class PlayerPlaybackEventBridge(
         }
     }
 
-    private suspend fun reportStoppedOnce(): DomainResult<Unit> = reportTerminalNonBlocking { finalPosition ->
+    private suspend fun reportStoppedOnce(): DomainResult<Unit> = reportTerminalNonBlocking { finalPosition, _ ->
         playbackUseCase.reportStopped(session, finalPosition)
     }
 
@@ -168,16 +194,24 @@ class PlayerPlaybackEventBridge(
      * never blocking on [reportCompletedOnce]'s remote confirmation wait.
      */
     private suspend fun reportTerminalNonBlocking(
-        report: suspend (finalPosition: Duration) -> DomainResult<Unit>,
+        overrideFinalPosition: Duration? = null,
+        overridePlaybackStarted: Boolean = false,
+        report: suspend (finalPosition: Duration, hasPlaybackActivity: Boolean) -> DomainResult<Unit>,
     ): DomainResult<Unit> = localTerminalMutex.withLock {
-        val finalPosition = terminalStateMutex.withLock {
+        val snapshot = terminalStateMutex.withLock {
+            if (overrideFinalPosition != null) {
+                currentPosition = overrideFinalPosition
+            }
+            if (overridePlaybackStarted) {
+                playingObserved = true
+            }
             if (terminalReported) return@withLock null
             terminalInFlightCount++
-            currentPosition
+            currentPosition to (started || playingObserved)
         } ?: return@withLock DomainResult.Success(Unit)
         var succeeded = false
         try {
-            val result = report(finalPosition)
+            val result = report(snapshot.first, snapshot.second)
             succeeded = result is DomainResult.Success
             result
         } finally {

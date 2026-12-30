@@ -349,6 +349,65 @@ class SyncQueueObserverTest {
         assertTrue(harness.emissions().last().rows.isEmpty())
     }
 
+    @Test
+    fun blockedAttentionClearsWhenNoUnsettledRowsRemainForBlockedServer() = runTest {
+        val harness = harness(isOnline = true)
+        val operation = harness.store.enqueue(input(entityId = "media-1", serverId = "server-1"))
+        harness.blocked.value = setOf("server-1")
+
+        val blockedSnapshot = harness.snapshot()
+        assertEquals(SyncAttention.Blocked, blockedSnapshot.attention)
+        assertEquals(1, blockedSnapshot.attentionCount)
+        assertEquals(setOf("server-1"), blockedSnapshot.blockedServerIds)
+
+        // Even before the synchronizer prunes blockedServers, cancelling the last Pending row clears Blocked.
+        harness.store.cancelPending(operation.id)
+
+        val clearedSnapshot = harness.snapshot()
+        assertEquals(SyncAttention.None, clearedSnapshot.attention)
+        assertEquals(0, clearedSnapshot.attentionCount)
+        assertEquals(emptySet(), clearedSnapshot.blockedServerIds)
+    }
+
+    @Test
+    fun blockedAttentionStaysActiveWhileInFlightRowRemainsAndClearsWhenSettled() = runTest {
+        val harness = harness(isOnline = true)
+        val inFlight = harness.store.enqueue(input(entityId = "media-in-flight", serverId = "server-1"))
+        harness.store.markInFlight(inFlight.id)
+        harness.store.enqueue(input(entityId = "media-pending", serverId = "server-1"))
+        harness.blocked.value = setOf("server-1")
+
+        harness.store.clearQueue(serverId = "server-1")
+
+        val duringInFlight = harness.snapshot()
+        assertEquals(1, duringInFlight.inFlightCount)
+        assertEquals(0, duringInFlight.pendingCount)
+        assertEquals(SyncAttention.Blocked, duringInFlight.attention)
+        assertEquals(1, duringInFlight.attentionCount)
+        assertEquals(setOf("server-1"), duringInFlight.blockedServerIds)
+
+        harness.store.markSucceeded(inFlight.id)
+
+        val afterSettled = harness.snapshot()
+        assertEquals(SyncAttention.None, afterSettled.attention)
+        assertEquals(0, afterSettled.attentionCount)
+        assertEquals(emptySet(), afterSettled.blockedServerIds)
+    }
+
+    @Test
+    fun blockedServerWithOnlyFailedRowsFallsThroughToFailedAttention() = runTest {
+        val harness = harness(isOnline = true)
+        val failed = harness.store.enqueue(input(entityId = "media-failed", serverId = "server-1"))
+        harness.store.markInFlight(failed.id)
+        harness.store.markFailed(failed.id, errorKind = "ResponseFailure", errorDetail = "404")
+        harness.blocked.value = setOf("server-1")
+
+        val snapshot = harness.snapshot()
+        assertEquals(SyncAttention.Failed, snapshot.attention)
+        assertEquals(1, snapshot.attentionCount)
+        assertEquals(emptySet(), snapshot.blockedServerIds)
+    }
+
     private class Harness(
         val store: PendingOperationStore,
         val blocked: MutableStateFlow<Set<String>>,

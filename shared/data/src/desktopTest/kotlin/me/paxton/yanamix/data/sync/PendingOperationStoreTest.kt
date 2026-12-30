@@ -34,8 +34,15 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
+import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.selectEffectiveUserStates
+import me.paxton.yanamix.data.cache.toDetailUserState
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -158,6 +165,207 @@ class PendingOperationStoreTest {
                 .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
                 .executeAsOne()
         }
+    }
+
+    @Test
+    fun pendingInFlightAndConfirmedProgressWithNullWatchedStatusRestoresInProgressWithoutFakingStatus() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "media-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+        val pending = store.enqueue(
+            input(
+                payload = progressPayload(
+                    positionMs = 25_000L,
+                    durationMs = 90_000L,
+                    lastPlayedEpochMs = 1_700_000_000_000L,
+                ),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+        val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+
+        val pendingEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(pendingEffective.watched_status)
+        val pendingDetailState = assertNotNull(pendingEffective.toDetailUserState(scope))
+        val pendingWatched = assertNotNull(pendingDetailState.watchedState)
+        assertEquals(WatchStatus.InProgress, pendingWatched.status)
+        assertEquals(PlaybackPosition(25_000.milliseconds, 90_000.milliseconds), pendingWatched.position)
+        assertEquals(Instant.fromEpochMilliseconds(1_700_000_000_000L), pendingWatched.lastPlayedDate)
+
+        store.markInFlight(pending.id)
+        val inFlightEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(inFlightEffective.watched_status)
+        val inFlightDetailState = assertNotNull(inFlightEffective.toDetailUserState(scope))
+        val inFlightWatched = assertNotNull(inFlightDetailState.watchedState)
+        assertEquals(WatchStatus.InProgress, inFlightWatched.status)
+        assertEquals(PlaybackPosition(25_000.milliseconds, 90_000.milliseconds), inFlightWatched.position)
+        assertEquals(Instant.fromEpochMilliseconds(1_700_000_000_000L), inFlightWatched.lastPlayedDate)
+
+        assertTrue(
+            store.completeProgress(
+                id = pending.id,
+                positionMs = 25_000L,
+                durationMs = 90_000L,
+                lastPlayedEpochMs = 1_700_000_000_000L,
+                responseReceivedAtEpochMs = 200L,
+            ),
+        )
+
+        val storedRow = cache.cachedMediaUserStateQueries
+            .selectByMediaIds("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(storedRow.watched_status, "completeProgress must not write back a fabricated watched_status")
+        val confirmedEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(confirmedEffective.watched_status)
+        val confirmedDetailState = assertNotNull(confirmedEffective.toDetailUserState(scope))
+        val confirmedWatched = assertNotNull(confirmedDetailState.watchedState)
+        assertEquals(WatchStatus.InProgress, confirmedWatched.status)
+        assertEquals(PlaybackPosition(25_000.milliseconds, 90_000.milliseconds), confirmedWatched.position)
+        assertEquals(Instant.fromEpochMilliseconds(1_700_000_000_000L), confirmedWatched.lastPlayedDate)
+    }
+
+    @Test
+    fun pendingAndInFlightZeroPositionProgressWithNullWatchedStatusStaysUnknown() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "media-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 1L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+        val pending = store.enqueue(
+            input(
+                payload = progressPayload(
+                    positionMs = 0L,
+                    durationMs = 90_000L,
+                    lastPlayedEpochMs = 1L,
+                ),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+        val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+
+        val pendingEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(pendingEffective.watched_status)
+        assertEquals(0L, pendingEffective.playback_position_ms)
+        assertNull(assertNotNull(pendingEffective.toDetailUserState(scope)).watchedState)
+
+        store.markInFlight(pending.id)
+        val inFlightEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(inFlightEffective.watched_status)
+        assertEquals(0L, inFlightEffective.playback_position_ms)
+        assertNull(assertNotNull(inFlightEffective.toDetailUserState(scope)).watchedState)
+    }
+
+    @Test
+    fun newerManualSetWatchedOverridesEarlierProgressWithNullWatchedStatus() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "media-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+        val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+
+        val progress = store.enqueue(
+            input(
+                payload = progressPayload(
+                    positionMs = 25_000L,
+                    durationMs = 90_000L,
+                    lastPlayedEpochMs = 1_700_000_000_000L,
+                ),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+        store.markInFlight(progress.id)
+        val manualWatched = store.enqueue(
+            input(
+                payload = WatchStatus.Watched.name,
+                kind = PendingOperationKind.SetWatched,
+            ),
+        )
+
+        val effectiveWhilePending = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched.name, effectiveWhilePending.watched_status)
+        assertNull(effectiveWhilePending.playback_position_ms)
+        val detailWhilePending = assertNotNull(effectiveWhilePending.toDetailUserState(scope))
+        assertEquals(WatchStatus.Watched, detailWhilePending.watchedState?.status)
+        assertNull(detailWhilePending.watchedState?.position)
+
+        // Even if the older InFlight SetProgress finishes first, the newer manual SetWatched
+        // remains Pending/InFlight and keeps winning in the effective state.
+        assertTrue(
+            store.completeProgress(
+                id = progress.id,
+                positionMs = 25_000L,
+                durationMs = 90_000L,
+                lastPlayedEpochMs = 1_700_000_000_000L,
+                responseReceivedAtEpochMs = 150L,
+            ),
+        )
+        store.markInFlight(manualWatched.id)
+        val effectiveWhileWatchedInFlight = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched.name, effectiveWhileWatchedInFlight.watched_status)
+        assertNull(effectiveWhileWatchedInFlight.playback_position_ms)
+        val detailWhileWatchedInFlight = assertNotNull(effectiveWhileWatchedInFlight.toDetailUserState(scope))
+        assertEquals(WatchStatus.Watched, detailWhileWatchedInFlight.watchedState?.status)
+        assertNull(detailWhileWatchedInFlight.watchedState?.position)
+
+        assertTrue(
+            store.completeWatched(
+                id = manualWatched.id,
+                status = WatchStatus.Watched,
+                responseReceivedAtEpochMs = 200L,
+            ),
+        )
+        val effectiveConfirmed = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched.name, effectiveConfirmed.watched_status)
+        assertNull(effectiveConfirmed.playback_position_ms)
+        val detailConfirmed = assertNotNull(effectiveConfirmed.toDetailUserState(scope))
+        assertEquals(WatchStatus.Watched, detailConfirmed.watchedState?.status)
+        assertNull(detailConfirmed.watchedState?.position)
     }
 
     @Test
@@ -510,14 +718,96 @@ class PendingOperationStoreTest {
         now = 200L
         store.markFailed(operation.id, "ResponseFailure", "404", responseReceivedAtEpochMs = now)
 
+        now = 300L
         val retried = store.retryFailed(operation.id)
         assertTrue(retried is PendingOperationStore.FailedRetryResult.Requeued)
         val record = (retried as PendingOperationStore.FailedRetryResult.Requeued).record
         assertEquals(operation.id, record.id)
+        assertEquals(100L, record.createdAtEpochMs)
+        assertEquals(300L, record.updatedAtEpochMs)
         assertEquals(1L, record.attemptCount)
         assertNull(record.nextAttemptAtEpochMs)
+        assertNull(record.responseReceivedAtEpochMs)
         assertNull(record.lastErrorKind)
+        assertNull(record.lastErrorDetail)
         assertEquals(PendingOperationState.Pending, record.state)
+    }
+
+    @Test
+    fun enqueueDeletesPriorFailedRowWithSameCoalesceKeyAtomically() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            "server-1", "user-1", "media-1", null, null, null, null, 0L, null, 1L,
+        )
+
+        val failedFavorite = store.enqueue(input(payload = "true", kind = PendingOperationKind.SetFavorite))
+        store.markInFlight(failedFavorite.id)
+        store.markFailed(failedFavorite.id, "ResponseFailure", "404", responseReceivedAtEpochMs = 200L)
+
+        // A Failed row with a different coalesce_key on the same entity must remain untouched.
+        val failedWatched = store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+        store.markInFlight(failedWatched.id)
+        store.markFailed(failedWatched.id, "ResponseFailure", "404", responseReceivedAtEpochMs = 210L)
+
+        val replacement = store.enqueue(input(payload = "false", kind = PendingOperationKind.SetFavorite))
+
+        assertNull(cache.pendingOperationQueries.selectById(failedFavorite.id).executeAsOneOrNull())
+        assertEquals(PendingOperationStore.FailedRetryResult.NotFound, store.retryFailed(failedFavorite.id))
+        assertEquals(listOf(replacement.id), store.pendingByBucket("server-1", "user-1", "media-1").map { it.id })
+        assertEquals(listOf(failedWatched.id), store.failedByBucket("server-1", "user-1", "media-1").map { it.id })
+        assertEquals(
+            0L,
+            cache.cachedMediaUserStateQueries
+                .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+                .executeAsOne()
+                .is_favorite,
+        )
+    }
+
+    @Test
+    fun markFailedWithPendingSuccessorDeletesSupersededInFlightRow() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 1_000L })
+        val first = store.enqueue(input(payload = "true"))
+        store.markInFlight(first.id)
+        val successor = store.enqueue(input(payload = "false"))
+
+        val marked = store.markFailed(
+            id = first.id,
+            errorKind = "ResponseFailure",
+            errorDetail = "404",
+            responseReceivedAtEpochMs = 1_000L,
+        )
+
+        assertNull(marked)
+        assertNull(cache.pendingOperationQueries.selectById(first.id).executeAsOneOrNull())
+        assertTrue(store.failedByBucket("server-1", "user-1", "media-1").isEmpty())
+        val remaining = store.pendingByBucket("server-1", "user-1", "media-1").single()
+        assertEquals(successor.id, remaining.id)
+        assertEquals("false", remaining.payload)
+        assertEquals(1L, store.countByBucket("server-1", "user-1", "media-1"))
+    }
+
+    @Test
+    fun drainBucketDeletesSupersededFailedRowAndContinuesToNewerSuccessor() = runTest {
+        val store = PendingOperationStore(YanamixCache(newDriver()), clock = { 1_000L })
+        store.enqueue(input(payload = "old"))
+        val processed = mutableListOf<String>()
+
+        store.drainBucket("server-1", "user-1", "media-1") { operation ->
+            processed += operation.payload
+            if (operation.payload == "old") {
+                store.enqueue(input(payload = "new"))
+                PendingOperationDisposition.Failed(errorKind = "ResponseFailure", errorDetail = "404")
+            } else {
+                PendingOperationDisposition.Succeeded
+            }
+        }
+
+        assertEquals(listOf("old", "new"), processed)
+        assertTrue(store.failedByBucket("server-1", "user-1", "media-1").isEmpty())
+        assertEquals(0L, store.countByBucket("server-1", "user-1", "media-1"))
     }
 
     @Test
@@ -531,10 +821,23 @@ class PendingOperationStoreTest {
         val first = store.enqueue(input(payload = "true"))
         store.markInFlight(first.id)
         store.markFailed(first.id, "ResponseFailure", "404", responseReceivedAtEpochMs = 2L)
-        val newer = store.enqueue(input(payload = "false"))
+        // Seed an active Pending row for the same coalesce_key directly (e.g., pre-existing legacy DB state)
+        // to exercise retryFailed's defensive Superseded branch.
+        cache.pendingOperationQueries.insert(
+            server_id = "server-1",
+            user_id = "user-1",
+            entity_id = "media-1",
+            op_kind = PendingOperationKind.SetFavorite.name,
+            payload = "false",
+            coalesce_key = first.coalesceKey,
+            created_at_epoch_ms = 100L,
+            updated_at_epoch_ms = 100L,
+        )
+        val newer = store.pendingByBucket("server-1", "user-1", "media-1").single()
 
         val retryResult = store.retryFailed(first.id)
         assertEquals(PendingOperationStore.FailedRetryResult.Superseded, retryResult)
+        assertNull(cache.pendingOperationQueries.selectById(first.id).executeAsOneOrNull())
         assertEquals(listOf(newer.id), store.pendingByBucket("server-1", "user-1", "media-1").map { it.id })
         assertEquals(
             0L,
@@ -543,6 +846,98 @@ class PendingOperationStoreTest {
                 .executeAsOne()
                 .is_favorite,
         )
+    }
+
+    @Test
+    fun retryFailedWatchedPreservesOriginalOrderBeforeNewerProgressInReplayAndOverlay() = runTest {
+        var now = 100L
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { now })
+
+        val failedWatched = store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+        store.markInFlight(failedWatched.id)
+        now = 200L
+        store.markFailed(failedWatched.id, "ResponseFailure", "500", responseReceivedAtEpochMs = now)
+
+        now = 300L
+        val pendingProgress = store.enqueue(input(payload = progressPayload(25_000L), kind = PendingOperationKind.SetProgress))
+
+        now = 400L
+        val retryResult = store.retryFailed(failedWatched.id)
+        val retriedWatched = assertIs<PendingOperationStore.FailedRetryResult.Requeued>(retryResult).record
+
+        assertEquals(failedWatched.id, retriedWatched.id)
+        assertTrue(retriedWatched.id < pendingProgress.id)
+        assertEquals(
+            listOf(failedWatched.id, pendingProgress.id),
+            store.pendingByBucket("server-1", "user-1", "media-1").map { it.id },
+        )
+        assertEquals(
+            failedWatched.id,
+            cache.pendingOperationQueries
+                .selectNextPendingByBucket("server-1", "user-1", "media-1")
+                .executeAsOne()
+                .id,
+        )
+
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched.name, effective.watched_status)
+        assertEquals(25_000L, effective.playback_position_ms)
+
+        val replayOrder = mutableListOf<PendingOperationKind>()
+        store.drainBucket("server-1", "user-1", "media-1") { operation ->
+            replayOrder += operation.kind
+            PendingOperationDisposition.Succeeded
+        }
+        assertEquals(listOf(PendingOperationKind.SetWatched, PendingOperationKind.SetProgress), replayOrder)
+    }
+
+    @Test
+    fun retryFailedProgressPreservesOriginalOrderBeforeNewerWatchedInReplayAndOverlay() = runTest {
+        var now = 100L
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { now })
+
+        val failedProgress = store.enqueue(input(payload = progressPayload(25_000L), kind = PendingOperationKind.SetProgress))
+        store.markInFlight(failedProgress.id)
+        now = 200L
+        store.markFailed(failedProgress.id, "ResponseFailure", "500", responseReceivedAtEpochMs = now)
+
+        now = 300L
+        val pendingWatched = store.enqueue(input(payload = WatchStatus.Watched.name, kind = PendingOperationKind.SetWatched))
+
+        now = 400L
+        val retryResult = store.retryFailed(failedProgress.id)
+        val retriedProgress = assertIs<PendingOperationStore.FailedRetryResult.Requeued>(retryResult).record
+
+        assertEquals(failedProgress.id, retriedProgress.id)
+        assertTrue(retriedProgress.id < pendingWatched.id)
+        assertEquals(
+            listOf(failedProgress.id, pendingWatched.id),
+            store.pendingByBucket("server-1", "user-1", "media-1").map { it.id },
+        )
+        assertEquals(
+            failedProgress.id,
+            cache.pendingOperationQueries
+                .selectNextPendingByBucket("server-1", "user-1", "media-1")
+                .executeAsOne()
+                .id,
+        )
+
+        val effective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertEquals(WatchStatus.Watched.name, effective.watched_status)
+        assertNull(effective.playback_position_ms)
+
+        val replayOrder = mutableListOf<PendingOperationKind>()
+        store.drainBucket("server-1", "user-1", "media-1") { operation ->
+            replayOrder += operation.kind
+            PendingOperationDisposition.Succeeded
+        }
+        assertEquals(listOf(PendingOperationKind.SetProgress, PendingOperationKind.SetWatched), replayOrder)
     }
 
     @Test
@@ -1784,6 +2179,53 @@ class PendingOperationStoreTest {
         } finally {
             storageExecutor.shutdown()
         }
+    }
+
+    @Test
+    fun effectiveOverlayDoesNotFabricateWatchedStatusForPendingOrInFlightProgressOnReconciledRow() = runTest {
+        val cache = YanamixCache(newDriver())
+        val store = PendingOperationStore(cache, clock = { 100L })
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = "server-1",
+            user_id = "user-1",
+            media_id = "media-1",
+            watched_status = null,
+            playback_position_ms = 0L,
+            playback_duration_ms = 90_000L,
+            last_played_epoch_ms = 1L,
+            is_favorite = 1L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 50L,
+        )
+
+        val baseline = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(baseline.watched_status)
+        assertEquals(0L, baseline.playback_position_ms)
+
+        val progress = store.enqueue(
+            input(
+                payload = progressPayload(
+                    positionMs = 25_000L,
+                    durationMs = 90_000L,
+                    lastPlayedEpochMs = 1_700_000_000_000L,
+                ),
+                kind = PendingOperationKind.SetProgress,
+            ),
+        )
+        val pendingEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(pendingEffective.watched_status)
+        assertEquals(25_000L, pendingEffective.playback_position_ms)
+
+        store.markInFlight(progress.id)
+        val inFlightEffective = cache.cachedMediaUserStateQueries
+            .selectEffectiveUserStates("server-1", "user-1", listOf("media-1"))
+            .executeAsOne()
+        assertNull(inFlightEffective.watched_status)
+        assertEquals(25_000L, inFlightEffective.playback_position_ms)
     }
 
     /**
