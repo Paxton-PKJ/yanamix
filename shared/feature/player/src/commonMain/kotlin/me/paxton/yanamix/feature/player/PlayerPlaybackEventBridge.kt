@@ -26,7 +26,9 @@ class PlayerPlaybackEventBridge(
     private var started: Boolean = false
     private var playingObserved: Boolean = false
     private var terminalReported: Boolean = false
-    private var terminalInFlight: Boolean = false
+    private var terminalInFlightCount: Int = 0
+    private val terminalInFlight: Boolean
+        get() = terminalInFlightCount > 0
     private val terminalStateMutex = Mutex()
     // Serializes local-only terminal transitions (reportStopped / close) so concurrent stop+close
     // never duplicate local persistence. reportCompleted (which may await remote server confirmation)
@@ -144,7 +146,7 @@ class PlayerPlaybackEventBridge(
     private suspend fun reportCompletedOnce(): DomainResult<Unit> {
         val finalPosition = terminalStateMutex.withLock {
             if (terminalReported || terminalInFlight) return DomainResult.Success(Unit)
-            terminalInFlight = true
+            terminalInFlightCount++
             currentPosition
         }
         var succeeded = false
@@ -155,7 +157,7 @@ class PlayerPlaybackEventBridge(
         } finally {
             terminalStateMutex.withLock {
                 if (succeeded) terminalReported = true
-                terminalInFlight = false
+                terminalInFlightCount = (terminalInFlightCount - 1).coerceAtLeast(0)
             }
         }
     }
@@ -170,7 +172,7 @@ class PlayerPlaybackEventBridge(
     ): DomainResult<Unit> = localTerminalMutex.withLock {
         val finalPosition = terminalStateMutex.withLock {
             if (terminalReported) return@withLock null
-            terminalInFlight = true
+            terminalInFlightCount++
             currentPosition
         } ?: return@withLock DomainResult.Success(Unit)
         var succeeded = false
@@ -181,7 +183,7 @@ class PlayerPlaybackEventBridge(
         } finally {
             terminalStateMutex.withLock {
                 if (succeeded) terminalReported = true
-                terminalInFlight = false
+                terminalInFlightCount = (terminalInFlightCount - 1).coerceAtLeast(0)
             }
         }
     }

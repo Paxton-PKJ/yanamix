@@ -82,6 +82,13 @@ interface PlaybackStopSink {
      */
     suspend fun awaitConfirmation(receipt: PlaybackStopReceipt): DomainResult<Unit> =
         DomainResult.Success(Unit)
+
+    /**
+     * Releases any pending confirmation-tracking state for [receipt] when the caller decides not
+     * to wait (e.g. session closed/replaced while local enqueue was still in flight) or finishes
+     * awaiting confirmation.
+     */
+    fun cancelConfirmation(receipt: PlaybackStopReceipt) {}
 }
 
 data class PlaybackReportingPolicy(

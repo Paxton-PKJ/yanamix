@@ -115,6 +115,7 @@ class PendingOperationStore(
      * 生产值 `Dispatchers.IO` 由 `DataModule` 显式传入，并由 `DataModuleTest` 钉住。
      */
     private val storageContext: CoroutineContext = EmptyCoroutineContext,
+    private val maxInactiveTerminatedSessions: Int = DEFAULT_MAX_INACTIVE_TERMINATED_SESSIONS,
 ) {
     private val membershipStore = MediaMembershipStore(cache)
     private val writeMutex = Mutex()
@@ -125,11 +126,11 @@ class PendingOperationStore(
     // Guarded by writeMutex: tracks client playback sessions that have already persisted a terminal
     // ReportStop so late non-terminal SetProgress writes from the same session cannot re-enqueue.
     // Release rules (preserving late-progress isolation):
-    // 1. Marked stopRowActive=false once the session's ReportStop row leaves PendingOperation
-    //    (completeStop / cancelPending / clearQueue / discardFailed / superseded), while remaining
-    //    in the map until a subsequent stop commits so late progress arriving right after a fast
-    //    completeStop is still suppressed.
-    // 2. Inactive entries from earlier sessions are pruned when a subsequent stop commits.
+    // 1. Active entries (stopRowActive == true) are never evicted while their ReportStop row exists.
+    // 2. Inactive entries (stopRowActive == false, after completeStop / cancelPending / clearQueue /
+    //    discardFailed / superseded) are NOT evicted merely because another media committed a stop;
+    //    only when the count of inactive entries exceeds [maxInactiveTerminatedSessions] are the
+    //    oldest inactive entries evicted in FIFO order.
     // 3. All entries for a server are immediately removed on deleteByServer(serverId).
     private val terminatedPlaybackSessions = mutableMapOf<TerminatedPlaybackSession, TerminatedSessionRecord>()
     // Guarded by writeMutex: highest confirmed playback/watched intent id per bucket so a stale
@@ -235,12 +236,13 @@ class PendingOperationStore(
                         )
                     }
                     if (currentSession != null) {
+                        terminatedPlaybackSessions.remove(currentSession)
                         terminatedPlaybackSessions[currentSession] = TerminatedSessionRecord(
                             stopOperationId = record.id,
                             stopRowActive = true,
                         )
                     }
-                    pruneInactiveTerminatedSessionsLocked(exceptSession = currentSession)
+                    pruneInactiveTerminatedSessionsLocked()
                 },
             )
         }
@@ -765,6 +767,7 @@ class PendingOperationStore(
                         record.stopRowActive = false
                     }
                 }
+                pruneInactiveTerminatedSessionsLocked()
                 stateChangeFlow.tryEmit(Unit)
             }
             cleared
@@ -912,19 +915,28 @@ class PendingOperationStore(
     }
 
     private fun markTerminatedStopRowInactiveLocked(operationId: Long) {
+        var changed = false
         terminatedPlaybackSessions.values.forEach { record ->
-            if (record.stopOperationId == operationId) {
+            if (record.stopOperationId == operationId && record.stopRowActive) {
                 record.stopRowActive = false
+                changed = true
             }
+        }
+        if (changed) {
+            pruneInactiveTerminatedSessionsLocked()
         }
     }
 
-    private fun pruneInactiveTerminatedSessionsLocked(exceptSession: TerminatedPlaybackSession?) {
+    private fun pruneInactiveTerminatedSessionsLocked() {
+        val cap = maxInactiveTerminatedSessions.coerceAtLeast(0)
+        var inactiveCount = terminatedPlaybackSessions.values.count { !it.stopRowActive }
+        if (inactiveCount <= cap) return
         val iterator = terminatedPlaybackSessions.entries.iterator()
-        while (iterator.hasNext()) {
-            val (session, record) = iterator.next()
-            if (!record.stopRowActive && session != exceptSession) {
+        while (iterator.hasNext() && inactiveCount > cap) {
+            val (_, record) = iterator.next()
+            if (!record.stopRowActive) {
                 iterator.remove()
+                inactiveCount--
             }
         }
     }
@@ -1046,6 +1058,8 @@ private data class PendingOperationBucket(
     val userId: String,
     val entityId: String,
 )
+
+private const val DEFAULT_MAX_INACTIVE_TERMINATED_SESSIONS = 64
 
 private data class TerminatedPlaybackSession(
     val serverId: String,

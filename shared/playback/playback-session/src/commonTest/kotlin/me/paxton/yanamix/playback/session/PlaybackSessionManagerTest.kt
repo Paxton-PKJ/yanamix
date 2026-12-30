@@ -1,8 +1,5 @@
 package me.paxton.yanamix.playback.session
 
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -38,11 +35,11 @@ import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 
 class PlaybackSessionManagerTest {
     @Test
-    fun prepareCreatesLocalSessionWithoutStartReport() {
+    fun prepareCreatesLocalSessionWithoutStartReport() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
 
-        val prepared = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) })
+        val prepared = assertSuccess(manager.prepare(request(reporter = reporter)))
 
         assertEquals(PlaybackSessionId("session-1"), prepared.ref.id)
         assertEquals(media(), prepared.media)
@@ -53,12 +50,12 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun startedEventReportsStartWithCurrentPosition() {
+    fun startedEventReportsStartWithCurrentPosition() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 42.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 42.seconds))
 
         val start = reporter.starts.single()
         assertEquals(ServerId("server-1"), start.serverId)
@@ -70,47 +67,45 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun repeatedStartedEventsReportStartOnce() {
+    fun repeatedStartedEventsReportStartOnce() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 42.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 43.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 42.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 43.seconds))
 
         assertEquals(listOf(42.seconds), reporter.starts.map { it.position })
     }
 
     @Test
-    fun startedReportUsesResumePositionWhenCallerProvidesIt() {
+    fun startedReportUsesResumePositionWhenCallerProvidesIt() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(
-            runSuspend {
-                manager.prepare(
-                    request(
-                        reporter = reporter,
-                        resumePosition = PlaybackPosition(position = 75.seconds, duration = 10.minutes),
-                    )
+            manager.prepare(
+                request(
+                    reporter = reporter,
+                    resumePosition = PlaybackPosition(position = 75.seconds, duration = 10.minutes),
                 )
-            }
+            )
         ).ref
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 75.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 75.seconds))
 
         assertEquals(75.seconds, reporter.starts.single().position)
     }
 
     @Test
-    fun progressReportsProgressAndUpdatesLastKnownPosition() {
+    fun progressReportsProgressAndUpdatesLastKnownPosition() = runTest {
         val reporter = FakePlaybackReporter()
         val clock = FakePlaybackReportClock()
         val manager = manager(clock = clock)
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 10.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 10.seconds))
 
         clock.advance(10.seconds)
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 30.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(session, 30.seconds))
 
         val progress = reporter.progresses.single()
         assertEquals(30.seconds, progress.position)
@@ -120,57 +115,55 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun periodicProgressBeforeMinimumIntervalUpdatesLastKnownPositionWithoutReporterCall() {
+    fun periodicProgressBeforeMinimumIntervalUpdatesLastKnownPositionWithoutReporterCall() = runTest {
         val reporter = FakePlaybackReporter()
         val clock = FakePlaybackReportClock()
         val manager = manager(clock = clock)
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 5.seconds))
 
         clock.advance(1.seconds)
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 25.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(session) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(session, 25.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.close(session))
 
         assertEquals(0, reporter.progresses.size)
         assertEquals(25.seconds, reporter.stops.single().position)
     }
 
     @Test
-    fun periodicProgressAfterMinimumIntervalReportsOnce() {
+    fun periodicProgressAfterMinimumIntervalReportsOnce() = runTest {
         val reporter = FakePlaybackReporter()
         val clock = FakePlaybackReportClock()
         val manager = manager(clock = clock)
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 0.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 0.seconds))
 
         clock.advance(9.seconds)
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 9.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(session, 9.seconds))
         clock.advance(1.seconds)
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 10.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(session, 10.seconds))
         clock.advance(1.seconds)
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 11.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(session, 11.seconds))
 
         assertEquals(listOf(10.seconds), reporter.progresses.map { it.position })
     }
 
     @Test
-    fun checkpointProgressReportsImmediately() {
+    fun checkpointProgressReportsImmediately() = runTest {
         val reporter = FakePlaybackReporter()
         val clock = FakePlaybackReportClock()
         val manager = manager(clock = clock)
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 0.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 0.seconds))
 
         clock.advance(1.seconds)
         assertIs<DomainResult.Success<Unit>>(
-            runSuspend {
-                manager.reportProgress(
-                    session,
-                    1.seconds,
-                    PlaybackProgressReportReason.Checkpoint,
-                    isPaused = true,
-                )
-            }
+            manager.reportProgress(
+                session,
+                1.seconds,
+                PlaybackProgressReportReason.Checkpoint,
+                isPaused = true,
+            )
         )
 
         val progress = reporter.progresses.single()
@@ -179,45 +172,41 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun repeatedCheckpointProgressAtSamePositionReportsOnce() {
+    fun repeatedCheckpointProgressAtSamePositionReportsOnce() = runTest {
         val reporter = FakePlaybackReporter()
         val clock = FakePlaybackReportClock()
         val manager = manager(clock = clock)
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 0.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 0.seconds))
 
         assertIs<DomainResult.Success<Unit>>(
-            runSuspend {
-                manager.reportProgress(
-                    session,
-                    1.seconds,
-                    PlaybackProgressReportReason.Checkpoint,
-                    isPaused = true,
-                )
-            }
+            manager.reportProgress(
+                session,
+                1.seconds,
+                PlaybackProgressReportReason.Checkpoint,
+                isPaused = true,
+            )
         )
         assertIs<DomainResult.Success<Unit>>(
-            runSuspend {
-                manager.reportProgress(
-                    session,
-                    1.seconds,
-                    PlaybackProgressReportReason.Checkpoint,
-                    isPaused = true,
-                )
-            }
+            manager.reportProgress(
+                session,
+                1.seconds,
+                PlaybackProgressReportReason.Checkpoint,
+                isPaused = true,
+            )
         )
 
         assertEquals(listOf(1.seconds), reporter.progresses.map { it.position })
     }
 
     @Test
-    fun completedStopsStartedSessionWithoutWatchStateWrite() {
+    fun completedStopsStartedSessionWithoutWatchStateWrite() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 10.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 10.seconds))
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportCompleted(session, 10.minutes) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportCompleted(session, 10.minutes))
 
         val stop = reporter.stops.single()
         assertEquals(10.minutes, stop.position)
@@ -228,64 +217,64 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun stoppedStopsStartedSession() {
+    fun stoppedStopsStartedSession() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 5.seconds))
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(session, 45.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(session, 45.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(session, 45.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(session, 45.seconds))
 
         assertEquals(45.seconds, reporter.stops.single().position)
     }
 
     @Test
-    fun closingUnstartedSessionDoesNotReportStartOrStop() {
+    fun closingUnstartedSessionDoesNotReportStartOrStop() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(session) })
+        assertIs<DomainResult.Success<Unit>>(manager.close(session))
 
         assertEquals(0, reporter.starts.size)
         assertEquals(0, reporter.stops.size)
     }
 
     @Test
-    fun closeStartedSessionReportsStopWithLastKnownPosition() {
+    fun closeStartedSessionReportsStopWithLastKnownPosition() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 50.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 5.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(session, 50.seconds))
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(session) })
+        assertIs<DomainResult.Success<Unit>>(manager.close(session))
 
         assertEquals(50.seconds, reporter.stops.single().position)
     }
 
     @Test
-    fun unstartedPreparedSessionCanBeClearedAfterPlayerFailsBeforeStarted() {
+    fun unstartedPreparedSessionCanBeClearedAfterPlayerFailsBeforeStarted() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(session, 0.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(session, 0.seconds))
 
         assertEquals(0, reporter.starts.size)
         assertEquals(0, reporter.stops.size)
     }
 
     @Test
-    fun newPrepareStopsPreviousStartedSession() {
+    fun newPrepareStopsPreviousStartedSession() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        val first = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(first, 64.seconds) })
+        val first = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(first, 10.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(first, 64.seconds))
 
-        val second = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)) }).ref
+        val second = assertSuccess(manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter))).ref
 
         assertEquals(PlaybackSessionId("session-2"), second.id)
         assertEquals(64.seconds, reporter.stops.single().position)
@@ -297,16 +286,16 @@ class PlaybackSessionManagerTest {
      * 成功时清空旧会话，失败直接返回，于是此后每次 prepare 都重试同一个必败的 stop，单例进程内永远无法再播放。
      */
     @Test
-    fun stopFailureWhileReplacingDoesNotBlockLaterSessions() {
+    fun stopFailureWhileReplacingDoesNotBlockLaterSessions() = runTest {
         val reporter = FakePlaybackReporter(
             stopResult = DatasourceResult.Failure(DatasourceError.InvalidSession("token revoked")),
         )
         val manager = manager()
-        val first = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
+        val first = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(first, 10.seconds))
 
-        val second = runSuspend { manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)) }
-        val third = runSuspend { manager.prepare(request(ref = mediaRef("media-3"), reporter = reporter)) }
+        val second = manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter))
+        val third = manager.prepare(request(ref = mediaRef("media-3"), reporter = reporter))
 
         val secondSession = assertIs<DomainResult.Success<PreparedPlaybackSession>>(
             second,
@@ -324,63 +313,63 @@ class PlaybackSessionManagerTest {
 
     /** 显式 close 失败仍保留会话：下一次替换会再尝试一次 stop（失败后才丢弃），不在 close 处静默丢上报。 */
     @Test
-    fun failedCloseKeepsSessionSoTheNextReplacementRetriesStopOnce() {
+    fun failedCloseKeepsSessionSoTheNextReplacementRetriesStopOnce() = runTest {
         val reporter = FakePlaybackReporter(
             stopResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("offline", cause = "offline")),
         )
         val manager = manager()
-        val first = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
+        val first = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(first, 10.seconds))
 
-        assertIs<DomainResult.Failure>(runSuspend { manager.close(first) })
+        assertIs<DomainResult.Failure>(manager.close(first))
         reporter.stopResult = DatasourceResult.Success(Unit)
-        val next = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)) })
+        val next = assertSuccess(manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)))
 
         assertEquals(2, reporter.stops.size, "close 失败后下一次替换再 stop 一次")
         assertEquals(null, next.replacedSessionStopFailure)
     }
 
     @Test
-    fun newPrepareClosesPreviousUnstartedSessionWithoutStop() {
+    fun newPrepareClosesPreviousUnstartedSessionWithoutStop() = runTest {
         val reporter = FakePlaybackReporter()
         val manager = manager()
-        assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) })
+        assertSuccess(manager.prepare(request(reporter = reporter)))
 
-        assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)) })
+        assertSuccess(manager.prepare(request(ref = mediaRef("media-2"), reporter = reporter)))
 
         assertEquals(0, reporter.starts.size)
         assertEquals(0, reporter.stops.size)
     }
 
     @Test
-    fun missingSessionReturnsTypedError() {
-        val result = runSuspend { manager().reportProgress(PlaybackSessionRef(PlaybackSessionId("missing")), 1.seconds) }
+    fun missingSessionReturnsTypedError() = runTest {
+        val result = manager().reportProgress(PlaybackSessionRef(PlaybackSessionId("missing")), 1.seconds)
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.MissingSession>(failure.error)
     }
 
     @Test
-    fun missingReporterReturnsTypedError() {
+    fun missingReporterReturnsTypedError() = runTest {
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = null)) }).ref
+        val session = assertSuccess(manager.prepare(request(reporter = null))).ref
 
-        val result = runSuspend { manager.reportStarted(session, 1.seconds) }
+        val result = manager.reportStarted(session, 1.seconds)
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.ReporterUnsupported>(failure.error)
     }
 
     @Test
-    fun reporterNetworkFailureIsExposed() {
+    fun reporterNetworkFailureIsExposed() = runTest {
         val reporter = FakePlaybackReporter(
             progressResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("network failed", cause = "offline")),
         )
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 1.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 1.seconds))
 
-        val result = runSuspend { manager.reportProgress(session, 2.seconds, PlaybackProgressReportReason.Checkpoint) }
+        val result = manager.reportProgress(session, 2.seconds, PlaybackProgressReportReason.Checkpoint)
 
         val failure = assertIs<DomainResult.Failure>(result)
         val error = assertIs<PlaybackError.NetworkFailure>(failure.error)
@@ -388,44 +377,44 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun reporterResponseFailureIsExposed() {
+    fun reporterResponseFailureIsExposed() = runTest {
         val reporter = FakePlaybackReporter(
             stopResult = DatasourceResult.Failure(DatasourceError.ResponseFailure("server error", statusCode = 500)),
         )
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 1.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 1.seconds))
 
-        val result = runSuspend { manager.reportCompleted(session, 2.seconds) }
+        val result = manager.reportCompleted(session, 2.seconds)
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.ResponseFailure>(failure.error)
     }
 
     @Test
-    fun reporterAuthenticationFailureIsExposed() {
+    fun reporterAuthenticationFailureIsExposed() = runTest {
         val reporter = FakePlaybackReporter(
             startResult = DatasourceResult.Failure(DatasourceError.InvalidSession("expired")),
         )
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
 
-        val result = runSuspend { manager.reportStarted(session, 1.seconds) }
+        val result = manager.reportStarted(session, 1.seconds)
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.AuthenticationExpired>(failure.error)
     }
 
     @Test
-    fun failedStartThenStopExposesTheStartFailureInsteadOfReportingSuccess() {
+    fun failedStartThenStopExposesTheStartFailureInsteadOfReportingSuccess() = runTest {
         val reporter = FakePlaybackReporter(
             startResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("offline", cause = "offline")),
         )
         val manager = manager()
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
 
-        assertIs<DomainResult.Failure>(runSuspend { manager.reportStarted(session, 1.seconds) })
-        val result = runSuspend { manager.reportStopped(session, 2.seconds) }
+        assertIs<DomainResult.Failure>(manager.reportStarted(session, 1.seconds))
+        val result = manager.reportStopped(session, 2.seconds)
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.NetworkFailure>(failure.error)
@@ -433,7 +422,7 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun localProgressSinkAcceptsProgressWithoutASecondNetworkRequest() {
+    fun localProgressSinkAcceptsProgressWithoutASecondNetworkRequest() = runTest {
         val reporter = FakePlaybackReporter()
         val reports = mutableListOf<PlaybackProgressReport>()
         val clock = FakePlaybackReportClock()
@@ -445,11 +434,11 @@ class PlaybackSessionManagerTest {
                 DomainResult.Success(Unit)
             },
         )
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 1.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 1.seconds))
         clock.advance(10.seconds)
 
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 2.seconds) })
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(session, 2.seconds))
 
         assertEquals(listOf(2.seconds), reports.map { it.position })
         assertEquals(0, reporter.progresses.size)
@@ -541,7 +530,7 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun directReporterPathStillEmitsPlaybackProgressChangedWithoutStopSink() {
+    fun directReporterPathStillEmitsPlaybackProgressChangedWithoutStopSink() = runTest {
         val reporter = FakePlaybackReporter()
         val recordedEvents = mutableListOf<DataChangeEvent>()
         val bus = object : DataChangeBus {
@@ -555,13 +544,13 @@ class PlaybackSessionManagerTest {
             dataChangeBus = bus,
         )
 
-        val s1 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("d1"), reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(s1, 5.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(s1, 45.seconds) })
+        val s1 = assertSuccess(manager.prepare(request(ref = mediaRef("d1"), reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(s1, 5.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(s1, 45.seconds))
 
-        val s2 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("d2"), reporter = reporter)) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(s2, 5.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportCompleted(s2, 10.minutes) })
+        val s2 = assertSuccess(manager.prepare(request(ref = mediaRef("d2"), reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(s2, 5.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportCompleted(s2, 10.minutes))
 
         assertEquals<List<DataChangeEvent>>(
             listOf(
@@ -660,8 +649,111 @@ class PlaybackSessionManagerTest {
         assertEquals(listOf(MediaId("ep3") to 10.minutes), exitStops.map { it.mediaId to it.position })
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
-    fun hasLocalPlaybackActivityBoundaryRequiresActualPlaybackAfterStartFailure() {
+    fun closeAndEpisodeSwitchWhileReportCompletedEnqueueIsInFlightCommitSingleFinalStopWithoutEnteringWait() = runTest {
+        val reporter = FakePlaybackReporter()
+
+        // Case 1: close() arrives while reportCompleted's local stopSink.enqueue is still in flight.
+        val closeEnqueueEntered = CompletableDeferred<Unit>()
+        val closeEnqueueGate = CompletableDeferred<Unit>()
+        val closeStops = mutableListOf<PlaybackStopReport>()
+        var closeAwaitCalls = 0
+        val closeManager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            stopSink = object : PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<PlaybackStopReceipt> {
+                    closeStops += report
+                    if (closeStops.size == 1) {
+                        closeEnqueueEntered.complete(Unit)
+                        closeEnqueueGate.await()
+                    }
+                    return DomainResult.Success(
+                        PlaybackStopReceipt(10L, report.serverId, report.userId, clientPlaybackSessionId),
+                    )
+                }
+
+                override suspend fun awaitConfirmation(receipt: PlaybackStopReceipt): DomainResult<Unit> {
+                    closeAwaitCalls++
+                    return CompletableDeferred<DomainResult<Unit>>().await()
+                }
+            },
+        )
+        val s1 = assertSuccess(closeManager.prepare(request(ref = mediaRef("ep-close"), reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(closeManager.reportStarted(s1, 2.minutes))
+
+        val completedBeforeClose = async { closeManager.reportCompleted(s1, 10.minutes) }
+        closeEnqueueEntered.await()
+
+        val closeJob = async { closeManager.close(s1) }
+        runCurrent()
+
+        // Release the local enqueue gate; close() must NOT enqueue a duplicate stop with old position 2m,
+        // and reportCompleted must NOT enter awaitConfirmation after close().
+        closeEnqueueGate.complete(Unit)
+        assertIs<DomainResult.Success<Unit>>(closeJob.await())
+        assertIs<DomainResult.Failure>(completedBeforeClose.await())
+        assertEquals(listOf(MediaId("ep-close") to 10.minutes), closeStops.map { it.mediaId to it.position })
+        assertEquals(0, closeAwaitCalls, "Stale receipt must not enter remote confirmation wait after close()")
+
+        // Case 2: prepare(ep2) (episode switch) arrives while reportCompleted(ep1)'s local enqueue is still in flight.
+        val switchEnqueueEntered = CompletableDeferred<Unit>()
+        val switchEnqueueGate = CompletableDeferred<Unit>()
+        val switchStops = mutableListOf<PlaybackStopReport>()
+        var switchAwaitCalls = 0
+        var nextOpId = 20L
+        val switchManager = DefaultPlaybackSessionManager(
+            sessionIdFactory = FakePlaybackSessionIdFactory()::nextId,
+            stopSink = object : PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): DomainResult<PlaybackStopReceipt> {
+                    switchStops += report
+                    if (switchStops.size == 1) {
+                        switchEnqueueEntered.complete(Unit)
+                        switchEnqueueGate.await()
+                    }
+                    return DomainResult.Success(
+                        PlaybackStopReceipt(nextOpId++, report.serverId, report.userId, clientPlaybackSessionId),
+                    )
+                }
+
+                override suspend fun awaitConfirmation(receipt: PlaybackStopReceipt): DomainResult<Unit> {
+                    switchAwaitCalls++
+                    return CompletableDeferred<DomainResult<Unit>>().await()
+                }
+            },
+        )
+        val ep1 = assertSuccess(switchManager.prepare(request(ref = mediaRef("ep-switch-1"), reporter = reporter))).ref
+        assertIs<DomainResult.Success<Unit>>(switchManager.reportStarted(ep1, 3.minutes))
+
+        val completedBeforeSwitch = async { switchManager.reportCompleted(ep1, 10.minutes) }
+        switchEnqueueEntered.await()
+
+        val switchJob = async { switchManager.prepare(request(ref = mediaRef("ep-switch-2"), reporter = reporter)) }
+        runCurrent()
+
+        switchEnqueueGate.complete(Unit)
+        val ep2 = assertSuccess(switchJob.await()).ref
+        assertIs<DomainResult.Failure>(completedBeforeSwitch.await())
+        assertEquals(listOf(MediaId("ep-switch-1") to 10.minutes), switchStops.map { it.mediaId to it.position })
+        assertEquals(0, switchAwaitCalls, "Old episode receipt must not enter confirmation wait after ep2 started")
+
+        // New episode ep2 must remain intact and unaffected.
+        assertIs<DomainResult.Success<Unit>>(switchManager.reportStarted(ep2, 0.seconds))
+        assertIs<DomainResult.Success<Unit>>(switchManager.reportStopped(ep2, 45.seconds))
+        assertEquals(
+            listOf(MediaId("ep-switch-1") to 10.minutes, MediaId("ep-switch-2") to 45.seconds),
+            switchStops.map { it.mediaId to it.position },
+        )
+    }
+
+    @Test
+    fun hasLocalPlaybackActivityBoundaryRequiresActualPlaybackAfterStartFailure() = runTest {
         val reporter = FakePlaybackReporter(
             startResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("offline", cause = "offline")),
         )
@@ -699,35 +791,33 @@ class PlaybackSessionManagerTest {
         )
 
         // Start fails offline, actual playback advances (progressed == true) -> ReportStop IS enqueued.
-        val s1 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m1"), reporter = reporter)) }).ref
-        assertIs<DomainResult.Failure>(runSuspend { manager.reportStarted(s1, 1.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(s1, 33.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(s1, 40.seconds) })
+        val s1 = assertSuccess(manager.prepare(request(ref = mediaRef("m1"), reporter = reporter))).ref
+        assertIs<DomainResult.Failure>(manager.reportStarted(s1, 1.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportProgress(s1, 33.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.reportStopped(s1, 40.seconds))
 
         // Start fails offline, NO actual playback occurred -> reportStopped preserves startFailure and does NOT enqueue ReportStop.
-        val s2 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m2"), reporter = reporter)) }).ref
-        assertIs<DomainResult.Failure>(runSuspend { manager.reportStarted(s2, 12.seconds) })
-        val s2Stopped = assertIs<DomainResult.Failure>(runSuspend { manager.reportStopped(s2, 12.seconds) })
+        val s2 = assertSuccess(manager.prepare(request(ref = mediaRef("m2"), reporter = reporter))).ref
+        assertIs<DomainResult.Failure>(manager.reportStarted(s2, 12.seconds))
+        val s2Stopped = assertIs<DomainResult.Failure>(manager.reportStopped(s2, 12.seconds))
         assertIs<PlaybackError.NetworkFailure>(s2Stopped.error)
 
         // Start fails offline, NO actual playback occurred -> close does NOT enqueue ReportStop.
-        val s3 = assertSuccess(runSuspend { manager.prepare(request(ref = mediaRef("m3"), reporter = reporter)) }).ref
-        assertIs<DomainResult.Failure>(runSuspend { manager.reportStarted(s3, 12.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(s3) })
+        val s3 = assertSuccess(manager.prepare(request(ref = mediaRef("m3"), reporter = reporter))).ref
+        assertIs<DomainResult.Failure>(manager.reportStarted(s3, 12.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager.close(s3))
 
         // Prepared only (even with resumePosition) -> close does NOT enqueue ReportStop.
         val s4 = assertSuccess(
-            runSuspend {
-                manager.prepare(
-                    request(
-                        ref = mediaRef("m4"),
-                        reporter = reporter,
-                        resumePosition = PlaybackPosition(5.minutes, 10.minutes),
-                    ),
-                )
-            },
+            manager.prepare(
+                request(
+                    ref = mediaRef("m4"),
+                    reporter = reporter,
+                    resumePosition = PlaybackPosition(5.minutes, 10.minutes),
+                ),
+            ),
         ).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(s4) })
+        assertIs<DomainResult.Success<Unit>>(manager.close(s4))
 
         assertEquals(0, reporter.stops.size)
         assertEquals(
@@ -770,7 +860,7 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun defaultSessionManagersAcrossProcessRestartsGenerateDistinctUuidClientSessionIds() {
+    fun defaultSessionManagersAcrossProcessRestartsGenerateDistinctUuidClientSessionIds() = runTest {
         val capturedIds = mutableListOf<String?>()
         fun newManager(): DefaultPlaybackSessionManager = DefaultPlaybackSessionManager(
             stopSink = object : PlaybackStopSink {
@@ -790,15 +880,15 @@ class PlaybackSessionManagerTest {
         )
 
         val manager1 = newManager()
-        val s1 = assertSuccess(runSuspend { manager1.prepare(request(reporter = FakePlaybackReporter())) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager1.reportStarted(s1, 1.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager1.reportStopped(s1, 10.seconds) })
+        val s1 = assertSuccess(manager1.prepare(request(reporter = FakePlaybackReporter()))).ref
+        assertIs<DomainResult.Success<Unit>>(manager1.reportStarted(s1, 1.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager1.reportStopped(s1, 10.seconds))
 
         // Simulates a fresh process restart creating a brand-new DefaultPlaybackSessionManager.
         val manager2 = newManager()
-        val s2 = assertSuccess(runSuspend { manager2.prepare(request(reporter = FakePlaybackReporter())) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager2.reportStarted(s2, 1.seconds) })
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager2.reportStopped(s2, 20.seconds) })
+        val s2 = assertSuccess(manager2.prepare(request(reporter = FakePlaybackReporter()))).ref
+        assertIs<DomainResult.Success<Unit>>(manager2.reportStarted(s2, 1.seconds))
+        assertIs<DomainResult.Success<Unit>>(manager2.reportStopped(s2, 20.seconds))
 
         assertEquals(2, capturedIds.size)
         assertEquals(2, capturedIds.filterNotNull().toSet().size)
@@ -806,7 +896,7 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
-    fun stopSinkExceptionReturnsStorageFailureAndKeepsActiveSessionForRetry() {
+    fun stopSinkExceptionReturnsStorageFailureAndKeepsActiveSessionForRetry() = runTest {
         var shouldThrow = true
         val stops = mutableListOf<PlaybackStopReport>()
         val manager = DefaultPlaybackSessionManager(
@@ -827,14 +917,14 @@ class PlaybackSessionManagerTest {
                     DomainResult.Success(Unit)
             },
         )
-        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = FakePlaybackReporter())) }).ref
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
+        val session = assertSuccess(manager.prepare(request(reporter = FakePlaybackReporter()))).ref
+        assertIs<DomainResult.Success<Unit>>(manager.reportStarted(session, 5.seconds))
 
-        val failed = assertIs<DomainResult.Failure>(runSuspend { manager.close(session) })
+        val failed = assertIs<DomainResult.Failure>(manager.close(session))
         assertIs<PlaybackError.StorageFailure>(failed.error)
 
         shouldThrow = false
-        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(session) })
+        assertIs<DomainResult.Success<Unit>>(manager.close(session))
         assertEquals(listOf(5.seconds), stops.map { it.position })
     }
 
@@ -874,20 +964,6 @@ class PlaybackSessionManagerTest {
     private fun mediaRef(mediaId: String): MediaRef = MediaRef(ServerId("server-1"), MediaId(mediaId))
 
     private fun <T> assertSuccess(result: DomainResult<T>): T = assertIs<DomainResult.Success<T>>(result).value
-
-    private fun <T> runSuspend(block: suspend () -> T): T {
-        var outcome: Result<T>? = null
-        block.startCoroutine(
-            object : Continuation<T> {
-                override val context = EmptyCoroutineContext
-
-                override fun resumeWith(result: Result<T>) {
-                    outcome = result
-                }
-            },
-        )
-        return outcome!!.getOrThrow()
-    }
 
     private class FakePlaybackReportClock : PlaybackReportClock {
         private var current: Duration = Duration.ZERO

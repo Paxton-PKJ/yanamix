@@ -124,8 +124,12 @@ val dataRealServerModule get() = module {
                                 report = report,
                                 clientPlaybackSessionId = clientPlaybackSessionId,
                                 onCommitted = { committed ->
-                                    if (!expectConfirmation) {
-                                        synchronizer.markStopUnawaited(committed.id)
+                                    if (expectConfirmation) {
+                                        synchronizer.registerExpectedStopConfirmation(
+                                            operationId = committed.id,
+                                            serverId = committed.serverId,
+                                            userId = committed.userId,
+                                        )
                                     }
                                 },
                             )
@@ -151,6 +155,10 @@ val dataRealServerModule get() = module {
                             clientPlaybackSessionId = receipt.clientPlaybackSessionId,
                         ),
                     )
+
+                override fun cancelConfirmation(receipt: PlaybackStopReceipt) {
+                    get<PendingOperationSynchronizer>().cancelExpectedStopConfirmation(receipt.operationId)
+                }
             },
         )
     } bind PlaybackSessionManager::class

@@ -359,6 +359,33 @@ class PlayerPlaybackEventBridgeTest {
         assertIs<DomainResult.Success<Unit>>(completedJob.await())
     }
 
+    @Test
+    fun failedCloseDuringInFlightReportCompletedKeepsProgressSuppressedUntilCompletionFinishes() = runTest {
+        val completedEntered = CompletableDeferred<Unit>()
+        val completedRelease = CompletableDeferred<Unit>()
+        val useCase = RecordingPlaybackUseCase(
+            closeResult = DomainResult.Failure(me.paxton.yanamix.domain.error.PlaybackError.StorageFailure("busy")),
+            onCompleted = {
+                completedEntered.complete(Unit)
+                completedRelease.await()
+            },
+        )
+        val bridge = bridge(useCase, initialPosition = 90.seconds)
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+
+        val completedJob = async { bridge.onEvent(PlayerEvent.PlaybackCompleted) }
+        completedEntered.await()
+
+        // Concurrent close() fails without latching terminalReported; terminalInFlightCount must
+        // stay > 0 until completedJob finishes so stray PositionChanged events stay suppressed.
+        assertIs<DomainResult.Failure>(bridge.close())
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(10.seconds))))
+        assertEquals(0, useCase.progressPositions.size, "Stray progress must remain suppressed while reportCompleted is in flight")
+
+        completedRelease.complete(Unit)
+        assertIs<DomainResult.Success<Unit>>(completedJob.await())
+    }
+
     private fun fakeMedia(): PlayerMedia = PlayerMedia(
         id = "media-1",
         title = "Movie",
@@ -386,6 +413,7 @@ class PlayerPlaybackEventBridgeTest {
         private val startResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val stopResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val completedResult: DomainResult<Unit> = DomainResult.Success(Unit),
+        private val closeResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val onStop: (suspend () -> Unit)? = null,
         private val onCompleted: (suspend () -> Unit)? = null,
     ) : PlaybackUseCase {
@@ -432,7 +460,7 @@ class PlayerPlaybackEventBridgeTest {
 
         override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
             closedSessions += session
-            return DomainResult.Success(Unit)
+            return closeResult
         }
     }
 }
