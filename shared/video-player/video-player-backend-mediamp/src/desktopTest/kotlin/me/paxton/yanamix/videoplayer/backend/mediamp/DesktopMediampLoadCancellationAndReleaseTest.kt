@@ -14,6 +14,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
@@ -50,6 +52,7 @@ import org.openani.mediamp.features.PlayerFeatures
 import org.openani.mediamp.features.buildPlayerFeatures
 import org.openani.mediamp.metadata.MediaProperties
 import org.openani.mediamp.source.MediaData
+import org.openani.mediamp.source.UriMediaData
 
 /**
  * 桌面端 MediaMP 适配器装载并发、取消清理与非可取消释放的确定性验证。
@@ -385,6 +388,340 @@ class DesktopMediampLoadCancellationAndReleaseTest {
         }
     }
 
+    @Test(timeout = 30_000)
+    fun rapidEpisodeSwitchPreventsDelayedStaleLoadFromCallingSetMediaData() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+            try {
+                val ep1PausedBeforeOpen = CompletableDeferred<Unit>()
+                val releaseEp1BeforeOpen = CompletableDeferred<Unit>()
+                player.beforeOpenForTest = { _, uri ->
+                    if (uri.contains("/ep1/")) {
+                        ep1PausedBeforeOpen.complete(Unit)
+                        releaseEp1BeforeOpen.await()
+                    }
+                }
+
+                val ep1Load = async { player.load(sampleMedia("ep1", "s1"), null) }
+                withTimeout(5_000) { ep1PausedBeforeOpen.await() }
+
+                // 在 ep1 释放 commandMutex 后、尚未进入 setMediaData 前发起快速换集 ep2。
+                val ep2Result = withTimeout(2_000) { player.load(sampleMedia("ep2", "s2"), null) }
+                assertIs<PlayerResult.Success<Unit>>(ep2Result)
+                assertEquals(PlayerState.Ready, player.state.value)
+
+                // 放行延迟的 ep1：代际门已失效，绝不能再调用底层 mediamp.setMediaData(ep1) 覆盖 ep2。
+                releaseEp1BeforeOpen.complete(Unit)
+                val ep1Result = withTimeout(5_000) { ep1Load.await() }
+                assertIs<PlayerResult.Failure>(ep1Result)
+                assertIs<PlayerError.MediaLoadFailed>(ep1Result.error)
+
+                assertEquals(
+                    listOf("https://example.test/ep2/s2.mp4"),
+                    fake.setMediaDataUris.toList(),
+                    "superseded delayed load must never invoke underlying mediamp.setMediaData",
+                )
+                assertEquals(PlayerState.Ready, player.state.value)
+                assertIs<PlayerResult.Success<Unit>>(player.seek(PlayerPosition(10.seconds)))
+            } finally {
+                player.release()
+                fake.shutdown()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun stopInterleavedBeforeAndDuringLoadPreventsStalePlaybackLeak() {
+        runBlocking {
+            // 场景 1：ep1 准备完成后被 stop() 抢占，尚未进入 setMediaData。
+            run {
+                val fake = FakeMediampPlayer()
+                val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+                try {
+                    val ep1PausedBeforeOpen = CompletableDeferred<Unit>()
+                    val releaseEp1 = CompletableDeferred<Unit>()
+                    player.beforeOpenForTest = { _, _ ->
+                        ep1PausedBeforeOpen.complete(Unit)
+                        releaseEp1.await()
+                    }
+
+                    val ep1Load = async { player.load(sampleMedia("ep1", "s1"), null) }
+                    withTimeout(5_000) { ep1PausedBeforeOpen.await() }
+
+                    assertIs<PlayerResult.Success<Unit>>(withTimeout(2_000) { player.stop() })
+                    assertEquals(PlayerState.Stopped, player.state.value)
+
+                    releaseEp1.complete(Unit)
+                    val ep1Result = withTimeout(5_000) { ep1Load.await() }
+                    assertIs<PlayerResult.Failure>(ep1Result)
+                    assertEquals(
+                        emptyList(),
+                        fake.setMediaDataUris.toList(),
+                        "load superseded by stop() before open must never invoke mediamp.setMediaData",
+                    )
+                    assertEquals(PlayerState.Stopped, player.state.value)
+                } finally {
+                    player.release()
+                    fake.shutdown()
+                }
+            }
+
+            // 场景 2：底层 setMediaData 忽略取消并在 stop() 后正常返回——提交阶段须补停播，避免后台泄漏播放。
+            run {
+                val fake = FakeMediampPlayer()
+                val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+                try {
+                    val openEntered = CompletableDeferred<Unit>()
+                    val openGate = CompletableDeferred<Unit>()
+                    fake.onSetMediaData = { _, _, _ ->
+                        withContext(NonCancellable) {
+                            openEntered.complete(Unit)
+                            openGate.await()
+                        }
+                    }
+
+                    val ep1Load = async { player.load(sampleMedia("ep1", "s1"), null) }
+                    withTimeout(5_000) { openEntered.await() }
+
+                    assertIs<PlayerResult.Success<Unit>>(withTimeout(2_000) { player.stop() })
+                    assertEquals(1, fake.stopCalls.get())
+                    assertEquals(PlayerState.Stopped, player.state.value)
+
+                    openGate.complete(Unit)
+                    val ep1Result = withTimeout(5_000) { ep1Load.await() }
+                    assertIs<PlayerResult.Failure>(ep1Result)
+                    assertEquals(
+                        2,
+                        fake.stopCalls.get(),
+                        "non-cancellable stale setMediaData returning after stop() must trigger stopPlayback()",
+                    )
+                    assertEquals(PlayerState.Stopped, player.state.value)
+                } finally {
+                    player.release()
+                    fake.shutdown()
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun rapidEpisodeSwitchIsolatesStateAndEventObserversFromSupersededSession() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+            val recorder = MediampPlayerEventRecorder(player, this)
+            try {
+                assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep1", "s1"), null))
+                val ep1Data = requireNotNull(fake.mediaDataFlow.value)
+
+                val ep2Entered = CompletableDeferred<Unit>()
+                val ep2Gate = CompletableDeferred<Unit>()
+                fake.onSetMediaData = { _, _, _ ->
+                    ep2Entered.complete(Unit)
+                    ep2Gate.await()
+                }
+
+                val phaseLoadingStart = recorder.size
+                val ep2Load = async { player.load(sampleMedia("ep2", "s2"), null) }
+                withTimeout(5_000) { ep2Entered.await() }
+                assertEquals(PlayerState.Loading, player.state.value)
+
+                // ep2 装载期间，旧会话的 Ready/Buffering/Ended/Error 状态与边沿事件一律不得泄漏到新会话。
+                fake.stateFlow.value = MediampState(MediaStatus.Ready, playWhenReady = true, isBuffering = false)
+                fake.stateFlow.value = MediampState(MediaStatus.Ready, playWhenReady = true, isBuffering = true)
+                fake.stateFlow.value = MediampState(MediaStatus.Ended, playWhenReady = false, isBuffering = false)
+                fake.stateFlow.value = MediampState(
+                    MediaStatus.Error(PlaybackException(PlaybackErrorCode.IO, "stale ep1 state error")),
+                    playWhenReady = false,
+                    isBuffering = false,
+                )
+                fake.eventsFlow.emit(PlaybackEvent.ErrorOccurred(PlaybackException(PlaybackErrorCode.IO, "stale ep1 error")))
+                fake.eventsFlow.emit(PlaybackEvent.MediaEnded(ep1Data, finalPositionMillis = 60_000L, durationMillis = 60_000L))
+                fake.eventsFlow.emit(PlaybackEvent.SeekCompleted(9_000L))
+                fake.positionFlow.value = 9_000L
+                delay(100)
+
+                assertEquals(PlayerState.Loading, player.state.value, "stale state snapshots must not overwrite Loading")
+                val duringEp2Load = recorder.snapshot().drop(phaseLoadingStart)
+                assertTrue(duringEp2Load.none { it is PlayerEvent.ErrorOccurred }, "stale ErrorOccurred must not leak into loading")
+                assertTrue(duringEp2Load.none { it is PlayerEvent.PlaybackCompleted }, "stale MediaEnded must not leak into loading")
+                assertTrue(duringEp2Load.none { it is PlayerEvent.SeekCompleted }, "stale SeekCompleted must not leak into loading")
+                assertTrue(duringEp2Load.none { it is PlayerEvent.PositionChanged }, "stale position must not leak into loading")
+                assertTrue(duringEp2Load.none { it is PlayerEvent.BufferingChanged }, "stale buffering must not leak into loading")
+
+                // 放行 ep2 完成装载：旧 ep1Data 的 MediaEnded 仍须被隔离，新 ep2Data 的事件正常送达。
+                ep2Gate.complete(Unit)
+                assertIs<PlayerResult.Success<Unit>>(withTimeout(5_000) { ep2Load.await() })
+                val ep2Data = requireNotNull(fake.mediaDataFlow.value)
+                assertEquals(PlayerState.Ready, player.state.value)
+
+                val phaseEp2Committed = recorder.size
+                fake.eventsFlow.emit(PlaybackEvent.MediaEnded(ep1Data, finalPositionMillis = 60_000L, durationMillis = 60_000L))
+                delay(100)
+                assertTrue(
+                    recorder.snapshot().drop(phaseEp2Committed).none { it is PlayerEvent.PlaybackCompleted },
+                    "MediaEnded carrying superseded ep1 MediaData must not complete ep2",
+                )
+
+                fake.eventsFlow.emit(PlaybackEvent.MediaEnded(ep2Data, finalPositionMillis = 60_000L, durationMillis = 60_000L))
+                recorder.awaitRecorded(5_000, "PlaybackCompleted for current ep2") { list ->
+                    list.drop(phaseEp2Committed).any { it is PlayerEvent.PlaybackCompleted }
+                }
+
+                // 当前有效会话的真实 ErrorOccurred 仍须正常送达（与 PR #24 的 PlayerRoute 错误边界衔接）。
+                fake.eventsFlow.emit(PlaybackEvent.ErrorOccurred(PlaybackException(PlaybackErrorCode.IO, "ep2 runtime io error")))
+                recorder.awaitRecorded(5_000, "ErrorOccurred for current ep2") { list ->
+                    list.drop(phaseEp2Committed).any { it is PlayerEvent.ErrorOccurred }
+                }
+            } finally {
+                recorder.close()
+                player.release()
+                fake.shutdown()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun staleObserversCannotEmitStateOrEventsAfterStopOrRelease() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+            val recorder = MediampPlayerEventRecorder(player, this)
+            try {
+                assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep1", "s1"), null))
+                val ep1Data = requireNotNull(fake.mediaDataFlow.value)
+
+                assertIs<PlayerResult.Success<Unit>>(player.stop())
+                assertEquals(PlayerState.Stopped, player.state.value)
+                recorder.awaitRecorded(5_000, "Stopped state event") { list ->
+                    list.any { it is PlayerEvent.StateChanged && it.to == PlayerState.Stopped }
+                }
+
+                val afterStopIndex = recorder.size
+                val propertyReadsBeforeStopNoise = fake.fakeHandle.getPropertyCalls.size
+                fake.stateFlow.value = MediampState(MediaStatus.Ready, playWhenReady = true, isBuffering = true)
+                fake.stateFlow.value = MediampState(MediaStatus.Ended, playWhenReady = false, isBuffering = false)
+                fake.stateFlow.value = MediampState(
+                    MediaStatus.Error(PlaybackException(PlaybackErrorCode.IO, "post-stop error")),
+                    playWhenReady = false,
+                    isBuffering = false,
+                )
+                fake.eventsFlow.emit(PlaybackEvent.ErrorOccurred(PlaybackException(PlaybackErrorCode.IO, "post-stop event error")))
+                fake.eventsFlow.emit(PlaybackEvent.MediaEnded(ep1Data, finalPositionMillis = 60_000L, durationMillis = 60_000L))
+                fake.eventsFlow.emit(PlaybackEvent.SeekCompleted(3_000L))
+                fake.positionFlow.value = 3_000L
+                delay(100)
+
+                assertEquals(PlayerState.Stopped, player.state.value, "stale observer must not mutate Stopped state")
+                val afterStopEvents = recorder.snapshot().drop(afterStopIndex)
+                assertTrue(afterStopEvents.isEmpty(), "no state/playback events may emit after stop(); got=$afterStopEvents")
+                assertEquals(
+                    propertyReadsBeforeStopNoise,
+                    fake.fakeHandle.getPropertyCalls.size,
+                    "stopped session must not poll handle properties",
+                )
+
+                // 重新装载后释放，释放后的任何底层回调同样不得发出事件或改写 Released 状态。
+                assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep2", "s2"), null))
+                val ep2Data = requireNotNull(fake.mediaDataFlow.value)
+                assertIs<PlayerResult.Success<Unit>>(player.release())
+                assertEquals(PlayerState.Released, player.state.value)
+                recorder.awaitRecorded(5_000, "Released state event") { list ->
+                    list.any { it is PlayerEvent.StateChanged && it.to == PlayerState.Released }
+                }
+
+                val afterReleaseIndex = recorder.size
+                fake.stateFlow.value = MediampState(MediaStatus.Ready, playWhenReady = true, isBuffering = false)
+                fake.eventsFlow.emit(PlaybackEvent.ErrorOccurred(PlaybackException(PlaybackErrorCode.IO, "post-release error")))
+                fake.eventsFlow.emit(PlaybackEvent.MediaEnded(ep2Data, finalPositionMillis = 60_000L, durationMillis = 60_000L))
+                fake.positionFlow.value = 4_000L
+                delay(100)
+
+                assertEquals(PlayerState.Released, player.state.value)
+                assertTrue(
+                    recorder.snapshot().drop(afterReleaseIndex).isEmpty(),
+                    "no events may emit after release()",
+                )
+            } finally {
+                recorder.close()
+                fake.shutdown()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun rapidStopLoadInterleavingCancelsSupersededOpensWithoutSpuriousErrors() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+            val recorder = MediampPlayerEventRecorder(player, this)
+            try {
+                val ep1Entered = CompletableDeferred<Unit>()
+                val ep1Cancelled = CompletableDeferred<Unit>()
+                val ep2Entered = CompletableDeferred<Unit>()
+                val ep2Cancelled = CompletableDeferred<Unit>()
+
+                fake.onSetMediaData = { data, _, _ ->
+                    val uri = (data as? UriMediaData)?.uri.orEmpty()
+                    when {
+                        uri.contains("/ep1/") -> try {
+                            ep1Entered.complete(Unit)
+                            CompletableDeferred<Unit>().await()
+                        } catch (error: CancellationException) {
+                            ep1Cancelled.complete(Unit)
+                            throw error
+                        }
+                        uri.contains("/ep2/") -> try {
+                            ep2Entered.complete(Unit)
+                            CompletableDeferred<Unit>().await()
+                        } catch (error: CancellationException) {
+                            ep2Cancelled.complete(Unit)
+                            throw error
+                        }
+                        else -> Unit
+                    }
+                }
+
+                val ep1Job = async { player.load(sampleMedia("ep1", "s1"), null) }
+                withTimeout(5_000) { ep1Entered.await() }
+
+                // ep1 挂起期间连续执行 stop() → load(ep2) → load(ep3)。
+                assertIs<PlayerResult.Success<Unit>>(withTimeout(2_000) { player.stop() })
+                withTimeout(5_000) { ep1Cancelled.await() }
+
+                val ep2Job = async { player.load(sampleMedia("ep2", "s2"), null) }
+                withTimeout(5_000) { ep2Entered.await() }
+
+                val ep3Result = withTimeout(2_000) { player.load(sampleMedia("ep3", "s3"), null) }
+                withTimeout(5_000) { ep2Cancelled.await() }
+
+                assertIs<PlayerResult.Success<Unit>>(ep3Result)
+                assertIs<PlayerResult.Failure>(withTimeout(5_000) { ep1Job.await() })
+                assertIs<PlayerResult.Failure>(withTimeout(5_000) { ep2Job.await() })
+
+                assertEquals(PlayerState.Ready, player.state.value)
+                assertTrue(
+                    recorder.snapshot().none { it is PlayerEvent.ErrorOccurred },
+                    "superseded loads during rapid stop/load interleaving must not emit ErrorOccurred into PlayerRoute",
+                )
+                assertIs<PlayerResult.Success<Unit>>(player.seek(PlayerPosition(12.seconds)))
+
+                val afterEp3 = recorder.size
+                fake.positionFlow.value = 2_500L
+                recorder.awaitRecorded(5_000, "PositionChanged and FirstFrameRendered for ep3") { list ->
+                    val slice = list.drop(afterEp3)
+                    slice.any { it is PlayerEvent.PositionChanged && it.position.position == 2_500.milliseconds } &&
+                        slice.any { it is PlayerEvent.FirstFrameRendered }
+                }
+            } finally {
+                recorder.close()
+                player.release()
+                fake.shutdown()
+            }
+        }
+    }
+
     private fun sampleMedia(id: String, sourceId: String): PlayerMedia = PlayerMedia(
         id = id,
         title = id,
@@ -394,10 +731,14 @@ class DesktopMediampLoadCancellationAndReleaseTest {
 }
 
 private class FakeDesktopMpvHandle : DesktopMpvHandle {
+    val getPropertyCalls = CopyOnWriteArrayList<String>()
     val setPropertyCalls = CopyOnWriteArrayList<Pair<String, String>>()
     val commandCalls = CopyOnWriteArrayList<List<String>>()
 
-    override fun getPropertyString(name: String): String? = null
+    override fun getPropertyString(name: String): String? {
+        getPropertyCalls.add(name)
+        return null
+    }
 
     override fun setPropertyString(name: String, value: String): Boolean {
         setPropertyCalls.add(name to value)
@@ -454,6 +795,7 @@ private class FakeMediampPlayer : MediampPlayer {
     val stopCalls = AtomicInteger(0)
     val seekCalls = AtomicInteger(0)
     val closeCalls = AtomicInteger(0)
+    val setMediaDataUris = CopyOnWriteArrayList<String>()
 
     @Volatile
     var onSetMediaData: suspend (MediaData, Boolean, Long) -> Unit = { _, _, _ -> Unit }
@@ -472,6 +814,7 @@ private class FakeMediampPlayer : MediampPlayer {
         playWhenReady: Boolean,
         startPositionMillis: Long,
     ) {
+        (data as? UriMediaData)?.uri?.let(setMediaDataUris::add)
         mediaDataFlow.value = data
         onSetMediaData(data, playWhenReady, startPositionMillis)
     }
