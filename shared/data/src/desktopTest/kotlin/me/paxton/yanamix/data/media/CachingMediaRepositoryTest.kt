@@ -20042,12 +20042,12 @@ class CachingMediaRepositoryTest {
             private set
         var browseCalls = 0
             private set
-        val browseQueries = mutableListOf<MediaQuery>()
+        val browseQueries = java.util.concurrent.CopyOnWriteArrayList<MediaQuery>()
         var genreCalls = 0
             private set
         var watchHistoryCalls = 0
             private set
-        val watchHistoryQueries = mutableListOf<MediaQuery>()
+        val watchHistoryQueries = java.util.concurrent.CopyOnWriteArrayList<MediaQuery>()
         // 成员同步两次取数（watchHistory = 获取继续观看、favorites = 获取收藏列表）被调用时的协程
         // traceId：用于断言它们复用了成员同步的 trace，而非在查看器里另开一个孤立节点。
         var watchHistoryTraceId: String? = null
@@ -20063,7 +20063,7 @@ class CachingMediaRepositoryTest {
         // 收藏列表（ADR-0054）：媒体路径与演员路径都走缓存（后者自 ADR-0059 起），两者都靠这个计数区分。
         var favoritesCalls = 0
             private set
-        val favoriteQueries = mutableListOf<MediaQuery>()
+        val favoriteQueries = java.util.concurrent.CopyOnWriteArrayList<MediaQuery>()
         var favoriteCalls = 0
             private set
         var collectionCountUserId: String? = null
