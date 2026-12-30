@@ -22,6 +22,9 @@ class IconManagementStateHolder(
     private val cachingIconKeys = mutableSetOf<String>()
     private var nextOperationId: Long = 0L
     private var activeOperationId: Long? = null
+    private var nextListVersion: Long = 0L
+    private var appliedListVersion: Long = 0L
+    private var latestPackMutationVersion: Long = 0L
     private val _state = MutableStateFlow<IconManagementUiState>(IconManagementUiState.Loading)
     val state: StateFlow<IconManagementUiState> = _state.asStateFlow()
 
@@ -74,6 +77,7 @@ class IconManagementStateHolder(
                 is DomainResult.Success -> {
                     val latest = contentOrNull() ?: return@launch
                     val finishOperation = finishOperationIfActive(operationId)
+                    latestPackMutationVersion = ++nextListVersion
                     _state.value = latest.copy(
                         // 原地替换被更新的包，保留标签顺序、当前选中项及可能正在进行的新操作。
                         packs = latest.packs.map { if (it.id == result.value.id) result.value else it },
@@ -90,11 +94,16 @@ class IconManagementStateHolder(
     fun reorderPacks(orderedIds: List<IconPackId>) {
         if (contentOrNull() == null) return
         scope.launch {
+            val version = ++nextListVersion
             when (val result = iconPackRepository.reorder(orderedIds)) {
                 // 直接用返回列表更新最新 state（保持选中项与当前操作态），不重新 load，避免标签条闪烁。
                 is DomainResult.Success -> {
+                    if (version < appliedListVersion) return@launch
+                    appliedListVersion = version
                     val latest = contentOrNull() ?: return@launch
-                    _state.value = latest.copy(packs = result.value)
+                    val selected = latest.selectedPackId?.takeIf { id -> result.value.any { it.id.value == id } }
+                        ?: result.value.firstOrNull()?.id?.value
+                    _state.value = latest.copy(packs = result.value, selectedPackId = selected)
                 }
                 is DomainResult.Failure -> showError(result.error)
             }
@@ -166,9 +175,12 @@ class IconManagementStateHolder(
 
     private suspend fun load(message: String? = null, selectedPackId: String? = null) {
         activeOperationId = null
+        val version = ++nextListVersion
         _state.value = IconManagementUiState.Loading
         when (val result = iconPackRepository.iconPacks()) {
             is DomainResult.Success -> {
+                if (version < appliedListVersion) return
+                appliedListVersion = version
                 val selected = selectedPackId?.takeIf { id ->
                     result.value.any { it.id.value == id }
                 } ?: result.value.firstOrNull()?.id?.value
@@ -178,7 +190,10 @@ class IconManagementStateHolder(
                     message = message,
                 )
             }
-            is DomainResult.Failure -> _state.value = IconManagementUiState.Error(result.error.toDisplayMessage())
+            is DomainResult.Failure -> {
+                if (version < appliedListVersion) return
+                _state.value = IconManagementUiState.Error(result.error.toDisplayMessage())
+            }
         }
     }
 
@@ -193,15 +208,35 @@ class IconManagementStateHolder(
         message: String? = null,
         selectedPackId: String? = null,
     ) {
-        when (val result = iconPackRepository.iconPacks()) {
+        var version = ++nextListVersion
+        var result = iconPackRepository.iconPacks()
+        while (result is DomainResult.Success && version >= appliedListVersion && version < latestPackMutationVersion) {
+            version = ++nextListVersion
+            result = iconPackRepository.iconPacks()
+        }
+        when (val finalResult = result) {
             is DomainResult.Success -> {
                 val latest = contentOrNull()
                 val finishOperation = finishOperationIfActive(operationId)
-                val preferredId = selectedPackId ?: latest?.selectedPackId
-                val selected = preferredId?.takeIf { id -> result.value.any { it.id.value == id } }
-                    ?: result.value.firstOrNull()?.id?.value
+                if (version < appliedListVersion) {
+                    if (finishOperation && latest != null) {
+                        _state.value = latest.copy(
+                            operation = IconManagementOperation.Idle,
+                            updatingPackId = null,
+                        )
+                    }
+                    return
+                }
+                appliedListVersion = version
+                val preferredId = if (finishOperation) {
+                    selectedPackId ?: latest?.selectedPackId
+                } else {
+                    latest?.selectedPackId ?: selectedPackId
+                }
+                val selected = preferredId?.takeIf { id -> finalResult.value.any { it.id.value == id } }
+                    ?: finalResult.value.firstOrNull()?.id?.value
                 _state.value = (latest ?: IconManagementUiState.Content(packs = emptyList())).copy(
-                    packs = result.value,
+                    packs = finalResult.value,
                     selectedPackId = selected,
                     operation = if (finishOperation) {
                         IconManagementOperation.Idle
@@ -209,10 +244,10 @@ class IconManagementStateHolder(
                         latest?.operation ?: IconManagementOperation.Idle
                     },
                     updatingPackId = if (finishOperation) null else latest?.updatingPackId,
-                    message = message,
+                    message = message ?: latest?.message,
                 )
             }
-            is DomainResult.Failure -> showError(result.error, operationId = operationId)
+            is DomainResult.Failure -> showError(finalResult.error, operationId = operationId)
         }
     }
 
@@ -245,6 +280,7 @@ class IconManagementStateHolder(
     private fun replacePack(pack: IconPack, cachedIconNames: List<String>) {
         cachedIconNames.forEach { iconName -> cachingIconKeys -= cacheKey(pack.id, iconName) }
         val current = contentOrNull() ?: return
+        latestPackMutationVersion = ++nextListVersion
         _state.value = current.copy(
             packs = current.packs.map { existing -> if (existing.id == pack.id) pack else existing },
         )

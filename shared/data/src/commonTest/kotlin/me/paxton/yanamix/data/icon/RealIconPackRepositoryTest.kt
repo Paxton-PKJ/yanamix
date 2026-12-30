@@ -20,17 +20,22 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import me.paxton.yanamix.data.fake.FakeServerRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.icon.IconPack
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -1898,12 +1903,639 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsFirstConcurrentWriteInitializesStagingDirWithoutRacing() = runTest {
+        val iconUrls = (1..4).map { "https://cdn.example.test/concurrent-$it.png" }
+        val imageBytes = iconUrls.mapIndexed { index, url -> url to byteArrayOf((index + 1).toByte(), 42) }.toMap()
+        val settingsStore = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem().apply {
+            failOnConcurrentCreateDirectories = true
+        }
+        val barrierMutex = Mutex()
+        var stagingCreateCallers = 0
+        val allReachedStagingCreate = CompletableDeferred<Unit>()
+        fileSystem.onCreateDirectoriesCheck = { path, existed ->
+            if (!existed && path.contains("/staging-")) {
+                val count = barrierMutex.withLock { ++stagingCreateCallers }
+                if (count >= 2) {
+                    allReachedStagingCreate.complete(Unit)
+                }
+                if (count == 1) {
+                    // Yield so concurrent sibling tasks also check existence before directory is recorded.
+                    yield()
+                }
+            }
+        }
+        val httpClient = iconPackHttpClient(
+            packJson = {
+                packJson(*iconUrls.mapIndexed { index, url -> "icon-$index" to url }.toTypedArray())
+            },
+            imageBytes = imageBytes,
+        )
+        try {
+            val repository = repository(
+                settingsStore = settingsStore,
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val cached = assertSuccess<IconPack>(repository.cacheIcons(pack.id, iconUrls))
+            assertEquals(4, cached.icons.count { it.localFilePath.isNotBlank() })
+            cached.icons.forEach { icon ->
+                assertTrue(fileSystem.exists(FileRef(icon.localFilePath)))
+                assertContentEquals(imageBytes.getValue(icon.remoteUrl), fileSystem.readBytesSync(icon.localFilePath))
+            }
+            assertTrue(
+                fileSystem.directoryPaths().none { it.contains("/staging-") },
+                "Expected no staging directory left behind after successful concurrent batch",
+            )
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsFailureAndCancellationLeaveNoEmptyStagingDirectory() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val firstDownloadReached = CompletableDeferred<Unit>()
+        val releaseFirstDownload = CompletableDeferred<Unit>()
+        var failDownloads = true
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    rawPackUrl -> respond(
+                        content = packJson("first" to firstIconUrl, "second" to secondIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> {
+                        if (failDownloads) {
+                            respondError(HttpStatusCode.InternalServerError)
+                        } else {
+                            firstDownloadReached.complete(Unit)
+                            releaseFirstDownload.await()
+                            respond(
+                                content = byteArrayOf(1, 2, 3),
+                                headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                            )
+                        }
+                    }
+                    secondIconUrl -> respondError(HttpStatusCode.InternalServerError)
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            // Failure before any file write leaves no empty staging directory.
+            assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(firstIconUrl, secondIconUrl)))
+            assertTrue(
+                fileSystem.directoryPaths().none { it.contains("/staging-") },
+                "Expected no empty staging directory after failed downloads, found ${fileSystem.directoryPaths()}",
+            )
+
+            // Cancellation while download is in flight leaves no empty staging directory.
+            failDownloads = false
+            val job = async(schedulerDispatcher) { repository.cacheIcons(pack.id, listOf(firstIconUrl)) }
+            runCurrent()
+            firstDownloadReached.await()
+            job.cancel()
+            assertFailsWith<CancellationException> { job.await() }
+            assertTrue(
+                fileSystem.directoryPaths().none { it.contains("/staging-") },
+                "Expected no empty staging directory after cancelled download, found ${fileSystem.directoryPaths()}",
+            )
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancelDuringCommitRereadCleansUpBatchStagingAndPropagatesCancellation() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val settingsStore = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val client = iconPackHttpClient(
+            packJson = { packJson("first" to firstIconUrl, "second" to secondIconUrl) },
+            imageBytes = mapOf(
+                firstIconUrl to byteArrayOf(11, 22),
+                secondIconUrl to byteArrayOf(33, 44),
+            ),
+        )
+        try {
+            val repository = repository(settingsStore, fileSystem, client)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            var readCount = 0
+            val commitRereadReached = CompletableDeferred<Unit>()
+            val releaseCommitReread = CompletableDeferred<Unit>()
+            settingsStore.onBeforeReadString = {
+                readCount += 1
+                // Read #1 is snapshotCacheBatch, Read #2 is commitCachedIcons's readRecordsResult().
+                if (readCount == 2) {
+                    commitRereadReached.complete(Unit)
+                    releaseCommitReread.await()
+                }
+            }
+
+            val cacheJob = async(schedulerDispatcher) {
+                repository.cacheIcons(pack.id, listOf(firstIconUrl, secondIconUrl))
+            }
+            runCurrent()
+            commitRereadReached.await()
+
+            assertTrue(
+                fileSystem.filePaths().any { it.contains("/staging-") },
+                "Expected staged files to exist before commit reread cancellation",
+            )
+
+            cacheJob.cancel()
+            releaseCommitReread.complete(Unit)
+            assertFailsWith<CancellationException> { cacheJob.await() }
+
+            assertTrue(
+                fileSystem.filePaths().none { it.contains("/staging-") },
+                "Expected all staged files to be cleaned up when cancelled during commit reread, found ${fileSystem.filePaths()}",
+            )
+            assertTrue(
+                fileSystem.directoryPaths().none { it.contains("/staging-") },
+                "Expected staging directory to be cleaned up when cancelled during commit reread, found ${fileSystem.directoryPaths()}",
+            )
+
+            settingsStore.onBeforeReadString = null
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertTrue(persisted.icons.all { it.localFilePath.isBlank() })
+        } finally {
+            client.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancelAfterCommitWritePersistsPreservesCommittedFinalFilesAndCleansStaging() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val settingsStore = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val firstBytes = byteArrayOf(11, 22, 33)
+        val secondBytes = byteArrayOf(44, 55, 66)
+        val client = iconPackHttpClient(
+            packJson = { packJson("first" to firstIconUrl, "second" to secondIconUrl) },
+            imageBytes = mapOf(firstIconUrl to firstBytes, secondIconUrl to secondBytes),
+        )
+        try {
+            val repository = repository(settingsStore, fileSystem, client)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val writePersisted = CompletableDeferred<Unit>()
+            val releaseAfterWrite = CompletableDeferred<Unit>()
+            settingsStore.onAfterWriteString = { _, _ ->
+                writePersisted.complete(Unit)
+                releaseAfterWrite.await()
+            }
+
+            val cacheJob = async(schedulerDispatcher) {
+                repository.cacheIcons(pack.id, listOf(firstIconUrl, secondIconUrl))
+            }
+            runCurrent()
+            writePersisted.await()
+
+            // Cancel while writeRecords has already persisted to storage and is returning to caller dispatcher.
+            cacheJob.cancel()
+            releaseAfterWrite.complete(Unit)
+            assertFailsWith<CancellationException> { cacheJob.await() }
+
+            settingsStore.onAfterWriteString = null
+            assertTrue(
+                fileSystem.filePaths().none { it.contains("/staging-") },
+                "Expected batch staging files to be cleaned up, found ${fileSystem.filePaths()}",
+            )
+            assertTrue(
+                fileSystem.directoryPaths().none { it.contains("/staging-") },
+                "Expected batch staging directory to be cleaned up, found ${fileSystem.directoryPaths()}",
+            )
+
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(2, persisted.icons.count { it.localFilePath.isNotBlank() })
+            persisted.icons.forEach { icon ->
+                assertTrue(
+                    fileSystem.exists(FileRef(icon.localFilePath)),
+                    "Expected persisted final file to remain intact after post-write cancel: ${icon.localFilePath}",
+                )
+            }
+            assertContentEquals(firstBytes, fileSystem.readBytesSync(persisted.icons.first { it.remoteUrl == firstIconUrl }.localFilePath))
+            assertContentEquals(secondBytes, fileSystem.readBytesSync(persisted.icons.first { it.remoteUrl == secondIconUrl }.localFilePath))
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun postWriteErrorAfterCommitWritePersistsPreservesCommittedFinalFilesAndCleansStaging() = runTest {
+        val settingsStore = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val firstBytes = byteArrayOf(71, 72, 73)
+        val secondBytes = byteArrayOf(81, 82, 83)
+        val client = iconPackHttpClient(
+            packJson = { packJson("first" to firstIconUrl, "second" to secondIconUrl) },
+            imageBytes = mapOf(firstIconUrl to firstBytes, secondIconUrl to secondBytes),
+        )
+        try {
+            val repository = repository(settingsStore, fileSystem, client)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            settingsStore.onAfterWriteString = { _, _ ->
+                error("injected post-write flush error")
+            }
+
+            val failure = assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(firstIconUrl, secondIconUrl)))
+            assertIs<DomainError.ExternalFailure>(failure.error)
+
+            settingsStore.onAfterWriteString = null
+            assertTrue(
+                fileSystem.filePaths().none { it.contains("/staging-") },
+                "Expected batch staging files to be cleaned up after post-write error",
+            )
+            assertTrue(
+                fileSystem.directoryPaths().none { it.contains("/staging-") },
+                "Expected batch staging directory to be cleaned up after post-write error",
+            )
+
+            val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(2, persisted.icons.count { it.localFilePath.isNotBlank() })
+            persisted.icons.forEach { icon ->
+                assertTrue(
+                    fileSystem.exists(FileRef(icon.localFilePath)),
+                    "Expected persisted final file to remain intact after post-write error: ${icon.localFilePath}",
+                )
+            }
+            assertContentEquals(firstBytes, fileSystem.readBytesSync(persisted.icons.first { it.remoteUrl == firstIconUrl }.localFilePath))
+            assertContentEquals(secondBytes, fileSystem.readBytesSync(persisted.icons.first { it.remoteUrl == secondIconUrl }.localFilePath))
+        } finally {
+            client.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancelAfterDeleteWritePersistsStillAdvancesPackRevisionToBlockStaleDownload() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val settingsStore = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val oldBytes = byteArrayOf(1, 2, 3)
+        val newBytes = byteArrayOf(9, 8, 7)
+        val oldDownloadReached = CompletableDeferred<Unit>()
+        val releaseOldDownload = CompletableDeferred<Unit>()
+        var iconRequestCount = 0
+        val requestMutex = Mutex()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    rawPackUrl -> respond(
+                        content = packJson("first" to firstIconUrl),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    firstIconUrl -> {
+                        val call = requestMutex.withLock { ++iconRequestCount }
+                        if (call == 1) {
+                            oldDownloadReached.complete(Unit)
+                            releaseOldDownload.await()
+                            respond(content = oldBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        } else {
+                            respond(content = newBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        }
+                    }
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val repository = repository(settingsStore, fileSystem, httpClient)
+            val initialPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            // 1. Start cacheIcons on initialPack and suspend while holding oldBytes.
+            val staleCacheJob = async(schedulerDispatcher) {
+                repository.cacheIcons(initialPack.id, listOf(firstIconUrl))
+            }
+            runCurrent()
+            oldDownloadReached.await()
+
+            // 2. Delete initialPack, but cancel right after writeRecords persisted removal.
+            val deleteWritePersisted = CompletableDeferred<Unit>()
+            val releaseDeleteWrite = CompletableDeferred<Unit>()
+            settingsStore.onAfterWriteString = { _, _ ->
+                deleteWritePersisted.complete(Unit)
+                releaseDeleteWrite.await()
+            }
+            val deleteJob = async(schedulerDispatcher) {
+                repository.delete(initialPack.id, clearServerIcons = false)
+            }
+            runCurrent()
+            deleteWritePersisted.await()
+            deleteJob.cancel()
+            releaseDeleteWrite.complete(Unit)
+            assertFailsWith<CancellationException> { deleteJob.await() }
+            settingsStore.onAfterWriteString = null
+
+            // 3. Re-import the same manifest URL so packId and cacheGeneration are reused.
+            val rebuiltPack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            assertEquals(initialPack.id, rebuiltPack.id)
+            assertTrue(rebuiltPack.icons.single().localFilePath.isBlank())
+
+            // 4. Release stale download; it must be rejected because delete's persisted write advanced pack revision.
+            releaseOldDownload.complete(Unit)
+            val staleResult = staleCacheJob.await()
+            assertIs<DomainResult.Failure>(
+                staleResult,
+                "Expected stale download to be rejected after delete persisted removal and was cancelled before returning",
+            )
+            assertIs<DomainError.Validation>(staleResult.error)
+
+            val afterStale = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertTrue(afterStale.icons.single().localFilePath.isBlank())
+            assertTrue(fileSystem.filePaths().none { it.contains("/staging-") })
+
+            val freshlyCached = assertSuccess<IconPack>(repository.cacheIcons(rebuiltPack.id, listOf(firstIconUrl)))
+            assertContentEquals(newBytes, fileSystem.readBytesSync(freshlyCached.icons.single().localFilePath))
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancelAfterUpdateWritePersistsStillAdvancesPackRevisionToBlockStaleUpdate() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val settingsStore = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val manifestA = packJson("a-icon" to firstIconUrl)
+        val manifestB = packJson("b-icon" to replacementIconUrl)
+        val staleUpdateReached = CompletableDeferred<Unit>()
+        val releaseStaleUpdate = CompletableDeferred<Unit>()
+        var requestCount = 0
+        val requestMutex = Mutex()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    rawPackUrl -> {
+                        val call = requestMutex.withLock { ++requestCount }
+                        when (call) {
+                            1 -> respond(content = manifestA, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                            2 -> {
+                                // Stale update holding manifest A
+                                staleUpdateReached.complete(Unit)
+                                releaseStaleUpdate.await()
+                                respond(content = manifestA, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                            }
+                            else -> respond(content = manifestB, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                        }
+                    }
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val repository = repository(settingsStore, fileSystem, httpClient)
+            val packA = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            // 1. Start stale update that captures initial packRevision and suspends in MockEngine.
+            val staleUpdateJob = async(schedulerDispatcher) { repository.update(packA.id) }
+            runCurrent()
+            staleUpdateReached.await()
+
+            // 2. Run a newer update to manifest B, cancelling right after writeRecords has persisted B.
+            val updateWritePersisted = CompletableDeferred<Unit>()
+            val releaseUpdateWrite = CompletableDeferred<Unit>()
+            settingsStore.onAfterWriteString = { _, _ ->
+                updateWritePersisted.complete(Unit)
+                releaseUpdateWrite.await()
+            }
+            val newerUpdateJob = async(schedulerDispatcher) { repository.update(packA.id) }
+            runCurrent()
+            updateWritePersisted.await()
+            newerUpdateJob.cancel()
+            releaseUpdateWrite.complete(Unit)
+            assertFailsWith<CancellationException> { newerUpdateJob.await() }
+            settingsStore.onAfterWriteString = null
+
+            // Confirm manifest B actually persisted.
+            val persistedAfterCancel = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(listOf("b-icon"), persistedAfterCancel.icons.map { it.name })
+
+            // 3. Release stale update holding manifest A; it must be rejected and NOT overwrite persisted B.
+            releaseStaleUpdate.complete(Unit)
+            val staleResult = staleUpdateJob.await()
+            assertIs<DomainResult.Failure>(
+                staleResult,
+                "Expected stale update to be rejected after newer update persisted before post-write cancellation",
+            )
+            assertIs<DomainError.Validation>(staleResult.error)
+
+            val finalPersisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
+            assertEquals(listOf("b-icon"), finalPersisted.icons.map { it.name })
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun deleteSuspendedAfterServerSnapshotCoordinatesWithSetServerIconWithoutDanglingReference() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val settingsStore = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val baseServers = FakeServerRepository()
+        val targetServerId = assertSuccess<List<ServerProfile>>(baseServers.servers()).first().id
+        val serversSnapshotTaken = CompletableDeferred<Unit>()
+        val releaseDeleteAfterSnapshot = CompletableDeferred<Unit>()
+        var interceptServers = false
+        val serverRepository = HookedServerRepository(
+            delegate = baseServers,
+            onAfterServers = {
+                if (interceptServers) {
+                    interceptServers = false
+                    serversSnapshotTaken.complete(Unit)
+                    releaseDeleteAfterSnapshot.await()
+                }
+            },
+        )
+        val client = iconPackHttpClient(
+            packJson = { packJson("first" to firstIconUrl) },
+            imageBytes = mapOf(firstIconUrl to byteArrayOf(5, 6, 7, 8)),
+        )
+        try {
+            val repository = repository(settingsStore, fileSystem, client, serverRepository = serverRepository)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            val cachedPack = assertSuccess<IconPack>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
+            val cachedIcon = cachedPack.icons.single()
+            assertTrue(cachedIcon.localFilePath.isNotBlank())
+
+            // 1. Start delete and suspend right after it reads unoccupied server snapshot.
+            interceptServers = true
+            val deleteJob = async(schedulerDispatcher) {
+                repository.delete(pack.id, clearServerIcons = false)
+            }
+            runCurrent()
+            serversSnapshotTaken.await()
+
+            // 2. Concurrently attempt setServerIcon with the previously cached localFilePath.
+            val setIconJob = async(schedulerDispatcher) {
+                repository.setServerIcon(targetServerId, cachedIcon)
+            }
+            runCurrent()
+
+            // 3. Resume delete and wait for both to finish.
+            releaseDeleteAfterSnapshot.complete(Unit)
+            val deleteResult = deleteJob.await()
+            val setIconResult = setIconJob.await()
+
+            assertSuccess<Unit>(deleteResult)
+            val setFailure = assertIs<DomainResult.Failure>(
+                setIconResult,
+                "Expected setServerIcon to fail once delete holds lock and removes the pack",
+            )
+            assertIs<DomainError.NotFound>(setFailure.error)
+
+            val serverAfter = assertSuccess<List<ServerProfile>>(baseServers.servers()).first { it.id == targetServerId }
+            assertEquals(
+                null,
+                serverAfter.customIcon,
+                "Server must never hold a dangling reference to a deleted icon pack file",
+            )
+            assertFalse(fileSystem.exists(FileRef(cachedIcon.localFilePath)))
+        } finally {
+            client.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun setServerIconBeforeDeletePreventsDanglingReferenceForBothClearModes() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val iconBytes = byteArrayOf(15, 16, 17, 18)
+
+        // Subcase A: setServerIcon binds first, concurrent delete(clearServerIcons = false) must fail with Validation
+        // and keep the file intact so the server reference remains valid.
+        run {
+            val settingsStore = MemorySettingsStore()
+            val fileSystem = MemoryFileSystem()
+            val baseServers = FakeServerRepository()
+            val targetServerId = assertSuccess<List<ServerProfile>>(baseServers.servers()).first().id
+            val bindingReached = CompletableDeferred<Unit>()
+            val releaseBinding = CompletableDeferred<Unit>()
+            val serverRepository = HookedServerRepository(
+                delegate = baseServers,
+                onBeforeUpdateCustomIcon = { _, icon ->
+                    if (icon != null && !bindingReached.isCompleted) {
+                        bindingReached.complete(Unit)
+                        releaseBinding.await()
+                    }
+                },
+            )
+            val client = iconPackHttpClient(
+                packJson = { packJson("first" to firstIconUrl) },
+                imageBytes = mapOf(firstIconUrl to iconBytes),
+            )
+            try {
+                val repository = repository(settingsStore, fileSystem, client, serverRepository = serverRepository)
+                val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+                val cachedIcon = assertSuccess<IconPack>(repository.cacheIcons(pack.id, listOf(firstIconUrl))).icons.single()
+
+                val setIconJob = async(schedulerDispatcher) {
+                    repository.setServerIcon(targetServerId, cachedIcon)
+                }
+                runCurrent()
+                bindingReached.await()
+
+                val deleteJob = async(schedulerDispatcher) {
+                    repository.delete(pack.id, clearServerIcons = false)
+                }
+                runCurrent()
+
+                releaseBinding.complete(Unit)
+                assertSuccess<Unit>(setIconJob.await())
+                val deleteFailure = assertIs<DomainResult.Failure>(deleteJob.await())
+                assertIs<DomainError.Validation>(deleteFailure.error)
+
+                val serverAfter = assertSuccess<List<ServerProfile>>(baseServers.servers()).first { it.id == targetServerId }
+                val boundIcon = serverAfter.customIcon
+                assertTrue(boundIcon != null, "Expected server to keep valid customIcon binding")
+                assertEquals(cachedIcon.localFilePath, boundIcon.localFilePath)
+                assertTrue(fileSystem.exists(FileRef(boundIcon.localFilePath)))
+                assertContentEquals(iconBytes, fileSystem.readBytesSync(boundIcon.localFilePath))
+            } finally {
+                client.close()
+            }
+        }
+
+        // Subcase B: setServerIcon binds first, concurrent delete(clearServerIcons = true) must clear the server icon
+        // and remove the pack files, leaving no dangling reference.
+        run {
+            val settingsStore = MemorySettingsStore()
+            val fileSystem = MemoryFileSystem()
+            val baseServers = FakeServerRepository()
+            val targetServerId = assertSuccess<List<ServerProfile>>(baseServers.servers()).first().id
+            val bindingReached = CompletableDeferred<Unit>()
+            val releaseBinding = CompletableDeferred<Unit>()
+            val serverRepository = HookedServerRepository(
+                delegate = baseServers,
+                onBeforeUpdateCustomIcon = { _, icon ->
+                    if (icon != null && !bindingReached.isCompleted) {
+                        bindingReached.complete(Unit)
+                        releaseBinding.await()
+                    }
+                },
+            )
+            val client = iconPackHttpClient(
+                packJson = { packJson("first" to firstIconUrl) },
+                imageBytes = mapOf(firstIconUrl to iconBytes),
+            )
+            try {
+                val repository = repository(settingsStore, fileSystem, client, serverRepository = serverRepository)
+                val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+                val cachedIcon = assertSuccess<IconPack>(repository.cacheIcons(pack.id, listOf(firstIconUrl))).icons.single()
+
+                val setIconJob = async(schedulerDispatcher) {
+                    repository.setServerIcon(targetServerId, cachedIcon)
+                }
+                runCurrent()
+                bindingReached.await()
+
+                val deleteJob = async(schedulerDispatcher) {
+                    repository.delete(pack.id, clearServerIcons = true)
+                }
+                runCurrent()
+
+                releaseBinding.complete(Unit)
+                assertSuccess<Unit>(setIconJob.await())
+                assertSuccess<Unit>(deleteJob.await())
+
+                val serverAfter = assertSuccess<List<ServerProfile>>(baseServers.servers()).first { it.id == targetServerId }
+                assertEquals(null, serverAfter.customIcon, "Expected delete(clearServerIcons=true) to clear server icon")
+                assertFalse(fileSystem.exists(FileRef(cachedIcon.localFilePath)))
+            } finally {
+                client.close()
+            }
+        }
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
         httpClient: HttpClient,
         logger: AppLogger? = null,
-        serverRepository: FakeServerRepository = FakeServerRepository(),
+        serverRepository: ServerRepository = FakeServerRepository(),
         maxConcurrentDownloads: Int = RealIconPackRepository.DEFAULT_MAX_CONCURRENT_DOWNLOADS,
     ): RealIconPackRepository = RealIconPackRepository(
         settingsStore = settingsStore,
@@ -1983,12 +2615,37 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    private class HookedServerRepository(
+        private val delegate: ServerRepository,
+        private val onAfterServers: (suspend () -> Unit)? = null,
+        private val onBeforeUpdateCustomIcon: (suspend (ServerId, ServerCustomIcon?) -> Unit)? = null,
+    ) : ServerRepository by delegate {
+        override suspend fun servers(): DomainResult<List<ServerProfile>> {
+            val result = delegate.servers()
+            onAfterServers?.invoke()
+            return result
+        }
+
+        override suspend fun updateServerCustomIcon(
+            serverId: ServerId,
+            icon: ServerCustomIcon?,
+        ): DomainResult<Unit> {
+            onBeforeUpdateCustomIcon?.invoke(serverId, icon)
+            return delegate.updateServerCustomIcon(serverId, icon)
+        }
+    }
+
     private class MemorySettingsStore : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()
         var failNextStringWrite: Boolean = false
+        var onBeforeReadString: (suspend (String) -> Unit)? = null
+        var onAfterWriteString: (suspend (String, String?) -> Unit)? = null
 
-        override suspend fun readString(key: String): String? = strings[key]
+        override suspend fun readString(key: String): String? {
+            onBeforeReadString?.invoke(key)
+            return strings[key]
+        }
 
         fun setString(key: String, value: String) {
             strings[key] = value
@@ -2000,6 +2657,7 @@ class RealIconPackRepositoryTest {
                 error("injected settings write failure")
             }
             if (value == null) strings.remove(key) else strings[key] = value
+            onAfterWriteString?.invoke(key, value)
         }
 
         override suspend fun readBoolean(key: String): Boolean? = booleans[key]
@@ -2015,6 +2673,8 @@ class RealIconPackRepositoryTest {
         val recursiveDeletes = mutableListOf<Pair<String, String>>()
         var onWrite: ((String) -> Unit)? = null
         var onBeforeDeleteRecursively: (suspend (String) -> Unit)? = null
+        var onCreateDirectoriesCheck: (suspend (String, Boolean) -> Unit)? = null
+        var failOnConcurrentCreateDirectories: Boolean = false
         override val directories: AppDirectories = AppDirectories(
             cache = FileRef("/cache"),
             database = FileRef("/database"),
@@ -2058,10 +2718,18 @@ class RealIconPackRepositoryTest {
         }
 
         override suspend fun createDirectories(directory: FileRef) {
-            createdDirectories += normalizePath(directory.value)
+            val path = normalizePath(directory.value)
+            val existedBefore = path in createdDirectories
+            onCreateDirectoriesCheck?.invoke(path, existedBefore)
+            if (failOnConcurrentCreateDirectories && !existedBefore && path in createdDirectories) {
+                error("Failed to create directory: $path")
+            }
+            createdDirectories += path
         }
 
         fun filePaths(): Set<String> = files.keys.toSet()
+
+        fun directoryPaths(): Set<String> = createdDirectories.toSet()
 
         fun readBytesSync(path: String): ByteArray = files.getValue(normalizePath(path))
 

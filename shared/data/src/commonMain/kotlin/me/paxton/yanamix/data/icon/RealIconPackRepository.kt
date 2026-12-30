@@ -121,10 +121,12 @@ class RealIconPackRepository(
                 val next = buildPackRecord(normalizedUrl, remotePack, existing)
                 val staleGenerations = unreferencedGenerationDirectories(existing, next)
                 val updated = replaceRecordInList(current, next)
-                writeRecords(updated)
-                if (existing == null || packMetadataChanged(existing, next)) {
-                    bumpPackLifecycleRevisionLocked(next.id, next.sourceUrl)
+                val packsToBump = if (existing == null || packMetadataChanged(existing, next)) {
+                    listOf(next.id to next.sourceUrl)
+                } else {
+                    emptyList()
                 }
+                persistRecordsWithLifecycleBumpLocked(updated, packsToBump)
                 deleteGenerationDirectoriesLocked(staleGenerations)
                 DomainResult.Success(next.toDomain())
             }
@@ -175,10 +177,12 @@ class RealIconPackRepository(
                 val next = buildPackRecord(existing.sourceUrl, remotePack, existing)
                 val staleGenerations = unreferencedGenerationDirectories(existing, next)
                 val updated = replaceRecordInList(current, next)
-                writeRecords(updated)
-                if (packMetadataChanged(existing, next)) {
-                    bumpPackLifecycleRevisionLocked(next.id, next.sourceUrl)
+                val packsToBump = if (packMetadataChanged(existing, next)) {
+                    listOf(next.id to next.sourceUrl)
+                } else {
+                    emptyList()
                 }
+                persistRecordsWithLifecycleBumpLocked(updated, packsToBump)
                 deleteGenerationDirectoriesLocked(staleGenerations)
                 DomainResult.Success(next.toDomain())
             }
@@ -237,8 +241,7 @@ class RealIconPackRepository(
                     staleGenerations += unreferencedGenerationDirectories(record, updated)
                     updated
                 }
-                writeRecords(next)
-                changedPacks.forEach { (id, sourceUrl) -> bumpPackLifecycleRevisionLocked(id, sourceUrl) }
+                persistRecordsWithLifecycleBumpLocked(next, changedPacks.entries.map { it.key to it.value })
                 deleteGenerationDirectoriesLocked(staleGenerations)
                 DomainResult.Success(next.map { it.toDomain() })
             }
@@ -300,8 +303,10 @@ class RealIconPackRepository(
                         is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error)
                     }
                 }
-                writeRecords(records.filterNot { it.id == target.id })
-                bumpPackLifecycleRevisionLocked(target.id, target.sourceUrl)
+                persistRecordsWithLifecycleBumpLocked(
+                    records = records.filterNot { it.id == target.id },
+                    packsToBump = listOf(target.id to target.sourceUrl),
+                )
                 fileSystem.deleteRecursively(
                     directory = FileRef(packDirectory),
                     allowedRoot = FileRef(iconPackCacheRoot()),
@@ -338,8 +343,27 @@ class RealIconPackRepository(
 
         // Phase 2: Lock-free bounded-parallel download — fetch & write into this batch's isolated staging dir.
         val stagedMutex = Mutex()
+        val stagingDirMutex = Mutex()
+        var stagingDirPrepared = false
+        var stagingDirTouched = false
         val stagedPaths = linkedSetOf<String>()
         suspend fun currentStagedPaths(): Set<String> = stagedMutex.withLock { stagedPaths.toSet() }
+        suspend fun ensureStagingDir() {
+            stagingDirMutex.withLock {
+                if (!stagingDirPrepared) {
+                    stagingDirTouched = true
+                    try {
+                        fileSystem.createDirectories(FileRef(snapshot.stagingDir))
+                        stagingDirPrepared = true
+                    } catch (error: Throwable) {
+                        if (error !is CancellationException) {
+                            stagingDirTouched = false
+                        }
+                        throw error
+                    }
+                }
+            }
+        }
 
         val stagedByUrl = try {
             coroutineScope {
@@ -352,6 +376,7 @@ class RealIconPackRepository(
                                     stagingDir = snapshot.stagingDir,
                                     cacheDir = snapshot.cacheDir,
                                     icon = icon,
+                                    ensureStagingDir = ::ensureStagingDir,
                                     onBeforeWrite = { path ->
                                         stagedMutex.withLock { stagedPaths += path }
                                     },
@@ -370,12 +395,14 @@ class RealIconPackRepository(
                 stagingDir = snapshot.stagingDir,
                 committedFinalPaths = emptySet(),
                 originalError = failure.error,
+                deleteStagingDir = stagingDirTouched,
             )
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
                 cleanupBatchStaging(
                     stagedPaths = currentStagedPaths(),
                     stagingDir = snapshot.stagingDir,
+                    deleteStagingDir = stagingDirTouched,
                 )
             }
             throw cancelled
@@ -384,6 +411,7 @@ class RealIconPackRepository(
                 cleanupBatchStaging(
                     stagedPaths = currentStagedPaths(),
                     stagingDir = snapshot.stagingDir,
+                    deleteStagingDir = stagingDirTouched,
                 )
             }
             throw error
@@ -392,6 +420,7 @@ class RealIconPackRepository(
         // Phase 3: Locked merge-commit — verify pack existence/generation, promote only this batch's needed files
         // from stagingDir into cacheDir, persist metadata, and clean up this batch's isolated staging directory.
         val stagedSnapshot = currentStagedPaths()
+        val deleteStagingDir = stagingDirTouched || stagedSnapshot.isNotEmpty()
         var commitEntered = false
         return try {
             cacheMutationMutex.withLock {
@@ -401,6 +430,7 @@ class RealIconPackRepository(
                     snapshot = snapshot,
                     stagedByUrl = stagedByUrl,
                     stagedPaths = stagedSnapshot,
+                    deleteStagingDir = deleteStagingDir,
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -409,6 +439,7 @@ class RealIconPackRepository(
                     cleanupBatchStaging(
                         stagedPaths = stagedSnapshot,
                         stagingDir = snapshot.stagingDir,
+                        deleteStagingDir = deleteStagingDir,
                     )
                 }
             }
@@ -419,6 +450,7 @@ class RealIconPackRepository(
                     cleanupBatchStaging(
                         stagedPaths = stagedSnapshot,
                         stagingDir = snapshot.stagingDir,
+                        deleteStagingDir = deleteStagingDir,
                     )
                 }
             }
@@ -475,55 +507,60 @@ class RealIconPackRepository(
         snapshot: CacheBatchSnapshot,
         stagedByUrl: Map<String, StagedIcon>,
         stagedPaths: Set<String>,
+        deleteStagingDir: Boolean,
     ): DomainResult<IconPack> {
         val strings = iconPackRepositoryStrings()
-        val records = when (val result = readRecordsResult()) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return rollbackBatch(
-                stagedPaths = stagedPaths,
-                stagingDir = snapshot.stagingDir,
-                committedFinalPaths = emptySet(),
-                originalError = result.error,
-            )
-        }
-        val latest = records.find { it.id == packId.value }
-            ?: return rollbackBatch(
-                stagedPaths = stagedPaths,
-                stagingDir = snapshot.stagingDir,
-                committedFinalPaths = emptySet(),
-                originalError = DomainError.NotFound(strings.notFound(packId.value)),
-            )
-        if (currentPackRevisionLocked(latest.id) != snapshot.packRevision || cacheGeneration(latest) != snapshot.cacheGeneration) {
-            return rollbackBatch(
-                stagedPaths = stagedPaths,
-                stagingDir = snapshot.stagingDir,
-                committedFinalPaths = emptySet(),
-                originalError = DomainError.Validation(strings.packChangedDuringCaching),
-            )
-        }
-        val iconsToCommitByUrl = linkedMapOf<String, StagedIcon>()
-        val mergedIcons = latest.icons.map { existing ->
-            val staged = stagedByUrl[existing.remoteUrl]
-            if (staged != null && existing.localFilePath.isBlank()) {
-                if (existing.remoteUrl !in iconsToCommitByUrl) {
-                    iconsToCommitByUrl[existing.remoteUrl] = staged
-                }
-                existing.copy(localFilePath = staged.finalFilePath)
-            } else {
-                existing
-            }
-        }
-        if (iconsToCommitByUrl.isEmpty()) {
-            return when (val cleaned = cleanupBatchStaging(stagedPaths, snapshot.stagingDir)) {
-                is DomainResult.Success -> DomainResult.Success(latest.toDomain())
-                is DomainResult.Failure -> cleaned
-            }
-        }
-
-        val alreadyOwnedPaths = allOwnedPaths(records)
         val committedFinalPaths = linkedSetOf<String>()
+        var writeAttempted = false
         var metadataPersisted = false
         try {
+            val records = when (val result = readRecordsResult()) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> return rollbackBatch(
+                    stagedPaths = stagedPaths,
+                    stagingDir = snapshot.stagingDir,
+                    committedFinalPaths = emptySet(),
+                    originalError = result.error,
+                    deleteStagingDir = deleteStagingDir,
+                )
+            }
+            val latest = records.find { it.id == packId.value }
+                ?: return rollbackBatch(
+                    stagedPaths = stagedPaths,
+                    stagingDir = snapshot.stagingDir,
+                    committedFinalPaths = emptySet(),
+                    originalError = DomainError.NotFound(strings.notFound(packId.value)),
+                    deleteStagingDir = deleteStagingDir,
+                )
+            if (currentPackRevisionLocked(latest.id) != snapshot.packRevision || cacheGeneration(latest) != snapshot.cacheGeneration) {
+                return rollbackBatch(
+                    stagedPaths = stagedPaths,
+                    stagingDir = snapshot.stagingDir,
+                    committedFinalPaths = emptySet(),
+                    originalError = DomainError.Validation(strings.packChangedDuringCaching),
+                    deleteStagingDir = deleteStagingDir,
+                )
+            }
+            val iconsToCommitByUrl = linkedMapOf<String, StagedIcon>()
+            val mergedIcons = latest.icons.map { existing ->
+                val staged = stagedByUrl[existing.remoteUrl]
+                if (staged != null && existing.localFilePath.isBlank()) {
+                    if (existing.remoteUrl !in iconsToCommitByUrl) {
+                        iconsToCommitByUrl[existing.remoteUrl] = staged
+                    }
+                    existing.copy(localFilePath = staged.finalFilePath)
+                } else {
+                    existing
+                }
+            }
+            if (iconsToCommitByUrl.isEmpty()) {
+                return when (val cleaned = cleanupBatchStaging(stagedPaths, snapshot.stagingDir, deleteStagingDir)) {
+                    is DomainResult.Success -> DomainResult.Success(latest.toDomain())
+                    is DomainResult.Failure -> cleaned
+                }
+            }
+
+            val alreadyOwnedPaths = allOwnedPaths(records)
             val mergedRecord = latest.copy(icons = mergedIcons)
             val updatedRecords = records.map { if (it.id == mergedRecord.id) mergedRecord else it }
             val persisted = withStorageErrorMapping {
@@ -535,37 +572,58 @@ class RealIconPackRepository(
                     }
                     fileSystem.writeBytes(FileRef(staged.finalFilePath), bytes)
                 }
+                writeAttempted = true
                 writeRecords(updatedRecords)
                 metadataPersisted = true
                 DomainResult.Success(Unit)
             }
             return when (persisted) {
-                is DomainResult.Success -> when (val cleaned = cleanupBatchStaging(stagedPaths, snapshot.stagingDir)) {
+                is DomainResult.Success -> when (val cleaned = cleanupBatchStaging(stagedPaths, snapshot.stagingDir, deleteStagingDir)) {
                     is DomainResult.Success -> DomainResult.Success(mergedRecord.toDomain())
                     is DomainResult.Failure -> cleaned
                 }
-                is DomainResult.Failure -> rollbackBatch(
-                    stagedPaths = stagedPaths,
-                    stagingDir = snapshot.stagingDir,
-                    committedFinalPaths = committedFinalPaths,
-                    originalError = persisted.error,
-                )
+                is DomainResult.Failure -> {
+                    val unreferencedFinalPaths = resolveUnreferencedCommittedPathsLocked(
+                        committedFinalPaths = committedFinalPaths,
+                        writeAttempted = writeAttempted,
+                        metadataPersisted = metadataPersisted,
+                    )
+                    rollbackBatch(
+                        stagedPaths = stagedPaths,
+                        stagingDir = snapshot.stagingDir,
+                        committedFinalPaths = unreferencedFinalPaths,
+                        originalError = persisted.error,
+                        deleteStagingDir = deleteStagingDir,
+                    )
+                }
             }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
+                val unreferencedFinalPaths = resolveUnreferencedCommittedPathsLocked(
+                    committedFinalPaths = committedFinalPaths,
+                    writeAttempted = writeAttempted,
+                    metadataPersisted = metadataPersisted,
+                )
                 cleanupBatchFiles(
                     stagedPaths = stagedPaths,
                     stagingDir = snapshot.stagingDir,
-                    committedFinalPaths = if (metadataPersisted) emptySet() else committedFinalPaths,
+                    committedFinalPaths = unreferencedFinalPaths,
+                    deleteStagingDir = deleteStagingDir,
                 )
             }
             throw cancelled
         } catch (error: Throwable) {
             withContext(NonCancellable) {
+                val unreferencedFinalPaths = resolveUnreferencedCommittedPathsLocked(
+                    committedFinalPaths = committedFinalPaths,
+                    writeAttempted = writeAttempted,
+                    metadataPersisted = metadataPersisted,
+                )
                 cleanupBatchFiles(
                     stagedPaths = stagedPaths,
                     stagingDir = snapshot.stagingDir,
-                    committedFinalPaths = if (metadataPersisted) emptySet() else committedFinalPaths,
+                    committedFinalPaths = unreferencedFinalPaths,
+                    deleteStagingDir = deleteStagingDir,
                 )
             }
             throw error
@@ -589,20 +647,42 @@ class RealIconPackRepository(
         } else {
             icon
         }
-        return serverRepository.updateServerCustomIcon(
-            serverId = serverId,
-            icon = ServerCustomIcon(
-                packId = cachedIcon.packId,
-                iconName = cachedIcon.name,
-                localFilePath = cachedIcon.localFilePath,
-            ),
-        )
+        return cacheMutationMutex.withLock {
+            withStorageErrorMapping {
+                val strings = iconPackRepositoryStrings()
+                val pack = readRecords().find { it.id == cachedIcon.packId.value }
+                    ?: return@withStorageErrorMapping DomainResult.Failure(
+                        DomainError.NotFound(strings.notFound(cachedIcon.packId.value)),
+                    )
+                val matchedIcon = pack.icons.find { candidate ->
+                    candidate.name == cachedIcon.name &&
+                        candidate.remoteUrl == cachedIcon.remoteUrl &&
+                        candidate.localFilePath.isNotBlank() &&
+                        candidate.localFilePath == cachedIcon.localFilePath
+                } ?: pack.icons.find { candidate ->
+                    candidate.name == cachedIcon.name &&
+                        candidate.remoteUrl == cachedIcon.remoteUrl &&
+                        candidate.localFilePath.isNotBlank()
+                } ?: return@withStorageErrorMapping DomainResult.Failure(
+                    DomainError.NotFound(strings.notFound(cachedIcon.remoteUrl)),
+                )
+                serverRepository.updateServerCustomIcon(
+                    serverId = serverId,
+                    icon = ServerCustomIcon(
+                        packId = cachedIcon.packId,
+                        iconName = matchedIcon.name,
+                        localFilePath = matchedIcon.localFilePath,
+                    ),
+                )
+            }
+        }
     }
 
     private suspend fun stageIcon(
         stagingDir: String,
         cacheDir: String,
         icon: IconPackIconRecordDto,
+        ensureStagingDir: suspend () -> Unit,
         onBeforeWrite: suspend (String) -> Unit,
     ): DomainResult<StagedIcon> {
         val bytes = when (val result = getBytes(icon.remoteUrl)) {
@@ -613,8 +693,8 @@ class RealIconPackRepository(
             val fileName = stableHash(icon.remoteUrl)
             val stagedFilePath = joinPath(stagingDir, fileName)
             val finalFilePath = joinPath(cacheDir, fileName)
+            ensureStagingDir()
             onBeforeWrite(stagedFilePath)
-            fileSystem.createDirectories(FileRef(stagingDir))
             fileSystem.writeBytes(FileRef(stagedFilePath), bytes)
             DomainResult.Success(
                 StagedIcon(
@@ -811,16 +891,55 @@ class RealIconPackRepository(
         }
     }
 
+    private suspend fun persistRecordsWithLifecycleBumpLocked(
+        records: List<IconPackRecordDto>,
+        packsToBump: Collection<Pair<String, String>>,
+    ) {
+        try {
+            writeRecords(records)
+            packsToBump.forEach { (id, sourceUrl) -> bumpPackLifecycleRevisionLocked(id, sourceUrl) }
+        } catch (error: Throwable) {
+            if (packsToBump.isNotEmpty()) {
+                // writeRecords 可能在 Dispatchers.IO 上已落盘，但在切回调用方调度器时被取消或写后抛错；
+                // 回读确认已落盘（或无法确认）时立即推进内存生命周期版本号，避免旧快照绕过校验。
+                val persisted = runCatching {
+                    withContext(NonCancellable) { readRecords() }
+                }.getOrNull()
+                if (persisted == null || persisted == records) {
+                    packsToBump.forEach { (id, sourceUrl) -> bumpPackLifecycleRevisionLocked(id, sourceUrl) }
+                }
+            }
+            throw error
+        }
+    }
+
+    private suspend fun resolveUnreferencedCommittedPathsLocked(
+        committedFinalPaths: Set<String>,
+        writeAttempted: Boolean,
+        metadataPersisted: Boolean,
+    ): Set<String> {
+        if (committedFinalPaths.isEmpty() || metadataPersisted) return emptySet()
+        if (!writeAttempted) return committedFinalPaths
+        // writeRecords 已发起但未正常返回（可能在落盘后被取消或写后抛错）：回读已持久化元数据，
+        // 仅清理可确定未被任何已持久化记录引用的最终文件；若回读失败则保守不删最终文件。
+        val persistedRecords = runCatching {
+            withContext(NonCancellable) { readRecords() }
+        }.getOrNull() ?: return emptySet()
+        return committedFinalPaths - allOwnedPaths(persistedRecords)
+    }
+
     private suspend fun <T> rollbackBatch(
         stagedPaths: Set<String>,
         stagingDir: String,
         committedFinalPaths: Set<String>,
         originalError: DomainError,
+        deleteStagingDir: Boolean = stagedPaths.isNotEmpty(),
     ): DomainResult<T> = when (
         val cleanup = cleanupBatchFiles(
             stagedPaths = stagedPaths,
             stagingDir = stagingDir,
             committedFinalPaths = committedFinalPaths,
+            deleteStagingDir = deleteStagingDir,
         )
     ) {
         is DomainResult.Success -> DomainResult.Failure(originalError)
@@ -830,23 +949,26 @@ class RealIconPackRepository(
     private suspend fun cleanupBatchStaging(
         stagedPaths: Set<String>,
         stagingDir: String,
+        deleteStagingDir: Boolean = stagedPaths.isNotEmpty(),
     ): DomainResult<Unit> = cleanupBatchFiles(
         stagedPaths = stagedPaths,
         stagingDir = stagingDir,
         committedFinalPaths = emptySet(),
+        deleteStagingDir = deleteStagingDir,
     )
 
     private suspend fun cleanupBatchFiles(
         stagedPaths: Set<String>,
         stagingDir: String,
         committedFinalPaths: Set<String>,
+        deleteStagingDir: Boolean = stagedPaths.isNotEmpty(),
     ): DomainResult<Unit> {
-        if (stagedPaths.isEmpty() && committedFinalPaths.isEmpty()) return DomainResult.Success(Unit)
+        if (stagedPaths.isEmpty() && committedFinalPaths.isEmpty() && !deleteStagingDir) return DomainResult.Success(Unit)
         return withStorageErrorMapping {
             // 仅删除当前批次自己的暂存文件与本次未落盘的提交文件，绝不递归删除共享 generation 目录。
             committedFinalPaths.forEach { path -> fileSystem.delete(FileRef(path)) }
             stagedPaths.forEach { path -> fileSystem.delete(FileRef(path)) }
-            if (stagedPaths.isNotEmpty() && stagingDir.isNotBlank()) {
+            if ((stagedPaths.isNotEmpty() || deleteStagingDir) && stagingDir.isNotBlank()) {
                 fileSystem.delete(FileRef(stagingDir))
             }
             DomainResult.Success(Unit)

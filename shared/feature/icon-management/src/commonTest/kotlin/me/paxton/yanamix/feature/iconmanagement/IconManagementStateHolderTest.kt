@@ -301,6 +301,231 @@ class IconManagementStateHolderTest {
         }
     }
 
+    @Test
+    fun staleSuccessfulRefreshAfterDeleteDoesNotResurrectDeletedPack() = runTest {
+        val manifestA = packJson(name = "Pack A", iconName = "first", iconUrl = firstIconUrl)
+        val manifestB = packJson(name = "Pack B", iconName = "replacement", iconUrl = replacementIconUrl)
+        val replacementBytes = byteArrayOf(3, 4, 5, 6)
+
+        val settingsStore = MemorySettingsStore()
+        val fileSystem = MemoryFileSystem()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    packAUrl -> respond(
+                        content = manifestA,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    packBUrl -> respond(
+                        content = manifestB,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    replacementIconUrl -> respond(
+                        content = replacementBytes,
+                        headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                    )
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val repository = RealIconPackRepository(
+                settingsStore = settingsStore,
+                fileSystem = fileSystem,
+                serverRepository = FakeServerRepository(),
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val packA = assertIs<DomainResult.Success<IconPack>>(repository.importOrUpdate(packAUrl)).value
+            val packB = assertIs<DomainResult.Success<IconPack>>(repository.importOrUpdate(packBUrl)).value
+            val cachedPackB = assertIs<DomainResult.Success<IconPack>>(
+                repository.cacheIcons(packB.id, listOf(replacementIconUrl)),
+            ).value
+            val cachedBPath = cachedPackB.icons.single().localFilePath
+            assertTrue(cachedBPath.isNotBlank())
+
+            val holder = IconManagementStateHolder(
+                iconPackRepository = repository,
+                mode = IconManagementMode.ManageOnly,
+                scope = this,
+            )
+            val loaded = holder.state.first { it is IconManagementUiState.Content } as IconManagementUiState.Content
+            assertEquals(listOf("Pack A", "Pack B"), loaded.packs.map { it.name })
+            assertEquals(packA.id.value, loaded.selectedPackId)
+
+            // Intercept refreshPacks()'s iconPacks() read right after updateAll() succeeds:
+            // updateAll() reads records twice (snapshot + commit), then refreshPacks() performs the 3rd read.
+            val staleRefreshReadCaptured = CompletableDeferred<Unit>()
+            val releaseStaleRefresh = CompletableDeferred<Unit>()
+            var readsSinceUpdateAll = 0
+            settingsStore.onAfterReadString = { _, value ->
+                readsSinceUpdateAll += 1
+                if (readsSinceUpdateAll == 3) {
+                    assertTrue(value.orEmpty().contains("Pack A"))
+                    staleRefreshReadCaptured.complete(Unit)
+                    releaseStaleRefresh.await()
+                }
+            }
+
+            // 1. Trigger updateAll(); its refreshPacks() reads a list containing Pack A and suspends before returning.
+            holder.updateAll()
+            staleRefreshReadCaptured.await()
+
+            // 2. Delete selected Pack A and wait until the new list without A is displayed and Idle.
+            holder.deleteSelectedPack(confirmClearServerIcons = false)
+            val afterDeleteUi = holder.state.first { state ->
+                state is IconManagementUiState.Content &&
+                    state.packs.map { it.name } == listOf("Pack B") &&
+                    state.selectedPackId == packB.id.value &&
+                    state.operation == IconManagementOperation.Idle
+            } as IconManagementUiState.Content
+            assertEquals(cachedBPath, afterDeleteUi.packs.single().icons.single().localFilePath)
+
+            // 3. Release the stale successful refreshPacks() read from updateAll().
+            releaseStaleRefresh.complete(Unit)
+            advanceUntilIdle()
+
+            val persisted = assertIs<DomainResult.Success<List<IconPack>>>(repository.iconPacks()).value
+            val finalUi = assertIs<IconManagementUiState.Content>(holder.state.value)
+            assertEquals(listOf("Pack B"), persisted.map { it.name })
+            assertEquals(
+                listOf("Pack B"),
+                finalUi.packs.map { it.name },
+                "Expected stale successful refreshPacks after delete not to resurrect deleted Pack A",
+            )
+            assertEquals(packB.id.value, finalUi.selectedPackId)
+            assertEquals(cachedBPath, finalUi.packs.single().icons.single().localFilePath)
+            assertEquals(IconManagementOperation.Idle, finalUi.operation)
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @Test
+    fun concurrentSuccessfulImportIsNotDroppedWhilePreservingInFlightOperationAndCache() = runTest {
+        val manifestA = packJson(name = "Pack A", iconName = "first", iconUrl = firstIconUrl)
+        val manifestB = packJson(name = "Pack B", iconName = "replacement", iconUrl = replacementIconUrl)
+        val manifestBV2 = packJson(name = "Pack B v2", iconName = "replacement", iconUrl = replacementIconUrl)
+        val replacementBytes = byteArrayOf(12, 13, 14, 15)
+
+        val importAReached = CompletableDeferred<Unit>()
+        val releaseImportA = CompletableDeferred<Unit>()
+        val updateBReached = CompletableDeferred<Unit>()
+        val releaseUpdateB = CompletableDeferred<Unit>()
+        var packBRequests = 0
+        val requestMutex = Mutex()
+
+        val fileSystem = MemoryFileSystem()
+        val httpClient = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    packAUrl -> {
+                        importAReached.complete(Unit)
+                        releaseImportA.await()
+                        respond(
+                            content = manifestA,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    packBUrl -> {
+                        val call = requestMutex.withLock { ++packBRequests }
+                        if (call == 1) {
+                            respond(
+                                content = manifestB,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        } else {
+                            updateBReached.complete(Unit)
+                            releaseUpdateB.await()
+                            respond(
+                                content = manifestBV2,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    replacementIconUrl -> respond(
+                        content = replacementBytes,
+                        headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                    )
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            },
+        )
+        try {
+            val repository = RealIconPackRepository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                serverRepository = FakeServerRepository(),
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val holder = IconManagementStateHolder(
+                iconPackRepository = repository,
+                mode = IconManagementMode.ManageOnly,
+                scope = this,
+            )
+            holder.state.first { it is IconManagementUiState.Content }
+
+            // 1. Start importPack(A) and suspend its network request.
+            holder.importPack(packAUrl)
+            importAReached.await()
+
+            // 2. Concurrently import Pack B, cache its icon, and start an in-flight updatePack(B).
+            holder.importPack(packBUrl)
+            val afterImportB = holder.state.first { state ->
+                state is IconManagementUiState.Content &&
+                    state.packs.map { it.name } == listOf("Pack B") &&
+                    state.operation == IconManagementOperation.Idle
+            } as IconManagementUiState.Content
+            val packB = afterImportB.packs.single()
+
+            holder.cacheVisibleIcons(packB, listOf(replacementIconUrl))
+            val afterCacheB = holder.state.first { state ->
+                state is IconManagementUiState.Content &&
+                    state.packs.singleOrNull()?.icons?.singleOrNull()?.localFilePath?.isNotBlank() == true
+            } as IconManagementUiState.Content
+            val cachedBPath = afterCacheB.packs.single().icons.single().localFilePath
+
+            holder.updatePack(packB.id.value)
+            updateBReached.await()
+            holder.state.first { state ->
+                state is IconManagementUiState.Content &&
+                    state.operation == IconManagementOperation.Updating &&
+                    state.updatingPackId == packB.id.value
+            }
+
+            // 3. Release importPack(A) so it genuinely succeeds while updatePack(B) is still in flight.
+            releaseImportA.complete(Unit)
+            val afterImportA = holder.state.first { state ->
+                state is IconManagementUiState.Content &&
+                    state.packs.map { it.name }.containsAll(listOf("Pack B", "Pack A"))
+            } as IconManagementUiState.Content
+            assertEquals(listOf("Pack B", "Pack A"), afterImportA.packs.map { it.name })
+            assertEquals(packB.id.value, afterImportA.selectedPackId)
+            assertEquals(cachedBPath, afterImportA.packs.first { it.id == packB.id }.icons.single().localFilePath)
+            assertEquals(IconManagementOperation.Updating, afterImportA.operation)
+            assertEquals(packB.id.value, afterImportA.updatingPackId)
+
+            // 4. Complete updatePack(B) and verify UI matches repository cleanly.
+            releaseUpdateB.complete(Unit)
+            val finalUi = holder.state.first { state ->
+                state is IconManagementUiState.Content &&
+                    state.operation == IconManagementOperation.Idle &&
+                    state.packs.any { it.name == "Pack B v2" }
+            } as IconManagementUiState.Content
+            advanceUntilIdle()
+
+            val persisted = assertIs<DomainResult.Success<List<IconPack>>>(repository.iconPacks()).value
+            assertEquals(persisted.map { it.name }, finalUi.packs.map { it.name })
+            assertEquals(listOf("Pack B v2", "Pack A"), finalUi.packs.map { it.name })
+            assertEquals(cachedBPath, finalUi.packs.first { it.id == packB.id }.icons.single().localFilePath)
+            assertEquals(IconManagementOperation.Idle, finalUi.operation)
+            assertEquals(null, finalUi.updatingPackId)
+        } finally {
+            httpClient.close()
+        }
+    }
+
     private fun packJson(name: String, iconName: String, iconUrl: String): String = """
         {
           "name": "$name",
@@ -314,8 +539,13 @@ class IconManagementStateHolderTest {
     private class MemorySettingsStore : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()
+        var onAfterReadString: (suspend (String, String?) -> Unit)? = null
 
-        override suspend fun readString(key: String): String? = strings[key]
+        override suspend fun readString(key: String): String? {
+            val value = strings[key]
+            onAfterReadString?.invoke(key, value)
+            return value
+        }
         override suspend fun writeString(key: String, value: String?) {
             if (value == null) strings.remove(key) else strings[key] = value
         }
@@ -385,6 +615,8 @@ class IconManagementStateHolderTest {
 
     private companion object {
         const val rawPackUrl = "https://raw.githubusercontent.com/owner/repo/main/icons/pack.json"
+        const val packAUrl = "https://raw.githubusercontent.com/owner/repo/main/icons/pack-a.json"
+        const val packBUrl = "https://raw.githubusercontent.com/owner/repo/main/icons/pack-b.json"
         const val firstIconUrl = "https://cdn.example.test/first.png"
         const val replacementIconUrl = "https://cdn.example.test/replacement.png"
     }
