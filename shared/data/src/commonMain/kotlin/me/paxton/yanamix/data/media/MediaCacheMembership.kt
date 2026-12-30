@@ -61,6 +61,7 @@ internal class MediaCacheMembership(
     private val writes: MediaCacheWrites,
     private val commits: MediaCacheCommitPipeline,
     private val readSession: suspend (ServerId) -> DatasourceAuthSession?,
+    private val beforePublishMembershipReady: suspend (CacheScope) -> Unit = {},
 ) {
     private val cache = sqlCacheLifecycle.sqlCache
     private val json = cachedMediaJson
@@ -421,8 +422,11 @@ internal class MediaCacheMembership(
         // 就绪信号只是重选触发器，分支仍由 isMembershipProjectionInitialized 读取的状态决定，
         // 所以早发一格（memo 尚未写入就发信号）会让重选时仍读到旧备忘录 ⇒ 又选回 legacy 分支，
         // 而此后再没有第二个信号会到来 ⇒ 该订阅永久绑死 legacy，即本节要修的缺陷原样复现。
-        // 仅在当前作用域的写代际未被清除穿插时发布，判据与上面的备忘录发布一致。
-        if (readable) sqlCacheLifecycle.publishMembershipReady(scope)
+        // 发布与清除在 SqlCacheLifecycle 内以同一写代际原子协调，避免解锁后、发布前被当前作用域清除穿插导致重新发布旧 ready。
+        if (readable) {
+            beforePublishMembershipReady(scope)
+            sqlCacheLifecycle.publishMembershipReady(scope, writeEpoch)
+        }
     }
 
     private suspend fun fetchMembershipItems(

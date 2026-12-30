@@ -270,6 +270,28 @@ internal class MediaCacheCommitPipeline(
         // PendingOperationStore 的 episodeSummaryMaterializer 旁路进入（不经 cacheWriteMutex、
         // 也不经本方法），若靠共享字段推断归属，那条旁路会被误记进另一次尝试。
         var rejectedBySession = false
+        fun logSessionChanged() {
+            logger?.log(
+                LogLevel.Warning,
+                tag = cacheLogTag,
+                message = "缓存刷新提交被拒绝：会话身份已变化",
+                context = LogContext(
+                    domain = LogDomain.Library,
+                    extras = mapOf(
+                        LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                            context.snapshot.scope.serverId.value,
+                            context.snapshot.scope.userId.value,
+                            context.kind.name,
+                            context.cacheKey,
+                        ).stableLogId(),
+                        LogContext.EXTRA_CACHE_KIND to context.kind.name,
+                        LogContext.EXTRA_CACHE_INTENT to context.intent.name,
+                        LogContext.EXTRA_CACHE_COMMIT to "rejected",
+                        LogContext.EXTRA_CACHE_COMMIT_REJECTION to "session_changed",
+                    ),
+                ),
+            )
+        }
         timing.open(CommitTimingPhase.CoordinatorEnter)
         val committed = try {
             context.commitIfCurrent {
@@ -283,26 +305,7 @@ internal class MediaCacheCommitPipeline(
                 }
                 if (!fingerprintMatches) {
                     rejectedBySession = true
-                    logger?.log(
-                        LogLevel.Warning,
-                        tag = cacheLogTag,
-                        message = "缓存刷新提交被拒绝：会话身份已变化",
-                        context = LogContext(
-                            domain = LogDomain.Library,
-                            extras = mapOf(
-                                LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
-                                    context.snapshot.scope.serverId.value,
-                                    context.snapshot.scope.userId.value,
-                                    context.kind.name,
-                                    context.cacheKey,
-                                ).stableLogId(),
-                                LogContext.EXTRA_CACHE_KIND to context.kind.name,
-                                LogContext.EXTRA_CACHE_INTENT to context.intent.name,
-                                LogContext.EXTRA_CACHE_COMMIT to "rejected",
-                                LogContext.EXTRA_CACHE_COMMIT_REJECTION to "session_changed",
-                            ),
-                        ),
-                    )
+                    logSessionChanged()
                     return@commitIfCurrent false
                 }
                 timing.open(CommitTimingPhase.BusinessLockWait)
@@ -316,6 +319,14 @@ internal class MediaCacheCommitPipeline(
                         // 要么挂起等待，挂起中被取消时根本不会执行 lambda。
                         timing.close(CommitTimingPhase.BusinessLockWait)
                         if (!canCommit()) {
+                            return@runObservedCacheWriteLock false
+                        }
+                        // Authoritative session re-check inside cacheWriteMutex (aligned with #56):
+                        // same-account re-login / token rotation or logout may occur while waiting
+                        // for the write lock without clearing cache tables.
+                        if (readSession(context.snapshot.scope.serverId)?.fingerprint() != context.snapshot.fingerprint) {
+                            rejectedBySession = true
+                            logSessionChanged()
                             return@runObservedCacheWriteLock false
                         }
                         timing.open(CommitTimingPhase.Write)

@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -290,6 +291,85 @@ class CacheLifecycleTest {
             storageExecutor.shutdown()
             callerExecutor.shutdown()
         }
+    }
+
+    @Test
+    fun publishMembershipReadyCoordinatesAtomicallyWithScopeWriteEpoch() = runTest {
+        val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
+
+        // 1. Stale epoch after completed user/server/all clear cannot re-publish ready.
+        val coveringClears: List<Pair<String, suspend (SqlCacheLifecycle) -> Unit>> = listOf(
+            "invalidateUser" to { it.invalidateUser(scope.serverId, scope.userId) },
+            "invalidateServer" to { it.invalidateServer(scope.serverId) },
+            "clearAll" to { it.clearAll() },
+        )
+        for ((label, clear) in coveringClears) {
+            val driver = newDriver()
+            val lifecycle = SqlCacheLifecycle(YanamixCache(driver))
+            val epoch = lifecycle.currentWriteEpoch(scope)
+            clear(lifecycle)
+            assertFalse(
+                lifecycle.publishMembershipReady(scope, epoch),
+                "[$label] Stale epoch must be rejected by publishMembershipReady",
+            )
+            assertFalse(
+                lifecycle.observeMembershipReady(scope).first(),
+                "[$label] Ready state must remain false after stale publish attempt",
+            )
+            driver.close()
+        }
+
+        // 2. Active in-flight clear also rejects publishMembershipReady on the pre-clear epoch.
+        val storageExecutor = Executors.newSingleThreadExecutor(namedDaemonThread("yanamix-ready-epoch-probe"))
+        val release = CountDownLatch(1)
+        try {
+            val entered = CountDownLatch(1)
+            val driver = newDriver()
+            val gate = StatementThreadGate(
+                threads = CopyOnWriteArrayList(),
+                sqlFragment = "DELETE FROM CachedLibrary",
+                entered = entered,
+                release = release,
+            )
+            val lifecycle = SqlCacheLifecycle(YanamixCache(gate.wrap(driver)), storageContext = storageExecutor.asCoroutineDispatcher())
+            val epoch = lifecycle.currentWriteEpoch(scope)
+            val clearing = async(storageExecutor.asCoroutineDispatcher()) {
+                lifecycle.invalidateUser(scope.serverId, scope.userId)
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+
+            assertFalse(
+                lifecycle.publishMembershipReady(scope, epoch),
+                "Active clearing epoch must reject publishMembershipReady",
+            )
+            assertFalse(lifecycle.observeMembershipReady(scope).first())
+
+            release.countDown()
+            clearing.await()
+            assertFalse(lifecycle.observeMembershipReady(scope).first())
+            driver.close()
+        } finally {
+            release.countDown()
+            storageExecutor.shutdown()
+        }
+
+        // 3. Unrelated scope clear does not block publishMembershipReady, and ready publication does
+        //    not trigger observeReadGeneration re-emission (ADR-0069 §4.7).
+        val driver = newDriver()
+        val lifecycle = SqlCacheLifecycle(YanamixCache(driver))
+        val readGenerations = mutableListOf<SqlCacheLifecycle.ReadGeneration>()
+        val genJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            lifecycle.observeReadGeneration(scope).collect { readGenerations += it }
+        }
+        val epoch = lifecycle.currentWriteEpoch(scope)
+        lifecycle.invalidateUser(scope.serverId, UserId("other-user"))
+        lifecycle.invalidateServer(ServerId("other-server"))
+        assertTrue(lifecycle.publishMembershipReady(scope, epoch))
+        assertTrue(lifecycle.observeMembershipReady(scope).first())
+        testScheduler.runCurrent()
+        assertEquals(1, readGenerations.size, "Publishing membership ready must not emit a new ReadGeneration")
+        genJob.cancel()
+        driver.close()
     }
 
     /**
