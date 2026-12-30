@@ -27,7 +27,10 @@ import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.media.SharedScopeMediaGc
+import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackTracksCacheStore
+import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.PreparedPlayback
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
@@ -56,6 +59,7 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
@@ -63,7 +67,9 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.appearance.FixedSystemAppearanceProvider
@@ -184,6 +190,71 @@ class DataModuleTest {
             assertNull(koin.getOrNull<me.paxton.yanamix.domain.repository.PlaybackHistoryRepository>())
         } finally {
             stopKoin()
+        }
+    }
+
+    @Test
+    fun realPlaybackUseCaseReceivesCachedMediaSummarySourceAndMediaRepositoryFromKoin() = runTest {
+        val serverId = ServerId("server-1")
+        val seriesId = MediaId("series-1")
+        val ep1Ref = MediaRef(serverId, MediaId("ep-1"))
+        val ep2Ref = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val episodes = listOf(
+            EpisodeSummary(id = ep1Ref.mediaId, title = "Episode 1", seasonNumber = 1, episodeNumber = 1),
+            EpisodeSummary(id = ep2Ref.mediaId, title = "Episode 2", seasonNumber = 1, episodeNumber = 2),
+        )
+        val datasource = PlaybackCapableFakeDatasource(
+            detailsByRef = mapOf(
+                ep1Ref to MediaDetail(ref = ep1Ref, title = "Episode 1", type = MediaType.Episode, seriesId = seriesId),
+                ep2Ref to MediaDetail(ref = ep2Ref, title = "Episode 2", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to MediaDetail(ref = seriesRef, title = "Series", type = MediaType.Series, episodes = episodes),
+            ),
+        )
+        val (driver, cache) = inMemoryCache()
+        val koin = startKoin {
+            modules(
+                productionSupportModule(),
+                dataRealServerModule,
+                module {
+                    single<MediaDatasource> { datasource }
+                    single<SqlDriver> { driver }
+                    single { cache }
+                },
+            )
+        }.koin
+        try {
+            assertSame(cache, koin.get<YanamixCache>())
+            assertSame(driver, koin.get<SqlDriver>())
+            koin.get<SettingsStore>().writeString(
+                "emby.servers",
+                "{\"servers\":[{\"id\":\"server-1\",\"name\":\"One\",\"baseUrl\":\"https://one.example.test\",\"type\":\"Emby\"," +
+                    "\"session\":{\"sessionId\":\"session-1\",\"userId\":\"user-1\",\"userName\":\"Demo\"}}]}",
+            )
+            koin.get<TokenStore>().write(
+                me.paxton.yanamix.data.server.RealServerRepository.tokenKey(serverId),
+                "token-1",
+            )
+
+            val playbackUseCase = assertIs<RealPlaybackUseCase>(koin.get<PlaybackUseCase>())
+            val first = assertIs<DomainResult.Success<PreparedPlayback>>(
+                playbackUseCase.prepare(PlaybackPrepareRequest(ep1Ref, resume = false)),
+            ).value
+            assertEquals(0, first.media.episodeContext?.currentIndex)
+            assertEquals(1, datasource.detailRefs.count { it == seriesRef })
+            // Cold-cache prepare fetched series through MediaRepository.details, populating CachedMediaDetail.
+            assertIs<DomainResult.Success<MediaDetail>>(koin.get<CachedMediaSummarySource>().cachedDetail(seriesRef))
+
+            val second = assertIs<DomainResult.Success<PreparedPlayback>>(
+                playbackUseCase.prepare(PlaybackPrepareRequest(ep2Ref, resume = false)),
+            ).value
+            assertEquals(1, second.media.episodeContext?.currentIndex)
+            // Warm-cache switch reused CachedMediaSummarySource with zero additional series fetches.
+            assertEquals(1, datasource.detailRefs.count { it == seriesRef })
+        } finally {
+            koin.get<PendingOperationSynchronizer>().stop()
+            stopKoin()
+            driver.close()
         }
     }
 
@@ -597,6 +668,55 @@ class DataModuleTest {
             session: DatasourceAuthSession,
             request: DatasourcePlaybackRequest,
         ): DatasourceResult<DatasourcePlayback> = unsupported()
+        override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+
+        private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
+    }
+
+    private class PlaybackCapableFakeDatasource(
+        private val detailsByRef: Map<MediaRef, MediaDetail>,
+    ) : MediaDatasource {
+        override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
+        override val capabilities = DatasourceCapabilities()
+        val detailRefs = mutableListOf<MediaRef>()
+
+        override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = unsupported()
+        override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(session)
+        override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
+        override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>> = unsupported()
+        override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
+            detailRefs += ref
+            return detailsByRef[ref]?.let { DatasourceResult.Success(it) } ?: unsupported()
+        }
+        override suspend fun personDetails(
+            session: DatasourceAuthSession,
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.PersonDetail> = unsupported()
+        override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> = unsupported()
+        override suspend fun playback(
+            session: DatasourceAuthSession,
+            request: DatasourcePlaybackRequest,
+        ): DatasourceResult<DatasourcePlayback> = DatasourceResult.Success(
+            DatasourcePlayback(
+                serverId = request.ref.serverId,
+                mediaId = request.ref.mediaId,
+                sources = listOf(
+                    DatasourcePlaybackSource(
+                        id = "source-1",
+                        uri = "https://example.test/${request.ref.mediaId.value}.mp4",
+                        delivery = PlaybackDelivery.Direct,
+                        mediaSourceId = "file-1",
+                    ),
+                ),
+                duration = 24.minutes,
+                playSessionId = "play-session-1",
+            ),
+        )
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
 
         private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))

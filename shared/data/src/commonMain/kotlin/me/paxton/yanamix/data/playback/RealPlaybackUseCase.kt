@@ -1,6 +1,8 @@
 package me.paxton.yanamix.data.playback
 
 import kotlin.time.Duration
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import me.paxton.yanamix.data.mapStorageErrors
 import me.paxton.yanamix.data.media.CacheIdentity
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
@@ -25,6 +27,8 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
+import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.PlaybackPreference
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
@@ -57,6 +61,8 @@ class RealPlaybackUseCase(
      */
     private val playbackTracksCache: PlaybackTracksCache? = null,
     private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
+    private val cachedMediaSummarySource: CachedMediaSummarySource? = null,
+    private val mediaRepository: MediaRepository? = null,
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
@@ -64,64 +70,80 @@ class RealPlaybackUseCase(
             ref = request.ref,
             profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
         )
-        val playback = when (val result = datasource.playback(session, playbackRequest)) {
-            is DatasourceResult.Success -> result.value
-            is DatasourceResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
-        }
-        val userSelection = when (val result = trackSelectionRepository.get(request.ref)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
-        }
-        val media = when (
-            val result = resolver.resolve(
-                playback = playback,
-                preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
-                capabilities = playerFactory.capabilities,
-                userSelection = userSelection,
-            )
-        ) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
-        }
-        // One detail fetch serves the resume position, the overlay logo, the episode label and (for an
-        // episode) the series id used to load the sibling list. A failure aborts only when resuming (the
-        // position is load-critical); otherwise it degrades to no logo / no episode context.
-        val detail = when (val result = datasource.details(session, request.ref)) {
-            is DatasourceResult.Success -> result.value
-            is DatasourceResult.Failure -> if (request.resume) {
-                return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
-            } else {
-                null
+        coroutineScope {
+            // Both playback negotiation and episode/movie details depend only on session and
+            // request.ref, so run them concurrently in one round-trip.
+            val playbackDeferred = async { datasource.playback(session, playbackRequest) }
+            val detailDeferred = async { datasource.details(session, request.ref) }
+
+            val playback = when (val result = playbackDeferred.await()) {
+                is DatasourceResult.Success -> result.value
+                is DatasourceResult.Failure -> {
+                    detailDeferred.cancel()
+                    return@coroutineScope DomainResult.Failure(result.error.toPlaybackError())
+                }
             }
-        }
-        val resumePosition = if (request.resume) detail?.watchedState?.position else null
-        val episodeContext = detail?.let { resolveEpisodeContext(session, request.ref, it) }
-        val mediaWithMetadata = media.copy(
-            title = detail?.title,
-            logoUrl = detail?.logoUrl(),
-            episodeContext = episodeContext,
-        )
-        val prepared = sessionManager.prepare(
-            PlaybackSessionPrepareRequest(
-                ref = request.ref,
-                userId = session.user.id,
-                media = mediaWithMetadata,
-                reporter = datasource.playbackReporter(session),
-                playSessionId = playback.playSessionId,
-                mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
-                resumePosition = resumePosition,
+            val userSelection = when (val result = trackSelectionRepository.get(request.ref)) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> {
+                    detailDeferred.cancel()
+                    return@coroutineScope DomainResult.Failure(result.error.toResolverPlaybackError())
+                }
+            }
+            val media = when (
+                val result = resolver.resolve(
+                    playback = playback,
+                    preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
+                    capabilities = playerFactory.capabilities,
+                    userSelection = userSelection,
+                )
+            ) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> {
+                    detailDeferred.cancel()
+                    return@coroutineScope DomainResult.Failure(result.error.toResolverPlaybackError())
+                }
+            }
+            // One detail fetch serves the resume position, the overlay logo, the episode label and (for an
+            // episode) the series id used to load the sibling list. A failure aborts only when resuming (the
+            // position is load-critical); otherwise it degrades to no logo / no episode context.
+            val detail = when (val result = detailDeferred.await()) {
+                is DatasourceResult.Success -> result.value
+                is DatasourceResult.Failure -> if (request.resume) {
+                    return@coroutineScope DomainResult.Failure(result.error.toPlaybackError())
+                } else {
+                    null
+                }
+            }
+            val resumePosition = if (request.resume) detail?.watchedState?.position else null
+            val episodeContext = detail?.let { resolveEpisodeContext(session, request.ref, it) }
+            val mediaWithMetadata = media.copy(
+                title = detail?.title,
+                logoUrl = detail?.logoUrl(),
+                episodeContext = episodeContext,
             )
-        )
-        when (prepared) {
-            is DomainResult.Success -> DomainResult.Success(
-                PreparedPlayback(
-                    media = prepared.value.media,
-                    session = prepared.value.ref,
-                    resumePosition = prepared.value.resumePosition,
-                    replacedSessionStopFailure = prepared.value.replacedSessionStopFailure,
+            val prepared = sessionManager.prepare(
+                PlaybackSessionPrepareRequest(
+                    ref = request.ref,
+                    userId = session.user.id,
+                    media = mediaWithMetadata,
+                    reporter = datasource.playbackReporter(session),
+                    playSessionId = playback.playSessionId,
+                    mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
+                    resumePosition = resumePosition,
                 )
             )
-            is DomainResult.Failure -> DomainResult.Failure(prepared.error)
+            when (prepared) {
+                is DomainResult.Success -> DomainResult.Success(
+                    PreparedPlayback(
+                        media = prepared.value.media,
+                        session = prepared.value.ref,
+                        resumePosition = prepared.value.resumePosition,
+                        replacedSessionStopFailure = prepared.value.replacedSessionStopFailure,
+                    )
+                )
+                is DomainResult.Failure -> DomainResult.Failure(prepared.error)
+            }
         }
     }
 
@@ -205,8 +227,9 @@ class RealPlaybackUseCase(
                 ?: DomainResult.Failure(DomainError.NotFound("No cached playback tracks for this item"))
         }
 
-    // Builds the sibling-episode context for an episode by fetching its series detail (one extra call,
-    // only for episodes). Returns null for movies, when the series id is unknown, or when the series
+    // Builds the sibling-episode context for an episode by reusing CachedMediaDetail when available
+    // and falling back to MediaRepository.details (or datasource.details) on cache miss or stale
+    // episode list. Returns null for movies, when the series id is unknown, or when the series
     // fetch fails — episode navigation degrades to absent rather than blocking playback.
     private suspend fun resolveEpisodeContext(
         session: DatasourceAuthSession,
@@ -216,10 +239,7 @@ class RealPlaybackUseCase(
         if (detail.type != MediaType.Episode) return null
         val seriesId = detail.seriesId ?: return null
         val seriesRef = MediaRef(ref.serverId, seriesId)
-        val seriesDetail = when (val result = datasource.details(session, seriesRef)) {
-            is DatasourceResult.Success -> result.value
-            is DatasourceResult.Failure -> return null
-        }
+        val seriesDetail = resolveSeriesDetail(session, ref, seriesRef) ?: return null
         val episodes = seriesDetail.episodes
         if (episodes.isEmpty()) return null
         val currentIndex = episodes.indexOfFirst { it.id == ref.mediaId }
@@ -255,6 +275,28 @@ class RealPlaybackUseCase(
             // 匹配「年份」打分维度使用（ADR-0033 §13）。null=未知，打分取中性分。
             seriesYear = seriesDetail.productionYear,
         )
+    }
+
+    private suspend fun resolveSeriesDetail(
+        session: DatasourceAuthSession,
+        episodeRef: MediaRef,
+        seriesRef: MediaRef,
+    ): MediaDetail? {
+        val cached = (cachedMediaSummarySource?.cachedDetail(seriesRef) as? DomainResult.Success)?.value
+        if (cached != null && cached.episodes.any { it.id == episodeRef.mediaId }) {
+            return cached
+        }
+        return if (mediaRepository != null) {
+            when (val result = mediaRepository.details(seriesRef)) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> null
+            }
+        } else {
+            when (val result = datasource.details(session, seriesRef)) {
+                is DatasourceResult.Success -> result.value
+                is DatasourceResult.Failure -> null
+            }
+        }
     }
 
     override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =

@@ -273,6 +273,8 @@ val dataRealServerModule get() = module {
             trackSelectionRepository = get<TrackSelectionRepository>(),
             playbackTracksCache = get<PlaybackTracksCacheStore>(),
             playbackCacheCoordinator = get<CacheInFlightCoordinator>(),
+            cachedMediaSummarySource = get<CachedMediaSummarySource>(),
+            mediaRepository = get<MediaRepository>(),
         )
     } binds arrayOf(PlaybackUseCase::class, CachedPlaybackTracksSource::class)
     // 进度条悬停预览缩略图（只读元数据 + 图片 URL，不建播放会话）。
