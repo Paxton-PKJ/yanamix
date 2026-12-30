@@ -855,4 +855,48 @@ class SharedScopeMediaGcTest {
             )
         }
     }
+
+    @Test
+    fun persistedDetailRefTableProtectsMatchingScopeAndVersionInConstantSql() {
+        Fixture().use { f ->
+            val recorder = RecordingDriver(f.driver)
+            val isolated = SharedScopeMediaGc(recorder)
+            f.cache.transaction {
+                f.cache.cachedMediaDetailRefQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    detail_media_id = "series-1",
+                    ref_media_id = "detail",
+                    ref_kind = "Episode",
+                    payload_version = me.paxton.yanamix.data.cache.CachedMediaDetailPayload.VERSION,
+                )
+                // 版本不匹配的行不得提供保护。
+                f.cache.cachedMediaDetailRefQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    detail_media_id = "series-old",
+                    ref_media_id = "garbage",
+                    ref_kind = "Episode",
+                    payload_version = me.paxton.yanamix.data.cache.CachedMediaDetailPayload.VERSION - 1L,
+                )
+                // 其它 scope 的行不得保护主 scope。
+                f.cache.cachedMediaDetailRefQueries.insertOrReplace(
+                    server_id = OTHER_SCOPES.first().serverId.value,
+                    user_id = OTHER_SCOPES.first().userId.value,
+                    detail_media_id = "series-other",
+                    ref_media_id = "failed",
+                    ref_kind = "Episode",
+                    payload_version = me.paxton.yanamix.data.cache.CachedMediaDetailPayload.VERSION,
+                )
+            }
+
+            recorder.statements.clear()
+            f.cache.transaction {
+                isolated.deleteUnreferencedMediaRows(MAIN_SCOPE)
+            }
+
+            assertEquals(6, recorder.statements.size, "无额外内存详情根时 GC 必须固定 6 条 SQL: ${recorder.statements}")
+            f.assertScopeProtection(PROTECTED_WITH_DETAILS)
+        }
+    }
 }

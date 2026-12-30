@@ -91,10 +91,10 @@ internal class MediaCacheWrites(
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
                     }
-                    cache.transaction {
+                    val committedAtEpochMs = cache.transactionWithResult {
                         writeCachedDetailRows(scope, ref, detail, payload, responseReceivedAtEpochMs)
                     }
-                    CacheWriteOutcome.Committed
+                    CacheWriteOutcome.Committed(committedAtEpochMs)
                 }
             } finally {
                 commits.emitCacheWriteLockAttempt(writeLock)
@@ -118,16 +118,41 @@ internal class MediaCacheWrites(
         detail: MediaDetail,
         payload: String,
         responseReceivedAtEpochMs: Long,
-    ) {
+    ): Long {
+        val serverId = scope.serverId.value
+        val userId = scope.userId.value
+        val detailMediaId = ref.mediaId.value
+        val payloadVersion = CachedMediaDetailPayload.VERSION
+        val existingCachedAtEpochMs = cache.cachedMediaDetailQueries
+            .selectById(serverId, userId, detailMediaId)
+            .executeAsOneOrNull()
+            ?.cached_at_epoch_ms
+        val committedAtEpochMs = existingCachedAtEpochMs
+            ?.let { existing -> maxOf(responseReceivedAtEpochMs, existing + 1L) }
+            ?: responseReceivedAtEpochMs
         cache.cachedMediaDetailQueries.insertOrReplace(
-            server_id = scope.serverId.value, user_id = scope.userId.value, media_id = ref.mediaId.value,
-            payload = payload, payload_version = CachedMediaDetailPayload.VERSION,
-            cached_at_epoch_ms = responseReceivedAtEpochMs,
+            server_id = serverId, user_id = userId, media_id = detailMediaId,
+            payload = payload, payload_version = payloadVersion,
+            cached_at_epoch_ms = committedAtEpochMs,
+        )
+        cache.cachedMediaDetailRefQueries.deleteByDetail(
+            server_id = serverId,
+            user_id = userId,
+            detail_media_id = detailMediaId,
+        )
+        insertDetailRefs(
+            serverId = serverId,
+            userId = userId,
+            detailMediaId = detailMediaId,
+            seriesId = detail.seriesId?.value,
+            seasonIds = detail.seasons.map { it.id.value },
+            episodeIds = detail.episodes.map { it.id.value },
+            payloadVersion = payloadVersion,
         )
         writeCachedUserStates(
             scope = scope,
             inputs = buildList {
-                add(CachedUserStateInput(ref.mediaId.value, detail.watchedState, detail.isFavorite))
+                add(CachedUserStateInput(detailMediaId, detail.watchedState, detail.isFavorite))
                 detail.seasons.mapTo(this) { season ->
                     CachedUserStateInput(season.id.value, season.watchedState, season.isFavorite,
                         unplayedItemCount = season.unplayedItemCount, replaceUnplayedItemCount = true)
@@ -139,6 +164,7 @@ internal class MediaCacheWrites(
             now = responseReceivedAtEpochMs,
             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
         )
+        return committedAtEpochMs
     }
 
     /**
@@ -165,15 +191,21 @@ internal class MediaCacheWrites(
                         )
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
                     }
-                    val now = responseReceivedAtEpochMs
-                    cache.transaction {
+                    val committedAtEpochMs = cache.transactionWithResult {
+                        val existingCachedAtEpochMs = cache.cachedPersonDetailQueries
+                            .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
+                            .executeAsOneOrNull()
+                            ?.cached_at_epoch_ms
+                        val committedAt = existingCachedAtEpochMs
+                            ?.let { existing -> maxOf(responseReceivedAtEpochMs, existing + 1L) }
+                            ?: responseReceivedAtEpochMs
                         cache.cachedPersonDetailQueries.insertOrReplace(
                             server_id = scope.serverId.value,
                             user_id = scope.userId.value,
                             person_id = ref.personId.value,
                             payload = payload,
                             payload_version = CachedPersonDetailPayload.VERSION,
-                            cached_at_epoch_ms = now,
+                            cached_at_epoch_ms = committedAt,
                         )
                         writeCachedUserStates(
                             scope = scope,
@@ -184,11 +216,12 @@ internal class MediaCacheWrites(
                                     isFavorite = item.isFavorite,
                                 )
                             },
-                            now = now,
+                            now = responseReceivedAtEpochMs,
                             responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                         )
+                        committedAt
                     }
-                    CacheWriteOutcome.Committed
+                    CacheWriteOutcome.Committed(committedAtEpochMs)
                 }
             } finally {
                 commits.emitCacheWriteLockAttempt(writeLock)
@@ -419,47 +452,58 @@ internal class MediaCacheWrites(
      * canonical 选择偏好非 WatchHistory 来源）。
      */
     internal fun materializeEpisodeSummaryFromCachedSeries(scope: CacheScope, mediaId: MediaId): Boolean {
-        cache.cachedMediaDetailQueries
-            .selectByScope(scope.serverId.value, scope.userId.value)
+        ensureDetailRefsBackfilled(scope)
+        val detailMediaIds = cache.cachedMediaDetailRefQueries
+            .selectDetailMediaIdsByRef(
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                payload_version = CachedMediaDetailPayload.VERSION,
+                ref_media_id = mediaId.value,
+                ref_kind = CachedMediaDetailRefKind.Episode.name,
+            )
             .executeAsList()
-            .forEach { row ->
-                if (row.payload_version != CachedMediaDetailPayload.VERSION) return@forEach
-                val payload = try {
-                    json.decodeFromString<CachedMediaDetailPayload>(row.payload)
-                } catch (_: SerializationException) {
-                    return@forEach
-                } catch (_: IllegalArgumentException) {
-                    return@forEach
-                }
-                if (payload.type != MediaType.Series.name) return@forEach
-                val episode = payload.episodes.firstOrNull { it.id == mediaId.value } ?: return@forEach
-                val existingUserState = cache.cachedMediaUserStateQueries
-                    .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
-                    .executeAsOneOrNull()
-                val item = MediaItem(
-                    ref = MediaRef(scope.serverId, mediaId),
-                    title = episode.title,
-                    type = MediaType.Episode,
-                    libraryId = payload.libraryId?.let(::LibraryId),
-                    overview = episode.overview,
-                    runtime = episode.runtimeMs?.milliseconds,
-                    images = episode.images.mapNotNull { it.toDomain() },
-                    seriesRef = MediaRef(scope.serverId, MediaId(row.media_id)),
-                    seriesTitle = payload.title,
-                    seasonNumber = episode.seasonNumber,
-                    episodeNumber = episode.episodeNumber,
-                    isFavorite = existingUserState?.is_favorite == 1L,
-                )
-                writeCachedItems(
-                    scope = scope,
-                    cacheKey = "detail-episodes:" + scope.serverId.value + ":" + scope.userId.value + ":" + row.media_id,
-                    items = listOf(item),
-                    source = ItemCacheSource.Browse,
-                    responseReceivedAtEpochMs = row.cached_at_epoch_ms,
-                    replaceSnapshot = false,
-                )
-                return true
+        detailMediaIds.forEach { detailMediaId ->
+            val row = cache.cachedMediaDetailQueries
+                .selectById(scope.serverId.value, scope.userId.value, detailMediaId)
+                .executeAsOneOrNull()
+                ?: return@forEach
+            if (row.payload_version != CachedMediaDetailPayload.VERSION) return@forEach
+            val payload = try {
+                json.decodeFromString<CachedMediaDetailPayload>(row.payload)
+            } catch (_: SerializationException) {
+                return@forEach
+            } catch (_: IllegalArgumentException) {
+                return@forEach
             }
+            if (payload.type != MediaType.Series.name) return@forEach
+            val episode = payload.episodes.firstOrNull { it.id == mediaId.value } ?: return@forEach
+            val existingUserState = cache.cachedMediaUserStateQueries
+                .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId.value))
+                .executeAsOneOrNull()
+            val item = MediaItem(
+                ref = MediaRef(scope.serverId, mediaId),
+                title = episode.title,
+                type = MediaType.Episode,
+                libraryId = payload.libraryId?.let(::LibraryId),
+                overview = episode.overview,
+                runtime = episode.runtimeMs?.milliseconds,
+                images = episode.images.mapNotNull { it.toDomain() },
+                seriesRef = MediaRef(scope.serverId, MediaId(row.media_id)),
+                seriesTitle = payload.title,
+                seasonNumber = episode.seasonNumber,
+                episodeNumber = episode.episodeNumber,
+                isFavorite = existingUserState?.is_favorite == 1L,
+            )
+            writeCachedItems(
+                scope = scope,
+                cacheKey = "detail-episodes:" + scope.serverId.value + ":" + scope.userId.value + ":" + row.media_id,
+                items = listOf(item),
+                source = ItemCacheSource.Browse,
+                responseReceivedAtEpochMs = row.cached_at_epoch_ms,
+                replaceSnapshot = false,
+            )
+            return true
+        }
         return false
     }
 
@@ -481,8 +525,9 @@ internal class MediaCacheWrites(
             // timingTransaction 的收尾补偿关闭并标 interrupted，不走丢值。
             timing?.open(CommitTimingPhase.BodyRows)
             val locallyOwnedMediaIds = cache.cachedMediaLibraryMembershipQueries
-                .selectLocallyOwnedMediaIds(scope.serverId.value, scope.userId.value).executeAsList().toSet()
-            val detailProtectedMediaIds = detailProtectedMediaIds(scope).toSet()
+                .selectLocallyOwnedMediaIds(scope.serverId.value, scope.userId.value).executeAsList().toHashSet()
+            val personDetailProtectedMediaIds = personDetailProtectedMediaIds(scope)
+            val detailProtectedMediaIds = detailProtectedMediaIds(scope, personDetailProtectedMediaIds)
             // Local ownership is unbounded. Keep it out of SQL bind lists: SQLite has finite
             // host-parameter/statement limits. GC and version retirement query membership roots in SQL;
             // this set is only used by the existing in-memory snapshot-omission decisions.
@@ -492,8 +537,9 @@ internal class MediaCacheWrites(
                 .selectMediaIdsBySource(scope.serverId.value, scope.userId.value, cacheKey)
                 .executeAsList() else emptyList()
             val mediaIds = items.map { it.ref.mediaId.value }
+            val incomingMediaIdSet = HashSet<String>(mediaIds.size).apply { addAll(mediaIds) }
             val retiredMediaIds = previousMediaIds.filterNot {
-                it in mediaIds || it in locallyOwnedMediaIds || it in detailProtectedMediaIds
+                it in incomingMediaIdSet || it in locallyOwnedMediaIds || it in detailProtectedMediaIds
             }
             timing?.recordSize(LogContext.CACHE_TIMING_LOCALLY_OWNED_MEDIA_IDS_SIZE, locallyOwnedMediaIds.size)
             timing?.recordSize(LogContext.CACHE_TIMING_DETAIL_PROTECTED_MEDIA_IDS_SIZE, detailProtectedMediaIds.size)
@@ -525,10 +571,7 @@ internal class MediaCacheWrites(
             }
             if (replaceSnapshot) cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
             if (source == ItemCacheSource.WatchHistory) {
-                val removedMediaIds = previousMediaIds.filterNot {
-                    it in mediaIds || it in locallyOwnedMediaIds || it in detailProtectedMediaIds
-                }
-                removedMediaIds.executeInBatches { batch ->
+                retiredMediaIds.executeInBatches { batch ->
                     cache.cachedMediaImageQueries.deleteBySourceOwnerIds(
                         scope.serverId.value,
                         scope.userId.value,
@@ -579,10 +622,10 @@ internal class MediaCacheWrites(
                 // UserData.IsFavorite 在稀疏 UserData 中仍显式返回；因此 Browse/Latest/WatchHistory
                 // 都是收藏值稠密来源，回源时应以本次服务器值替换，而不是保留 NULL。未带
                 // EnableUserData 的 6 个查询构造器均不产出 MediaItem，本判据不推广到那些路径。
-                val userStateFavorite = if (responseIsCurrent) {
+                val userStateFavorite = if (responseIsCurrent || existingUserState.is_favorite == null) {
                     if (item.isFavorite) 1L else 0L
                 } else {
-                    existingUserState?.is_favorite
+                    existingUserState.is_favorite
                 }
                 cache.cachedMediaItemContributionQueries.insertOrReplace(
                     server_id = scope.serverId.value,
@@ -665,7 +708,7 @@ internal class MediaCacheWrites(
                 retireOlderQueryVersions(scope, cacheKey, detailProtectedMediaIds)
             }
             timing.measureOrRun(CommitTimingPhase.GcScopeTotal) {
-                deleteUnreferencedMediaItemsAndImages(scope, detailProtectedMediaIds.toList(), timing)
+                deleteUnreferencedMediaItemsAndImages(scope, personDetailProtectedMediaIds, timing)
             }
             // 这一条是事务体内那次全局 commits 清理；retireOlderQueryVersions 内部那条同名的
             // 计入 body_retire_versions，不在这里重复计。
@@ -786,10 +829,10 @@ internal class MediaCacheWrites(
                 } else {
                     existing?.last_played_epoch_ms
                 },
-                is_favorite = if (responseIsCurrent) {
+                is_favorite = if (responseIsCurrent || existing.is_favorite == null) {
                     if (input.isFavorite) 1L else 0L
                 } else {
-                    existing?.is_favorite
+                    existing.is_favorite
                 },
                 unplayed_item_count = if (input.replaceUnplayedItemCount) {
                     input.unplayedItemCount?.toLong()
@@ -854,19 +897,24 @@ internal class MediaCacheWrites(
 
     private fun deleteUnreferencedMediaItemsAndImages(
         scope: CacheScope,
-        detailProtectedMediaIds: List<String>,
+        extraDetailProtectedMediaIds: Collection<String> = emptyList(),
         timing: CacheCommitTiming? = null,
     ) {
-        // Media writes always use the protected form. The shared-root component always builds the
-        // database-side roots (CachedQueryResult + membership rows + Pending(Pending/InFlight); any
-        // member row is a GC root, P5o.1) and there is no fallback to the old unprotected queries —
-        // an empty detail set only means no extra per-id roots.
+        // Media writes always use the protected form. The shared-root component builds all
+        // database-side roots in SQL (CachedQueryResult + membership rows + Pending(Pending/InFlight)
+        // + CachedMediaDetailRef); ensureDetailRefsBackfilled has already run for this scope.
+        // CachedPersonDetail filmography roots are passed via extraDetailProtectedMediaIds (empty
+        // when no cached person details exist, keeping constant 6-statement SQL in that case).
         // CT.5d：保持的顺序仍是「三表删除 → 图片 GC → 外层 commit GC」，新增的只是 TEMP 根表的准备与
         // 销毁。三步删除的子阶段计时在组件内用同一个 timing 完成，这里不再重复外包；TEMP 准备/销毁的
         // 耗时不计入任何子项，落在 GcScopeTotal 的余项 gc_scope_other 里。
         sharedScopeMediaGc.deleteUnreferencedMediaRows(
             scope = scope,
-            detailProtectedMediaIds = detailProtectedMediaIds,
+            detailProtectedMediaIds = if (extraDetailProtectedMediaIds.isEmpty()) {
+                emptyList()
+            } else {
+                extraDetailProtectedMediaIds.toList()
+            },
             timing = timing,
         )
         timing.measureOrRun(CommitTimingPhase.GcImage) { deleteUnreferencedImages(scope) }
@@ -887,36 +935,26 @@ internal class MediaCacheWrites(
         )
     }
 
-    private fun detailProtectedMediaIds(scope: CacheScope): List<String> = buildSet {
-        cache.cachedMediaDetailQueries
-            .selectByScope(scope.serverId.value, scope.userId.value)
+    private fun detailProtectedMediaIds(
+        scope: CacheScope,
+        personDetailProtectedMediaIds: Set<String> = personDetailProtectedMediaIds(scope),
+    ): Set<String> {
+        ensureDetailRefsBackfilled(scope)
+        val protectedIds = cache.cachedMediaDetailRefQueries
+            .selectDistinctRefMediaIdsByScopeAndVersion(
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                payload_version = CachedMediaDetailPayload.VERSION,
+            )
             .executeAsList()
-            .forEach { row ->
-                if (row.payload_version != CachedMediaDetailPayload.VERSION) return@forEach
-                val payload = try {
-                    json.decodeFromString<CachedMediaDetailPayload>(row.payload)
-                } catch (error: SerializationException) {
-                    logger?.log(
-                        LogLevel.Warning,
-                        cacheLogTag,
-                        "详情缓存根解码失败: ${row.media_id}",
-                        error,
-                    )
-                    return@forEach
-                } catch (error: IllegalArgumentException) {
-                    logger?.log(
-                        LogLevel.Warning,
-                        cacheLogTag,
-                        "详情缓存根格式无效: ${row.media_id}",
-                        error,
-                    )
-                    return@forEach
-                }
-                add(row.media_id)
-                payload.seriesId?.let(::add)
-                payload.seasons.mapTo(this) { it.id }
-                payload.episodes.mapTo(this) { it.id }
-            }
+            .toHashSet()
+        if (personDetailProtectedMediaIds.isNotEmpty()) {
+            protectedIds.addAll(personDetailProtectedMediaIds)
+        }
+        return protectedIds
+    }
+
+    private fun personDetailProtectedMediaIds(scope: CacheScope): Set<String> = buildSet {
         cache.cachedPersonDetailQueries
             .selectByScope(scope.serverId.value, scope.userId.value)
             .executeAsList()
@@ -944,7 +982,98 @@ internal class MediaCacheWrites(
                 payload.movies.mapTo(this) { it.mediaId }
                 payload.series.mapTo(this) { it.mediaId }
             }
-    }.toList()
+    }
+
+    private fun ensureDetailRefsBackfilled(scope: CacheScope) {
+        val serverId = scope.serverId.value
+        val userId = scope.userId.value
+        val version = CachedMediaDetailPayload.VERSION
+        val unindexed = cache.cachedMediaDetailRefQueries
+            .selectUnindexedDetailsByScopeAndVersion(serverId, userId, version)
+            .executeAsList()
+        if (unindexed.isEmpty()) return
+        unindexed.forEach { row ->
+            val payload = try {
+                json.decodeFromString<CachedMediaDetailPayload>(row.payload)
+            } catch (error: SerializationException) {
+                logger?.log(
+                    LogLevel.Warning,
+                    cacheLogTag,
+                    "详情缓存根解码失败: ${row.media_id}",
+                    error,
+                )
+                return@forEach
+            } catch (error: IllegalArgumentException) {
+                logger?.log(
+                    LogLevel.Warning,
+                    cacheLogTag,
+                    "详情缓存根格式无效: ${row.media_id}",
+                    error,
+                )
+                return@forEach
+            }
+            cache.cachedMediaDetailRefQueries.deleteByDetail(serverId, userId, row.media_id)
+            insertDetailRefs(
+                serverId = serverId,
+                userId = userId,
+                detailMediaId = row.media_id,
+                seriesId = payload.seriesId,
+                seasonIds = payload.seasons.map { it.id },
+                episodeIds = payload.episodes.map { it.id },
+                payloadVersion = row.payload_version,
+            )
+        }
+    }
+
+    private fun insertDetailRefs(
+        serverId: String,
+        userId: String,
+        detailMediaId: String,
+        seriesId: String?,
+        seasonIds: List<String>,
+        episodeIds: List<String>,
+        payloadVersion: Long,
+    ) {
+        val queries = cache.cachedMediaDetailRefQueries
+        queries.insertOrReplace(
+            server_id = serverId,
+            user_id = userId,
+            detail_media_id = detailMediaId,
+            ref_media_id = detailMediaId,
+            ref_kind = CachedMediaDetailRefKind.Self.name,
+            payload_version = payloadVersion,
+        )
+        if (seriesId != null) {
+            queries.insertOrReplace(
+                server_id = serverId,
+                user_id = userId,
+                detail_media_id = detailMediaId,
+                ref_media_id = seriesId,
+                ref_kind = CachedMediaDetailRefKind.Series.name,
+                payload_version = payloadVersion,
+            )
+        }
+        seasonIds.forEach { seasonId ->
+            queries.insertOrReplace(
+                server_id = serverId,
+                user_id = userId,
+                detail_media_id = detailMediaId,
+                ref_media_id = seasonId,
+                ref_kind = CachedMediaDetailRefKind.Season.name,
+                payload_version = payloadVersion,
+            )
+        }
+        episodeIds.forEach { episodeId ->
+            queries.insertOrReplace(
+                server_id = serverId,
+                user_id = userId,
+                detail_media_id = detailMediaId,
+                ref_media_id = episodeId,
+                ref_kind = CachedMediaDetailRefKind.Episode.name,
+                payload_version = payloadVersion,
+            )
+        }
+    }
 
     private fun deleteUnreferencedImages(scope: CacheScope) {
         cache.cachedMediaImageQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
@@ -953,6 +1082,13 @@ internal class MediaCacheWrites(
     private enum class CachedImageSourceKind {
         Libraries,
         Genres,
+    }
+
+    private enum class CachedMediaDetailRefKind {
+        Self,
+        Series,
+        Season,
+        Episode,
     }
 
 }

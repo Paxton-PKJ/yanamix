@@ -6,7 +6,7 @@ Accepted（用户 2026-08-26 逐条讨论后批准，与 [ADR-0055](0055-cross-s
 
 - 兑现 [ADR-0053](0053-details-page-cache-first-summary-and-favorite-column.md) 「已知未覆盖」里
   「详情页下半页仍必等一次网络往返」这一项。
-- 沿用 [ADR-0045](0045-cache-identity-and-snapshot-semantics.md) 的 `CacheScope(serverId, userId)`
+- 沿用 [ADR-0045](0045-cache-and-image-loading-identity-lifecycle.md) 的 `CacheScope(serverId, userId)`
   与「快照不自洽即整份作废」纪律；**不改** §3 的 reference-safe cleanup。
 - 沿用 [ADR-0051](0051-repository-storage-off-main-thread.md)：本表读写同样在 `storageContext` 上。
 - 关联变更提案 [`stage-8-page-entry-cache-first-first-paint.md`](../stages/changes/stage-8-page-entry-cache-first-first-paint.md)。

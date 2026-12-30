@@ -1255,6 +1255,171 @@ class PendingOperationSynchronizerTest {
         syncScope.cancel()
     }
 
+    @Test
+    fun cancellingLastBlockedPendingRowClearsBlockedScopeWhileKeepingOtherBlockedServers() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens)
+        val datasource = MultiServerDatasource().apply {
+            favoriteFailures["server-1"] = DatasourceError.InvalidSession("expired-1")
+            favoriteFailures["server-2"] = DatasourceError.InvalidSession("expired-2")
+        }
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        synchronizer.start()
+
+        val firstServer1Op = store.enqueue(
+            PendingOperationInput("server-1", "user-1", "media-1", PendingOperationKind.SetFavorite, "true"),
+        )
+        val secondServer1Op = store.enqueue(
+            PendingOperationInput("server-1", "user-1", "media-2", PendingOperationKind.SetFavorite, "true"),
+        )
+        store.enqueue(
+            PendingOperationInput("server-2", "user-2", "media-3", PendingOperationKind.SetFavorite, "true"),
+        )
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("server-1", "server-2"), synchronizer.blockedServers.value)
+
+        // Cancelling only one of two blocked rows on server-1 must keep server-1 blocked.
+        assertTrue(store.cancelPending(firstServer1Op.id))
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("server-1", "server-2"), synchronizer.blockedServers.value)
+
+        // Cancelling the last remaining Pending row on server-1 prunes its BlockedScope while leaving server-2 blocked.
+        assertTrue(store.cancelPending(secondServer1Op.id))
+        testScheduler.advanceUntilIdle()
+        assertFalse(synchronizer.isBlocked(ServerId("server-1")))
+        assertEquals(setOf("server-2"), synchronizer.blockedServers.value)
+
+        // Verify blockedScopes itself was pruned: a new operation for (server-1, user-1) drains without onSessionUpdated.
+        datasource.favoriteFailures["server-1"] = null
+        val callsBeforeNewEnqueue = datasource.favoriteCalls["server-1"] ?: 0
+        store.enqueue(
+            PendingOperationInput("server-1", "user-1", "media-4", PendingOperationKind.SetFavorite, "true"),
+        )
+        testScheduler.advanceUntilIdle()
+        assertEquals(callsBeforeNewEnqueue + 1, datasource.favoriteCalls["server-1"])
+        assertTrue(store.pendingOperations().none { it.serverId == "server-1" })
+        assertEquals(setOf("server-2"), synchronizer.blockedServers.value)
+
+        synchronizer.stop()
+        syncScope.cancel()
+    }
+
+    @Test
+    fun clearQueueClearsBlockedServersForClearedScopeOnly() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens)
+        val datasource = MultiServerDatasource().apply {
+            favoriteFailures["server-1"] = DatasourceError.InvalidSession("expired-1")
+            favoriteFailures["server-2"] = DatasourceError.InvalidSession("expired-2")
+        }
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        synchronizer.start()
+
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput("server-2", "user-2", "media-2", PendingOperationKind.SetFavorite, "true"))
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("server-1", "server-2"), synchronizer.blockedServers.value)
+
+        assertEquals(1, store.clearQueue(serverId = "server-1"))
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("server-2"), synchronizer.blockedServers.value)
+
+        assertEquals(1, store.clearQueue())
+        testScheduler.advanceUntilIdle()
+        assertEquals(emptySet(), synchronizer.blockedServers.value)
+
+        // Verify blockedScopes was pruned for server-2 as well.
+        datasource.favoriteFailures["server-2"] = null
+        val callsBeforeNewEnqueue = datasource.favoriteCalls["server-2"] ?: 0
+        store.enqueue(PendingOperationInput("server-2", "user-2", "media-3", PendingOperationKind.SetFavorite, "true"))
+        testScheduler.advanceUntilIdle()
+        assertEquals(callsBeforeNewEnqueue + 1, datasource.favoriteCalls["server-2"])
+        assertTrue(store.pendingOperations().isEmpty())
+
+        synchronizer.stop()
+        syncScope.cancel()
+    }
+
+    @Test
+    fun cancellingLoggedInUserBlockedRowUnblocksServerWhileKeepingOtherUserScopeBlocked() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        val datasource = MultiServerDatasource().apply {
+            favoriteFailures["server-1"] = DatasourceError.InvalidSession("expired")
+        }
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+        )
+        synchronizer.start()
+
+        val loggedInOp = store.enqueue(
+            PendingOperationInput("server-1", "user-1", "media-user-1", PendingOperationKind.SetFavorite, "true"),
+        )
+        store.enqueue(
+            PendingOperationInput("server-1", "user-2", "media-user-2", PendingOperationKind.SetFavorite, "true"),
+        )
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("server-1"), synchronizer.blockedServers.value)
+
+        // Cancelling user-1's row prunes (server-1, user-1); user-2's residual scope stays blocked without blocking user-1.
+        assertTrue(store.cancelPending(loggedInOp.id))
+        testScheduler.advanceUntilIdle()
+        assertFalse(synchronizer.isBlocked(ServerId("server-1")))
+        assertEquals(listOf("user-2"), store.pendingOperations().map { it.userId })
+
+        // Logging out user-1 makes the remaining blocked scope (user-2) visible on server-1 again.
+        settings.writeString(
+            "emby.servers",
+            "{\"servers\":[{\"id\":\"server-1\",\"name\":\"server-1\",\"type\":\"Emby\",\"baseUrl\":\"https://one.example.test\"}]}",
+        )
+        tokens.write(RealServerRepository.tokenKey(ServerId("server-1")), null)
+        synchronizer.drainOnce()
+        assertTrue(synchronizer.isBlocked(ServerId("server-1")))
+
+        synchronizer.stop()
+        syncScope.cancel()
+    }
+
     private suspend fun seedSessions(
         settings: MemorySettingsStore,
         tokens: MemoryTokenStore,

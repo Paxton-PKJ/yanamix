@@ -60,7 +60,7 @@ private enum class PlayerOptionMenu {
 @Composable
 internal fun PlayerOverlayControls(
     state: PlayerState,
-    position: PlayerPosition,
+    positionProvider: () -> PlayerPosition,
     // 本地可直接 Seek 的缓存区间（进度条缓存段）。来自后端的 BufferingChanged 事件，与 position
     // 是两条独立的事件流——位置事件不携带缓存信息，两者不可互相替代。
     cachedRanges: List<CachedRange>?,
@@ -111,7 +111,7 @@ internal fun PlayerOverlayControls(
             )
         }
         TimelineControl(
-            position = position,
+            positionProvider = positionProvider,
             cachedRanges = cachedRanges,
             onSeek = onSeek,
             contentColor = contentColor,
