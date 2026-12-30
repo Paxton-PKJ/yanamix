@@ -15,6 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.common_retry
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
@@ -58,7 +61,10 @@ fun ErrorState(
                 Spacer(modifier = Modifier.height(spacingM))
                 Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
                     if (onRetry != null) {
-                        YanamixButton(text = "重试", onClick = onRetry)
+                        YanamixButton(
+                            text = appStringResource(Res.string.common_retry),
+                            onClick = onRetry,
+                        )
                     }
                     secondary?.let { (text, onClick) ->
                         YanamixTonalButton(text = text, onClick = onClick)

@@ -31,6 +31,25 @@ import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.common_cancel
+import me.paxton.yanamix.ui.foundation.resources.server_add_fallback_route
+import me.paxton.yanamix.ui.foundation.resources.server_address_label
+import me.paxton.yanamix.ui.foundation.resources.server_default_port_hint
+import me.paxton.yanamix.ui.foundation.resources.server_delete_fallback_route
+import me.paxton.yanamix.ui.foundation.resources.server_field_required
+import me.paxton.yanamix.ui.foundation.resources.server_logging_in
+import me.paxton.yanamix.ui.foundation.resources.server_name_label
+import me.paxton.yanamix.ui.foundation.resources.server_name_placeholder
+import me.paxton.yanamix.ui.foundation.resources.server_password_label
+import me.paxton.yanamix.ui.foundation.resources.server_path_label
+import me.paxton.yanamix.ui.foundation.resources.server_path_placeholder
+import me.paxton.yanamix.ui.foundation.resources.server_port_label
+import me.paxton.yanamix.ui.foundation.resources.server_route_name_label
+import me.paxton.yanamix.ui.foundation.resources.server_test_connectivity
+import me.paxton.yanamix.ui.foundation.resources.server_testing_connection
+import me.paxton.yanamix.ui.foundation.resources.server_username_label
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 
 @Composable
@@ -93,7 +112,7 @@ fun ServerLoginDialog(
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 YanamixTextButton(
-                    text = "添加备选线路",
+                    text = appStringResource(Res.string.server_add_fallback_route),
                     onClick = {
                         alternateLines += ServerEndpointDraft(id = nextAlternateLineId)
                         nextAlternateLineId += 1
@@ -101,7 +120,7 @@ fun ServerLoginDialog(
                     enabled = !busy,
                 )
                 YanamixTextButton(
-                    text = "取消",
+                    text = appStringResource(Res.string.common_cancel),
                     onClick = onDismiss,
                     enabled = !busy,
                 )
@@ -144,8 +163,8 @@ fun ServerLoginDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val statusMessage = when {
-                operation == ServerManagementOperation.TestingConnection -> "正在测试连接…"
-                operation == ServerManagementOperation.LoggingIn -> "正在登录…"
+                operation == ServerManagementOperation.TestingConnection -> appStringResource(Res.string.server_testing_connection)
+                operation == ServerManagementOperation.LoggingIn -> appStringResource(Res.string.server_logging_in)
                 message != null -> message.text
                 else -> null
             }
@@ -163,10 +182,10 @@ fun ServerLoginDialog(
                 )
             }
             ServerEndpointFields(
-                nameLabel = "服务器名称",
+                nameLabel = appStringResource(Res.string.server_name_label),
                 name = serverName,
                 onNameChange = { serverName = it },
-                namePlaceholder = "选填，自动获取",
+                namePlaceholder = appStringResource(Res.string.server_name_placeholder),
                 address = serverAddress,
                 onAddressChange = { value ->
                     serverAddress = value
@@ -197,7 +216,7 @@ fun ServerLoginDialog(
                 RequiredServerTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = "用户名",
+                    label = appStringResource(Res.string.server_username_label),
                     touched = usernameTouched,
                     onBlur = { usernameTouched = true },
                     submitAttempted = submitAttempted,
@@ -206,7 +225,7 @@ fun ServerLoginDialog(
                 RequiredServerTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = "密码",
+                    label = appStringResource(Res.string.server_password_label),
                     touched = passwordTouched,
                     onBlur = { passwordTouched = true },
                     submitAttempted = submitAttempted,
@@ -226,7 +245,7 @@ fun ServerLoginDialog(
                         path = line.path,
                     )
                     ServerEndpointFields(
-                        nameLabel = "线路名称",
+                        nameLabel = appStringResource(Res.string.server_route_name_label),
                         name = line.name,
                         onNameChange = { value ->
                             alternateLines[index] = alternateLines[index].copy(name = value)
@@ -331,19 +350,19 @@ private fun ServerEndpointFields(
             RequiredServerTextField(
                 value = address,
                 onValueChange = onAddressChange,
-                label = "服务器地址",
+                label = appStringResource(Res.string.server_address_label),
                 touched = addressTouched,
                 onBlur = onAddressBlur,
                 submitAttempted = submitAttempted,
                 // 默认端口提示复用地址框恒定保留的 supporting text 槽位（见 RequiredServerTextField 注释），
                 // 因此识别到 http / https 时提示只是在既有间隙里出现 / 消失，不会新增一行把弹窗撑高。
-                supportingHint = defaultPort?.let { "默认 $it，可覆盖" },
+                supportingHint = defaultPort?.let { appStringResource(Res.string.server_default_port_hint, it) },
                 modifier = Modifier.weight(1f),
             )
             RequiredServerTextField(
                 value = port,
                 onValueChange = onPortChange,
-                label = "端口",
+                label = appStringResource(Res.string.server_port_label),
                 touched = portTouched,
                 onBlur = onPortBlur,
                 placeholder = defaultPort,
@@ -354,13 +373,13 @@ private fun ServerEndpointFields(
         YanamixTextField(
             value = path,
             onValueChange = onPathChange,
-            label = "路径",
-            placeholder = "选填，无则留空",
+            label = appStringResource(Res.string.server_path_label),
+            placeholder = appStringResource(Res.string.server_path_placeholder),
             modifier = Modifier.fillMaxWidth().lockGrownHeight(),
         )
         if (showTestButton) {
             YanamixButton(
-                text = "测试连通性",
+                text = appStringResource(Res.string.server_test_connectivity),
                 onClick = onTestConnection,
                 enabled = testButtonEnabled,
                 modifier = Modifier.fillMaxWidth(),
@@ -405,7 +424,7 @@ private fun RequiredServerTextField(
         // supportingHint，两者都没有时用占位空行顶住），使弹窗高度不随报错切换、失焦或提示出现 / 消失变化；
         // 尺寸变化只来自显式增删备选线路。
         supportingText = when {
-            showError -> "必填"
+            showError -> appStringResource(Res.string.server_field_required)
             !supportingHint.isNullOrBlank() -> supportingHint
             else -> " "
         },
@@ -450,7 +469,7 @@ private fun AlternateLineDivider(
     ) {
         HorizontalDivider(modifier = Modifier.weight(1f))
         YanamixTextButton(
-            text = "删除备选线路",
+            text = appStringResource(Res.string.server_delete_fallback_route),
             onClick = onDelete,
         )
     }

@@ -1,5 +1,10 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.player_generic_error
+import me.paxton.yanamix.ui.foundation.resources.player_no_media_prepared
+
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -321,12 +326,16 @@ fun VideoPlayerUi(
                 // 页面锁定＝全页只剩视频与解除按钮：错误 / 空媒体这两个**业务呈现**锁定时不画（业务状态仍
                 // 保留在 playerState / playerError 里，解锁后按最新值重现）。`else` 分支（视频 surface）的
                 // 条件与组合调用点不随锁态改变，故锁定不重建、不重绑视频画面。
-                media == null -> if (!pageLock.isLocked) EmptyState(message = "未准备播放媒体")
+                media == null -> if (!pageLock.isLocked) {
+                    EmptyState(message = appStringResource(Res.string.player_no_media_prepared))
+                }
                 // 内部错误态在锁定时不呈现，但**必须继续走 `else` 的 surface 调用点**：若此处照常返回
                 // ErrorState，锁态下的 playerState.Error 会让视频 surface 被卸载（进而解锁时重绑），违背
                 // 「锁定不重建、不重绑画面」。未锁定时保持历史语义——错误页替换播放器。
                 playerState == PlayerState.Error && !pageLock.isLocked -> ErrorState(
-                    message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
+                    message = playerError?.message
+                        ?: commandError?.message
+                        ?: appStringResource(Res.string.player_generic_error),
                 )
                 else -> PlatformPlayerSurfaceContent(
                 player = player,

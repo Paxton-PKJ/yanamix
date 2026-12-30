@@ -1,5 +1,12 @@
 package me.paxton.yanamix.appshell
 
+import me.paxton.yanamix.ui.foundation.i18n.resolveAppString
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.nav_library
+import me.paxton.yanamix.ui.foundation.resources.nav_search
+import me.paxton.yanamix.ui.foundation.resources.nav_servers
+import me.paxton.yanamix.ui.foundation.resources.nav_settings
+
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Dns
@@ -63,20 +70,20 @@ internal fun appNavigationItemsWithSyncBadge(
     // 聚合模式开启时，搜索入口更名为“聚合搜索”（ADR-0042 聚合搜索 surface）。新增文案经 appShellStrings 走 i18n 分支。
     YanamixNavigationItem(
         id = NavId.Search,
-        label = if (aggregationEnabled) appShellStrings().aggregateSearch else "搜索",
+        label = if (aggregationEnabled) appShellStrings().aggregateSearch else resolveAppString(Res.string.nav_search),
         icon = Icons.Filled.Search,
         selected = activeTab == NavTab.Search,
         placement = YanamixNavigationPlacement.Top,
     ),
     YanamixNavigationItem(
         id = NavId.ServerManagement,
-        label = "服务器",
+        label = resolveAppString(Res.string.nav_servers),
         icon = Icons.Filled.Dns,
         selected = activeTab == NavTab.ServerManagement,
     ),
     YanamixNavigationItem(
         id = NavId.Library,
-        label = "媒体库",
+        label = resolveAppString(Res.string.nav_library),
         icon = Icons.Filled.VideoLibrary,
         selected = activeTab == NavTab.Library,
     ),
@@ -113,7 +120,7 @@ internal fun appNavigationItemsWithSyncBadge(
     ),
     YanamixNavigationItem(
         id = NavId.Settings,
-        label = "设置",
+        label = resolveAppString(Res.string.nav_settings),
         icon = Icons.Filled.Settings,
         selected = activeTab == NavTab.Settings,
         placement = YanamixNavigationPlacement.Bottom,

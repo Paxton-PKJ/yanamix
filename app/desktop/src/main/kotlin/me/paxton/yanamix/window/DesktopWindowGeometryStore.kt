@@ -126,7 +126,7 @@ internal object DesktopWindowGeometryStore {
                     properties.store(output, "Yanamix desktop window geometry")
                 }
             }.onFailure { error ->
-                System.err.println("保存桌面窗口几何失败（key=${key.ifEmpty { "main" }}）：${error.message}")
+                System.err.println("Failed to save desktop window geometry (key=${key.ifEmpty { "main" }}): ${error.message}")
             }
         }
     }

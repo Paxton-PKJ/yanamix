@@ -1,5 +1,14 @@
 package me.paxton.yanamix.feature.details
 
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.common_default
+import me.paxton.yanamix.ui.foundation.resources.common_off
+import me.paxton.yanamix.ui.foundation.resources.details_track_audio
+import me.paxton.yanamix.ui.foundation.resources.details_track_segment_format
+import me.paxton.yanamix.ui.foundation.resources.details_track_subtitle
+import me.paxton.yanamix.ui.foundation.resources.details_track_version
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -124,14 +133,21 @@ internal fun TrackSegmentedPicker(
         )
     } ?: emptyList()
 
+    val versionLabel = appStringResource(Res.string.details_track_version, language = appDisplayLanguage)
+    val audioLabel = appStringResource(Res.string.details_track_audio, language = appDisplayLanguage)
+    val subtitleLabel = appStringResource(Res.string.details_track_subtitle, language = appDisplayLanguage)
+    val defaultTrackLabel = appStringResource(Res.string.common_default, language = appDisplayLanguage)
+    val offTrackLabel = appStringResource(Res.string.common_off, language = appDisplayLanguage)
+
     // Ready 相位的真实分段：仅保留有数据的段（版本需 sources 非空；音轨需有音轨；字幕需有字幕，无字幕时整段隐藏）。
     // 段 lambda 在 RowScope 上下文中执行，weight(1f) 在此处构建后传入段按钮（段按钮自身无 RowScope 接收者）。
     val readySegments: List<@Composable RowScope.() -> Unit> = buildList {
         if (sources.isNotEmpty() && selectedSource != null) {
             add {
                 TrackSegmentButton(
-                    label = "版本",
+                    label = versionLabel,
                     selectedLabel = selectedSource.versionTitle(versionDisplayNames),
+                    appDisplayLanguage = appDisplayLanguage,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     // 缓存态只能看不能选（ADR-0057）：标签是真的，但一次选择会写 preferredSourceId
                     // 并影响真实播放，而缓存里的 source id 可能已经不在服务器上。
@@ -150,8 +166,10 @@ internal fun TrackSegmentedPicker(
         if (audioOptions.isNotEmpty()) {
             add {
                 TrackSegmentButton(
-                    label = "音轨",
-                    selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label ?: "默认",
+                    label = audioLabel,
+                    selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label
+                        ?: defaultTrackLabel,
+                    appDisplayLanguage = appDisplayLanguage,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = selectionEnabled,
                 ) { onDismiss ->
@@ -167,14 +185,15 @@ internal fun TrackSegmentedPicker(
         if (subtitleOptions.isNotEmpty()) {
             add {
                 TrackSegmentButton(
-                    label = "字幕",
+                    label = subtitleLabel,
                     selectedLabel = subtitleOptions.firstOrNull { it.id == selectedSubtitleTrackId }?.label
-                        ?: if (selectedSubtitleTrackId == null) "关闭" else "默认",
+                        ?: if (selectedSubtitleTrackId == null) offTrackLabel else defaultTrackLabel,
+                    appDisplayLanguage = appDisplayLanguage,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = selectionEnabled,
                 ) { onDismiss ->
                     YanamixDropdownMenuItem(
-                        text = "关闭",
+                        text = offTrackLabel,
                         onClick = { onDismiss(); onSelectSubtitleTrack(null) },
                     )
                     subtitleOptions.forEach { option ->
@@ -199,11 +218,12 @@ internal fun TrackSegmentedPicker(
     val unavailableLabel = trackUnavailableLabel(appDisplayLanguage)
     val segments: List<@Composable RowScope.() -> Unit> = when (phase) {
         CapsulePhase.Ready, CapsulePhase.CachedPreview -> readySegments
-        else -> listOf("版本", "音轨", "字幕").map { label ->
+        else -> listOf(versionLabel, audioLabel, subtitleLabel).map { label ->
             {
                 TrackSegmentButton(
                     label = label,
                     selectedLabel = unavailableLabel,
+                    appDisplayLanguage = appDisplayLanguage,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = false,
                     loading = phase == CapsulePhase.Loading,
@@ -276,6 +296,7 @@ internal fun capsuleOutlineColor(): Color = MaterialTheme.colorScheme.outlineVar
 private fun TrackSegmentButton(
     label: String,
     selectedLabel: String,
+    appDisplayLanguage: AppDisplayLanguage,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     loading: Boolean = false,
@@ -291,7 +312,16 @@ private fun TrackSegmentButton(
     ) {
         // Loading↔文字、以及文字内容变化都在段内 crossfade：spinner→文字不闪切，选中标签变化平滑淡换（问题①③）。
         // key 用 loading + 完整文案，任一变化即触发一次淡入淡出；宽度伸缩交给外层 Row 的 animateContentSize。
-        val content = if (loading) null else "$label：$selectedLabel"
+        val content = if (loading) {
+            null
+        } else {
+            appStringResource(
+                Res.string.details_track_segment_format,
+                label,
+                selectedLabel,
+                language = appDisplayLanguage,
+            )
+        }
         AnimatedContent(
             targetState = content,
             transitionSpec = { fadeIn() togetherWith fadeOut() },

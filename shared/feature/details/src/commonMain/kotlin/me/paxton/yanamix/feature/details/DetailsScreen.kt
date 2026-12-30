@@ -55,7 +55,13 @@ import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationRecord
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.details_loading
+import me.paxton.yanamix.ui.foundation.resources.details_section_cast
+import me.paxton.yanamix.ui.foundation.resources.details_section_episodes
+import me.paxton.yanamix.ui.foundation.resources.details_section_seasons
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.isFrostedPageBackgroundActive
@@ -134,7 +140,7 @@ fun DetailsScreen(
         }
     }
     when (state) {
-        is DetailsUiState.Loading -> LoadingState(message = "正在加载详情…")
+        is DetailsUiState.Loading -> LoadingState(message = appStringResource(Res.string.details_loading))
         is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is DetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
@@ -402,7 +408,7 @@ private fun DetailsContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacingL),
                 ) {
-                    SectionTitle("剧集")
+                    SectionTitle(appStringResource(Res.string.details_section_episodes))
                     EpisodeJumpCapsule(
                         episodes = state.seasonEpisodes,
                         selectedEpisodeRef = state.selectedEpisodeRef,
@@ -464,7 +470,7 @@ private fun DetailsContent(
 
             if (detail.type == MediaType.Series && detail.seasons.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionTitle("季", modifier = horizontal)
+                SectionTitle(appStringResource(Res.string.details_section_seasons), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 SeasonRail(
                     seasons = detail.seasons,
@@ -482,7 +488,7 @@ private fun DetailsContent(
 
             if (detail.credits.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionTitle("演职人员", modifier = horizontal)
+                SectionTitle(appStringResource(Res.string.details_section_cast), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 CreditRail(
                     credits = detail.credits,

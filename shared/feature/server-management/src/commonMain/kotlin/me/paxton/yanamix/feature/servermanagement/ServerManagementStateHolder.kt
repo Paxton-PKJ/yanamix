@@ -24,6 +24,13 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.i18n.resolveAppString
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.server_connection_test_success
+import me.paxton.yanamix.ui.foundation.resources.server_record_rollback_failed
+import me.paxton.yanamix.ui.foundation.resources.server_rollback_prefix
+import me.paxton.yanamix.ui.foundation.resources.server_signed_out
+import me.paxton.yanamix.ui.foundation.resources.server_token_rollback_failed
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -109,16 +116,17 @@ class ServerManagementStateHolder(
             when (val result = serverRepo.testConnection(serverUrl)) {
                 is DomainResult.Success -> {
                     val latest = currentContent() ?: previous
+                    val successText = resolveAppString(Res.string.server_connection_test_success)
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
                         dialogMessage = ServerManagementDialogMessage(
-                            text = "连接测试成功",
+                            text = successText,
                             type = ServerManagementDialogMessageType.Success,
                         ),
                     ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
                         dialogMessage = ServerManagementDialogMessage(
-                            text = "连接测试成功",
+                            text = successText,
                             type = ServerManagementDialogMessageType.Success,
                         ),
                     )
@@ -213,7 +221,7 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.logout(server.id)) {
                 is DomainResult.Success -> {
-                    load(message = "已退出登录")
+                    load(message = resolveAppString(Res.string.server_signed_out))
                     onLoggedOut()
                 }
                 is DomainResult.Failure -> {
@@ -1059,9 +1067,9 @@ private fun logoutFailedMessage(error: DomainError): String {
 }
 
 private fun String.toSimplifiedChineseLogoutStorageDiagnostic(): String =
-    replace("; rollback: ", "；回滚失败：")
-        .replace("token rollback failed: ", "令牌回滚失败：")
-        .replace("server rollback failed: ", "服务器记录回滚失败：")
+    replace("; rollback: ", resolveAppString(Res.string.server_rollback_prefix, AppDisplayLanguage.SimplifiedChinese))
+        .replace("token rollback failed: ", resolveAppString(Res.string.server_token_rollback_failed, AppDisplayLanguage.SimplifiedChinese))
+        .replace("server rollback failed: ", resolveAppString(Res.string.server_record_rollback_failed, AppDisplayLanguage.SimplifiedChinese))
 
 private fun serverOrderSaveFailedMessage(error: DomainError): String {
     val detail = error.toDisplayMessage()

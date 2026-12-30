@@ -33,6 +33,9 @@ jobs:
       - name: Test all CI Python helpers
         shell: pwsh
         run: python -m unittest discover -s tools/ci -v
+      - name: Check UI i18n string resources and hardcoded CJK literals
+        shell: pwsh
+        run: python tools/ci/check_ui_i18n.py
       - id: scope
         shell: pwsh
         env:
@@ -68,7 +71,7 @@ jobs:
         id: gradle
         run: |
           $tasks = if ($env:VERIFY_TARGET -eq 'desktop') {
-            'desktopTest', ':app:desktop:test',
+            ':checkUiI18n', 'desktopTest', ':app:desktop:test',
             ':shared:danmaku:danmaku-ui:desktopAtlasDrawTypePreparationTest'
           } else {
             '--no-configuration-cache', '--init-script', 'tools/ci/build-model.init.gradle',

@@ -1,7 +1,16 @@
 package me.paxton.yanamix.appshell
 
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.resolveAppString
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_emby_stage_combined
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_fake_data_stage_combined
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_fake_player_stage
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_mediamp_android_stage
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_mediamp_desktop_stage
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_platform_android
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_platform_android_tv
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_platform_desktop
+import me.paxton.yanamix.ui.foundation.resources.diagnostics_platform_fake
 
 data class PlayerBackendDiagnosticsConfig(
     val playerBackend: String,
@@ -10,25 +19,17 @@ data class PlayerBackendDiagnosticsConfig(
     companion object {
         fun fake(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
             playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
-            stageDescription = "预览/测试装配使用假播放器。",
+            stageDescription = resolveAppString(Res.string.diagnostics_fake_player_stage),
         )
 
         fun mediamp(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
             playerBackend = "MediampMediaPlayer (video-player-backend-mediamp)",
-            stageDescription = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> "Windows 桌面使用 MediaMP mpv Render API 后端，视频渲染于主窗口 Compose 画布内。"
-                AppDisplayLanguage.TraditionalChinese -> "Windows 桌面使用 MediaMP mpv Render API 後端，影片繪製於主視窗 Compose 畫布內。"
-                else -> "Windows desktop uses the MediaMP mpv Render API backend, rendering video inside the main window's Compose canvas."
-            },
+            stageDescription = resolveAppString(Res.string.diagnostics_mediamp_desktop_stage),
         )
 
         fun mediampAndroid(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
             playerBackend = "AndroidMediampMediaPlayer (MediaMP ExoPlayer)",
-            stageDescription = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> "Android 手机与 TV 使用 MediaMP ExoPlayer 后端及其视频组件。"
-                AppDisplayLanguage.TraditionalChinese -> "Android 手機與 TV 使用 MediaMP ExoPlayer 後端及其影片元件。"
-                else -> "Android mobile and TV use the MediaMP ExoPlayer backend and its video surface."
-            },
+            stageDescription = resolveAppString(Res.string.diagnostics_mediamp_android_stage),
         )
     }
 }
@@ -48,7 +49,10 @@ data class DataDiagnosticsConfig(
             mediaDataSource = "FakeMediaRepository",
             playbackHistorySource = "FakePlaybackHistoryRepository",
             playerBackend = playerBackendDiagnosticsConfig.playerBackend,
-            stageDescription = "预览/测试装配使用假数据。${playerBackendDiagnosticsConfig.stageDescription}",
+            stageDescription = resolveAppString(
+                Res.string.diagnostics_fake_data_stage_combined,
+                playerBackendDiagnosticsConfig.stageDescription,
+            ),
         )
 
         fun emby(
@@ -58,11 +62,10 @@ data class DataDiagnosticsConfig(
             mediaDataSource = "RealMediaRepository + Emby datasource",
             playbackHistorySource = "FakePlaybackHistoryRepository",
             playerBackend = playerBackendDiagnosticsConfig.playerBackend,
-            stageDescription = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> "正式入口接入真实 Emby 数据源、播放业务 facade 与当前播放器后端。"
-                AppDisplayLanguage.TraditionalChinese -> "正式入口接入真實 Emby 資料來源、播放業務 facade 與目前播放器後端。"
-                else -> "The app uses the real Emby datasource, playback facade, and current player backend."
-            } + playerBackendDiagnosticsConfig.stageDescription,
+            stageDescription = resolveAppString(
+                Res.string.diagnostics_emby_stage_combined,
+                playerBackendDiagnosticsConfig.stageDescription,
+            ),
         )
     }
 }
@@ -77,7 +80,7 @@ data class PlatformDiagnosticsConfig(
 ) {
     companion object {
         fun fake(): PlatformDiagnosticsConfig = PlatformDiagnosticsConfig(
-            platformType = "内存假实现 (PlatformFakes)",
+            platformType = resolveAppString(Res.string.diagnostics_platform_fake),
             tokenStoreType = "FakeTokenStore",
             settingsStoreType = "FakeSettingsStore",
             secureStorageType = "FakeSecureStorage",
@@ -85,18 +88,23 @@ data class PlatformDiagnosticsConfig(
             fileSystemType = "FakeAppFileSystem",
         )
 
-        fun android(platformType: String = "Android 实现 (shared/platform/android)"): PlatformDiagnosticsConfig =
-            PlatformDiagnosticsConfig(
-                platformType = platformType,
-                tokenStoreType = "AndroidTokenStore",
-                settingsStoreType = "AndroidSettingsStore",
-                secureStorageType = "AndroidSecureStorage",
-                networkMonitorType = "AndroidNetworkMonitor",
-                fileSystemType = "AndroidAppFileSystem",
-            )
+        fun android(
+            platformType: String = resolveAppString(Res.string.diagnostics_platform_android),
+        ): PlatformDiagnosticsConfig = PlatformDiagnosticsConfig(
+            platformType = platformType,
+            tokenStoreType = "AndroidTokenStore",
+            settingsStoreType = "AndroidSettingsStore",
+            secureStorageType = "AndroidSecureStorage",
+            networkMonitorType = "AndroidNetworkMonitor",
+            fileSystemType = "AndroidAppFileSystem",
+        )
+
+        fun androidTv(): PlatformDiagnosticsConfig = android(
+            platformType = resolveAppString(Res.string.diagnostics_platform_android_tv),
+        )
 
         fun desktop(): PlatformDiagnosticsConfig = PlatformDiagnosticsConfig(
-            platformType = "Desktop 实现 (shared/platform/desktop)",
+            platformType = resolveAppString(Res.string.diagnostics_platform_desktop),
             tokenStoreType = "DesktopTokenStore",
             settingsStoreType = "DesktopSettingsStore",
             secureStorageType = "DesktopSecureStorage",

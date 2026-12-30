@@ -1,5 +1,12 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.window_close
+import me.paxton.yanamix.ui.foundation.resources.window_maximize
+import me.paxton.yanamix.ui.foundation.resources.window_minimize
+import me.paxton.yanamix.ui.foundation.resources.window_restore
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -73,7 +80,7 @@ fun YanamixDesktopWindowControlsOverlay(
         Row(verticalAlignment = Alignment.CenterVertically) {
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphMinimize,
-                contentDescription = "最小化窗口",
+                contentDescription = appStringResource(Res.string.window_minimize),
                 onBoundsChanged = { updateButtonBounds("min", it) },
                 onClick = onMinimize,
             )
@@ -83,13 +90,15 @@ fun YanamixDesktopWindowControlsOverlay(
                 } else {
                     DesktopWindowControlGlyphMaximize
                 },
-                contentDescription = if (isMaximized) "还原窗口" else "最大化窗口",
+                contentDescription = appStringResource(
+                    if (isMaximized) Res.string.window_restore else Res.string.window_maximize,
+                ),
                 onBoundsChanged = { updateButtonBounds("max", it) },
                 onClick = onToggleMaximize,
             )
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphClose,
-                contentDescription = "关闭窗口",
+                contentDescription = appStringResource(Res.string.window_close),
                 isClose = true,
                 onBoundsChanged = { updateButtonBounds("close", it) },
                 onClick = onClose,

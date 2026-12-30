@@ -1,5 +1,9 @@
 package me.paxton.yanamix.appshell
 
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.nav_open_server_management
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -96,7 +100,7 @@ internal fun ServerBoundContent(
 internal fun MissingServerContent(
     message: String,
     onOpenServerManagement: () -> Unit,
-    actionLabel: String = "打开服务器管理",
+    actionLabel: String = appStringResource(Res.string.nav_open_server_management),
 ) {
     EmptyState(
         message = message,

@@ -19,6 +19,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import me.paxton.yanamix.ui.foundation.i18n.appStringResource
+import me.paxton.yanamix.ui.foundation.resources.Res
+import me.paxton.yanamix.ui.foundation.resources.nav_open_navigation
 
 // 竖屏左上角「打开导航」汉堡浮层。返回按钮已下沉到各 NavDisplay 条目内部（PageBackAction），
 // 不再由本浮层承担；此处仅在根页（无返回、visible=true）显示汉堡，push 到子页时 fadeOut 交接。
@@ -39,14 +42,15 @@ internal fun PortraitNavigationAction(
         exit = fadeOut(),
         modifier = modifier,
     ) {
+        val openNavigationLabel = appStringResource(Res.string.nav_open_navigation)
         YanamixIconButton(
             onClick = onOpenNavigation,
-            contentDescription = "打开导航",
+            contentDescription = openNavigationLabel,
         ) {
             BadgedNavigationIcon(badge = badge, tagPrefix = PortraitNavigationBadgeTagPrefix) {
                 Icon(
                     imageVector = Icons.Filled.Menu,
-                    contentDescription = "打开导航",
+                    contentDescription = openNavigationLabel,
                 )
             }
         }
