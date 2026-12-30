@@ -96,7 +96,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             LaunchedEffect(player) {
                 onSurfaceError(
                     PlayerError.UnsupportedOperation(
-                        "Android MediaMP video output requires an injected videoSurface.",
+                        androidMissingVideoSurfaceErrorMessage(),
                     ),
                 )
             }
