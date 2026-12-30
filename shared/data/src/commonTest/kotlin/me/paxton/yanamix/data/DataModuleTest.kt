@@ -300,8 +300,11 @@ class DataModuleTest {
                     ),
                 ),
             )
-            // Offline start failure + stop must enqueue ReportStop inside withNewTrace.
+            // Offline start failure + actual local playback progress -> stop enqueues ReportStop inside withNewTrace.
             manager.reportStarted(prepared.value.ref, 1.minutes)
+            assertIs<DomainResult.Success<Unit>>(
+                manager.reportProgress(prepared.value.ref, 2.minutes, PlaybackProgressReportReason.Checkpoint),
+            )
             assertIs<DomainResult.Success<Unit>>(manager.reportStopped(prepared.value.ref, 5.minutes))
 
             val enqueued = logger.entries.single {

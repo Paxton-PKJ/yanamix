@@ -42,10 +42,36 @@ enum class PlaybackProgressReportReason {
 
 fun interface PlaybackProgressSink {
     suspend fun enqueue(report: PlaybackProgressReport): DomainResult<Unit>
+
+    suspend fun enqueue(
+        report: PlaybackProgressReport,
+        clientPlaybackSessionId: String?,
+    ): DomainResult<Unit> = enqueue(report)
 }
 
-fun interface PlaybackStopSink {
-    suspend fun enqueue(report: PlaybackStopReport): DomainResult<Unit>
+data class PlaybackStopReceipt(
+    val operationId: Long,
+    val serverId: me.paxton.yanamix.domain.id.ServerId,
+    val userId: UserId,
+    val clientPlaybackSessionId: String?,
+)
+
+interface PlaybackStopSink {
+    /**
+     * Durably persists the terminal stop intent locally. Must not wait for remote HTTP confirmation.
+     */
+    suspend fun enqueue(
+        report: PlaybackStopReport,
+        clientPlaybackSessionId: String? = null,
+    ): DomainResult<PlaybackStopReceipt>
+
+    /**
+     * Awaits the immediate server confirmation outcome of the specific stop operation represented
+     * by [receipt]. Invoked only for natural completion (Option A); must not wait for future retry
+     * backoff or network recovery.
+     */
+    suspend fun awaitConfirmation(receipt: PlaybackStopReceipt): DomainResult<Unit> =
+        DomainResult.Success(Unit)
 }
 
 data class PlaybackReportingPolicy(

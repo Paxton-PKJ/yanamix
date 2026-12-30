@@ -97,6 +97,7 @@ SELECT
     COALESCE(user_state.cached_at_epoch_ms, latest_op.created_at_epoch_ms) AS cached_at_epoch_ms,
     pending.watched_id,
     pending.progress_id,
+    progress_op.op_kind AS progress_kind,
     progress_op.payload AS progress_payload
 FROM scoped_pending AS pending
 LEFT JOIN CachedMediaUserState AS user_state

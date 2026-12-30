@@ -3,6 +3,7 @@ package me.paxton.yanamix.data.sync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -28,8 +29,13 @@ import me.paxton.yanamix.datasource.api.PlaybackProgressReport
 import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.retry.RetryBackoffSpec
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -78,17 +84,45 @@ class PendingOperationSynchronizer(
     private val clock: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
     private val backoffDelay: suspend (Duration) -> Unit = { duration -> delay(duration) },
     private val logger: AppLogger? = null,
+    private val dataChangeBus: DataChangeBus? = null,
 ) {
+    constructor(
+        store: PendingOperationStore,
+        datasource: MediaDatasource,
+        settingsStore: SettingsStore,
+        tokenStore: TokenStore,
+        networkMonitor: NetworkMonitor,
+        scope: CoroutineScope,
+        clock: () -> Long,
+        backoffDelay: suspend (Duration) -> Unit,
+        logger: AppLogger?,
+    ) : this(
+        store = store,
+        datasource = datasource,
+        settingsStore = settingsStore,
+        tokenStore = tokenStore,
+        networkMonitor = networkMonitor,
+        scope = scope,
+        clock = clock,
+        backoffDelay = backoffDelay,
+        logger = logger,
+        dataChangeBus = null,
+    )
+
     private val scope = scope.ownedChildScope()
 
     fun close() {
         scope.cancel()
         wakeups.close()
+        failAllStopWaiters(DomainError.ExternalFailure("PendingOperationSynchronizer closed."))
     }
 
     private val wakeups = Channel<Unit>(Channel.UNLIMITED)
     private var worker: Job? = null
     private var blockedServersRestored = false
+    private val stopConfirmationMutex = Mutex()
+    private val stopConfirmationWaiters = mutableMapOf<Long, MutableList<StopConfirmationWaiter>>()
+    private val completedStopOutcomes = mutableMapOf<Long, RecordedStopOutcome>()
 
     /**
      * 阻塞状态的唯一临界区：会话代际判定 + 阻塞键写入（[block]）与代际推进 + 清除（[onSessionUpdated]、
@@ -147,6 +181,89 @@ class PendingOperationSynchronizer(
     fun stop() {
         worker?.cancel()
         worker = null
+        failAllStopWaiters(DomainError.ExternalFailure("PendingOperationSynchronizer stopped."))
+    }
+
+    /**
+     * Waits for the server confirmation outcome of one specific queued [PendingOperationKind.ReportStop],
+     * bound to `(operationId, serverId, userId, clientPlaybackSessionId)`.
+     *
+     * Never waits across retry backoff or offline recovery: returns [DomainResult.Failure]
+     * immediately when offline, scope-blocked, failed, cancelled/missing, or upon entering retry.
+     * Handles the race where the synchronizer finishes the operation before this waiter registers.
+     */
+    suspend fun awaitStopConfirmation(key: StopConfirmationKey): DomainResult<Unit> {
+        val deferred = CompletableDeferred<StopConfirmationOutcome>()
+        val waiter = StopConfirmationWaiter(key, deferred)
+        val alreadyRecorded = stopConfirmationMutex.withLock {
+            val recorded = completedStopOutcomes[key.operationId]
+            if (recorded != null && recorded.matches(key)) {
+                recorded.outcome
+            } else {
+                stopConfirmationWaiters.getOrPut(key.operationId) { mutableListOf() }.add(waiter)
+                null
+            }
+        }
+        if (alreadyRecorded != null) {
+            return alreadyRecorded.toDomainResult()
+        }
+
+        try {
+            if (!networkMonitor.currentState.isOnline) {
+                return DomainResult.Failure(
+                    DomainError.NetworkFailure("Network is offline; stop report cannot be confirmed now."),
+                )
+            }
+            if (isScopeBlocked(key.serverId, key.userId)) {
+                return DomainResult.Failure(
+                    DomainError.Unauthorized("Server authentication is blocked until its session is updated."),
+                )
+            }
+            val row = store.operationById(key.operationId)
+            if (row == null) {
+                val recordedAfterCheck = stopConfirmationMutex.withLock {
+                    completedStopOutcomes[key.operationId]?.takeIf { it.matches(key) }?.outcome
+                }
+                return recordedAfterCheck?.toDomainResult()
+                    ?: DomainResult.Failure(
+                        DomainError.ExternalFailure("Queued stop operation is no longer active."),
+                    )
+            }
+            when (row.state) {
+                PendingOperationState.Failed -> {
+                    return DomainResult.Failure(
+                        DomainError.ExternalFailure(row.lastErrorDetail ?: "Queued stop operation failed."),
+                    )
+                }
+                PendingOperationState.Pending -> {
+                    if (row.lastErrorKind == blockedErrorKind) {
+                        return DomainResult.Failure(
+                            DomainError.Unauthorized(
+                                row.lastErrorDetail
+                                    ?: "Server authentication is blocked until its session is updated.",
+                            ),
+                        )
+                    }
+                    if (row.nextAttemptAtEpochMs != null && row.nextAttemptAtEpochMs > clock()) {
+                        return DomainResult.Failure(
+                            DomainError.NetworkFailure(
+                                row.lastErrorDetail ?: "Queued stop operation entered retry backoff.",
+                            ),
+                        )
+                    }
+                }
+                PendingOperationState.InFlight -> Unit
+            }
+            return deferred.await().toDomainResult()
+        } finally {
+            stopConfirmationMutex.withLock {
+                val list = stopConfirmationWaiters[key.operationId]
+                if (list != null) {
+                    list.remove(waiter)
+                    if (list.isEmpty()) stopConfirmationWaiters.remove(key.operationId)
+                }
+            }
+        }
     }
 
     fun isBlocked(serverId: ServerId): Boolean = serverId.value in _blockedServers.value
@@ -207,21 +324,38 @@ class PendingOperationSynchronizer(
             drainReadyBuckets()
             return
         }
-        if (logger == null) return
-        store.pendingOperations().forEach { operation ->
-            logOffline(operation, networkState.isOnline)
+        val pending = store.pendingOperations()
+        pending.forEach { operation ->
+            if (operation.kind == PendingOperationKind.ReportStop) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.NetworkFailure("NetworkMonitor reported offline before the stop report was sent."),
+                    ),
+                )
+            }
+            if (logger != null) {
+                logOffline(operation, networkState.isOnline)
+            }
         }
     }
 
     private suspend fun drainReadyBuckets() {
         val operations = store.pendingOperations()
         operations.filter { isScopeBlocked(it.serverId, it.userId) }.forEach { operation ->
+            val detail = operation.lastErrorDetail
+                ?: "Server authentication is blocked until its session is updated."
+            if (operation.kind == PendingOperationKind.ReportStop) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(DomainError.Unauthorized(detail)),
+                )
+            }
             logBlocked(
                 operation = operation,
                 status = LogContext.PENDING_OPERATION_STATUS_BLOCKED,
                 errorKind = operation.lastErrorKind ?: blockedErrorKind,
-                errorDetail = operation.lastErrorDetail
-                    ?: "Server authentication is blocked until its session is updated.",
+                errorDetail = detail,
             )
         }
         val buckets = operations
@@ -239,6 +373,14 @@ class PendingOperationSynchronizer(
                         // P5p.5a（ADR-0068 v1.13）：单条操作落库失败——异常已中断该桶的循环
                         // （停桶，与 Retry 停桶同形态，不改 FIFO）；其它桶继续。行保持 InFlight，
                         // 下一次唤醒经 recoverInFlight 重置后重发（HTTP 幂等）。
+                        if (e.operation.kind == PendingOperationKind.ReportStop) {
+                            publishStopOutcome(
+                                e.operation,
+                                StopConfirmationOutcome.NotConfirmed(
+                                    DomainError.StorageFailure(e.cause?.message ?: e.message ?: "Stop commit failed."),
+                                ),
+                            )
+                        }
                         logCommitFailed(e.operation, e.cause ?: e)
                     }
                 }
@@ -256,10 +398,29 @@ class PendingOperationSynchronizer(
             )
         }
         if (existingBlock != null) {
+            if (operation.kind == PendingOperationKind.ReportStop) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.Unauthorized(
+                            existingBlock.errorDetail
+                                ?: "Server authentication is blocked until its session is updated.",
+                        ),
+                    ),
+                )
+            }
             logBlocked(operation, LogContext.PENDING_OPERATION_STATUS_BLOCKED, existingBlock.errorKind, existingBlock.errorDetail)
             return existingBlock
         }
         if (!networkMonitor.currentState.isOnline) {
+            if (operation.kind == PendingOperationKind.ReportStop) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.NetworkFailure("NetworkMonitor reported offline before the request was sent."),
+                    ),
+                )
+            }
             logOffline(operation, networkMonitor.currentState.isOnline)
             return PendingOperationDisposition.Retry(
                 nextAttemptAtEpochMs = clock(),
@@ -273,22 +434,42 @@ class PendingOperationSynchronizer(
         val sessionGeneration = sessionGenerations.value[operation.serverId] ?: 0L
         val session = readStoredSession(operation.serverId.toServerId(), settingsStore, tokenStore)
         if (session == null) {
-            return block(
+            val disposition = block(
                 operation,
                 "No authenticated session is available for the queued operation.",
                 storedSessionUserId = null,
                 expectedSessionGeneration = sessionGeneration,
                 status = LogContext.PENDING_OPERATION_STATUS_SESSION_MISSING,
             )
+            if (operation.kind == PendingOperationKind.ReportStop && disposition is PendingOperationDisposition.Blocked) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.Unauthorized(disposition.errorDetail ?: "No authenticated session available."),
+                    ),
+                )
+            }
+            return disposition
         }
         if (session.user.id.value != operation.userId) {
-            return block(
+            val disposition = block(
                 operation,
                 "Queued operation user does not match the restored session.",
                 storedSessionUserId = session.user.id.value,
                 expectedSessionGeneration = sessionGeneration,
                 status = LogContext.PENDING_OPERATION_STATUS_SESSION_USER_MISMATCH,
             )
+            if (operation.kind == PendingOperationKind.ReportStop && disposition is PendingOperationDisposition.Blocked) {
+                publishStopOutcome(
+                    operation,
+                    StopConfirmationOutcome.NotConfirmed(
+                        DomainError.Unauthorized(
+                            disposition.errorDetail ?: "Queued operation user does not match the restored session.",
+                        ),
+                    ),
+                )
+            }
+            return disposition
         }
 
         // 上方的四条提前返回（blocked / offline / session_missing / session_user_mismatch）刻意留在下方
@@ -437,44 +618,60 @@ class PendingOperationSynchronizer(
         val payload = try {
             decodePendingStopPayload(operation.payload)
         } catch (error: SerializationException) {
+            val detail = "ReportStop payload is not valid JSON: ${error.message}"
+            publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Validation(detail)))
             return PendingOperationDisposition.Failed(
                 errorKind = "Validation",
-                errorDetail = "ReportStop payload is not valid JSON: ${error.message}",
+                errorDetail = detail,
                 responseReceivedAtEpochMs = clock(),
             )
         }
         if (payload.positionMs == null && payload.durationMs == null && payload.lastPlayedEpochMs == null) {
+            val detail = "ReportStop payload must contain at least one playback value."
+            publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Validation(detail)))
             return PendingOperationDisposition.Failed(
                 errorKind = "Validation",
-                errorDetail = "ReportStop payload must contain at least one playback value.",
+                errorDetail = detail,
                 responseReceivedAtEpochMs = clock(),
             )
         }
         val reporter = datasource.playbackReporter(session)
-            ?: return PendingOperationDisposition.Failed(
-                errorKind = "Unsupported",
-                errorDetail = "Datasource does not support playback stop writes.",
-                responseReceivedAtEpochMs = clock(),
-            )
+            ?: run {
+                val detail = "Datasource does not support playback stop writes."
+                publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Unsupported(detail)))
+                return PendingOperationDisposition.Failed(
+                    errorKind = "Unsupported",
+                    errorDetail = detail,
+                    responseReceivedAtEpochMs = clock(),
+                )
+            }
         val positionMs = payload.positionMs
-            ?: return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
-                errorDetail = "ReportStop payload is missing positionMs.",
-                responseReceivedAtEpochMs = clock(),
-            )
+            ?: run {
+                val detail = "ReportStop payload is missing positionMs."
+                publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Validation(detail)))
+                return PendingOperationDisposition.Failed(
+                    errorKind = "Validation",
+                    errorDetail = detail,
+                    responseReceivedAtEpochMs = clock(),
+                )
+            }
         val lastPlayedEpochMs = payload.lastPlayedEpochMs
-            ?: return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
-                errorDetail = "ReportStop payload is missing lastPlayedEpochMs.",
-                responseReceivedAtEpochMs = clock(),
-            )
+            ?: run {
+                val detail = "ReportStop payload is missing lastPlayedEpochMs."
+                publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(DomainError.Validation(detail)))
+                return PendingOperationDisposition.Failed(
+                    errorKind = "Validation",
+                    errorDetail = detail,
+                    responseReceivedAtEpochMs = clock(),
+                )
+            }
         logRequestStarted(operation)
         val result = try {
             reporter.reportStop(
                 PlaybackStopReport(
                     serverId = session.serverId,
                     userId = session.user.id,
-                    mediaId = me.paxton.yanamix.domain.id.MediaId(operation.entityId),
+                    mediaId = MediaId(operation.entityId),
                     position = positionMs.milliseconds,
                     duration = payload.durationMs?.milliseconds,
                     playSessionId = payload.playSessionId,
@@ -490,19 +687,29 @@ class PendingOperationSynchronizer(
                 errorDetail = error.message,
                 responseReceivedAtEpochMs = clock(),
             )
+            publishStopOutcome(
+                operation,
+                StopConfirmationOutcome.NotConfirmed(
+                    DomainError.StorageFailure(error.message ?: "Playback stop report failed."),
+                ),
+            )
             logRequestFinished(operation, disposition, error.toString())
             return disposition
         }
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
-                store.completeStop(
+                val completed = store.completeStop(
                     id = operation.id,
                     positionMs = positionMs,
                     durationMs = payload.durationMs,
                     lastPlayedEpochMs = lastPlayedEpochMs,
                     responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                 )
+                if (completed) {
+                    publishStopOutcome(operation, StopConfirmationOutcome.Confirmed)
+                    emitStopReconciliationEvent(session.serverId, MediaId(operation.entityId))
+                }
                 PendingOperationDisposition.Completed
             }
             is DatasourceResult.Failure -> {
@@ -510,6 +717,7 @@ class PendingOperationSynchronizer(
                 if (error.isTransientSyncFailure()) {
                     val delayDuration = RetryBackoffSpec.delayFor(operation.attemptCount)
                     scheduleRetry(delayDuration)
+                    publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(error))
                     PendingOperationDisposition.Retry(
                         nextAttemptAtEpochMs = responseReceivedAtEpochMs + delayDuration.inWholeMilliseconds,
                         errorKind = error.kindName(),
@@ -517,14 +725,19 @@ class PendingOperationSynchronizer(
                         responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                     )
                 } else if (error is DomainError.Unauthorized) {
-                    block(
+                    val blockedDisposition = block(
                         operation,
                         error.message,
                         storedSessionUserId = session.user.id.value,
                         expectedSessionGeneration = sessionGeneration,
                         responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                     )
+                    if (blockedDisposition is PendingOperationDisposition.Blocked) {
+                        publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(error))
+                    }
+                    blockedDisposition
                 } else {
+                    publishStopOutcome(operation, StopConfirmationOutcome.NotConfirmed(error))
                     PendingOperationDisposition.Failed(
                         errorKind = error.kindName(),
                         errorDetail = error.message,
@@ -1011,6 +1224,71 @@ class PendingOperationSynchronizer(
         }
     }
 
+    private suspend fun publishStopOutcome(
+        operation: PendingOperationRecord,
+        outcome: StopConfirmationOutcome,
+    ) {
+        val clientPlaybackSessionId = try {
+            decodePendingStopPayload(operation.payload).clientPlaybackSessionId
+        } catch (_: Throwable) {
+            null
+        }
+        val recorded = RecordedStopOutcome(
+            serverId = operation.serverId,
+            userId = operation.userId,
+            clientPlaybackSessionId = clientPlaybackSessionId,
+            outcome = outcome,
+        )
+        val waitersToNotify = stopConfirmationMutex.withLock {
+            completedStopOutcomes[operation.id] = recorded
+            val list = stopConfirmationWaiters[operation.id] ?: return@withLock emptyList()
+            val matched = list.filter { recorded.matches(it.key) }
+            list.removeAll(matched)
+            if (list.isEmpty()) stopConfirmationWaiters.remove(operation.id)
+            matched
+        }
+        waitersToNotify.forEach { it.deferred.complete(outcome) }
+    }
+
+    private fun failAllStopWaiters(error: DomainError) {
+        val outcome = StopConfirmationOutcome.NotConfirmed(error)
+        if (stopConfirmationMutex.tryLock()) {
+            try {
+                stopConfirmationWaiters.values.flatten().forEach { it.deferred.complete(outcome) }
+                stopConfirmationWaiters.clear()
+            } finally {
+                stopConfirmationMutex.unlock()
+            }
+        }
+    }
+
+    /**
+     * Post-stop watched-status reconciliation trigger. Emitting [DataChangeEvent.PlaybackProgressChanged]
+     * asks active repositories/holders to re-read authoritative server watched status and counts
+     * without forging watched_status locally. Failures here are logged and never retroactively fail
+     * the already-confirmed stop.
+     */
+    private suspend fun emitStopReconciliationEvent(serverId: ServerId, mediaId: MediaId) {
+        val bus = dataChangeBus ?: return
+        try {
+            bus.emit(DataChangeEvent.PlaybackProgressChanged(MediaRef(serverId, mediaId)))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val message = localized(
+                simplifiedChinese = "播放停止确认后发送刷新事件失败：mediaId=${mediaId.value}; error=$error",
+                fallback = "Failed to emit post-stop reconciliation event: mediaId=${mediaId.value}; error=$error",
+            )
+            logger?.log(
+                level = LogLevel.Warning,
+                tag = logTag,
+                message = message,
+                cause = error,
+                context = LogContext(domain = LogDomain.Playback),
+            )
+        }
+    }
+
     private data class Bucket(
         val serverId: String,
         val userId: String,
@@ -1021,7 +1299,42 @@ class PendingOperationSynchronizer(
         val serverId: String,
         val userId: String,
     )
+
+    private data class StopConfirmationWaiter(
+        val key: StopConfirmationKey,
+        val deferred: CompletableDeferred<StopConfirmationOutcome>,
+    )
+
+    private data class RecordedStopOutcome(
+        val serverId: String,
+        val userId: String,
+        val clientPlaybackSessionId: String?,
+        val outcome: StopConfirmationOutcome,
+    ) {
+        fun matches(key: StopConfirmationKey): Boolean =
+            serverId == key.serverId &&
+                userId == key.userId &&
+                clientPlaybackSessionId == key.clientPlaybackSessionId
+    }
+
+    private sealed interface StopConfirmationOutcome {
+        data object Confirmed : StopConfirmationOutcome
+        data class NotConfirmed(val error: DomainError) : StopConfirmationOutcome
+
+        fun toDomainResult(): DomainResult<Unit> = when (this) {
+            Confirmed -> DomainResult.Success(Unit)
+            is NotConfirmed -> DomainResult.Failure(error)
+        }
+    }
 }
+
+/** Exact correlation key binding a natural-completion confirmation waiter to one queued ReportStop. */
+data class StopConfirmationKey(
+    val operationId: Long,
+    val serverId: String,
+    val userId: String,
+    val clientPlaybackSessionId: String?,
+)
 
 private fun String.toServerId() = me.paxton.yanamix.domain.id.ServerId(this)
 

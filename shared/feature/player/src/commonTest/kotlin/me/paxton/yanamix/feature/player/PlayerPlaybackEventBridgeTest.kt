@@ -335,6 +335,30 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(listOf(session), useCase.closedSessions)
     }
 
+    @Test
+    fun closeDoesNotBlockWhileReportCompletedIsAwaitingRemoteConfirmation() = runTest {
+        val completedEntered = CompletableDeferred<Unit>()
+        val completedRelease = CompletableDeferred<Unit>()
+        val useCase = RecordingPlaybackUseCase(
+            onCompleted = {
+                completedEntered.complete(Unit)
+                completedRelease.await()
+            },
+        )
+        val bridge = bridge(useCase, initialPosition = 90.seconds)
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+
+        val completedJob = async { bridge.onEvent(PlayerEvent.PlaybackCompleted) }
+        completedEntered.await()
+
+        // Manual exit / episode switch while natural-completion confirmation is in flight must not block.
+        assertIs<DomainResult.Success<Unit>>(bridge.close())
+        assertEquals(listOf(session), useCase.closedSessions)
+
+        completedRelease.complete(Unit)
+        assertIs<DomainResult.Success<Unit>>(completedJob.await())
+    }
+
     private fun fakeMedia(): PlayerMedia = PlayerMedia(
         id = "media-1",
         title = "Movie",
@@ -363,6 +387,7 @@ class PlayerPlaybackEventBridgeTest {
         private val stopResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val completedResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val onStop: (suspend () -> Unit)? = null,
+        private val onCompleted: (suspend () -> Unit)? = null,
     ) : PlaybackUseCase {
         val startedPositions = mutableListOf<Duration>()
         val progressPositions = mutableListOf<Duration>()
@@ -394,6 +419,7 @@ class PlayerPlaybackEventBridgeTest {
         }
 
         override suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
+            onCompleted?.invoke()
             completedPositions += position
             return completedResult
         }

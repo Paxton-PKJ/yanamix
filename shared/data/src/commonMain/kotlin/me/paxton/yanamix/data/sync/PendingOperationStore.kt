@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Clock
+import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.LocalMembershipAdmission
 import me.paxton.yanamix.data.cache.MediaMembershipStore
@@ -121,6 +122,12 @@ class PendingOperationStore(
     private val bucketMutexes = mutableMapOf<PendingOperationBucket, Mutex>()
     private val changeChannel = Channel<Unit>(Channel.UNLIMITED)
     private val stateChangeFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    // Guarded by writeMutex: tracks client playback sessions that have already persisted a terminal
+    // ReportStop so late non-terminal SetProgress writes from the same session cannot re-enqueue.
+    private val terminatedPlaybackSessions = mutableSetOf<TerminatedPlaybackSession>()
+    // Guarded by writeMutex: highest confirmed playback/watched intent id per bucket so a stale
+    // late-completing stop/progress cannot overwrite a newer confirmed session or watched state.
+    private val maxConfirmedPlaybackOrWatchedId = mutableMapOf<PendingOperationBucket, Long>()
 
     /** Emits a wake-up for newly enqueued user intent; state transitions do not self-trigger drains. */
     val enqueueEvents: Flow<Unit> = changeChannel.receiveAsFlow()
@@ -150,70 +157,159 @@ class PendingOperationStore(
         onCommitted: (PendingOperationRecord) -> Unit = {},
     ): PendingOperationRecord = writeMutex.withLock {
         withContext(storageContext) {
-            val now = clock()
-            val coalesceKey = input.coalesceKey()
-            var result: PendingOperationRecord? = null
-            var coalesced = false
-            var admission: LocalMembershipAdmission? = null
-            cache.transaction {
-                val queries = cache.pendingOperationQueries
-                val pending = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOneOrNull()
-                if (pending != null) {
-                    // Coalescing is a new user intent. Reinsert the row so AUTOINCREMENT id order remains
-                    // the single ordering source for overlay precedence and FIFO replay. Preserve the
-                    // original creation time and accumulated attempts so repeated progress updates do not
-                    // reset backoff; retain a durable Blocked marker until session recovery clears it.
-                    queries.deleteCoalescedPending(pending.id)
-                    queries.insertReplacement(
-                        server_id = pending.server_id,
-                        user_id = pending.user_id,
-                        entity_id = pending.entity_id,
-                        op_kind = pending.op_kind,
-                        payload = input.payload,
-                        coalesce_key = pending.coalesce_key,
-                        created_at_epoch_ms = pending.created_at_epoch_ms,
-                        updated_at_epoch_ms = now,
-                        attempt_count = pending.attempt_count,
-                        response_received_at_epoch_ms = pending.response_received_at_epoch_ms
-                            ?.takeIf { pending.last_error_kind == "Blocked" },
-                        last_error_kind = pending.last_error_kind?.takeIf { it == "Blocked" },
-                        last_error_detail = pending.last_error_detail?.takeIf { pending.last_error_kind == "Blocked" },
-                    )
-                    result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
-                    coalesced = true
-                } else {
-                    queries.insert(
-                        server_id = input.serverId,
-                        user_id = input.userId,
-                        entity_id = input.entityId,
-                        op_kind = input.kind.name,
-                        payload = input.payload,
-                        coalesce_key = coalesceKey,
-                        created_at_epoch_ms = now,
-                        updated_at_epoch_ms = now,
-                    )
-                    result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
-                }
-                // Both public favorite/watched entry points (and progress) cross this same commit seam.
-                // Read the effective state after enqueue, but publish no wake-up until both writes commit.
-                admission = membershipStore.admitLocalMember(
-                    CacheScope(ServerId(input.serverId), UserId(input.userId)),
-                    MediaId(input.entityId),
-                    episodeSummaryMaterializer,
+            enqueueLocked(input = input, onCommitted = onCommitted)
+        }
+    }
+
+    internal suspend fun enqueueProgressForSessionInternal(
+        input: PendingOperationInput,
+        clientPlaybackSessionId: String?,
+        onCommitted: (PendingOperationRecord) -> Unit = {},
+    ): PendingOperationRecord? = writeMutex.withLock {
+        withContext(storageContext) {
+            if (clientPlaybackSessionId != null &&
+                TerminatedPlaybackSession(
+                    serverId = input.serverId,
+                    userId = input.userId,
+                    entityId = input.entityId,
+                    clientPlaybackSessionId = clientPlaybackSessionId,
+                ) in terminatedPlaybackSessions
+            ) {
+                return@withContext null
+            }
+            enqueueLocked(input = input, onCommitted = onCommitted)
+        }
+    }
+
+    internal suspend fun enqueueStopForSessionInternal(
+        input: PendingOperationInput,
+        clientPlaybackSessionId: String?,
+        onCommitted: (PendingOperationRecord) -> Unit = {},
+    ): PendingOperationRecord = writeMutex.withLock {
+        withContext(storageContext) {
+            enqueueLocked(
+                input = input,
+                onCommitted = onCommitted,
+                beforeEnqueueInTransaction = { queries ->
+                    if (clientPlaybackSessionId != null) {
+                        val progressCoalesceKey = coalesceKeyFor(
+                            serverId = input.serverId,
+                            userId = input.userId,
+                            entityId = input.entityId,
+                            kind = PendingOperationKind.SetProgress,
+                        )
+                        // Only Pending SetProgress rows can match selectPendingByCoalesceKey; InFlight
+                        // rows are never deleted, and historical rows without matching session id are
+                        // preserved intact.
+                        val pendingProgress = queries.selectPendingByCoalesceKey(progressCoalesceKey)
+                            .executeAsOneOrNull()
+                        if (pendingProgress != null) {
+                            val decoded = try {
+                                decodePendingProgressPayload(pendingProgress.payload)
+                            } catch (_: SerializationException) {
+                                null
+                            }
+                            if (decoded?.clientPlaybackSessionId == clientPlaybackSessionId) {
+                                queries.deleteCoalescedPending(pendingProgress.id)
+                            }
+                        }
+                    }
+                },
+                afterCommitInTransaction = {
+                    if (clientPlaybackSessionId != null) {
+                        terminatedPlaybackSessions.add(
+                            TerminatedPlaybackSession(
+                                serverId = input.serverId,
+                                userId = input.userId,
+                                entityId = input.entityId,
+                                clientPlaybackSessionId = clientPlaybackSessionId,
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    private fun enqueueLocked(
+        input: PendingOperationInput,
+        onCommitted: (PendingOperationRecord) -> Unit,
+        beforeEnqueueInTransaction: (me.paxton.yanamix.data.cache.PendingOperationQueries) -> Unit = {},
+        afterCommitInTransaction: () -> Unit = {},
+    ): PendingOperationRecord {
+        val now = clock()
+        val coalesceKey = input.coalesceKey()
+        var result: PendingOperationRecord? = null
+        var coalesced = false
+        var admission: LocalMembershipAdmission? = null
+        cache.transaction {
+            val queries = cache.pendingOperationQueries
+            beforeEnqueueInTransaction(queries)
+            val pending = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOneOrNull()
+            if (pending != null) {
+                // Coalescing is a new user intent. Reinsert the row so AUTOINCREMENT id order remains
+                // the single ordering source for overlay precedence and FIFO replay. Preserve the
+                // original creation time and accumulated attempts so repeated progress updates do not
+                // reset backoff; retain a durable Blocked marker until session recovery clears it.
+                queries.deleteCoalescedPending(pending.id)
+                queries.insertReplacement(
+                    server_id = pending.server_id,
+                    user_id = pending.user_id,
+                    entity_id = pending.entity_id,
+                    op_kind = pending.op_kind,
+                    payload = input.payload,
+                    coalesce_key = pending.coalesce_key,
+                    created_at_epoch_ms = pending.created_at_epoch_ms,
+                    updated_at_epoch_ms = now,
+                    attempt_count = pending.attempt_count,
+                    response_received_at_epoch_ms = pending.response_received_at_epoch_ms
+                        ?.takeIf { pending.last_error_kind == "Blocked" },
+                    last_error_kind = pending.last_error_kind?.takeIf { it == "Blocked" },
+                    last_error_detail = pending.last_error_detail?.takeIf { pending.last_error_kind == "Blocked" },
                 )
+                result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
+                coalesced = true
+            } else {
+                queries.insert(
+                    server_id = input.serverId,
+                    user_id = input.userId,
+                    entity_id = input.entityId,
+                    op_kind = input.kind.name,
+                    payload = input.payload,
+                    coalesce_key = coalesceKey,
+                    created_at_epoch_ms = now,
+                    updated_at_epoch_ms = now,
+                )
+                result = queries.selectPendingByCoalesceKey(coalesceKey).executeAsOne().toRecord()
+            }
+            // Both public favorite/watched entry points (and progress) cross this same commit seam.
+            // Read the effective state after enqueue, but publish no wake-up until both writes commit.
+            admission = membershipStore.admitLocalMember(
+                CacheScope(ServerId(input.serverId), UserId(input.userId)),
+                MediaId(input.entityId),
+                episodeSummaryMaterializer,
+            )
+            afterCommit {
+                afterCommitInTransaction()
                 if (admission?.isAdmitted != true) {
-                    afterCommit { logMembershipSkip(input.kind, admission) }
+                    logMembershipSkip(input.kind, admission)
                 }
             }
-            val record = result ?: error("PendingOperation enqueue did not return a row")
-            // P5p.5a（ADR-0068 v1.13）：入队成功留证（kind/entityId/是否合并/准入结果）——
-            // 「离线操作没有变化」类问题需要先确认意图确实落了队。事务已提交，此处只读内存。
-            logEnqueued(record, coalesced, admission)
-            changeChannel.trySend(Unit)
-            stateChangeFlow.tryEmit(Unit)
-            // ADR-0051 v1.2 §3.2 手段 1：提交之后的必要动作全部在存储块内完成，取消打断不了它们。
-            onCommitted(record)
-            record
+        }
+        val record = result ?: error("PendingOperation enqueue did not return a row")
+        // P5p.5a（ADR-0068 v1.13）：入队成功留证（kind/entityId/是否合并/准入结果）——
+        // 「离线操作没有变化」类问题需要先确认意图确实落了队。事务已提交，此处只读内存。
+        logEnqueued(record, coalesced, admission)
+        changeChannel.trySend(Unit)
+        stateChangeFlow.tryEmit(Unit)
+        // ADR-0051 v1.2 §3.2 手段 1：提交之后的必要动作全部在存储块内完成，取消打断不了它们。
+        onCommitted(record)
+        return record
+    }
+
+    suspend fun operationById(id: Long): PendingOperationRecord? = writeMutex.withLock {
+        withContext(storageContext) {
+            cache.pendingOperationQueries.selectById(id).executeAsOneOrNull()?.toRecord()
         }
     }
 
@@ -409,6 +505,8 @@ class PendingOperationStore(
                         unplayed_item_count = existing?.unplayed_item_count,
                         cached_at_epoch_ms = responseReceivedAtEpochMs,
                     )
+                    val bucket = PendingOperationBucket(operation.server_id, operation.user_id, operation.entity_id)
+                    afterCommit { recordConfirmedPlaybackOrWatchedId(bucket, operation.id) }
                 }
                 cache.pendingOperationQueries.markSucceeded(id)
                 completed = true
@@ -466,10 +564,29 @@ class PendingOperationStore(
                 ) {
                     return@transaction
                 }
+                val bucket = PendingOperationBucket(operation.server_id, operation.user_id, operation.entity_id)
+                val hasNewerActiveIntent = cache.pendingOperationQueries
+                    .selectNewerActivePlaybackOrWatchedIntentId(
+                        operation.server_id,
+                        operation.user_id,
+                        operation.entity_id,
+                        operation.id,
+                    )
+                    .executeAsOneOrNull() != null
+                val newerConfirmedAlreadyApplied =
+                    (maxConfirmedPlaybackOrWatchedId[bucket] ?: Long.MIN_VALUE) > operation.id
                 val existing = cache.cachedMediaUserStateQueries
                     .selectByMediaIds(operation.server_id, operation.user_id, listOf(operation.entity_id))
                     .executeAsOneOrNull()
-                if (existing == null || responseReceivedAtEpochMs >= existing.cached_at_epoch_ms) {
+                val staleByCacheTimestamp =
+                    existing != null && responseReceivedAtEpochMs < existing.cached_at_epoch_ms
+                val staleByPlayedTimestamp =
+                    existing?.last_played_epoch_ms != null && lastPlayedEpochMs < existing.last_played_epoch_ms
+                val shouldApply = !hasNewerActiveIntent &&
+                    !newerConfirmedAlreadyApplied &&
+                    !staleByCacheTimestamp &&
+                    !staleByPlayedTimestamp
+                if (shouldApply) {
                     cache.cachedMediaUserStateQueries.insertOrReplace(
                         server_id = operation.server_id,
                         user_id = operation.user_id,
@@ -482,6 +599,7 @@ class PendingOperationStore(
                         unplayed_item_count = existing?.unplayed_item_count,
                         cached_at_epoch_ms = responseReceivedAtEpochMs,
                     )
+                    afterCommit { recordConfirmedPlaybackOrWatchedId(bucket, operation.id) }
                 }
                 cache.pendingOperationQueries.markSucceeded(id)
                 completed = true
@@ -731,6 +849,13 @@ class PendingOperationStore(
         }
     }
 
+    private fun recordConfirmedPlaybackOrWatchedId(bucket: PendingOperationBucket, operationId: Long) {
+        val currentMax = maxConfirmedPlaybackOrWatchedId[bucket] ?: Long.MIN_VALUE
+        if (operationId > currentMax) {
+            maxConfirmedPlaybackOrWatchedId[bucket] = operationId
+        }
+    }
+
     private suspend fun bucketMutex(serverId: String, userId: String, entityId: String): Mutex =
         bucketRegistryMutex.withLock {
             bucketMutexes.getOrPut(PendingOperationBucket(serverId, userId, entityId)) { Mutex() }
@@ -842,8 +967,22 @@ private data class PendingOperationBucket(
     val entityId: String,
 )
 
+private data class TerminatedPlaybackSession(
+    val serverId: String,
+    val userId: String,
+    val entityId: String,
+    val clientPlaybackSessionId: String,
+)
+
+private fun coalesceKeyFor(
+    serverId: String,
+    userId: String,
+    entityId: String,
+    kind: PendingOperationKind,
+): String = listOf(serverId, userId, entityId, kind.name).joinToString("\u001F")
+
 private fun PendingOperationInput.coalesceKey(): String =
-    listOf(serverId, userId, entityId, kind.name).joinToString("\u001F")
+    coalesceKeyFor(serverId, userId, entityId, kind)
 
 private fun PendingOperation.toRecord(): PendingOperationRecord = PendingOperationRecord(
     id = id,

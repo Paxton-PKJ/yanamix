@@ -63,9 +63,20 @@ class DataJsonCompatibilityTest {
             lastPlayedEpochMs = 1_700_000_000_000L,
             playSessionId = "ps-1",
             mediaSourceId = "ms-1",
+            clientPlaybackSessionId = "client-uuid-1",
         )
         val encoded = DataJson.strictQueuePayload.encodeToString(value)
         assertEquals(value, decodePendingStopPayload(encoded))
+        // Historical payload without playSessionId / mediaSourceId / clientPlaybackSessionId remains readable.
+        val legacy = """{"positionMs":45000,"durationMs":600000,"lastPlayedEpochMs":1700000000000}"""
+        assertEquals(
+            PendingStopPayload(
+                positionMs = 45_000L,
+                durationMs = 600_000L,
+                lastPlayedEpochMs = 1_700_000_000_000L,
+            ),
+            decodePendingStopPayload(legacy),
+        )
         assertFailsWith<SerializationException> {
             decodePendingStopPayload(
                 """{"positionMs":45000,"durationMs":600000,"lastPlayedEpochMs":1700000000000,"futureField":true}""",

@@ -257,24 +257,34 @@ fun PlayerRoute(
                 }
             } finally {
                 withContext(NonCancellable) {
-                    when (val closeResult = eventBridge?.close()) {
-                        is DomainResult.Failure -> appLogger?.log(
+                    try {
+                        when (val closeResult = eventBridge?.close()) {
+                            is DomainResult.Failure -> appLogger?.log(
+                                LogLevel.Warning,
+                                PlayerRouteLogTag,
+                                "播放器会话关闭失败: ${closeResult.error.message}",
+                            )
+                            else -> Unit
+                        }
+                    } catch (closeError: Throwable) {
+                        appLogger?.log(
                             LogLevel.Warning,
                             PlayerRouteLogTag,
-                            "播放器会话关闭失败: ${closeResult.error.message}",
+                            "播放器会话关闭异常: ${closeError.message ?: closeError::class.simpleName}",
+                            cause = closeError,
                         )
-                        else -> Unit
+                    } finally {
+                        when (val releaseResult = activePlayer.release()) {
+                            is PlayerResult.Failure -> appLogger?.log(
+                                LogLevel.Warning,
+                                PlayerRouteLogTag,
+                                "播放器实例释放失败: ${releaseResult.error.message}",
+                            )
+                            is PlayerResult.Success -> Unit
+                        }
+                        // 会话关闭与 release 都已执行：诊断场景的宿主据此关闭应用。
+                        diagnosticScenario?.playerReleased()
                     }
-                    when (val releaseResult = activePlayer.release()) {
-                        is PlayerResult.Failure -> appLogger?.log(
-                            LogLevel.Warning,
-                            PlayerRouteLogTag,
-                            "播放器实例释放失败: ${releaseResult.error.message}",
-                        )
-                        is PlayerResult.Success -> Unit
-                    }
-                    // 会话关闭与 release 都已执行：诊断场景的宿主据此关闭应用。
-                    diagnosticScenario?.playerReleased()
                 }
             }
         }

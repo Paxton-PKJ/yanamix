@@ -16,6 +16,9 @@ internal data class PendingStopPayload(
     // Defaults keep queued payloads readable without inventing a playback session.
     val playSessionId: String? = null,
     val mediaSourceId: String? = null,
+    // Local-only client playback session UUID for same-session cleanup and confirmation correlation.
+    // Never forwarded to Emby as playSessionId.
+    val clientPlaybackSessionId: String? = null,
 )
 
 private val pendingStopJson = DataJson.strictQueuePayload
@@ -23,8 +26,9 @@ private val pendingStopJson = DataJson.strictQueuePayload
 suspend fun PendingOperationStore.enqueueStop(
     report: PlaybackStopReport,
     lastPlayedEpochMs: Long = Clock.System.now().toEpochMilliseconds(),
-): PendingOperationRecord = enqueue(
-    PendingOperationInput(
+    clientPlaybackSessionId: String? = null,
+): PendingOperationRecord = enqueueStopForSessionInternal(
+    input = PendingOperationInput(
         serverId = report.serverId.value,
         userId = report.userId.value,
         entityId = report.mediaId.value,
@@ -36,9 +40,11 @@ suspend fun PendingOperationStore.enqueueStop(
                 lastPlayedEpochMs = lastPlayedEpochMs,
                 playSessionId = report.playSessionId,
                 mediaSourceId = report.mediaSourceId,
+                clientPlaybackSessionId = clientPlaybackSessionId,
             ),
         ),
     ),
+    clientPlaybackSessionId = clientPlaybackSessionId,
 )
 
 internal fun decodePendingStopPayload(payload: String): PendingStopPayload =

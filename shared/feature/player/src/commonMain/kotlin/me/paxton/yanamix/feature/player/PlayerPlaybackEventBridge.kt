@@ -27,7 +27,11 @@ class PlayerPlaybackEventBridge(
     private var playingObserved: Boolean = false
     private var terminalReported: Boolean = false
     private var terminalInFlight: Boolean = false
-    private val terminalMutex = Mutex()
+    private val terminalStateMutex = Mutex()
+    // Serializes local-only terminal transitions (reportStopped / close) so concurrent stop+close
+    // never duplicate local persistence. reportCompleted (which may await remote server confirmation)
+    // deliberately does NOT hold this mutex so manual exit/switch never blocks on remote HTTP.
+    private val localTerminalMutex = Mutex()
 
     // 播放上报全程发生在播放器内，故在本桥的两个公开入口（onEvent / close）统一绑定播放器页面归属，
     // 使上报链路（PlaybackUseCase → EmbyPlaybackReporter → HTTP）的日志自动带上「播放器」
@@ -83,7 +87,7 @@ class PlayerPlaybackEventBridge(
         closeInner()
     }
 
-    private suspend fun closeInner(): DomainResult<Unit> = reportTerminalOnce {
+    private suspend fun closeInner(): DomainResult<Unit> = reportTerminalNonBlocking {
         playbackUseCase.close(session)
     }
 
@@ -115,8 +119,8 @@ class PlayerPlaybackEventBridge(
         }
     }
 
-    private suspend fun reportStoppedOnce(): DomainResult<Unit> = reportTerminalOnce {
-        playbackUseCase.reportStopped(session, currentPosition)
+    private suspend fun reportStoppedOnce(): DomainResult<Unit> = reportTerminalNonBlocking { finalPosition ->
+        playbackUseCase.reportStopped(session, finalPosition)
     }
 
     private suspend fun reportProgressCheckpoint(isPaused: Boolean): DomainResult<Unit> {
@@ -137,25 +141,48 @@ class PlayerPlaybackEventBridge(
         return reportProgressCheckpoint(isPaused)
     }
 
-    private suspend fun reportCompletedOnce(): DomainResult<Unit> = reportTerminalOnce {
-        playbackUseCase.reportCompleted(session, currentPosition)
+    private suspend fun reportCompletedOnce(): DomainResult<Unit> {
+        val finalPosition = terminalStateMutex.withLock {
+            if (terminalReported || terminalInFlight) return DomainResult.Success(Unit)
+            terminalInFlight = true
+            currentPosition
+        }
+        var succeeded = false
+        return try {
+            val result = playbackUseCase.reportCompleted(session, finalPosition)
+            succeeded = result is DomainResult.Success
+            result
+        } finally {
+            terminalStateMutex.withLock {
+                if (succeeded) terminalReported = true
+                terminalInFlight = false
+            }
+        }
     }
 
-    private suspend fun reportTerminalOnce(
-        report: suspend () -> DomainResult<Unit>,
-    ): DomainResult<Unit> = terminalMutex.withLock {
-        if (terminalReported) return@withLock DomainResult.Success(Unit)
-        terminalInFlight = true
+    /**
+     * Executes a local-only terminal transition (`reportStopped` / `close`) serialized by
+     * [localTerminalMutex] so concurrent `stop` + `close` do not duplicate terminal calls, while
+     * never blocking on [reportCompletedOnce]'s remote confirmation wait.
+     */
+    private suspend fun reportTerminalNonBlocking(
+        report: suspend (finalPosition: Duration) -> DomainResult<Unit>,
+    ): DomainResult<Unit> = localTerminalMutex.withLock {
+        val finalPosition = terminalStateMutex.withLock {
+            if (terminalReported) return@withLock null
+            terminalInFlight = true
+            currentPosition
+        } ?: return@withLock DomainResult.Success(Unit)
+        var succeeded = false
         try {
-            when (val result = report()) {
-                is DomainResult.Success -> {
-                    terminalReported = true
-                    result
-                }
-                is DomainResult.Failure -> result
-            }
+            val result = report(finalPosition)
+            succeeded = result is DomainResult.Success
+            result
         } finally {
-            terminalInFlight = false
+            terminalStateMutex.withLock {
+                if (succeeded) terminalReported = true
+                terminalInFlight = false
+            }
         }
     }
 }

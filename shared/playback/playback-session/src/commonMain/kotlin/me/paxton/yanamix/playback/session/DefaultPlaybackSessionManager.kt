@@ -1,6 +1,8 @@
 package me.paxton.yanamix.playback.session
 
 import kotlin.time.Duration
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
@@ -27,10 +29,12 @@ class DefaultPlaybackSessionManager(
     // succeeds so they re-read on next visible. Optional so existing tests can construct without it;
     // null means no notification (pure session bookkeeping, unchanged behavior). See ADR-0041.
     private val dataChangeBus: DataChangeBus? = null,
+    // Cross-process unique client playback session ID generator for local queue correlation only.
+    // Never masquerades as Emby's server-issued playSessionId.
+    private val clientSessionIdFactory: () -> String = ::randomClientPlaybackSessionId,
 ) : PlaybackSessionManager {
     private var activeSession: PlaybackSessionState? = null
     private var lastClosedSessionRef: PlaybackSessionRef? = null
-    private var nextSessionNumber: Long = 0
 
     override suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession> {
         // 替换旧会话：stop 失败也丢弃旧会话，不阻断新会话。旧行为（失败即返回、旧会话保留）会让此后每次 prepare
@@ -43,8 +47,10 @@ class DefaultPlaybackSessionManager(
         activeSession = null
 
         val sessionRef = PlaybackSessionRef(nextSessionId())
+        val clientPlaybackSessionId = clientSessionIdFactory()
         activeSession = PlaybackSessionState(
             ref = sessionRef,
+            clientPlaybackSessionId = clientPlaybackSessionId,
             mediaRef = request.ref,
             userId = request.userId,
             media = request.media,
@@ -130,7 +136,7 @@ class DefaultPlaybackSessionManager(
             mediaSourceId = state.mediaSourceId,
         )
         val result = try {
-            progressSink?.enqueue(report)?.let { domainResult ->
+            progressSink?.enqueue(report, state.clientPlaybackSessionId)?.let { domainResult ->
                 return when (domainResult) {
                     is DomainResult.Success -> {
                         activeSession = state.copy(
@@ -167,10 +173,20 @@ class DefaultPlaybackSessionManager(
     }
 
     override suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
-        stopStartedSession(session, position, removeWhenStopped = true)
+        stopStartedSession(
+            session = session,
+            position = position,
+            removeWhenStopped = true,
+            awaitServerConfirmation = true,
+        )
 
     override suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
-        stopStartedSession(session, position, removeWhenStopped = true)
+        stopStartedSession(
+            session = session,
+            position = position,
+            removeWhenStopped = true,
+            awaitServerConfirmation = false,
+        )
 
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
         val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
@@ -180,13 +196,17 @@ class DefaultPlaybackSessionManager(
             return DomainResult.Success(Unit)
         }
         val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
-        return stopStartedState(state, position, removeWhenStopped = true)
+        return stopStartedState(
+            state = state,
+            position = position,
+            removeWhenStopped = true,
+            awaitServerConfirmation = false,
+        )
     }
 
     private fun nextSessionId(): PlaybackSessionId {
         sessionIdFactory?.let { return it() }
-        nextSessionNumber += 1
-        return PlaybackSessionId("playback-session-$nextSessionNumber")
+        return PlaybackSessionId(randomClientPlaybackSessionId())
     }
 
     private suspend fun closeForReplacement(state: PlaybackSessionState): DomainResult<Unit> {
@@ -195,13 +215,19 @@ class DefaultPlaybackSessionManager(
             return DomainResult.Success(Unit)
         }
         val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
-        return stopStartedState(state, position, removeWhenStopped = true)
+        return stopStartedState(
+            state = state,
+            position = position,
+            removeWhenStopped = true,
+            awaitServerConfirmation = false,
+        )
     }
 
     private suspend fun stopStartedSession(
         session: PlaybackSessionRef,
         position: Duration,
         removeWhenStopped: Boolean,
+        awaitServerConfirmation: Boolean,
     ): DomainResult<Unit> {
         val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
         if (!shouldReportStop(state)) {
@@ -209,16 +235,31 @@ class DefaultPlaybackSessionManager(
             lastClosedSessionRef = state.ref
             return state.startFailure?.let { DomainResult.Failure(it) } ?: DomainResult.Success(Unit)
         }
-        return stopStartedState(state, position, removeWhenStopped)
+        return stopStartedState(
+            state = state,
+            position = position,
+            removeWhenStopped = removeWhenStopped,
+            awaitServerConfirmation = awaitServerConfirmation,
+        )
     }
 
+    /**
+     * `hasLocalPlaybackActivity` boundary:
+     * - Start succeeded (`state.started`) -> normal `ReportStop`.
+     * - Actual playback progress occurred in the current session (`state.progressed`) -> independent
+     *   `ReportStop` even when `reportStarted` failed offline.
+     * - Prepared only, or `reportStarted` failed with no actual playback evidence -> NO `ReportStop`
+     *   (never count `startFailure != null`, calling `reportStarted()`, or initial resume position
+     *   as sole playback evidence).
+     */
     private fun shouldReportStop(state: PlaybackSessionState): Boolean =
-        if (stopSink != null) state.started || state.progressed || state.startFailure != null else state.started
+        if (stopSink != null) state.started || state.progressed else state.started
 
     private suspend fun stopStartedState(
         state: PlaybackSessionState,
         position: Duration,
         removeWhenStopped: Boolean,
+        awaitServerConfirmation: Boolean,
     ): DomainResult<Unit> {
         val report = PlaybackStopReport(
             serverId = state.mediaRef.serverId,
@@ -229,7 +270,7 @@ class DefaultPlaybackSessionManager(
             playSessionId = state.playSessionId,
             mediaSourceId = state.mediaSourceId,
         )
-        val onStopSucceeded: () -> Unit = {
+        val onLocalStopPersisted: () -> Unit = {
             if (removeWhenStopped) {
                 activeSession = null
                 lastClosedSessionRef = state.ref
@@ -241,27 +282,42 @@ class DefaultPlaybackSessionManager(
             dataChangeBus?.emit(DataChangeEvent.PlaybackProgressChanged(state.mediaRef))
         }
         if (stopSink != null) {
-            return try {
-                when (val domainResult = stopSink.enqueue(report)) {
+            val receipt = try {
+                when (val enqueueResult = stopSink.enqueue(report, state.clientPlaybackSessionId)) {
                     is DomainResult.Success -> {
-                        onStopSucceeded()
-                        domainResult
+                        onLocalStopPersisted()
+                        enqueueResult.value
                     }
-                    is DomainResult.Failure -> domainResult
+                    is DomainResult.Failure -> return enqueueResult
                 }
             } catch (cancellation: kotlinx.coroutines.CancellationException) {
                 throw cancellation
             } catch (error: Throwable) {
-                DomainResult.Failure(
+                return DomainResult.Failure(
                     PlaybackError.StorageFailure(
                         message = "Playback stop storage failure." + (error.message?.let { ": $it" } ?: ""),
                         cause = error.message,
                     ),
                 )
             }
+            if (!awaitServerConfirmation) {
+                return DomainResult.Success(Unit)
+            }
+            return try {
+                stopSink.awaitConfirmation(receipt)
+            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                DomainResult.Failure(
+                    PlaybackError.NetworkFailure(
+                        message = "Playback stop confirmation failed." + (error.message?.let { ": $it" } ?: ""),
+                        cause = error.message,
+                    ),
+                )
+            }
         }
         val reporter = state.reporter ?: return reporterUnsupported()
-        return reporter.reportStop(report).mapReporterResult(onStopSucceeded)
+        return reporter.reportStop(report).mapReporterResult(onLocalStopPersisted)
     }
 
     private fun activeSessionFor(session: PlaybackSessionRef): PlaybackSessionState? =
@@ -303,6 +359,7 @@ class DefaultPlaybackSessionManager(
 
     private data class PlaybackSessionState(
         val ref: PlaybackSessionRef,
+        val clientPlaybackSessionId: String,
         val mediaRef: MediaRef,
         val userId: UserId,
         val media: PlayerMedia,
@@ -324,3 +381,6 @@ class DefaultPlaybackSessionManager(
         val isPaused: Boolean,
     )
 }
+
+@OptIn(ExperimentalUuidApi::class)
+private fun randomClientPlaybackSessionId(): String = Uuid.random().toString()
