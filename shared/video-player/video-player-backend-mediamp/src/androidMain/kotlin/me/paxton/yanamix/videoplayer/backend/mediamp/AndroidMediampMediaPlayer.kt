@@ -14,6 +14,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -71,13 +72,13 @@ internal class AndroidMediampMediaPlayer(
     override val state: StateFlow<PlayerState> = mutableState.asStateFlow()
 
     // Commands may be invoked by an event consumer: emitting must never wait on that consumer
-    // while the command mutex is held. Matches the common mpv adapter's lossless queue policy.
-    private val eventSink = MutableSharedFlow<PlayerEvent>(replay = 32, extraBufferCapacity = Int.MAX_VALUE)
+    // while the command mutex is held. Use a bounded DROP_OLDEST buffer so stalled collectors
+    // (e.g. slow network reporting) cannot grow heap memory unboundedly while normal bursts fit.
+    private val eventSink = createAndroidMediampEventSink()
     override val events: Flow<PlayerEvent> = eventSink.asSharedFlow()
 
     private var session: Session? = null
-    private var observers: Job? = null
-    private var frameListener: AnalyticsListener? = null
+    private val attachments = AndroidMediampAttachments<AnalyticsListener>()
     private var desiredPlaying = true
     private var downloadRate: Long? = null
     private var releaseResult: PlayerResult<Unit>? = null
@@ -323,7 +324,8 @@ internal class AndroidMediampMediaPlayer(
     }
 
     private fun observe(active: Session) {
-        observers = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        attachments.attachObservers(
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
             launch(start = CoroutineStart.UNDISPATCHED) {
                 delegate.events.collect { event ->
                     if (!epoch.owns(active.epoch)) return@collect
@@ -373,7 +375,8 @@ internal class AndroidMediampMediaPlayer(
                     }
                 }
             }
-        }
+        },
+        )
     }
 
     private fun installFrameListener(active: Session) {
@@ -392,19 +395,15 @@ internal class AndroidMediampMediaPlayer(
                 if (epoch.rendered(active.epoch, periodUid)) emit(PlayerEvent.FirstFrameRendered)
             }
         }
-        frameListener = listener
         native.addAnalyticsListener(listener)
+        attachments.installFrameListener(listener)
     }
 
     private suspend fun detach() {
         epoch.invalidate()
         session = null
         downloadRate = null
-        frameListener?.let { native.removeAnalyticsListener(it) }
-        frameListener = null
-        val previous = observers
-        observers = null
-        previous?.cancelAndJoin()
+        attachments.detach { native.removeAnalyticsListener(it) }
     }
 
     private fun complete(active: Session) {
@@ -458,19 +457,16 @@ internal class AndroidMediampMediaPlayer(
         epoch.invalidate()
         session = null
         downloadRate = null
-        val reported = try {
-            tracks.clear()
-            error
-        } catch (cleanupError: Exception) {
-            PlayerError.BackendFailure(
-                "MediaMP fatal error cleanup failed.",
-                "${error.code}: ${error.message}; cleanup: ${cleanupError.message}",
-            )
-        }
-        transition(PlayerState.Error)
-        emit(PlayerEvent.ErrorOccurred(reported))
-        emitBuffering()
-        return PlayerResult.Failure(reported)
+        return attachments.clearForFailure(
+            error = error,
+            removeListener = { native.removeAnalyticsListener(it) },
+            clearTracks = { tracks.clear() },
+            onErrorReady = { reported ->
+                transition(PlayerState.Error)
+                emit(PlayerEvent.ErrorOccurred(reported))
+                emitBuffering()
+            },
+        )
     }
 
     private fun invalid(message: String) = PlayerResult.Failure(PlayerError.InvalidState(message))
@@ -492,5 +488,76 @@ internal class AndroidMediampMediaPlayer(
                 if (fatal) fail(failure) else PlayerResult.Failure(failure)
             }
         }
+    }
+}
+
+internal const val ANDROID_MEDIAMP_EVENT_REPLAY = 32
+
+// Bounded to cap heap growth when a downstream collector stalls on slow network reporting,
+// while large enough to absorb normal load/playback bursts without dropping events.
+internal const val ANDROID_MEDIAMP_EVENT_EXTRA_BUFFER_CAPACITY = 256
+
+internal fun createAndroidMediampEventSink(): MutableSharedFlow<PlayerEvent> = MutableSharedFlow(
+    replay = ANDROID_MEDIAMP_EVENT_REPLAY,
+    extraBufferCapacity = ANDROID_MEDIAMP_EVENT_EXTRA_BUFFER_CAPACITY,
+    onBufferOverflow = BufferOverflow.DROP_OLDEST,
+)
+
+/**
+ * Tracks the active ExoPlayer analytics listener and observer job for a single load epoch.
+ * Both [detach] and [clearForFailure] clear references before invoking native removal or
+ * coroutine cancellation so re-entrant or subsequent cleanups cannot double-remove.
+ */
+internal class AndroidMediampAttachments<L : Any> {
+    var frameListener: L? = null
+        private set
+    var observers: Job? = null
+        private set
+
+    fun installFrameListener(listener: L) {
+        frameListener = listener
+    }
+
+    fun attachObservers(job: Job) {
+        observers = job
+    }
+
+    suspend fun detach(removeListener: (L) -> Unit) {
+        val listener = frameListener
+        frameListener = null
+        val previous = observers
+        observers = null
+        try {
+            listener?.let(removeListener)
+        } finally {
+            previous?.cancelAndJoin()
+        }
+    }
+
+    fun clearForFailure(
+        error: PlayerError,
+        removeListener: (L) -> Unit,
+        clearTracks: () -> Unit,
+        onErrorReady: (PlayerError) -> Unit,
+    ): PlayerResult.Failure {
+        val listener = frameListener
+        frameListener = null
+        val previous = observers
+        observers = null
+        val reported = try {
+            listener?.let(removeListener)
+            clearTracks()
+            error
+        } catch (cleanupError: Exception) {
+            PlayerError.BackendFailure(
+                "MediaMP fatal error cleanup failed.",
+                "${error.code}: ${error.message}; cleanup: ${cleanupError.message}",
+            )
+        }
+        onErrorReady(reported)
+        // Use non-suspending cancel() after emitting the error state so PlaybackEvent.ErrorOccurred
+        // invoked from inside observe() cancels itself and sibling coroutines without deadlocking.
+        previous?.cancel()
+        return PlayerResult.Failure(reported)
     }
 }
