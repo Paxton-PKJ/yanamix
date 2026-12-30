@@ -14,16 +14,15 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -71,11 +70,11 @@ internal class AndroidMediampMediaPlayer(
     private val mutableState = MutableStateFlow(PlayerState.Idle)
     override val state: StateFlow<PlayerState> = mutableState.asStateFlow()
 
-    // Commands may be invoked by an event consumer: emitting must never wait on that consumer
-    // while the command mutex is held. Use a bounded DROP_OLDEST buffer so stalled collectors
-    // (e.g. slow network reporting) cannot grow heap memory unboundedly while normal bursts fit.
-    private val eventSink = createAndroidMediampEventSink()
-    override val events: Flow<PlayerEvent> = eventSink.asSharedFlow()
+    // Non-blocking, session-isolated event hub: coalesces high-frequency PositionChanged and
+    // BufferingChanged snapshots between critical events while reliably delivering every critical
+    // event in causal order without blocking commandMutex or growing an unbounded tick backlog.
+    private val eventDispatcher = AndroidMediampEventDispatcher()
+    override val events: Flow<PlayerEvent> = eventDispatcher.events
 
     private var session: Session? = null
     private val attachments = AndroidMediampAttachments<AnalyticsListener>()
@@ -98,6 +97,7 @@ internal class AndroidMediampMediaPlayer(
         withContext(Dispatchers.Main.immediate) {
             val source = media.sources.firstOrNull()
                 ?: return@withContext command(fatal = true) {
+                    emitFinalPositionIfActive()
                     detach()
                     delegate.stopPlayback()
                     fail(PlayerError.MediaLoadFailed("Media has no playable sources."))
@@ -112,6 +112,7 @@ internal class AndroidMediampMediaPlayer(
     ): PlayerResult<Unit> {
         var request: Session? = null
         val prepared = command(fatal = true) {
+            emitFinalPositionIfActive()
             detach()
             tracks.clear()
             val merged = androidMediampTracks(media, source)
@@ -119,8 +120,9 @@ internal class AndroidMediampMediaPlayer(
             val next = Session(epoch.begin(), media, source, merged, data, source.selectedTracks.copy(sourceId = source.id))
             request = next
             session = next
-            transition(PlayerState.Loading)
-            emitBuffering()
+            eventDispatcher.beginSession(next.epoch)
+            transition(PlayerState.Loading, next.epoch)
+            emitBuffering(next.epoch)
             installFrameListener(next)
             observe(next)
             PlayerResult.Success(Unit)
@@ -140,8 +142,8 @@ internal class AndroidMediampMediaPlayer(
                 val timeline = native.currentTimeline
                 val periods = (0 until timeline.periodCount).mapTo(mutableSetOf()) { timeline.getUidOfPeriod(it) }
                 val firstFrame = epoch.ready(next.epoch, periods)
-                transition(androidMediampState(delegate.state.value))
-                emit(PlayerEvent.SourceChanged(source.id))
+                transition(androidMediampState(delegate.state.value), next.epoch)
+                emitForSession(next.epoch, PlayerEvent.SourceChanged(source.id))
                 // Publish selection only after the engine accepted it. A rejected preselection
                 // is an asynchronous action failure; media opening itself has succeeded.
                 when (val applied = tracks.apply(next.tracks, next.selected)) {
@@ -149,16 +151,16 @@ internal class AndroidMediampMediaPlayer(
                     is PlayerResult.Failure -> {
                         next.selected = SelectedTrackState(sourceId = source.id)
                         emitTracks(next, TrackChangeOrigin.System)
-                        emit(PlayerEvent.ActionFailed(applied.error))
+                        emitForSession(next.epoch, PlayerEvent.ActionFailed(applied.error))
                     }
                 }
-                emitPosition()
-                emitBuffering()
+                emitPosition(next.epoch)
+                emitBuffering(next.epoch)
                 delegate.features[MediampPlaybackSpeed.Key]?.let { feature ->
                     val rate = feature.value
-                    if (rate > 0f) emit(PlayerEvent.SpeedChanged(PlaybackSpeed(rate)))
+                    if (rate > 0f) emitForSession(next.epoch, PlayerEvent.SpeedChanged(PlaybackSpeed(rate)))
                 }
-                if (firstFrame) emit(PlayerEvent.FirstFrameRendered)
+                if (firstFrame) emitForSession(next.epoch, PlayerEvent.FirstFrameRendered)
                 if (next.completionPending) complete(next)
                 PlayerResult.Success(Unit)
             }
@@ -203,11 +205,16 @@ internal class AndroidMediampMediaPlayer(
     override suspend fun pause(): PlayerResult<Unit> = command(fatal = true) {
         desiredPlaying = false
         delegate.pause()
+        // Emit the latest position before Paused so exit/pause checkpoints persist the final offset.
+        emitFinalPositionIfActive()
         updateState()
         PlayerResult.Success(Unit)
     }
 
     override suspend fun stop(): PlayerResult<Unit> = command(fatal = true) {
+        // Capture and publish the final playback position before detaching and stopping ExoPlayer
+        // so episode switches and explicit stops report the accurate outgoing position before Stopped.
+        emitFinalPositionIfActive()
         detach()
         delegate.stopPlayback()
         tracks.clear()
@@ -296,6 +303,7 @@ internal class AndroidMediampMediaPlayer(
             var cleanupFailure: Exception? = null
             val result = try {
                 try {
+                    emitFinalPositionIfActive()
                     detach()
                     tracks.clear()
                 } catch (error: Exception) {
@@ -304,6 +312,7 @@ internal class AndroidMediampMediaPlayer(
                     // Even if observer/track cleanup fails, always attempt native release.
                     // Close the gate first so late callbacks never read the released player.
                     epoch.release()
+                    eventDispatcher.endSession()
                     emitBuffering()
                     delegate.close()
                 }
@@ -313,7 +322,7 @@ internal class AndroidMediampMediaPlayer(
             } catch (error: Exception) {
                 val failure = PlayerError.BackendFailure("MediaMP release failed.", error.message)
                 transition(PlayerState.Error)
-                emit(PlayerEvent.ErrorOccurred(failure))
+                emitLifecycle(PlayerEvent.ErrorOccurred(failure))
                 PlayerResult.Failure(failure)
             } finally {
                 scope.cancel()
@@ -334,7 +343,7 @@ internal class AndroidMediampMediaPlayer(
                             if (epoch.loading) active.completionPending = true else complete(active)
                         }
                         is PlaybackEvent.SeekCompleted -> if (!epoch.loading) {
-                            emit(PlayerEvent.SeekCompleted(position(event.positionMillis)))
+                            emitForSession(active.epoch, PlayerEvent.SeekCompleted(position(event.positionMillis)))
                         }
                         is PlaybackEvent.ExternalPlayWhenReadyChanged -> desiredPlaying = event.value
                         is PlaybackEvent.ErrorOccurred -> if (!epoch.loading) {
@@ -346,21 +355,21 @@ internal class AndroidMediampMediaPlayer(
             launch(start = CoroutineStart.UNDISPATCHED) {
                 delegate.state.collect {
                     if (epoch.owns(active.epoch) && !epoch.loading) {
-                        updateState()
-                        emitBuffering()
+                        updateState(active.epoch)
+                        emitBuffering(active.epoch)
                     }
                 }
             }
             launch(start = CoroutineStart.UNDISPATCHED) {
                 combine(delegate.currentPositionMillis, delegate.mediaProperties) { position, _ -> position }.collect {
-                    if (epoch.owns(active.epoch) && !epoch.loading) emitPosition()
+                    if (epoch.owns(active.epoch) && !epoch.loading) emitPosition(active.epoch)
                 }
             }
             delegate.features[MediampPlaybackSpeed.Key]?.let { feature ->
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     feature.valueFlow.collect {
                         if (epoch.owns(active.epoch) && !epoch.loading && it > 0f) {
-                            emit(PlayerEvent.SpeedChanged(PlaybackSpeed(it)))
+                            emitForSession(active.epoch, PlayerEvent.SpeedChanged(PlaybackSpeed(it)))
                         }
                     }
                 }
@@ -370,7 +379,7 @@ internal class AndroidMediampMediaPlayer(
                     feature.downloadSpeedBytesPerSecond.collect {
                         if (epoch.owns(active.epoch) && !epoch.loading) {
                             downloadRate = it.takeIf { rate -> rate >= 0L }
-                            emitBuffering()
+                            emitBuffering(active.epoch)
                         }
                     }
                 }
@@ -390,9 +399,9 @@ internal class AndroidMediampMediaPlayer(
                     val timeline = native.currentTimeline
                     if (timeline.getIndexOfPeriod(periodUid) == C.INDEX_UNSET) return
                     val periods = (0 until timeline.periodCount).mapTo(mutableSetOf()) { timeline.getUidOfPeriod(it) }
-                    if (epoch.ready(active.epoch, periods)) emit(PlayerEvent.FirstFrameRendered)
+                    if (epoch.ready(active.epoch, periods)) emitForSession(active.epoch, PlayerEvent.FirstFrameRendered)
                 }
-                if (epoch.rendered(active.epoch, periodUid)) emit(PlayerEvent.FirstFrameRendered)
+                if (epoch.rendered(active.epoch, periodUid)) emitForSession(active.epoch, PlayerEvent.FirstFrameRendered)
             }
         }
         native.addAnalyticsListener(listener)
@@ -401,6 +410,7 @@ internal class AndroidMediampMediaPlayer(
 
     private suspend fun detach() {
         epoch.invalidate()
+        eventDispatcher.endSession()
         session = null
         downloadRate = null
         attachments.detach { native.removeAnalyticsListener(it) }
@@ -409,12 +419,16 @@ internal class AndroidMediampMediaPlayer(
     private fun complete(active: Session) {
         if (active.completionEmitted) return
         active.completionEmitted = true
-        transition(PlayerState.Completed)
-        emit(PlayerEvent.PlaybackCompleted)
+        emitPosition(active.epoch)
+        transition(PlayerState.Completed, active.epoch)
+        emitForSession(active.epoch, PlayerEvent.PlaybackCompleted)
     }
 
-    private fun updateState() {
-        if (epoch.current != null && !epoch.loading) transition(androidMediampState(delegate.state.value))
+    private fun updateState(sessionEpoch: Long? = session?.epoch) {
+        val activeEpoch = sessionEpoch ?: return
+        if (epoch.owns(activeEpoch) && !epoch.loading) {
+            transition(androidMediampState(delegate.state.value), activeEpoch)
+        }
     }
 
     private fun loaded(): Boolean = session != null && !epoch.loading &&
@@ -425,10 +439,17 @@ internal class AndroidMediampMediaPlayer(
         delegate.mediaProperties.value?.durationMillis?.takeIf { it >= 0L }?.milliseconds ?: session?.media?.duration,
     )
 
-    private fun emitPosition() = emit(PlayerEvent.PositionChanged(position(delegate.currentPositionMillis.value)))
+    private fun emitFinalPositionIfActive() {
+        val active = session ?: return
+        if (epoch.loading || !epoch.owns(active.epoch)) return
+        emitPosition(active.epoch)
+    }
 
-    private fun emitBuffering() = emit(
-        PlayerEvent.BufferingChanged(
+    private fun emitPosition(sessionEpoch: Long) =
+        emitForSession(sessionEpoch, PlayerEvent.PositionChanged(position(delegate.currentPositionMillis.value)))
+
+    private fun emitBuffering(sessionEpoch: Long? = null) {
+        val event = PlayerEvent.BufferingChanged(
             PlayerBufferingState(
                 isBuffering = epoch.loading || (epoch.current != null && delegate.state.value.isBuffering),
                 // ExoPlayer's bufferedPosition is only a forward extent; it does not prove the
@@ -436,25 +457,32 @@ internal class AndroidMediampMediaPlayer(
                 cachedRanges = null,
                 downloadRateBytesPerSec = downloadRate,
             ),
-        ),
-    )
+        )
+        if (sessionEpoch != null) emitForSession(sessionEpoch, event) else emitLifecycle(event)
+    }
 
     private fun emitTracks(active: Session, origin: TrackChangeOrigin) =
-        emit(PlayerEvent.TracksChanged(active.tracks, active.selected, origin))
+        emitForSession(active.epoch, PlayerEvent.TracksChanged(active.tracks, active.selected, origin))
 
-    private fun transition(next: PlayerState) {
+    private fun transition(next: PlayerState, sessionEpoch: Long? = null) {
         val previous = mutableState.value
         if (previous == next) return
         mutableState.value = next
-        emit(PlayerEvent.StateChanged(previous, next))
+        val event = PlayerEvent.StateChanged(previous, next)
+        if (sessionEpoch != null) emitForSession(sessionEpoch, event) else emitLifecycle(event)
     }
 
-    private fun emit(event: PlayerEvent) {
-        check(eventSink.tryEmit(event))
+    private fun emitForSession(sessionEpoch: Long, event: PlayerEvent) {
+        eventDispatcher.emitForSession(sessionEpoch, event)
+    }
+
+    private fun emitLifecycle(event: PlayerEvent) {
+        eventDispatcher.emitLifecycle(event)
     }
 
     private fun fail(error: PlayerError): PlayerResult.Failure {
         epoch.invalidate()
+        eventDispatcher.endSession()
         session = null
         downloadRate = null
         return attachments.clearForFailure(
@@ -463,7 +491,7 @@ internal class AndroidMediampMediaPlayer(
             clearTracks = { tracks.clear() },
             onErrorReady = { reported ->
                 transition(PlayerState.Error)
-                emit(PlayerEvent.ErrorOccurred(reported))
+                emitLifecycle(PlayerEvent.ErrorOccurred(reported))
                 emitBuffering()
             },
         )
@@ -491,17 +519,172 @@ internal class AndroidMediampMediaPlayer(
     }
 }
 
-internal const val ANDROID_MEDIAMP_EVENT_REPLAY = 32
+/**
+ * Ordered, non-blocking, session-isolated event hub for [AndroidMediampMediaPlayer].
+ *
+ * - High-frequency snapshots ([PlayerEvent.PositionChanged] and [PlayerEvent.BufferingChanged])
+ *   are coalesced in place within the trailing segment after the latest critical event, preventing
+ *   unbounded backlog growth while a collector is stalled on slow I/O.
+ * - Critical events (all other [PlayerEvent] variants) are never dropped and close the preceding
+ *   coalescing segment, preserving exact causal order (e.g., final [PlayerEvent.PositionChanged]
+ *   is delivered strictly before [PlayerEvent.StateChanged] to Paused/Stopped/Completed).
+ * - Session-scoped emissions ([emitForSession]) are atomically gated by [activeSessionEpoch] so
+ *   late callbacks from a superseded or ended session never pollute a new session. Starting a new
+ *   session ([beginSession]) resets the replay buffer so late subscribers only observe the current
+ *   session.
+ */
+internal class AndroidMediampEventDispatcher {
+    private val lock = Any()
+    private val replay = CoalescingEventQueue()
+    private val subscribers = LinkedHashSet<Subscriber>()
+    private var activeSessionEpoch: Long? = null
 
-// Bounded to cap heap growth when a downstream collector stalls on slow network reporting,
-// while large enough to absorb normal load/playback bursts without dropping events.
-internal const val ANDROID_MEDIAMP_EVENT_EXTRA_BUFFER_CAPACITY = 256
+    val events: Flow<PlayerEvent> = flow {
+        val subscriber = subscribe()
+        try {
+            while (true) {
+                while (true) {
+                    val next = poll(subscriber) ?: break
+                    emit(next)
+                }
+                subscriber.signal.receive()
+            }
+        } finally {
+            unsubscribe(subscriber)
+        }
+    }
 
-internal fun createAndroidMediampEventSink(): MutableSharedFlow<PlayerEvent> = MutableSharedFlow(
-    replay = ANDROID_MEDIAMP_EVENT_REPLAY,
-    extraBufferCapacity = ANDROID_MEDIAMP_EVENT_EXTRA_BUFFER_CAPACITY,
-    onBufferOverflow = BufferOverflow.DROP_OLDEST,
-)
+    fun beginSession(sessionEpoch: Long) {
+        synchronized(lock) {
+            activeSessionEpoch = sessionEpoch
+            replay.clear()
+        }
+    }
+
+    fun endSession() {
+        synchronized(lock) {
+            activeSessionEpoch = null
+        }
+    }
+
+    /**
+     * Publishes a session-scoped event only if [sessionEpoch] still matches the active session.
+     * Returns `true` if accepted, or `false` if dropped because the session was superseded/ended.
+     */
+    fun emitForSession(sessionEpoch: Long, event: PlayerEvent): Boolean {
+        synchronized(lock) {
+            if (activeSessionEpoch != sessionEpoch) return false
+            dispatchLocked(event)
+            return true
+        }
+    }
+
+    /**
+     * Publishes a player-level lifecycle event (e.g. Stopped, Error, Released) outside an active
+     * session. Never suspends and never drops critical events.
+     */
+    fun emitLifecycle(event: PlayerEvent) {
+        synchronized(lock) {
+            dispatchLocked(event)
+        }
+    }
+
+    internal fun replaySnapshot(): List<PlayerEvent> = synchronized(lock) {
+        replay.snapshot()
+    }
+
+    internal fun maxSubscriberQueueSize(): Int = synchronized(lock) {
+        subscribers.maxOfOrNull { it.queue.size } ?: 0
+    }
+
+    private fun dispatchLocked(event: PlayerEvent) {
+        replay.enqueue(event)
+        for (subscriber in subscribers) {
+            subscriber.queue.enqueue(event)
+            subscriber.signal.trySend(Unit)
+        }
+    }
+
+    private fun subscribe(): Subscriber = synchronized(lock) {
+        val subscriber = Subscriber(replay.copy())
+        subscribers.add(subscriber)
+        subscriber
+    }
+
+    private fun poll(subscriber: Subscriber): PlayerEvent? = synchronized(lock) {
+        subscriber.queue.poll()
+    }
+
+    private fun unsubscribe(subscriber: Subscriber) {
+        synchronized(lock) {
+            subscribers.remove(subscriber)
+            subscriber.queue.clear()
+            subscriber.signal.close()
+        }
+    }
+
+    private class Subscriber(
+        val queue: CoalescingEventQueue,
+    ) {
+        val signal = Channel<Unit>(Channel.CONFLATED)
+    }
+
+    private class CoalescingEventQueue(
+        private val items: ArrayDeque<PlayerEvent> = ArrayDeque(),
+        private var trailingPositionIndex: Int = -1,
+        private var trailingBufferingIndex: Int = -1,
+    ) {
+        val size: Int get() = items.size
+
+        fun enqueue(event: PlayerEvent) {
+            when (event) {
+                is PlayerEvent.PositionChanged -> {
+                    if (trailingPositionIndex >= 0) {
+                        items[trailingPositionIndex] = event
+                    } else {
+                        trailingPositionIndex = items.size
+                        items.addLast(event)
+                    }
+                }
+                is PlayerEvent.BufferingChanged -> {
+                    if (trailingBufferingIndex >= 0) {
+                        items[trailingBufferingIndex] = event
+                    } else {
+                        trailingBufferingIndex = items.size
+                        items.addLast(event)
+                    }
+                }
+                else -> {
+                    items.addLast(event)
+                    trailingPositionIndex = -1
+                    trailingBufferingIndex = -1
+                }
+            }
+        }
+
+        fun poll(): PlayerEvent? {
+            if (items.isEmpty()) return null
+            val event = items.removeFirst()
+            if (trailingPositionIndex >= 0) trailingPositionIndex--
+            if (trailingBufferingIndex >= 0) trailingBufferingIndex--
+            return event
+        }
+
+        fun clear() {
+            items.clear()
+            trailingPositionIndex = -1
+            trailingBufferingIndex = -1
+        }
+
+        fun snapshot(): List<PlayerEvent> = items.toList()
+
+        fun copy(): CoalescingEventQueue = CoalescingEventQueue(
+            items = ArrayDeque(items),
+            trailingPositionIndex = trailingPositionIndex,
+            trailingBufferingIndex = trailingBufferingIndex,
+        )
+    }
+}
 
 /**
  * Tracks the active ExoPlayer analytics listener and observer job for a single load epoch.

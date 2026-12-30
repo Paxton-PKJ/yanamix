@@ -242,7 +242,10 @@ class AndroidMediampMediaPlayerStateTest {
     @Test
     fun selfCancellationFromObserveDoesNotDeadlockAndCancelsSiblingObservers() = runTest {
         val attachments = AndroidMediampAttachments<String>()
-        val eventSink = createAndroidMediampEventSink()
+        val dispatcher = AndroidMediampEventDispatcher()
+        val epoch = AndroidMediampMediaPlayerEpoch()
+        val activeEpoch = epoch.begin()
+        dispatcher.beginSession(activeEpoch)
         val upstreamEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
         val siblingCancelled = CompletableDeferred<Unit>()
         val removedListeners = mutableListOf<String>()
@@ -253,18 +256,18 @@ class AndroidMediampMediaPlayerStateTest {
             launch(start = CoroutineStart.UNDISPATCHED) {
                 upstreamEvents.collect { event ->
                     if (event == "error") {
+                        epoch.invalidate()
+                        dispatcher.endSession()
                         attachments.clearForFailure(
                             error = PlayerError.PlaybackFailed("MediaMP playback failed.", "io"),
                             removeListener = { removedListeners += it },
                             clearTracks = { tracksCleared = true },
                             onErrorReady = { reported ->
-                                assertTrue(eventSink.tryEmit(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Error)))
-                                assertTrue(eventSink.tryEmit(PlayerEvent.ErrorOccurred(reported)))
-                                assertTrue(
-                                    eventSink.tryEmit(
-                                        PlayerEvent.BufferingChanged(
-                                            PlayerBufferingState(isBuffering = false, cachedRanges = null, downloadRateBytesPerSec = null),
-                                        ),
+                                dispatcher.emitLifecycle(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Error))
+                                dispatcher.emitLifecycle(PlayerEvent.ErrorOccurred(reported))
+                                dispatcher.emitLifecycle(
+                                    PlayerEvent.BufferingChanged(
+                                        PlayerBufferingState(isBuffering = false, cachedRanges = null, downloadRateBytesPerSec = null),
                                     ),
                                 )
                             },
@@ -290,7 +293,7 @@ class AndroidMediampMediaPlayerStateTest {
         assertTrue(tracksCleared)
         assertNull(attachments.frameListener)
         assertNull(attachments.observers)
-        val emitted = eventSink.replayCache
+        val emitted = dispatcher.replaySnapshot()
         assertEquals(3, emitted.size)
         assertIs<PlayerEvent.StateChanged>(emitted[0])
         assertEquals(PlayerState.Error, (emitted[0] as PlayerEvent.StateChanged).to)
@@ -299,60 +302,100 @@ class AndroidMediampMediaPlayerStateTest {
     }
 
     @Test
-    fun boundedEventSinkDropsOldestUnderSlowCollectorWithoutBlockingTryEmit() = runTest {
-        val sink = createAndroidMediampEventSink()
-        val totalCapacity = ANDROID_MEDIAMP_EVENT_REPLAY + ANDROID_MEDIAMP_EVENT_EXTRA_BUFFER_CAPACITY
-        val totalEvents = totalCapacity + 100
+    fun highFrequencyPositionAndBufferingCoalesceWithoutDroppingCriticalEventsOrGrowingBacklog() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val sessionEpoch = 1L
+        dispatcher.beginSession(sessionEpoch)
+
         val gate = CompletableDeferred<Unit>()
         val firstReceived = CompletableDeferred<Unit>()
-        val collected = mutableListOf<Long>()
+        val collected = mutableListOf<PlayerEvent>()
 
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            sink.collect { event ->
-                val ms = (event as PlayerEvent.PositionChanged).position.position.inWholeMilliseconds
-                collected += ms
+            dispatcher.events.collect { event ->
+                collected += event
                 if (collected.size == 1) {
                     firstReceived.complete(Unit)
                     gate.await()
                 }
-                if (ms == totalEvents.toLong()) {
-                    return@collect
-                }
             }
         }
 
-        // First event enters the collector and stalls it on gate.await().
-        assertTrue(sink.tryEmit(PlayerEvent.PositionChanged(PlayerPosition(0.milliseconds))))
+        // First critical event enters the collector and stalls it on gate.await().
+        assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
         firstReceived.await()
 
-        // Emit more events than the total bounded capacity while the collector is stalled.
-        for (i in 1..totalEvents) {
-            assertTrue(sink.tryEmit(PlayerEvent.PositionChanged(PlayerPosition(i.milliseconds))))
+        // Flood 1,000 interleaved PositionChanged + BufferingChanged ticks while collector is stalled.
+        for (i in 1..1_000) {
+            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition(i.milliseconds))))
+            assertTrue(
+                dispatcher.emitForSession(
+                    sessionEpoch,
+                    PlayerEvent.BufferingChanged(
+                        PlayerBufferingState(isBuffering = false, cachedRanges = null, downloadRateBytesPerSec = i.toLong()),
+                    ),
+                ),
+            )
         }
 
-        // Unblock the slow collector and drain the remaining buffered events.
+        // Backlog must remain O(1): only 1 coalesced PositionChanged + 1 coalesced BufferingChanged.
+        assertEquals(2, dispatcher.maxSubscriberQueueSize())
+
+        // Now emit critical events interleaved with more high-frequency position bursts.
+        val seekEvent = PlayerEvent.SeekCompleted(PlayerPosition(2_000.milliseconds))
+        assertTrue(dispatcher.emitForSession(sessionEpoch, seekEvent))
+        for (i in 2_001..2_500) {
+            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition(i.milliseconds))))
+        }
+        val pauseEvent = PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)
+        assertTrue(dispatcher.emitForSession(sessionEpoch, pauseEvent))
+        val resumeEvent = PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Playing)
+        assertTrue(dispatcher.emitForSession(sessionEpoch, resumeEvent))
+        for (i in 2_501..3_000) {
+            assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition(i.milliseconds))))
+        }
+        val completedState = PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Completed)
+        assertTrue(dispatcher.emitForSession(sessionEpoch, completedState))
+        assertTrue(dispatcher.emitForSession(sessionEpoch, PlayerEvent.PlaybackCompleted))
+
+        // Unblock the slow collector and drain all events.
         gate.complete(Unit)
         testScheduler.advanceUntilIdle()
         collector.cancel()
 
-        assertEquals(0L, collected.first())
-        assertEquals(totalEvents.toLong(), collected.last())
-        assertEquals(1 + totalCapacity, collected.size)
-        // Oldest overflowed events (1..100) were dropped; newest totalCapacity events were retained.
-        assertEquals(101L, collected[1])
+        // Every critical event must be delivered reliably, with coalesced latest snapshots in causal order.
+        assertEquals(
+            listOf(
+                PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing),
+                PlayerEvent.PositionChanged(PlayerPosition(1_000.milliseconds)),
+                PlayerEvent.BufferingChanged(
+                    PlayerBufferingState(isBuffering = false, cachedRanges = null, downloadRateBytesPerSec = 1_000L),
+                ),
+                seekEvent,
+                PlayerEvent.PositionChanged(PlayerPosition(2_500.milliseconds)),
+                pauseEvent,
+                resumeEvent,
+                PlayerEvent.PositionChanged(PlayerPosition(3_000.milliseconds)),
+                completedState,
+                PlayerEvent.PlaybackCompleted,
+            ),
+            collected,
+        )
     }
 
     @Test
-    fun boundedEventSinkDeliversNormalBurstWithoutDrops() = runTest {
-        val sink = createAndroidMediampEventSink()
-        val burstSize = 64
+    fun causalOrderingDeliversFinalPositionStrictlyBeforePausedStoppedAndCompleted() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val sessionEpoch = 1L
+        dispatcher.beginSession(sessionEpoch)
+
         val gate = CompletableDeferred<Unit>()
         val firstReceived = CompletableDeferred<Unit>()
-        val collected = mutableListOf<Long>()
+        val collected = mutableListOf<PlayerEvent>()
 
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            sink.collect { event ->
-                collected += (event as PlayerEvent.PositionChanged).position.position.inWholeMilliseconds
+            dispatcher.events.collect { event ->
+                collected += event
                 if (collected.size == 1) {
                     firstReceived.complete(Unit)
                     gate.await()
@@ -360,15 +403,213 @@ class AndroidMediampMediaPlayerStateTest {
             }
         }
 
-        assertTrue(sink.tryEmit(PlayerEvent.PositionChanged(PlayerPosition(0.milliseconds))))
+        dispatcher.emitForSession(sessionEpoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing))
         firstReceived.await()
-        for (i in 1..burstSize) {
-            assertTrue(sink.tryEmit(PlayerEvent.PositionChanged(PlayerPosition(i.milliseconds))))
+
+        // Simulate ticks up to pause checkpoint (exit path).
+        for (ms in 100L..5_000L step 100L) {
+            dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition(ms.milliseconds)))
         }
+        // Final position before pause + Paused state.
+        dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition(5_432.milliseconds)))
+        dispatcher.emitForSession(sessionEpoch, PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
+
+        // Resume and tick up to stop (episode switch path).
+        dispatcher.emitForSession(sessionEpoch, PlayerEvent.StateChanged(PlayerState.Paused, PlayerState.Playing))
+        for (ms in 6_000L..9_000L step 500L) {
+            dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition(ms.milliseconds)))
+        }
+        // Final position before stop + endSession + Stopped lifecycle event.
+        dispatcher.emitForSession(sessionEpoch, PlayerEvent.PositionChanged(PlayerPosition(9_876.milliseconds)))
+        dispatcher.endSession()
+        dispatcher.emitLifecycle(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped))
+
         gate.complete(Unit)
         testScheduler.advanceUntilIdle()
         collector.cancel()
 
-        assertEquals((0L..burstSize.toLong()).toList(), collected)
+        val pauseIndex = collected.indexOf(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused))
+        val stopIndex = collected.indexOf(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped))
+        assertTrue(pauseIndex > 0)
+        assertTrue(stopIndex > pauseIndex)
+        assertEquals(
+            PlayerEvent.PositionChanged(PlayerPosition(5_432.milliseconds)),
+            collected[pauseIndex - 1],
+            "Final position before pause must be delivered strictly before Paused",
+        )
+        assertEquals(
+            PlayerEvent.PositionChanged(PlayerPosition(9_876.milliseconds)),
+            collected[stopIndex - 1],
+            "Final position before stop must be delivered strictly before Stopped",
+        )
+    }
+
+    @Test
+    fun lateEventsFromSupersededSessionNeverPolluteNewSessionOrReplay() = runTest {
+        val dispatcher = AndroidMediampEventDispatcher()
+        val epoch = AndroidMediampMediaPlayerEpoch()
+
+        val liveCollected = mutableListOf<PlayerEvent>()
+        val liveCollector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { liveCollected += it }
+        }
+
+        // Session 1 starts and plays.
+        val session1 = epoch.begin()
+        dispatcher.beginSession(session1)
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading)))
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        assertTrue(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(PlayerPosition(10_000.milliseconds))))
+
+        // Stop Session 1 and verify late Session 1 events are rejected immediately after endSession().
+        epoch.invalidate()
+        dispatcher.endSession()
+        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(PlayerPosition(11_000.milliseconds))))
+        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted))
+        dispatcher.emitLifecycle(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped))
+
+        // Start Session 2.
+        val session2 = epoch.begin()
+        dispatcher.beginSession(session2)
+        assertTrue(dispatcher.emitForSession(session2, PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading)))
+        assertTrue(dispatcher.emitForSession(session2, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        assertTrue(dispatcher.emitForSession(session2, PlayerEvent.PositionChanged(PlayerPosition(0.milliseconds))))
+
+        // Late callbacks from superseded Session 1 must be rejected and never reach live or late collectors.
+        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PositionChanged(PlayerPosition(99_000.milliseconds))))
+        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.SeekCompleted(PlayerPosition(50_000.milliseconds))))
+        assertFalse(dispatcher.emitForSession(session1, PlayerEvent.PlaybackCompleted))
+        assertFalse(
+            dispatcher.emitForSession(
+                session1,
+                PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("stale session error")),
+            ),
+        )
+
+        testScheduler.advanceUntilIdle()
+        liveCollector.cancel()
+
+        // Verify live collector saw Session 1 -> Stopped -> Session 2 with zero stale Session 1 events after Stopped.
+        val secondLoadingIndex = liveCollected.indexOf(PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading))
+        assertTrue(secondLoadingIndex > 0)
+        val afterSwitch = liveCollected.subList(secondLoadingIndex, liveCollected.size)
+        assertEquals(
+            listOf(
+                PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading),
+                PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing),
+                PlayerEvent.PositionChanged(PlayerPosition(0.milliseconds)),
+            ),
+            afterSwitch,
+        )
+
+        // A late subscriber joining during Session 2 must only receive Session 2's replay, never Session 1's.
+        val lateCollected = mutableListOf<PlayerEvent>()
+        val lateCollector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { lateCollected += it }
+        }
+        testScheduler.advanceUntilIdle()
+        lateCollector.cancel()
+
+        assertEquals(
+            listOf(
+                PlayerEvent.StateChanged(PlayerState.Stopped, PlayerState.Loading),
+                PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing),
+                PlayerEvent.PositionChanged(PlayerPosition(0.milliseconds)),
+            ),
+            lateCollected,
+        )
+    }
+
+    @Test
+    fun errorDetachmentAndReleaseNeverBlockOnStalledNetworkCollector() = runTest {
+        val attachments = AndroidMediampAttachments<String>()
+        val dispatcher = AndroidMediampEventDispatcher()
+        val epoch = AndroidMediampMediaPlayerEpoch()
+        val activeEpoch = epoch.begin()
+        dispatcher.beginSession(activeEpoch)
+
+        val collectorGate = CompletableDeferred<Unit>()
+        val firstEventReceived = CompletableDeferred<Unit>()
+        val collected = mutableListOf<PlayerEvent>()
+        val removedListeners = mutableListOf<String>()
+        val siblingCancelled = CompletableDeferred<Unit>()
+        var tracksCleared = false
+
+        val slowCollector = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.events.collect { event ->
+                collected += event
+                if (collected.size == 1) {
+                    firstEventReceived.complete(Unit)
+                    // Simulate slow Emby HTTP reporting stalling the collector.
+                    collectorGate.await()
+                }
+            }
+        }
+
+        // Enter Playing and stall the collector.
+        assertTrue(dispatcher.emitForSession(activeEpoch, PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing)))
+        firstEventReceived.await()
+
+        // Emit rapid position ticks while stalled.
+        for (i in 1..200) {
+            assertTrue(dispatcher.emitForSession(activeEpoch, PlayerEvent.PositionChanged(PlayerPosition(i.milliseconds))))
+        }
+
+        attachments.installFrameListener("exo-analytics")
+        val observersJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                // Late tick attempted during cancellation must be rejected after endSession().
+                assertFalse(dispatcher.emitForSession(activeEpoch, PlayerEvent.PositionChanged(PlayerPosition(999.milliseconds))))
+                siblingCancelled.complete(Unit)
+            }
+        }
+        attachments.attachObservers(observersJob)
+
+        // Error path executes while collector is still stalled: must complete non-blockingly.
+        val playbackError = PlayerError.PlaybackFailed("MediaMP playback failed.", "network timeout")
+        epoch.invalidate()
+        dispatcher.endSession()
+        val failure = attachments.clearForFailure(
+            error = playbackError,
+            removeListener = { removedListeners += it },
+            clearTracks = { tracksCleared = true },
+            onErrorReady = { reported ->
+                dispatcher.emitLifecycle(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Error))
+                dispatcher.emitLifecycle(PlayerEvent.ErrorOccurred(reported))
+                dispatcher.emitLifecycle(
+                    PlayerEvent.BufferingChanged(
+                        PlayerBufferingState(isBuffering = false, cachedRanges = null, downloadRateBytesPerSec = null),
+                    ),
+                )
+            },
+        )
+
+        assertEquals(PlayerResult.Failure(playbackError), failure)
+        assertEquals(listOf("exo-analytics"), removedListeners)
+        assertTrue(tracksCleared)
+        assertNull(attachments.frameListener)
+        assertNull(attachments.observers)
+        observersJob.join()
+        siblingCancelled.await()
+
+        // Unblock the stalled collector: verify coalesced position + critical Error events arrive intact.
+        collectorGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        slowCollector.cancel()
+
+        assertEquals(
+            listOf(
+                PlayerEvent.StateChanged(PlayerState.Loading, PlayerState.Playing),
+                PlayerEvent.PositionChanged(PlayerPosition(200.milliseconds)),
+                PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Error),
+                PlayerEvent.ErrorOccurred(playbackError),
+                PlayerEvent.BufferingChanged(
+                    PlayerBufferingState(isBuffering = false, cachedRanges = null, downloadRateBytesPerSec = null),
+                ),
+            ),
+            collected,
+        )
     }
 }
