@@ -161,6 +161,7 @@ fun VideoPlayerUi(
     // it on every loadfile, in-place included) and refines them from the subsequent load events, all in
     // one ordered coroutine. `currentMedia` exposes the latest episode's baseline to that reset.
     val currentMedia by rememberUpdatedState(media)
+    val currentLoadingOverride by rememberUpdatedState(loadingOverride)
 
     var position by remember { mutableStateOf(PlayerPosition(Duration.ZERO, media?.duration)) }
     var buffering by remember { mutableStateOf(PlayerBufferingState(isBuffering = false)) }
@@ -195,7 +196,9 @@ fun VideoPlayerUi(
                 is PlayerEvent.SourceChanged -> selected = selected.copy(sourceId = event.sourceId)
                 is PlayerEvent.SeekCompleted -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.PauseCheckpoint -> position = position.withRetainedDuration(event.position)
-                is PlayerEvent.ErrorOccurred -> playerError = event.error
+                is PlayerEvent.ErrorOccurred -> if (!currentLoadingOverride && player.state.value == PlayerState.Error) {
+                    playerError = event.error
+                }
                 // 后端异步发现的动作级失败（如 file-loaded 时外挂字幕被拒）：与同步命令失败同口径，进 overlay
                 // 的命令错误提示，不替换视频。
                 is PlayerEvent.ActionFailed -> commandError = event.error
@@ -323,10 +326,10 @@ fun VideoPlayerUi(
                 // 保留在 playerState / playerError 里，解锁后按最新值重现）。`else` 分支（视频 surface）的
                 // 条件与组合调用点不随锁态改变，故锁定不重建、不重绑视频画面。
                 media == null -> if (!pageLock.isLocked) EmptyState(message = "未准备播放媒体")
-                // 内部错误态在锁定时不呈现，但**必须继续走 `else` 的 surface 调用点**：若此处照常返回
-                // ErrorState，锁态下的 playerState.Error 会让视频 surface 被卸载（进而解锁时重绑），违背
-                // 「锁定不重建、不重绑画面」。未锁定时保持历史语义——错误页替换播放器。
-                playerState == PlayerState.Error && !pageLock.isLocked -> ErrorState(
+                // 内部错误态在锁定时或宿主换集窗口（loadingOverride）内不呈现，且必须继续走 `else` 的 surface
+                // 调用点：锁态下的 playerState.Error 或换集窗口内旧会话迟到的 Error 都不得卸载视频 surface
+                // 或把旧会话错误闪现给正在切集的新会话。未锁定且非换集时保持历史语义——错误页替换播放器。
+                playerState == PlayerState.Error && !pageLock.isLocked && !loadingOverride -> ErrorState(
                     message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
                     onRetry = onRetry,
                     secondaryActionText = localizedAppText(

@@ -34,6 +34,9 @@ import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
@@ -140,6 +143,9 @@ fun PlayerRoute(
     // 「自然播完自动续到同剧下一集」的会话资格所有者（见 PlayerAutoNextController）。**不**读锁态：自动续播
     // 是播放业务事件，锁定 UI 的门控不得门控它——这正是用户「锁定时没有自动跳转下一集」的修复点。
     val autoNextController = remember { PlayerAutoNextController() }
+    // 播放页错误恢复边界的会话代际门控（见 PlayerSessionErrorGuard）：防止旧会话迟到的 ErrorOccurred、
+    // 被取代的 createPlayer() / prepare() / load() 异常以及旧 bridge 挂起后迟到的上报失败覆盖当前活跃会话状态。
+    val errorGuard = remember { PlayerSessionErrorGuard() }
     // 采集器是 LaunchedEffect(Unit) 的长生命周期协程，不会随重组重启；若它直接读形参 mediaRef / onPlayEpisode /
     // isExiting，就会把这些**初次组合**的值固化进闭包——第一次续集能对，第二次切集后仍用旧的 ref 拼下一集、
     // 用旧回调导航。故一律经 rememberUpdatedState 取**实时快照**，采集器每次判定都读当前值。
@@ -221,11 +227,16 @@ fun PlayerRoute(
     // 同 media lifecycle：包 withPageScope 使会话关闭/实例释放的告警日志归属「播放器」而非无页面。
     LaunchedEffect(playerCreationGeneration) {
         withPageScope(PlayerPageScope) {
+            val creationEpoch = errorGuard.beginPlayerCreation()
             val activePlayer = try {
                 playerFactory.createPlayer()
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (throwable: Throwable) {
+                currentCoroutineContext().ensureActive()
+                if (!errorGuard.isCurrentPlayerCreation(creationEpoch)) {
+                    return@withPageScope
+                }
                 appLogger?.log(
                     LogLevel.Error,
                     PlayerRouteLogTag,
@@ -236,12 +247,22 @@ fun PlayerRoute(
                 error = throwable.playerCreationErrorMessage()
                 return@withPageScope
             }
+            if (!currentCoroutineContext().isActive || !errorGuard.isCurrentPlayerCreation(creationEpoch)) {
+                withContext(NonCancellable) {
+                    activePlayer.release()
+                }
+                return@withPageScope
+            }
             player = activePlayer
             try {
                 activePlayer.events.collect { event ->
-                    // 播放中途后端上报的错误直接归入 route 级 error 状态，使 PlayerPageBody 统一呈现
-                    // 锁态感知的「重试 / 退出播放」恢复边界；PlayerPlaybackEventBridge 保持不伪造上报失败。
+                    // 播放中途后端上报的错误经会话代际门控校验后归入 route 级 error 状态，使 PlayerPageBody 统一
+                    // 呈现锁态感知的「重试 / 退出播放」恢复边界；陈旧会话的迟到 ErrorOccurred 直接丢弃，既不覆盖
+                    // 新会话的 error / switching，也不误伤新会话的自动续播资格。
                     if (event is PlayerEvent.ErrorOccurred) {
+                        if (!errorGuard.shouldAcceptPlaybackError(eventBridge, activePlayer.state.value)) {
+                            return@collect
+                        }
                         switching = false
                         error = event.error.displayMessage()
                     }
@@ -270,7 +291,11 @@ fun PlayerRoute(
                             tryAutoPlayNext(bridge)
                         }
                         is DomainResult.Failure -> {
-                            error = result.error.message
+                            // 仅当该 bridge 仍是当前会话时才写入 route error，避免旧会话挂起的网络上报失败在
+                            // 换集后覆盖新会话状态。
+                            if (errorGuard.shouldAcceptBridgeFailure(bridge)) {
+                                error = result.error.message
+                            }
                             // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
                             // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
                             // 导航」变成「失败后重复事件导航」。按身份作废——只清这一场，绝不误伤此后新建的会话。
@@ -282,13 +307,11 @@ fun PlayerRoute(
                 }
             } finally {
                 withContext(NonCancellable) {
-                    when (val closeResult = eventBridge?.close()) {
-                        is DomainResult.Failure -> appLogger?.log(
-                            LogLevel.Warning,
-                            PlayerRouteLogTag,
-                            "播放器会话关闭失败: ${closeResult.error.message}",
-                        )
-                        else -> Unit
+                    val closingBridge = eventBridge
+                    eventBridge = null
+                    errorGuard.invalidateMediaSession()
+                    if (closingBridge != null) {
+                        closeBridgeSafely(closingBridge, appLogger)
                     }
                     when (val releaseResult = activePlayer.release()) {
                         is PlayerResult.Failure -> appLogger?.log(
@@ -320,12 +343,14 @@ fun PlayerRoute(
     val mediaLifecyclePlayer = player
     LaunchedEffect(mediaRef, resume, startPosition, mediaLifecyclePlayer, isExiting, retryGeneration) {
         // 任意一场新媒体生命周期开始（换集 / 续播参数变化 / player 就绪 / 退出）即同步作废旧会话的自动续播
-        // 资格：这样即便旧集的完成上报正挂起、期间用户已手动切集或退出，其迟到结果也因会话身份不再匹配而不放行。
+        // 资格与错误归属：这样即便旧集的完成上报正挂起、或旧会话有迟到 ErrorOccurred，都不会污染新会话。
         autoNextController.invalidate()
+        errorGuard.invalidateMediaSession()
         val activePlayer = mediaLifecyclePlayer ?: return@LaunchedEffect
         if (isExiting) return@LaunchedEffect
         // 早退分支不记日志，故放在 withPageScope 之外——避免为两个 return 把整段包进嵌套 lambda。
         withPageScope(PlayerPageScope) {
+            val sessionEpoch = errorGuard.beginMediaSession()
             error = null
             // On an episode switch the previous episode is already loaded: stop it immediately so it does
             // not keep playing through the prepare() network window, and raise the switching flag so the
@@ -333,68 +358,117 @@ fun PlayerRoute(
             val isSwitch = media != null
             if (isSwitch) {
                 switching = true
-                activePlayer.stop()
+                try {
+                    activePlayer.stop()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    appLogger?.log(
+                        LogLevel.Warning,
+                        PlayerRouteLogTag,
+                        "切换剧集时停止旧播放失败: ${throwable.message ?: throwable::class.simpleName}",
+                        cause = throwable,
+                    )
+                }
             }
             // Closing the bridge reports the outgoing episode's stop and clears the active session, so the
             // upcoming prepare() starts a fresh session without double-reporting.
-            eventBridge?.close()
+            val previousBridge = eventBridge
             eventBridge = null
-            when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
-                is DomainResult.Success -> {
-                    val pb = result.value
-                    // 旧会话 stop 上报失败：新会话照常开始（见 PreparedPlayback.replacedSessionStopFailure），只记录。
-                    pb.replacedSessionStopFailure?.let { stopFailure ->
-                        appLogger?.log(
-                            LogLevel.Warning,
-                            PlayerRouteLogTag,
-                            "替换播放会话时旧会话停止上报失败: ${stopFailure.message}",
-                        )
-                    }
-                    // Publish the new episode's media and session bridge BEFORE load(). The UI keeps a
-                    // rememberUpdatedState(media); publishing first ensures that snapshot already holds the
-                    // new episode when the collector resets per-episode state on StateChanged→Loading (which
-                    // load() emits). The bridge is set first too, so load's start events report to the new
-                    // session.
-                    val newBridge = PlayerPlaybackEventBridge(
-                        playbackUseCase = playbackUseCase,
-                        session = pb.session,
-                        ref = mediaRef,
-                        trackSelectionRepository = trackSelectionRepository,
-                        initialPosition = pb.resumePosition?.position ?: kotlin.time.Duration.ZERO,
-                    )
-                    eventBridge = newBridge
-                    media = pb.media
-                    // 建立本场会话的自动续播资格：身份＝本集 bridge，ref＝本集，next＝本集同剧下一集（无则
-                    // null）。load 失败会在下方 invalidate，使该代际不被放行。
-                    autoNextController.beginSession(
-                        identity = newBridge,
-                        ref = mediaRef,
-                        next = pb.media.episodeContext?.next
-                            ?.let { next -> MediaRef(mediaRef.serverId, MediaId(next.id)) },
-                    )
-                    // Fold the start position into load() (mpv start= option) instead of a post-load seek,
-                    // so playback begins at the target position with no frame-0 flash — on both first
-                    // entry and an in-place switch. 章节点播：startPosition 参数非空时优先，覆盖服务端续播位置；
-                    // null 时沿用 prepare 返回的 resumePosition（原续播逻辑）。
-                    val loadStartPosition = (startPosition ?: pb.resumePosition?.position)
-                        ?.let { PlayerPosition(it, pb.media.duration) }
-                    when (val loadResult = activePlayer.load(pb.media, loadStartPosition)) {
-                        is PlayerResult.Success -> Unit
-                        is PlayerResult.Failure -> {
-                            eventBridge?.close()
-                            eventBridge = null
-                            error = loadResult.error.displayMessage()
-                            // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
-                            // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
-                            autoNextController.invalidateSession(newBridge)
+            if (previousBridge != null) {
+                closeBridgeSafely(previousBridge, appLogger)
+            }
+            if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
+            try {
+                when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
+                    is DomainResult.Success -> {
+                        if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
+                        val pb = result.value
+                        // 旧会话 stop 上报失败：新会话照常开始（见 PreparedPlayback.replacedSessionStopFailure），只记录。
+                        pb.replacedSessionStopFailure?.let { stopFailure ->
+                            appLogger?.log(
+                                LogLevel.Warning,
+                                PlayerRouteLogTag,
+                                "替换播放会话时旧会话停止上报失败: ${stopFailure.message}",
+                            )
                         }
+                        // Publish the new episode's media and session bridge BEFORE load(). The UI keeps a
+                        // rememberUpdatedState(media); publishing first ensures that snapshot already holds the
+                        // new episode when the collector resets per-episode state on StateChanged→Loading (which
+                        // load() emits). The bridge is set first too, so load's start events report to the new
+                        // session.
+                        val newBridge = PlayerPlaybackEventBridge(
+                            playbackUseCase = playbackUseCase,
+                            session = pb.session,
+                            ref = mediaRef,
+                            trackSelectionRepository = trackSelectionRepository,
+                            initialPosition = pb.resumePosition?.position ?: kotlin.time.Duration.ZERO,
+                        )
+                        eventBridge = newBridge
+                        media = pb.media
+                        if (!errorGuard.markSessionLoading(sessionEpoch, newBridge)) return@withPageScope
+                        // 建立本场会话的自动续播资格：身份＝本集 bridge，ref＝本集，next＝本集同剧下一集（无则
+                        // null）。load 失败会在下方 invalidate，使该代际不被放行。
+                        autoNextController.beginSession(
+                            identity = newBridge,
+                            ref = mediaRef,
+                            next = pb.media.episodeContext?.next
+                                ?.let { next -> MediaRef(mediaRef.serverId, MediaId(next.id)) },
+                        )
+                        // Fold the start position into load() (mpv start= option) instead of a post-load seek,
+                        // so playback begins at the target position with no frame-0 flash — on both first
+                        // entry and an in-place switch. 章节点播：startPosition 参数非空时优先，覆盖服务端续播位置；
+                        // null 时沿用 prepare 返回的 resumePosition（原续播逻辑）。
+                        val loadStartPosition = (startPosition ?: pb.resumePosition?.position)
+                            ?.let { PlayerPosition(it, pb.media.duration) }
+                        val loadResult = activePlayer.load(pb.media, loadStartPosition)
+                        if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
+                        when (loadResult) {
+                            is PlayerResult.Success -> {
+                                errorGuard.markSessionActive(sessionEpoch, newBridge)
+                            }
+                            is PlayerResult.Failure -> {
+                                if (eventBridge === newBridge) {
+                                    eventBridge = null
+                                    closeBridgeSafely(newBridge, appLogger)
+                                }
+                                errorGuard.markSessionFailed(sessionEpoch)
+                                error = loadResult.error.displayMessage()
+                                // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
+                                // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
+                                autoNextController.invalidateSession(newBridge)
+                            }
+                        }
+                        switching = false
                     }
-                    switching = false
+                    is DomainResult.Failure -> {
+                        if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
+                        errorGuard.markSessionFailed(sessionEpoch)
+                        switching = false
+                        error = result.error.message
+                    }
                 }
-                is DomainResult.Failure -> {
-                    switching = false
-                    error = result.error.message
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (throwable: Throwable) {
+                currentCoroutineContext().ensureActive()
+                if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
+                appLogger?.log(
+                    LogLevel.Error,
+                    PlayerRouteLogTag,
+                    "播放会话准备或加载失败: ${throwable.message ?: throwable::class.simpleName}",
+                    cause = throwable,
+                )
+                val failedBridge = eventBridge
+                if (failedBridge != null) {
+                    eventBridge = null
+                    closeBridgeSafely(failedBridge, appLogger)
+                    autoNextController.invalidateSession(failedBridge)
                 }
+                errorGuard.markSessionFailed(sessionEpoch)
+                switching = false
+                error = throwable.playbackSessionErrorMessage()
             }
         }
     }
@@ -428,6 +502,7 @@ fun PlayerRoute(
 
     fun retryPlayback() {
         error = null
+        errorGuard.invalidateMediaSession()
         if (player == null) {
             playerCreationGeneration += 1
         } else {
@@ -546,8 +621,9 @@ fun PlayerRoute(
                         onRequestLock = { lockController.requestLock(player) },
                         onPlayEpisode = onPlayEpisode?.let { play ->
                             { episodeId ->
-                                // 用户手动换集：同步作废旧集的自动续播资格并清除陈旧错误，避免旧集状态干扰新集恢复。
+                                // 用户手动换集：同步作废旧集的自动续播资格与错误归属并清除陈旧错误，避免旧集状态干扰新集恢复。
                                 error = null
+                                errorGuard.invalidateMediaSession()
                                 autoNextController.invalidate()
                                 play(MediaRef(mediaRef.serverId, MediaId(episodeId)))
                             }
@@ -726,6 +802,38 @@ private fun Throwable.playerCreationErrorMessage(): String =
         simplifiedChinese = "播放器初始化失败",
         english = "Failed to initialize player",
     )
+
+private fun Throwable.playbackSessionErrorMessage(): String =
+    message?.takeIf { it.isNotBlank() } ?: localizedAppText(
+        simplifiedChinese = "播放会话加载失败",
+        english = "Failed to load playback session",
+    )
+
+private suspend fun closeBridgeSafely(
+    bridge: PlayerPlaybackEventBridge,
+    appLogger: AppLogger?,
+) {
+    try {
+        when (val closeResult = bridge.close()) {
+            is DomainResult.Failure -> appLogger?.log(
+                LogLevel.Warning,
+                PlayerRouteLogTag,
+                "播放器会话关闭失败: ${closeResult.error.message}",
+            )
+            is DomainResult.Success -> Unit
+        }
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (throwable: Throwable) {
+        currentCoroutineContext().ensureActive()
+        appLogger?.log(
+            LogLevel.Warning,
+            PlayerRouteLogTag,
+            "播放器会话关闭异常: ${throwable.message ?: throwable::class.simpleName}",
+            cause = throwable,
+        )
+    }
+}
 
 internal suspend fun pausePlayerForExit(
     player: MediaPlayer,

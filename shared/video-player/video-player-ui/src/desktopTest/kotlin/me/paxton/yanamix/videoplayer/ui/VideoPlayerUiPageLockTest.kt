@@ -320,6 +320,38 @@ class VideoPlayerUiPageLockTest {
         assertEquals(1, exitCount)
     }
 
+    @Test
+    fun loadingOverrideSuppressesStaleErrorStateAndKeepsSurfaceMounted() {
+        val player = ComposeCanvasFakePlayer()
+        val lock = PlayerPageLockState()
+        runComposeUiTest {
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = media(),
+                        onExit = {},
+                        onRetry = {},
+                        loadingOverride = true,
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            waitForIdle()
+            assertEquals(1, player.bindCount)
+            assertEquals(0, player.unbindCount)
+
+            player.triggerFatalError(PlayerError.PlaybackFailed("stale switch error"))
+            waitForIdle()
+
+            onNodeWithText("stale switch error").assertDoesNotExist()
+            onNodeWithText("重试").assertDoesNotExist()
+            assertEquals(1, player.bindCount, "换集窗口内迟到错误不得重绑 surface")
+            assertEquals(0, player.unbindCount, "换集窗口内迟到错误不得卸载 surface")
+        }
+    }
+
     @Composable
     private fun Theme(content: @Composable () -> Unit) {
         MaterialTheme(content = content)

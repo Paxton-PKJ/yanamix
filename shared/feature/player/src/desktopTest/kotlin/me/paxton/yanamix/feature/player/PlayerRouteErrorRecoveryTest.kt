@@ -14,8 +14,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
@@ -227,6 +230,168 @@ class PlayerRouteErrorRecoveryTest {
         assertEquals(1, f.factory.created)
     }
 
+    @Test
+    fun lateErrorDuringEpisodeSwitchPrepareDoesNotOverwriteNewSession() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        val prepareGate = CompletableDeferred<Unit>()
+        f.useCase.nextPrepareGate = prepareGate
+        f.currentRef = ref("ep2")
+        waitUntil { f.useCase.prepareSuspended }
+
+        // 旧会话在 ep2 prepare 挂起窗口内发出的迟到 ErrorOccurred 不得覆盖新会话或清掉切换状态。
+        f.player.triggerFatalError(PlayerError.PlaybackFailed("ep1 late prepare-window error"))
+        waitForIdle()
+
+        onNodeWithText("ep1 late prepare-window error").assertDoesNotExist()
+        onNodeWithText(retryLabel).assertDoesNotExist()
+
+        prepareGate.complete(Unit)
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        onNodeWithText("ep1 late prepare-window error").assertDoesNotExist()
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        assertEquals(2, f.useCase.prepareCalls)
+        assertEquals(1, f.factory.created)
+    }
+
+    @Test
+    fun lateErrorDuringEpisodeSwitchLoadDoesNotOverwriteNewSession() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        val loadGate = CompletableDeferred<Unit>()
+        f.player.nextLoadGate = loadGate
+        f.currentRef = ref("ep2")
+        waitUntil { f.player.loadSuspended }
+
+        // 新会话 load 在途期间到达的旧会话迟到 ErrorOccurred 不得污染新会话。
+        f.player.triggerFatalError(PlayerError.PlaybackFailed("ep1 late load-window error"))
+        waitForIdle()
+
+        onNodeWithText("ep1 late load-window error").assertDoesNotExist()
+        onNodeWithText(retryLabel).assertDoesNotExist()
+
+        loadGate.complete(Unit)
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        onNodeWithText("ep1 late load-window error").assertDoesNotExist()
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        assertEquals(2, f.useCase.prepareCalls)
+    }
+
+    @Test
+    fun bufferedOldSessionErrorAndReportingFailureAfterSwitchDoNotOverwriteNewSession() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        val completedReportGate = CompletableDeferred<Unit>()
+        f.useCase.completedReportGate = completedReportGate
+        f.useCase.failReportCompleted = true
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        // 让采集器挂起在 ep1 的 reportCompleted 上报调用中。
+        f.player.completePlayback()
+        waitUntil { f.useCase.completedReportSuspended }
+
+        // 采集器挂起期间，ep1 发出错误（在 SharedFlow 中排队），随后用户切到 ep2 且 ep2 成功起播。
+        f.player.triggerFatalError(PlayerError.PlaybackFailed("ep1 buffered fatal error"))
+        f.currentRef = ref("ep2")
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        // 放行旧会话挂起的上报（返回 Failure），随后采集器继续消费排队的旧 ErrorOccurred。
+        completedReportGate.complete(Unit)
+        waitForIdle()
+
+        onNodeWithText("ep1 report failed").assertDoesNotExist()
+        onNodeWithText("ep1 buffered fatal error").assertDoesNotExist()
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        assertEquals(PlayerState.Playing, f.player.state.value)
+        assertEquals(2, f.useCase.prepareCalls)
+    }
+
+    @Test
+    fun outgoingSessionStopAndCloseExceptionsDuringSwitchDoNotBlockNewEpisode() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        f.player.nextStopException = IllegalStateException("old stop exploded")
+        f.useCase.nextCloseException = IllegalStateException("old close exploded")
+
+        f.currentRef = ref("ep2")
+        waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        onNodeWithText("old stop exploded").assertDoesNotExist()
+        onNodeWithText("old close exploded").assertDoesNotExist()
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        assertEquals(PlayerState.Playing, f.player.state.value)
+    }
+
+    @Test
+    fun activeSessionPrepareAndLoadExceptionsRouteToRecoveryBoundaryAndRetryRecovers() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        f.useCase.nextPrepareException = IllegalStateException("prepare exploded")
+        setContent { f.Content() }
+        waitForIdle()
+
+        onNodeWithText("prepare exploded").assertExists()
+        onNodeWithText(retryLabel).assertExists()
+        onNodeWithText(exitLabel).assertExists()
+
+        f.player.nextLoadException = IllegalStateException("load exploded")
+        onNodeWithText(retryLabel).performClick()
+        waitForIdle()
+
+        onNodeWithText("prepare exploded").assertDoesNotExist()
+        onNodeWithText("load exploded").assertExists()
+        onNodeWithText(retryLabel).assertExists()
+        onNodeWithText(exitLabel).assertExists()
+
+        onNodeWithText(retryLabel).performClick()
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        onNodeWithText("load exploded").assertDoesNotExist()
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        assertEquals(3, f.useCase.prepareCalls)
+        assertEquals(1, f.factory.created)
+    }
+
+    @Test
+    fun supersededEpisodePrepareExceptionDoesNotOverwriteNewerEpisode() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        val ep2PrepareGate = CompletableDeferred<Unit>()
+        f.useCase.nextPrepareGate = ep2PrepareGate
+        f.useCase.nextPrepareNonCancellableException = IllegalStateException("ep2 late prepare boom")
+        f.currentRef = ref("ep2")
+        waitUntil { f.useCase.prepareSuspended }
+
+        // 在 ep2 prepare 挂起时快速切到 ep3：ep3 正常起播，随后放行 ep2 抛出的非取消异常不得覆盖 ep3。
+        f.currentRef = ref("ep3")
+        waitUntil { f.useCase.prepareCalls == 3 && f.player.state.value == PlayerState.Playing }
+        ep2PrepareGate.complete(Unit)
+        waitForIdle()
+
+        onNodeWithText("ep2 late prepare boom").assertDoesNotExist()
+        onNodeWithText(retryLabel).assertDoesNotExist()
+        assertEquals(PlayerState.Playing, f.player.state.value)
+    }
+
     // ---------------------------------------------------------------- Fixtures
 
     private fun ref(id: String): MediaRef = MediaRef(ServerId("srv"), MediaId(id))
@@ -234,11 +399,13 @@ class PlayerRouteErrorRecoveryTest {
     private val seriesEpisodes = listOf(
         PlayerEpisode("ep1", "第一集"),
         PlayerEpisode("ep2", "第二集"),
+        PlayerEpisode("ep3", "第三集"),
     )
 
     private fun seriesMedias(): Map<MediaRef, PlayerMedia> = mapOf(
         ref("ep1") to episodeMedia("ep1"),
         ref("ep2") to episodeMedia("ep2"),
+        ref("ep3") to episodeMedia("ep3"),
     )
 
     private fun episodeMedia(id: String): PlayerMedia = PlayerMedia(
@@ -316,6 +483,38 @@ class PlayerRouteErrorRecoveryTest {
 
         var bindCount = 0
         var unbindCount = 0
+        var nextLoadGate: CompletableDeferred<Unit>? = null
+        var loadSuspended = false
+        var nextLoadException: Throwable? = null
+        var nextStopException: Throwable? = null
+
+        override suspend fun load(
+            media: PlayerMedia,
+            startPosition: me.paxton.yanamix.videoplayer.api.PlayerPosition?,
+        ): PlayerResult<Unit> {
+            nextLoadException?.let { ex ->
+                nextLoadException = null
+                throw ex
+            }
+            nextLoadGate?.let { gate ->
+                nextLoadGate = null
+                loadSuspended = true
+                try {
+                    gate.await()
+                } finally {
+                    loadSuspended = false
+                }
+            }
+            return delegate.load(media, startPosition)
+        }
+
+        override suspend fun stop(): PlayerResult<Unit> {
+            nextStopException?.let { ex ->
+                nextStopException = null
+                throw ex
+            }
+            return delegate.stop()
+        }
 
         override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> {
             bindCount++
@@ -328,15 +527,48 @@ class PlayerRouteErrorRecoveryTest {
         }
 
         fun triggerFatalError(error: PlayerError) = delegate.triggerFatalError(error)
+
+        fun completePlayback() = delegate.completePlayback()
     }
 
     private class FakePlaybackUseCase(
         private val mediaByRef: Map<MediaRef, PlayerMedia>,
     ) : PlaybackUseCase {
         var prepareCalls = 0
+        var nextPrepareGate: CompletableDeferred<Unit>? = null
+        var prepareSuspended = false
+        var nextPrepareException: Throwable? = null
+        var nextPrepareNonCancellableException: Throwable? = null
+        var nextCloseException: Throwable? = null
+        var completedReportGate: CompletableDeferred<Unit>? = null
+        var completedReportSuspended = false
+        var failReportCompleted = false
 
         override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> {
             prepareCalls++
+            nextPrepareException?.let { ex ->
+                nextPrepareException = null
+                throw ex
+            }
+            val gate = nextPrepareGate
+            val nonCancellableEx = nextPrepareNonCancellableException
+            if (gate != null) {
+                nextPrepareGate = null
+                nextPrepareNonCancellableException = null
+                prepareSuspended = true
+                try {
+                    if (nonCancellableEx != null) {
+                        withContext(NonCancellable) {
+                            gate.await()
+                        }
+                        throw nonCancellableEx
+                    } else {
+                        gate.await()
+                    }
+                } finally {
+                    prepareSuspended = false
+                }
+            }
             val media = mediaByRef[request.ref]
                 ?: return DomainResult.Failure(
                     PlaybackError.ResolverFailure("no media for ${request.ref.mediaId.value}"),
@@ -363,13 +595,36 @@ class PlayerRouteErrorRecoveryTest {
             isPaused: Boolean,
         ) = DomainResult.Success(Unit)
 
-        override suspend fun reportCompleted(session: PlaybackSessionRef, position: kotlin.time.Duration) =
-            DomainResult.Success(Unit)
+        override suspend fun reportCompleted(
+            session: PlaybackSessionRef,
+            position: kotlin.time.Duration,
+        ): DomainResult<Unit> {
+            completedReportGate?.let { gate ->
+                completedReportGate = null
+                completedReportSuspended = true
+                try {
+                    gate.await()
+                } finally {
+                    completedReportSuspended = false
+                }
+            }
+            return if (failReportCompleted) {
+                DomainResult.Failure(PlaybackError.ResolverFailure("ep1 report failed"))
+            } else {
+                DomainResult.Success(Unit)
+            }
+        }
 
         override suspend fun reportStopped(session: PlaybackSessionRef, position: kotlin.time.Duration) =
             DomainResult.Success(Unit)
 
-        override suspend fun close(session: PlaybackSessionRef) = DomainResult.Success(Unit)
+        override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
+            nextCloseException?.let { ex ->
+                nextCloseException = null
+                throw ex
+            }
+            return DomainResult.Success(Unit)
+        }
     }
 
     private object NoopTrackSelectionRepository : TrackSelectionRepository {
