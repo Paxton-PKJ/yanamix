@@ -48,6 +48,7 @@ class RealServerRepository(
     private val invalidateInFlightCache: suspend (ServerId) -> Unit = {},
     private val discardPendingOperations: suspend (ServerId) -> Unit = {},
     private val cpuDispatcher: CoroutineDispatcher,
+    private val onSessionCleared: suspend (ServerId) -> Unit = {},
     private val onSessionUpdated: suspend (ServerId) -> Unit = {},
 ) : ServerRepository {
     // Keep the original function-last signature for positional and trailing-lambda callers.
@@ -67,6 +68,7 @@ class RealServerRepository(
         invalidateInFlightCache = invalidateInFlightCache,
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = Dispatchers.Default,
+        onSessionCleared = {},
         onSessionUpdated = onSessionUpdated,
     )
 
@@ -384,7 +386,8 @@ class RealServerRepository(
         // logout 保留磁盘缓存，但旧会话发起的在途请求不得在本地登录态清除后继续写入或广播。
         invalidateInFlightCache(serverId)
 
-        sidebarStorageMutex.withLock {
+        var cleared = false
+        val localResult = sidebarStorageMutex.withLock {
             val currentRecords = readRecords()
             val currentRecord = currentRecords.find { it.id == serverId.value }
                 ?: return@withLock DomainResult.Success(Unit)
@@ -416,8 +419,16 @@ class RealServerRepository(
                 )
                 return@withLock storageFailure("Failed to clear local Emby session.", error, rollbackFailure)
             }
+            cleared = true
             DomainResult.Success(Unit)
         }
+        if (cleared) {
+            // ── 最小不可取消区（同 login / currentUser）──：登出已在本地提交，及时撤销同步器中的
+            // 活跃登录身份与旧停止确认等待资格，但不删除待同步队列、也不持锁等网络。
+            withContext(NonCancellable) { onSessionCleared(serverId) }
+            currentCoroutineContext().ensureActive()
+        }
+        localResult
     }
 
     override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {

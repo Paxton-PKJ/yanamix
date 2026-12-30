@@ -282,6 +282,9 @@ val dataRealServerModule get() = module {
                 get<PendingOperationSynchronizer>().discardServer(serverId)
             },
             cpuDispatcher = Dispatchers.Default,
+            onSessionCleared = { serverId ->
+                get<PendingOperationSynchronizer>().onSessionCleared(serverId)
+            },
             onSessionUpdated = { serverId ->
                 get<PendingOperationSynchronizer>().onSessionUpdated(serverId)
                 get<CachingMediaRepository>().onSessionUpdated(serverId)

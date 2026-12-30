@@ -206,9 +206,21 @@ class PendingOperationSynchronizer(
             if (state.closed) {
                 state
             } else {
-                state.copy(
-                    awaitedOperations = state.awaitedOperations + (operationId to AwaitedStopScope(serverId, userId)),
-                )
+                val activeAuth = state.activeAuthByServer[serverId]
+                val authMismatch = when (activeAuth) {
+                    null -> false
+                    is ServerAuthIdentity.Authenticated -> activeAuth.userId != userId
+                    ServerAuthIdentity.LoggedOut -> true
+                }
+                if (authMismatch) {
+                    state.copy(
+                        revokedOperationIds = state.revokedOperationIds + (operationId to BlockedScope(serverId, userId)),
+                    )
+                } else {
+                    state.copy(
+                        awaitedOperations = state.awaitedOperations + (operationId to AwaitedStopScope(serverId, userId)),
+                    )
+                }
             }
         }
     }
@@ -261,14 +273,21 @@ class PendingOperationSynchronizer(
                 )
                 state
             } else {
-                val revokedUpTo = state.revokedUpToOperationId[BlockedScope(key.serverId, key.userId)]
-                val activeUser = state.activeUserByServer[key.serverId]
-                val revokedByAuthSwitch = (revokedUpTo != null && key.operationId <= revokedUpTo) ||
-                    (activeUser != null && activeUser != key.userId)
-                if (revokedByAuthSwitch) {
+                val isRevoked = key.operationId in state.revokedOperationIds
+                val activeAuth = state.activeAuthByServer[key.serverId]
+                val activeAuthMismatch = when (activeAuth) {
+                    null -> false
+                    is ServerAuthIdentity.Authenticated -> activeAuth.userId != key.userId
+                    ServerAuthIdentity.LoggedOut -> true
+                }
+                if (isRevoked || activeAuthMismatch) {
                     immediateOutcome = StopConfirmationOutcome.NotConfirmed(
                         DomainError.Unauthorized(
-                            "Server session switched away from this account; old stop confirmation cannot be awaited.",
+                            if (activeAuth == ServerAuthIdentity.LoggedOut) {
+                                "Server session was logged out; old stop confirmation cannot be awaited."
+                            } else {
+                                "Server session switched away from this account; old stop confirmation cannot be awaited."
+                            },
                         ),
                     )
                     state.copy(
@@ -450,27 +469,98 @@ class PendingOperationSynchronizer(
 
     /** Called only after login/session restoration has durably committed token and server records. */
     suspend fun onSessionUpdated(serverId: ServerId) {
-        val activeUserId = readStoredSession(serverId, settingsStore, tokenStore)?.user?.id?.value
-        blockStateMutex.withLock {
-            // Advance inside the block critical section so an old-session 401 already in flight cannot
-            // re-block a newly authenticated server after this callback returns. Every user scope of the
-            // server is cleared: another user's residual rows re-block only their own scope on next drain.
-            advanceSessionGeneration(serverId.value)
-            // Revoke old-account stop confirmation waiters & awaited intents BEFORE acquiring
-            // store.writeMutex in clearBlockedByServer so an in-flight completeStop commit sees
-            // the auth switch immediately and never publishes a stale Confirmed outcome.
-            failStopWaitersForOtherUsers(
-                serverId = serverId.value,
-                activeUserId = activeUserId,
-                error = DomainError.Unauthorized(
-                    "Server session switched to a different account; old account stop cannot confirm auto-next.",
-                ),
-            )
-            store.clearBlockedByServer(serverId.value)
-            blockedScopes.update { scopes -> scopes.filterNot { it.serverId == serverId.value }.toSet() }
-            _blockedServers.update { it - serverId.value }
+        var retried = false
+        var shouldWake = false
+        while (true) {
+            val observedGeneration = sessionGenerations.value[serverId.value] ?: 0L
+            val activeUserId = readStoredSession(serverId, settingsStore, tokenStore)?.user?.id?.value
+            val identity = activeUserId?.let { ServerAuthIdentity.Authenticated(it) }
+                ?: ServerAuthIdentity.LoggedOut
+            val committed = blockStateMutex.withLock {
+                val currentGeneration = sessionGenerations.value[serverId.value] ?: 0L
+                if (currentGeneration != observedGeneration) {
+                    false
+                } else if (retried && stopConfirmationState.value.activeAuthByServer[serverId.value] == identity) {
+                    // A newer auth transition already published this exact current storage identity;
+                    // do not spuriously advance generation or overwrite/revoke the newer account.
+                    shouldWake = false
+                    true
+                } else {
+                    // Advance inside the block critical section so an old-session 401 already in flight cannot
+                    // re-block a newly authenticated server after this callback returns. Every user scope of the
+                    // server is cleared: another user's residual rows re-block only their own scope on next drain.
+                    advanceSessionGeneration(serverId.value)
+                    // Revoke old-account stop confirmation waiters & awaited intents BEFORE acquiring
+                    // store.writeMutex in clearBlockedByServer so an in-flight completeStop commit sees
+                    // the auth switch immediately and never publishes a stale Confirmed outcome.
+                    revokeStopConfirmationsForAuthChange(
+                        serverId = serverId.value,
+                        newIdentity = identity,
+                        error = DomainError.Unauthorized(
+                            if (activeUserId == null) {
+                                "Server session was cleared; old stop cannot confirm auto-next."
+                            } else {
+                                "Server session switched to a different account; old account stop cannot confirm auto-next."
+                            },
+                        ),
+                    )
+                    if (activeUserId != null) {
+                        store.clearBlockedByServer(serverId.value)
+                        blockedScopes.update { scopes -> scopes.filterNot { it.serverId == serverId.value }.toSet() }
+                        _blockedServers.update { it - serverId.value }
+                        shouldWake = true
+                    } else {
+                        shouldWake = false
+                    }
+                    true
+                }
+            }
+            if (committed) break
+            retried = true
         }
-        wakeups.trySend(Unit)
+        if (shouldWake) {
+            wakeups.trySend(Unit)
+        }
+    }
+
+    /**
+     * Called after ordinary logout has durably cleared local credentials for [serverId].
+     * Preserves queued rows in SQLite (unlike [discardServer]), advances session generation,
+     * marks the server as logged out, and immediately revokes active stop confirmation waiters
+     * and awaited intents so late HTTP responses cannot confirm auto-next or emit reconciliation.
+     */
+    suspend fun onSessionCleared(serverId: ServerId) {
+        var retried = false
+        while (true) {
+            val observedGeneration = sessionGenerations.value[serverId.value] ?: 0L
+            val activeUserId = readStoredSession(serverId, settingsStore, tokenStore)?.user?.id?.value
+            val identity = activeUserId?.let { ServerAuthIdentity.Authenticated(it) }
+                ?: ServerAuthIdentity.LoggedOut
+            val committed = blockStateMutex.withLock {
+                val currentGeneration = sessionGenerations.value[serverId.value] ?: 0L
+                if (currentGeneration != observedGeneration) {
+                    false
+                } else if (retried && stopConfirmationState.value.activeAuthByServer[serverId.value] == identity) {
+                    true
+                } else {
+                    advanceSessionGeneration(serverId.value)
+                    revokeStopConfirmationsForAuthChange(
+                        serverId = serverId.value,
+                        newIdentity = identity,
+                        error = DomainError.Unauthorized(
+                            if (activeUserId == null) {
+                                "Server session was logged out; old stop cannot confirm auto-next."
+                            } else {
+                                "Server session switched to a different account; old account stop cannot confirm auto-next."
+                            },
+                        ),
+                    )
+                    true
+                }
+            }
+            if (committed) break
+            retried = true
+        }
     }
 
     /**
@@ -904,8 +994,13 @@ class PendingOperationSynchronizer(
         val responseReceivedAtEpochMs = clock()
         val disposition = when (result) {
             is DatasourceResult.Success -> {
+                val postHttpSessionUser = readStoredSession(session.serverId, settingsStore, tokenStore)?.user?.id?.value
+                val storedSessionStillMatches = postHttpSessionUser == operation.userId
                 var published = false
-                var confirmedForCurrentAccount = false
+                var commitDisposition = StopCommitDisposition(
+                    confirmedForNavigation = false,
+                    eligibleForReconciliation = false,
+                )
                 val completed = store.completeStop(
                     id = operation.id,
                     positionMs = positionMs,
@@ -914,24 +1009,24 @@ class PendingOperationSynchronizer(
                     responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                     onCommitted = {
                         published = true
-                        confirmedForCurrentAccount = publishStopCommitOutcome(
+                        commitDisposition = publishStopCommitOutcome(
                             operation = operation,
                             expectedSessionGeneration = sessionGeneration,
+                            storedSessionStillMatches = storedSessionStillMatches,
                         )
                     },
                 )
                 if (completed) {
                     if (!published) {
-                        confirmedForCurrentAccount = publishStopCommitOutcome(
+                        commitDisposition = publishStopCommitOutcome(
                             operation = operation,
                             expectedSessionGeneration = sessionGeneration,
+                            storedSessionStillMatches = storedSessionStillMatches,
                         )
                     }
-                    val stillEligibleForReconciliation = confirmedForCurrentAccount &&
-                        !isStopRevokedForAccount(operation) &&
-                        ((sessionGenerations.value[operation.serverId] ?: 0L) == sessionGeneration ||
-                            readStoredSession(session.serverId, settingsStore, tokenStore)?.user?.id?.value == operation.userId)
-                    if (stillEligibleForReconciliation) {
+                    if (commitDisposition.eligibleForReconciliation &&
+                        isEligibleForCurrentAccountReconciliation(operation.serverId, operation.userId)
+                    ) {
                         emitStopReconciliationEvent(session.serverId, MediaId(operation.entityId))
                     }
                 } else {
@@ -1543,24 +1638,36 @@ class PendingOperationSynchronizer(
         return matchedOutcome
     }
 
-    private fun isStopRevokedForAccount(operation: PendingOperationRecord): Boolean {
-        val state = stopConfirmationState.value
-        val revokedUpTo = state.revokedUpToOperationId[BlockedScope(operation.serverId, operation.userId)]
-        if (revokedUpTo != null && operation.id <= revokedUpTo) return true
-        val activeUser = state.activeUserByServer[operation.serverId]
-        return activeUser != null && activeUser != operation.userId
+    private suspend fun isEligibleForCurrentAccountReconciliation(
+        serverId: String,
+        userId: String,
+    ): Boolean {
+        val activeAuth = stopConfirmationState.value.activeAuthByServer[serverId]
+        val inMemoryMatches = when (activeAuth) {
+            null -> true
+            is ServerAuthIdentity.Authenticated -> activeAuth.userId == userId
+            ServerAuthIdentity.LoggedOut -> false
+        }
+        if (!inMemoryMatches) return false
+        return readStoredSession(serverId.toServerId(), settingsStore, tokenStore)?.user?.id?.value == userId
     }
 
     /**
      * Evaluates stop confirmation eligibility at the exact commit moment (inside `completeStop`'s
-     * `onCommitted` callback) rather than using a pre-commit snapshot, so an auth switch between
-     * HTTP success and SQLite commit cannot publish a stale `Confirmed` outcome or reconciliation
-     * event to the new account while still allowing the old operation to durably complete.
+     * `onCommitted` callback) rather than using a pre-commit snapshot, so an auth switch or logout
+     * between HTTP success and SQLite commit cannot publish a stale `Confirmed` outcome or
+     * reconciliation event while still allowing the old operation to durably complete.
+     *
+     * Separates old-player auto-next navigation eligibility ([StopCommitDisposition.confirmedForNavigation])
+     * from current-account remote truth reconciliation ([StopCommitDisposition.eligibleForReconciliation]):
+     * revoking one natural-completion stop's navigation intent does not suppress reconciliation for
+     * operations that succeed under the currently authenticated account.
      */
     private fun publishStopCommitOutcome(
         operation: PendingOperationRecord,
         expectedSessionGeneration: Long,
-    ): Boolean {
+        storedSessionStillMatches: Boolean,
+    ): StopCommitDisposition {
         val clientPlaybackSessionId = try {
             decodePendingStopPayload(operation.payload).clientPlaybackSessionId
         } catch (_: Throwable) {
@@ -1568,26 +1675,39 @@ class PendingOperationSynchronizer(
         }
         var waitersToNotify: List<StopConfirmationWaiter> = emptyList()
         var effectiveOutcome: StopConfirmationOutcome = StopConfirmationOutcome.Confirmed
-        var confirmedForCurrentAccount = false
+        var disposition = StopCommitDisposition(
+            confirmedForNavigation = false,
+            eligibleForReconciliation = false,
+        )
         stopConfirmationState.update { state ->
-            val revokedUpTo = state.revokedUpToOperationId[BlockedScope(operation.serverId, operation.userId)]
-            val isRevoked = revokedUpTo != null && operation.id <= revokedUpTo
+            val isNavigationRevoked = operation.id in state.revokedOperationIds
             val sessionChanged = (sessionGenerations.value[operation.serverId] ?: 0L) != expectedSessionGeneration
-            val activeUser = state.activeUserByServer[operation.serverId]
-            val switchedAway = isRevoked ||
-                (activeUser != null && activeUser != operation.userId) ||
-                (sessionChanged && activeUser != operation.userId)
-            val outcome = if (switchedAway) {
+            val activeAuth = state.activeAuthByServer[operation.serverId]
+            val activeUserMatches = when (activeAuth) {
+                null -> storedSessionStillMatches && !sessionChanged
+                is ServerAuthIdentity.Authenticated -> activeAuth.userId == operation.userId && storedSessionStillMatches
+                ServerAuthIdentity.LoggedOut -> false
+            }
+            val eligibleForReconciliation = activeUserMatches
+            val confirmedForNavigation = activeUserMatches && !isNavigationRevoked
+            val outcome = if (confirmedForNavigation) {
+                StopConfirmationOutcome.Confirmed
+            } else {
                 StopConfirmationOutcome.NotConfirmed(
                     DomainError.Unauthorized(
-                        "Server session switched before stop confirmation completed.",
+                        if (activeAuth == ServerAuthIdentity.LoggedOut || !storedSessionStillMatches) {
+                            "Server session was logged out or switched before stop confirmation completed."
+                        } else {
+                            "Server session switched before stop confirmation completed."
+                        },
                     ),
                 )
-            } else {
-                StopConfirmationOutcome.Confirmed
             }
             effectiveOutcome = outcome
-            confirmedForCurrentAccount = !switchedAway
+            disposition = StopCommitDisposition(
+                confirmedForNavigation = confirmedForNavigation,
+                eligibleForReconciliation = eligibleForReconciliation,
+            )
             val recorded = RecordedStopOutcome(
                 serverId = operation.serverId,
                 userId = operation.userId,
@@ -1603,8 +1723,8 @@ class PendingOperationSynchronizer(
             } else {
                 state.waiters + (operation.id to remaining)
             }
-            val isAwaited = !switchedAway && operation.id in state.awaitedOperations
-            val updatedAwaited = if (matched.isNotEmpty() || switchedAway) {
+            val isAwaited = confirmedForNavigation && operation.id in state.awaitedOperations
+            val updatedAwaited = if (matched.isNotEmpty() || !confirmedForNavigation) {
                 state.awaitedOperations - operation.id
             } else {
                 state.awaitedOperations
@@ -1624,10 +1744,11 @@ class PendingOperationSynchronizer(
                 waiters = updatedWaiters,
                 completedOutcomes = updatedOutcomes,
                 awaitedOperations = updatedAwaited,
+                revokedOperationIds = state.revokedOperationIds - operation.id,
             )
         }
         waitersToNotify.forEach { it.deferred.complete(effectiveOutcome) }
-        return confirmedForCurrentAccount
+        return disposition
     }
 
     private fun failAllStopWaiters(
@@ -1640,8 +1761,8 @@ class PendingOperationSynchronizer(
                 waiters = emptyMap(),
                 completedOutcomes = emptyMap(),
                 awaitedOperations = emptyMap(),
-                revokedUpToOperationId = if (markClosed) emptyMap() else state.revokedUpToOperationId,
-                activeUserByServer = if (markClosed) emptyMap() else state.activeUserByServer,
+                revokedOperationIds = if (markClosed) emptyMap() else state.revokedOperationIds,
+                activeAuthByServer = if (markClosed) emptyMap() else state.activeAuthByServer,
             )
         }
         val outcome = StopConfirmationOutcome.NotConfirmed(error)
@@ -1664,29 +1785,26 @@ class PendingOperationSynchronizer(
                 waiters = remainingWaiters,
                 completedOutcomes = state.completedOutcomes.filterValues { it.serverId != serverId },
                 awaitedOperations = state.awaitedOperations.filterValues { it.serverId != serverId },
-                revokedUpToOperationId = state.revokedUpToOperationId.filterKeys { it.serverId != serverId },
-                activeUserByServer = state.activeUserByServer - serverId,
+                revokedOperationIds = state.revokedOperationIds.filterValues { it.serverId != serverId },
+                activeAuthByServer = state.activeAuthByServer - serverId,
             )
         }
         val outcome = StopConfirmationOutcome.NotConfirmed(error)
         matchedWaiters.forEach { it.deferred.complete(outcome) }
     }
 
-    private fun failStopWaitersForOtherUsers(
+    private fun revokeStopConfirmationsForAuthChange(
         serverId: String,
-        activeUserId: String?,
+        newIdentity: ServerAuthIdentity,
         error: DomainError,
     ) {
+        val activeUserId = (newIdentity as? ServerAuthIdentity.Authenticated)?.userId
         var matchedWaiters: List<StopConfirmationWaiter> = emptyList()
         stopConfirmationState.update { state ->
             val matched = mutableListOf<StopConfirmationWaiter>()
-            val revokedWatermarks = state.revokedUpToOperationId.toMutableMap()
+            val revokedOps = state.revokedOperationIds.toMutableMap()
             fun recordRevoked(userId: String, opId: Long) {
-                val scope = BlockedScope(serverId, userId)
-                val existing = revokedWatermarks[scope]
-                if (existing == null || opId > existing) {
-                    revokedWatermarks[scope] = opId
-                }
+                revokedOps[opId] = BlockedScope(serverId, userId)
             }
             val remainingWaiters = buildMap<Long, List<StopConfirmationWaiter>> {
                 state.waiters.forEach { (opId, list) ->
@@ -1717,8 +1835,8 @@ class PendingOperationSynchronizer(
                 awaitedOperations = state.awaitedOperations.filterValues {
                     !(it.serverId == serverId && it.userId != activeUserId)
                 },
-                revokedUpToOperationId = revokedWatermarks,
-                activeUserByServer = state.activeUserByServer + (serverId to activeUserId),
+                revokedOperationIds = revokedOps,
+                activeAuthByServer = state.activeAuthByServer + (serverId to newIdentity),
             )
         }
         val outcome = StopConfirmationOutcome.NotConfirmed(error)
@@ -1768,13 +1886,23 @@ class PendingOperationSynchronizer(
         val userId: String,
     )
 
+    private sealed interface ServerAuthIdentity {
+        data class Authenticated(val userId: String) : ServerAuthIdentity
+        data object LoggedOut : ServerAuthIdentity
+    }
+
+    private data class StopCommitDisposition(
+        val confirmedForNavigation: Boolean,
+        val eligibleForReconciliation: Boolean,
+    )
+
     private data class StopConfirmationState(
         val closed: Boolean = false,
         val waiters: Map<Long, List<StopConfirmationWaiter>> = emptyMap(),
         val completedOutcomes: Map<Long, RecordedStopOutcome> = emptyMap(),
         val awaitedOperations: Map<Long, AwaitedStopScope> = emptyMap(),
-        val revokedUpToOperationId: Map<BlockedScope, Long> = emptyMap(),
-        val activeUserByServer: Map<String, String?> = emptyMap(),
+        val revokedOperationIds: Map<Long, BlockedScope> = emptyMap(),
+        val activeAuthByServer: Map<String, ServerAuthIdentity> = emptyMap(),
     )
 
     private data class StopConfirmationWaiter(
