@@ -170,11 +170,28 @@ class CacheInFlightCoordinator internal constructor(
 
 internal typealias CacheCommitIfCurrent = suspend (suspend () -> Boolean) -> Boolean
 
+internal class SessionCoordinationKey private constructor(
+    private val fingerprint: SessionFingerprint,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is SessionCoordinationKey && fingerprint == other.fingerprint
+
+    override fun hashCode(): Int = fingerprint.hashCode()
+
+    override fun toString(): String = "SessionCoordinationKey(redacted)"
+
+    companion object {
+        fun of(fingerprint: SessionFingerprint): SessionCoordinationKey =
+            SessionCoordinationKey(fingerprint)
+    }
+}
+
 internal data class CacheIdentity(
     val serverId: String,
     val userId: String,
     val kind: String,
     val cacheKey: String,
+    val sessionScope: SessionCoordinationKey? = null,
 )
 
 internal fun CacheIdentity.stableLogId(): String =

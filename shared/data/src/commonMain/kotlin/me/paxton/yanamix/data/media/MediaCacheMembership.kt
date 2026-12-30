@@ -93,6 +93,7 @@ internal class MediaCacheMembership(
             userId = snapshot.scope.userId.value,
             kind = CachedContentKind.Browse.name,
             cacheKey = userKey,
+            sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
         )
         val store = MediaMembershipStore(cache)
         commits.measuredExecute(
@@ -100,7 +101,7 @@ internal class MediaCacheMembership(
             identity,
             CacheRefreshIntent.ForceRefresh,
         ) { commitIfCurrent, participation ->
-            val membershipGeneration = sqlCacheLifecycle.membershipGeneration
+            val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
             val lists = when (val result = pullActivityLists(session)) {
                 is DomainResult.Success -> result.value
                 is DomainResult.Failure -> return@measuredExecute result
@@ -121,12 +122,12 @@ internal class MediaCacheMembership(
                 ),
                 value = Unit,
                 path = CommitWritePath.Membership,
-                canCommit = { sqlCacheLifecycle.membershipGeneration === membershipGeneration },
+                canCommit = { sqlCacheLifecycle.isCurrentWriteEpoch(snapshot.scope, writeEpoch) },
             ) { timing ->
                 // 这条外层事务是本次尝试拥有的最外层事务，故它是第二层记录的归属者；里面那次
                 // writeCachedItems 的事务与之嵌套，只贡献第三、四层，不另记一条第二层。
                 writes.timingTransaction(timing) {
-                    if (sqlCacheLifecycle.membershipGeneration !== membershipGeneration) {
+                    if (!sqlCacheLifecycle.isCurrentWriteEpoch(snapshot.scope, writeEpoch)) {
                         return@timingTransaction
                     }
                     hydrated.details.forEach { prepared ->
@@ -169,7 +170,7 @@ internal class MediaCacheMembership(
                 committed
             }
             if (result is DomainResult.Success) {
-                markMembershipProjectionInitialized(snapshot.scope, membershipGeneration)
+                markMembershipProjectionInitialized(snapshot.scope, writeEpoch)
             }
             result
         }
@@ -394,29 +395,33 @@ internal class MediaCacheMembership(
         }
     }
 
-    private suspend fun markMembershipProjectionInitialized(scope: CacheScope, generation: Any) {
+    private suspend fun markMembershipProjectionInitialized(
+        scope: CacheScope,
+        writeEpoch: SqlCacheLifecycle.WriteEpoch,
+    ) {
         // Volatile alone does not make set + scope atomic. Use the same lock as initial loading
         // so concurrent servers cannot lose each other's publication or race a stale initial read.
         val readable = membershipStateMutex.withLock {
+            val currentMemoGeneration = sqlCacheLifecycle.membershipGeneration
+            val epochCurrent = sqlCacheLifecycle.isCurrentWriteEpoch(scope, writeEpoch)
             // An unloaded memo stays unloaded: the committed row will be read on first demand.
             initializedMembershipScopes?.let { memo ->
-                initializedMembershipScopes = if (
-                    generation === sqlCacheLifecycle.membershipGeneration && memo.generation === generation
-                ) {
+                initializedMembershipScopes = if (epochCurrent && memo.generation === currentMemoGeneration) {
                     memo.copy(scopes = memo.scopes + scope)
                 } else {
-                    // A clear crossed this sync. Read committed state on next demand instead of
-                    // publishing a scope from an older generation into a newly loaded memo.
+                    // A clear crossed this sync (either this scope or another scope that bumped
+                    // the memo generation). Read committed state on next demand instead of
+                    // publishing a scope into a stale memo.
                     null
                 }
             }
-            generation === sqlCacheLifecycle.membershipGeneration
+            epochCurrent
         }
         // ADR-0069 §4.7：让已存活的列表订阅重选 SQL 上游。**这一行必须严格排在上面临界区之后**：
         // 就绪信号只是重选触发器，分支仍由 isMembershipProjectionInitialized 读取的状态决定，
         // 所以早发一格（memo 尚未写入就发信号）会让重选时仍读到旧备忘录 ⇒ 又选回 legacy 分支，
         // 而此后再没有第二个信号会到来 ⇒ 该订阅永久绑死 legacy，即本节要修的缺陷原样复现。
-        // 仅在代际未被清除穿插时发布，判据与上面的备忘录发布一致。
+        // 仅在当前作用域的写代际未被清除穿插时发布，判据与上面的备忘录发布一致。
         if (readable) sqlCacheLifecycle.publishMembershipReady(scope)
     }
 

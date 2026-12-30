@@ -49,6 +49,12 @@ class SqlCacheLifecycle(
     internal fun isCurrentReadGeneration(scope: CacheScope, generation: ReadGeneration): Boolean =
         !generation.isClearing && invalidations.value.forScope(scope) == generation
 
+    internal fun currentWriteEpoch(scope: CacheScope): WriteEpoch =
+        WriteEpoch(invalidations.value.forScope(scope))
+
+    internal fun isCurrentWriteEpoch(scope: CacheScope, epoch: WriteEpoch): Boolean =
+        !epoch.isClearing && invalidations.value.forScope(scope) == epoch.generation
+
     /** ADR-0069 §4.7：该 scope 的成员投影是否已就绪，供已存活的列表订阅重选 SQL 上游。 */
     internal fun observeMembershipReady(scope: CacheScope): Flow<Boolean> =
         membershipReadyScopes.map { scope in it }.distinctUntilChanged()
@@ -71,6 +77,12 @@ class SqlCacheLifecycle(
         val user: Any?,
         val isClearing: Boolean,
     )
+
+    internal data class WriteEpoch(
+        internal val generation: ReadGeneration,
+    ) {
+        val isClearing: Boolean get() = generation.isClearing
+    }
 
     private data class Invalidations(
         val active: Map<Any, Target> = emptyMap(),
