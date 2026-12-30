@@ -141,12 +141,13 @@ internal class MediaCacheMembership(
      * Resume 清单 = 服务器认定的续播全集；items 按 ref 去重合并。
      */
     private suspend fun pullActivityLists(session: DatasourceAuthSession): DomainResult<ActivityLists> {
-        val types = setOf(MediaType.Movie, MediaType.Series, MediaType.Episode)
-        val resume = when (val result = fetchMembershipItems(session, types, request = { datasource.watchHistory(session, it) })) {
+        val watchHistoryTypes = setOf(MediaType.Movie, MediaType.Series, MediaType.Episode)
+        val favoriteTypes = setOf(MediaType.Movie, MediaType.Series, MediaType.Season, MediaType.Episode)
+        val resume = when (val result = fetchMembershipItems(session, watchHistoryTypes, request = { datasource.watchHistory(session, it) })) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
-        val favorites = when (val result = fetchMembershipItems(session, types, request = { query ->
+        val favorites = when (val result = fetchMembershipItems(session, favoriteTypes, request = { query ->
             when (val result = datasource.favorites(session, query)) {
                 is DatasourceResult.Failure -> result
                 is DatasourceResult.Success -> if (result.value.items.any { it !is SearchResult.Media }) {

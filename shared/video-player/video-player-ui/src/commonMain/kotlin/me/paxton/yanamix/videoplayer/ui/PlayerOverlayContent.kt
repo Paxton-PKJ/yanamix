@@ -112,8 +112,8 @@ enum class OverlayVisibilityState {
  * - 不直接持有 MediaPlayer 实例（由调用者传递 state 与 positionProvider）
  * - 提供纯 UI 展示和回调接口
  *
- * 位置以 `positionProvider` 传入，组合期只在控件条可见时由 [PlayerPositionReadScope] 读取：位置事件不重跑本函数体，
- * 控件隐藏时也不重跑控件条；Touch 手势在事件回调中按需读取最新值。
+ * 位置以 `positionProvider` 传入，组合期只在控件条可见时由 [TimelineControl] 内的 [PlayerPositionReadScope] 读取：
+ * 位置事件不重跑本函数体与 [PlayerOverlayControls]，控件隐藏时也不组合控件条；Touch 手势在事件回调中按需读取最新值。
  *
  * 使用场景：
  * - 桌面端：透明 overlay 窗口渲染此内容
@@ -433,104 +433,106 @@ fun PlayerOverlayContent(
                 .padding(horizontal = spacingL, vertical = spacingM),
         )
 
-        // 底部对齐：控件条（可自动隐藏）。位置只在控件条可见时、于独立读取作用域内订阅。
+        // 底部对齐：控件条（可自动隐藏）。位置透传到 TimelineControl 内部再于独立读取作用域内订阅，
+        // 避免位置事件重跑整条 PlayerOverlayControls 与 PlayerControlRow。
         if (visibilityState != OverlayVisibilityState.Hidden) {
+            val versionNameContext = remember(mediaTitle, episodeContext) {
+                overlayVersionNameContext(mediaTitle, episodeContext)
+            }
             CompositionLocalProvider(LocalOverlayWindowOrigin provides overlayWindowOrigin) {
-                PlayerPositionReadScope(positionProvider) { position ->
-                    PlayerOverlayControls(
-                        state = state,
-                        position = position,
-                        cachedRanges = buffering.cachedRanges,
-                        tracks = tracks,
-                        selected = selected,
-                        sources = sources,
-                        commandError = commandError,
-                        seekPreviewImageUrl = seekPreviewImageUrl,
-                        showSeekPreviewThumbnails = interactionOptions.showSeekPreviewThumbnails,
-                        onPlayPause = {
+                PlayerOverlayControls(
+                    state = state,
+                    positionProvider = positionProvider,
+                    cachedRanges = buffering.cachedRanges,
+                    tracks = tracks,
+                    selected = selected,
+                    sources = sources,
+                    commandError = commandError,
+                    seekPreviewImageUrl = seekPreviewImageUrl,
+                    showSeekPreviewThumbnails = interactionOptions.showSeekPreviewThumbnails,
+                    onPlayPause = {
+                        onUserInteraction()
+                        onPlayPause()
+                    },
+                    onSeek = { seekPos ->
+                        onUserInteraction()
+                        onSeek(seekPos)
+                    },
+                    onVideoSelected = {
+                        onUserInteraction()
+                        onVideoSelected(it)
+                    },
+                    onAudioSelected = {
+                        onUserInteraction()
+                        onAudioSelected(it)
+                    },
+                    onSubtitleSelected = {
+                        onUserInteraction()
+                        onSubtitleSelected(it)
+                    },
+                    onSourceSelected = {
+                        onUserInteraction()
+                        onSourceSelected(it)
+                    },
+                    onToggleStats = onToggleStats?.let { toggle ->
+                        {
                             onUserInteraction()
-                            onPlayPause()
-                        },
-                        onSeek = { seekPos ->
+                            toggle()
+                        }
+                    },
+                    isFullscreen = isFullscreen,
+                    onToggleFullscreen = onToggleFullscreen?.let { toggle ->
+                        {
                             onUserInteraction()
-                            onSeek(seekPos)
-                        },
-                        onVideoSelected = {
+                            toggle()
+                        }
+                    },
+                    onMenuExpandedChange = { expanded ->
+                        menuExpanded = expanded
+                        onUserInteraction()
+                    },
+                    episodeLabel = episodeLabel,
+                    showEpisodeNavigation = showEpisodeNavigation,
+                    onPlayPrevious = onPlayPrevious?.let { play ->
+                        {
                             onUserInteraction()
-                            onVideoSelected(it)
-                        },
-                        onAudioSelected = {
+                            play()
+                        }
+                    },
+                    onPlayNext = onPlayNext?.let { play ->
+                        {
                             onUserInteraction()
-                            onAudioSelected(it)
-                        },
-                        onSubtitleSelected = {
+                            play()
+                        }
+                    },
+                    episodeContext = episodeContext,
+                    versionNameContext = versionNameContext,
+                    onPlayEpisode = onPlayEpisode?.let { play ->
+                        { episodeId ->
                             onUserInteraction()
-                            onSubtitleSelected(it)
-                        },
-                        onSourceSelected = {
-                            onUserInteraction()
-                            onSourceSelected(it)
-                        },
-                        onToggleStats = onToggleStats?.let { toggle ->
-                            {
-                                onUserInteraction()
-                                toggle()
-                            }
-                        },
-                        isFullscreen = isFullscreen,
-                        onToggleFullscreen = onToggleFullscreen?.let { toggle ->
-                            {
-                                onUserInteraction()
-                                toggle()
-                            }
-                        },
-                        onMenuExpandedChange = { expanded ->
-                            menuExpanded = expanded
-                            onUserInteraction()
-                        },
-                        episodeLabel = episodeLabel,
-                        showEpisodeNavigation = showEpisodeNavigation,
-                        onPlayPrevious = onPlayPrevious?.let { play ->
-                            {
-                                onUserInteraction()
-                                play()
-                            }
-                        },
-                        onPlayNext = onPlayNext?.let { play ->
-                            {
-                                onUserInteraction()
-                                play()
-                            }
-                        },
-                        episodeContext = episodeContext,
-                        versionNameContext = overlayVersionNameContext(mediaTitle, episodeContext),
-                        onPlayEpisode = onPlayEpisode?.let { play ->
-                            { episodeId ->
-                                onUserInteraction()
-                                play(episodeId)
-                            }
-                        },
-                        danmakuPanelContent = danmakuPanelContent,
-                        danmakuIconState = danmakuIconState,
-                        strings = strings,
-                        contentColor = Color.White,
-                        errorColor = MaterialTheme.colorScheme.error,
-                        alpha = overlayAlpha,
-                        overlayViewportSize = overlayViewportSize,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.72f * overlayAlpha),
-                                    ),
+                            play(episodeId)
+                        }
+                    },
+                    danmakuPanelContent = danmakuPanelContent,
+                    danmakuIconState = danmakuIconState,
+                    strings = strings,
+                    contentColor = Color.White,
+                    errorColor = MaterialTheme.colorScheme.error,
+                    alpha = overlayAlpha,
+                    overlayViewportSize = overlayViewportSize,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.72f * overlayAlpha),
                                 ),
-                            )
-                            .padding(horizontal = spacingL, vertical = spacingM),
-                    )
-                }
+                            ),
+                        )
+                        .padding(horizontal = spacingL, vertical = spacingM),
+                )
             }
         }
 
