@@ -156,7 +156,7 @@ class FakeMediaPlayer(
             sourceSelection ?: SelectedTrackState()
         }
         emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks, origin = TrackChangeOrigin.System, sessionEpoch = epoch))
-        emitEvent(PlayerEvent.FirstFrameRendered)
+        emitEvent(PlayerEvent.FirstFrameRendered(sessionEpoch = epoch))
 
         return PlayerResult.Success(Unit)
     }
@@ -237,7 +237,7 @@ class FakeMediaPlayer(
 
     override suspend fun selectSource(sourceId: String): PlayerResult<Unit> {
         selectedTracks = selectedTracks.copy(sourceId = sourceId)
-        emitEvent(PlayerEvent.SourceChanged(sourceId))
+        emitEvent(PlayerEvent.SourceChanged(sourceId, sessionEpoch = currentSessionEpoch))
         emitTracksChanged(TrackChangeOrigin.System)
         return PlayerResult.Success(Unit)
     }

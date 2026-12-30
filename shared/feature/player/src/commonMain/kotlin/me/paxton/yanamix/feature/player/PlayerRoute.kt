@@ -67,6 +67,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.isSessionScoped
 import me.paxton.yanamix.videoplayer.ui.PlayerDanmakuIconState
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockOverlay
@@ -269,7 +270,8 @@ fun PlayerRoute(
                         !errorGuard.shouldAcceptSessionEvent(
                             bridgeIdentity = eventBridge,
                             eventSessionEpoch = event.sessionEpoch,
-                            isSessionScoped = event.isSessionScopedEvent(),
+                            isSessionScoped = event.isSessionScoped,
+                            currentBackendSessionEpoch = activePlayer.currentSessionEpoch,
                         )
                     ) {
                         return@collect
@@ -522,6 +524,70 @@ fun PlayerRoute(
         }
     }
 
+    suspend fun selectSourceControlled(sourceId: String): PlayerResult<Unit> {
+        val activePlayer = player ?: return PlayerResult.Failure(
+            PlayerError.InvalidState("Cannot select a source before player is ready."),
+        )
+        val activeBridge = eventBridge ?: return PlayerResult.Failure(
+            PlayerError.InvalidState("Cannot select a source before media is loaded."),
+        )
+        val beforeBackendEpoch = activePlayer.currentSessionEpoch
+        val switchToken = errorGuard.beginSourceSwitch(activeBridge)
+            ?: return PlayerResult.Failure(
+                PlayerError.InvalidState("Cannot select a source while session is not active."),
+            )
+        val result = try {
+            activePlayer.selectSource(sourceId)
+        } catch (cancellation: CancellationException) {
+            errorGuard.cancelSourceSwitch(switchToken)
+            throw cancellation
+        } catch (throwable: Throwable) {
+            currentCoroutineContext().ensureActive()
+            val afterBackendEpoch = activePlayer.currentSessionEpoch
+            val enteredReload = didSourceSwitchEnterReload(
+                beforeBackendEpoch = beforeBackendEpoch,
+                afterBackendEpoch = afterBackendEpoch,
+                playerState = activePlayer.state.value,
+            )
+            if (enteredReload) {
+                if (errorGuard.failSourceSwitch(switchToken, afterBackendEpoch)) {
+                    switching = false
+                    autoNextController.invalidateActiveSession(activeBridge)
+                    error = throwable.playbackSessionErrorMessage()
+                }
+            } else {
+                errorGuard.cancelSourceSwitch(switchToken)
+            }
+            return PlayerResult.Failure(
+                PlayerError.BackendFailure(throwable.playbackSessionErrorMessage()),
+            )
+        }
+        val afterBackendEpoch = activePlayer.currentSessionEpoch
+        return when (result) {
+            is PlayerResult.Success -> {
+                errorGuard.completeSourceSwitch(switchToken, afterBackendEpoch)
+                result
+            }
+            is PlayerResult.Failure -> {
+                val enteredReload = didSourceSwitchEnterReload(
+                    beforeBackendEpoch = beforeBackendEpoch,
+                    afterBackendEpoch = afterBackendEpoch,
+                    playerState = activePlayer.state.value,
+                )
+                if (enteredReload) {
+                    if (errorGuard.failSourceSwitch(switchToken, afterBackendEpoch)) {
+                        switching = false
+                        autoNextController.invalidateActiveSession(activeBridge)
+                        error = result.error.displayMessage()
+                    }
+                } else {
+                    errorGuard.cancelSourceSwitch(switchToken)
+                }
+                result
+            }
+        }
+    }
+
     var diagnosticDanmakuVisible by remember { mutableStateOf(true) }
     var diagnosticStrokeOff by remember { mutableStateOf(diagnosticScenario?.danmakuStrokeOff == true) }
     val currentExit by rememberUpdatedState(onExit)
@@ -537,6 +603,14 @@ fun PlayerRoute(
             logger = appLogger,
             diagnosticStrokeOff = diagnosticStrokeOff,
             onSettingsWriteFailure = onDanmakuSettingsWriteFailure,
+            shouldAcceptEvent = { event ->
+                errorGuard.shouldAcceptSessionEvent(
+                    bridgeIdentity = eventBridge,
+                    eventSessionEpoch = event.sessionEpoch,
+                    isSessionScoped = event.isSessionScoped,
+                    currentBackendSessionEpoch = player?.currentSessionEpoch,
+                )
+            },
         )
     } else {
         null
@@ -594,6 +668,7 @@ fun PlayerRoute(
                         media = media!!,
                         onExit = { exitPlayer() },
                         onRetry = { retryPlayback() },
+                        onSelectSource = { sourceId -> selectSourceControlled(sourceId) },
                         isFullscreen = isFullscreen,
                         onToggleFullscreen = onToggleFullscreen,
                         loadingOverride = switching,
@@ -887,27 +962,17 @@ private fun PlayerEvent.endsAutoNextEligibility(): Boolean = when (this) {
 }
 
 /**
- * 该事件是否归属于某次具体媒体装载会话（影响终态上报、进度、自动续播或轨状态），在后端提供
- * `currentSessionEpoch` 时必须严格校验 `event.sessionEpoch == backendSessionEpoch`（未打标的 `null`
- * 同样拒绝）；播放器级事件（缓冲、倍速、表面、首帧等）不强制要求携带会话代际。
+ * 判断一次失败的 `selectSource` 是否已经进入后端重载阶段：
+ * - 若底层已切换为 `PlayerState.Error` 或后端会话代际已递增（与换源前不同），说明原源会话已被替换，
+ *   属于致命装载失败，应交由 `PlayerRoute` 错误恢复边界处理；
+ * - 否则仍停留在前置校验阶段（未触碰原源会话），属于动作级失败，保留原源继续播放并由 overlay 显示命令错误。
  */
-private fun PlayerEvent.isSessionScopedEvent(): Boolean = when (this) {
-    is PlayerEvent.StateChanged,
-    is PlayerEvent.PlaybackCompleted,
-    is PlayerEvent.ErrorOccurred,
-    is PlayerEvent.PositionChanged,
-    is PlayerEvent.SeekCompleted,
-    is PlayerEvent.PauseCheckpoint,
-    is PlayerEvent.TracksChanged,
-    -> true
-    is PlayerEvent.BufferingChanged,
-    is PlayerEvent.SourceChanged,
-    is PlayerEvent.SurfaceChanged,
-    PlayerEvent.FirstFrameRendered,
-    is PlayerEvent.ActionFailed,
-    is PlayerEvent.SpeedChanged,
-    -> false
-}
+private fun didSourceSwitchEnterReload(
+    beforeBackendEpoch: Long?,
+    afterBackendEpoch: Long?,
+    playerState: PlayerState,
+): Boolean = playerState == PlayerState.Error ||
+    (afterBackendEpoch != null && afterBackendEpoch != beforeBackendEpoch)
 
 private const val PlayerRouteLogTag = "PlayerRoute"
 

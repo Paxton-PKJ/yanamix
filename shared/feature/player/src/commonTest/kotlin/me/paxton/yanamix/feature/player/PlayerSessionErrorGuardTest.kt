@@ -147,4 +147,57 @@ class PlayerSessionErrorGuardTest {
         assertFalse(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 1L))
         assertFalse(guard.shouldAcceptBridgeFailure(bridge))
     }
+
+    @Test
+    fun controlledSourceSwitchHandsOffBackendEpochWhileRejectingUnapprovedLargerEpochs() {
+        val guard = PlayerSessionErrorGuard()
+        val bridge = Any()
+
+        val epoch = guard.beginMediaSession()
+        assertTrue(guard.markSessionLoading(epoch, bridge))
+        assertTrue(guard.markSessionActive(epoch, bridge, backendSessionEpoch = 1L))
+
+        // Active 阶段未经过受控换源时，任意更大的 epoch 必须被拒绝
+        assertFalse(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 2L, isSessionScoped = true, currentBackendSessionEpoch = 2L))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 2L))
+
+        // 进入同集受控换源：允许本次换源推进后的当前新 epoch（>= 1L 且等于 currentBackendSessionEpoch），同时拒绝旧 epoch 或无关更大 epoch
+        val switchToken = checkNotNull(guard.beginSourceSwitch(bridge))
+        assertTrue(guard.shouldAcceptBridgeFailure(bridge))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 1L, isSessionScoped = true, currentBackendSessionEpoch = 2L))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 2L, isSessionScoped = true, currentBackendSessionEpoch = 2L))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 3L, isSessionScoped = true, currentBackendSessionEpoch = 2L))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 2L))
+
+        // 换源完成：权威身份切换为 epoch = 2L，旧 epoch 1L 失效，新 epoch 2L 接管事件与错误
+        assertTrue(guard.completeSourceSwitch(switchToken, newBackendSessionEpoch = 2L))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 1L, isSessionScoped = true))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 2L, isSessionScoped = true))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 3L, isSessionScoped = true))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 1L))
+        assertTrue(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 2L))
+    }
+
+    @Test
+    fun sourceSwitchCancelRestoresPreviousActiveEpochAndFailureInvalidatesSession() {
+        val guard = PlayerSessionErrorGuard()
+        val bridge = Any()
+
+        val epoch = guard.beginMediaSession()
+        assertTrue(guard.markSessionLoading(epoch, bridge))
+        assertTrue(guard.markSessionActive(epoch, bridge, backendSessionEpoch = 1L))
+
+        // 1) 切源前置校验失败 -> cancelSourceSwitch 恢复旧源 Active(epoch = 1L)
+        val token1 = checkNotNull(guard.beginSourceSwitch(bridge))
+        assertTrue(guard.cancelSourceSwitch(token1))
+        assertTrue(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 1L, isSessionScoped = true))
+        assertTrue(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 1L))
+
+        // 2) 切源进入重载后失败 -> failSourceSwitch 作废当前会话（epoch 1L 与失败的 2L 均被拒绝）
+        val token2 = checkNotNull(guard.beginSourceSwitch(bridge))
+        assertTrue(guard.failSourceSwitch(token2, failedBackendSessionEpoch = 2L))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 1L, isSessionScoped = true))
+        assertFalse(guard.shouldAcceptSessionEvent(bridge, eventSessionEpoch = 2L, isSessionScoped = true))
+        assertFalse(guard.shouldAcceptPlaybackError(bridge, eventSessionEpoch = 2L))
+    }
 }

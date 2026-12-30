@@ -63,7 +63,7 @@ class PlayerDanmakuDiagnosticMappingTest {
     fun lowFrequencyBoundariesMap_distinguishingBufferingEdges() {
         assertEquals(
             DanmakuPlaybackDiagnosticEvent.FirstFrameRendered,
-            PlayerEvent.FirstFrameRendered.toDanmakuPlaybackDiagnosticEvent(),
+            PlayerEvent.FirstFrameRendered().toDanmakuPlaybackDiagnosticEvent(),
         )
         assertEquals(
             DanmakuPlaybackDiagnosticEvent.BufferingStarted,
@@ -99,7 +99,7 @@ class PlayerDanmakuDiagnosticMappingTest {
 
         state.recordPlaybackBoundary(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Loading))
         state.recordPlaybackBoundary(PlayerEvent.PositionChanged(PlayerPosition(12.seconds))) // 高频：不记录
-        state.recordPlaybackBoundary(PlayerEvent.FirstFrameRendered)
+        state.recordPlaybackBoundary(PlayerEvent.FirstFrameRendered())
         state.recordPlaybackBoundary(PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = true)))
         state.recordPlaybackBoundary(PlayerEvent.SeekCompleted(PlayerPosition(42.seconds + 123.milliseconds)))
         state.recordPlaybackBoundary(PlayerEvent.SpeedChanged(PlaybackSpeed(2f)))

@@ -83,5 +83,23 @@ class MediampSessionEventMapperTest {
                 origin = TrackChangeOrigin.User,
             ).sessionEpoch,
         )
+        assertEquals(
+            PlayerEvent.FirstFrameRendered(sessionEpoch = originEpoch),
+            MediampSessionEventMapper.firstFrameRendered(originEpoch),
+        )
+        assertEquals(
+            PlayerEvent.SourceChanged(sourceId = "src-2", sessionEpoch = originEpoch),
+            MediampSessionEventMapper.sourceChanged(originEpoch, "src-2"),
+        )
+        val buffering = me.paxton.yanamix.videoplayer.api.PlayerBufferingState(isBuffering = true)
+        assertEquals(
+            PlayerEvent.BufferingChanged(buffering = buffering, sessionEpoch = originEpoch),
+            MediampSessionEventMapper.bufferingChanged(originEpoch, buffering),
+        )
+        val actionError = PlayerError.InvalidState("subtitle rejected")
+        assertEquals(
+            PlayerEvent.ActionFailed(error = actionError, sessionEpoch = originEpoch),
+            MediampSessionEventMapper.actionFailed(originEpoch, actionError),
+        )
     }
 }

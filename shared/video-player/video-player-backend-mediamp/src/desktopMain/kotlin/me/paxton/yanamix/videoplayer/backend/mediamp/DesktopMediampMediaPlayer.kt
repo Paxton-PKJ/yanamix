@@ -836,7 +836,7 @@ internal class DesktopMediampMediaPlayer(
                 // 可能触发远程 URL 请求，不能阻塞首帧门控。它仍在 file-loaded 后执行，与 backend-mpv 同序。
                 if (!firstFrameEmitted) {
                     firstFrameEmitted = true
-                    emit(PlayerEvent.FirstFrameRendered)
+                    emit(PlayerEvent.FirstFrameRendered())
                     applyExternalSubtitlesForCurrentSession()
                 }
             }

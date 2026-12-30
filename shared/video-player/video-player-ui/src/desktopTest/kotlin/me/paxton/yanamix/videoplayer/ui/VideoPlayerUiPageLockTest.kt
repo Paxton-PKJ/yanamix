@@ -12,9 +12,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -33,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
@@ -468,6 +471,84 @@ class VideoPlayerUiPageLockTest {
             waitForIdle()
             onNodeWithText("EP2 Japanese", substring = true).assertExists()
             onNodeWithText("EP1 English", substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun staleFirstFrameRenderedAndSessionEventsDoNotDismissNewEpisodeMaskOrMutateUi() {
+        val player = ComposeCanvasFakePlayer(supportsMultipleAudioTracks = true)
+        val lock = PlayerPageLockState()
+        val ep1 = PlayerMedia(
+            id = "ep1",
+            title = "第一集",
+            duration = 30.seconds,
+            sources = listOf(PlayerMediaSource(id = "src-ep1", uri = "fake://ep1")),
+            tracks = PlayerTracks(video = listOf(PlayerVideoTrack(id = "v1", codec = "h264", width = 640, height = 360))),
+        )
+        val ep2 = PlayerMedia(
+            id = "ep2",
+            title = "第二集",
+            duration = 30.seconds,
+            sources = listOf(PlayerMediaSource(id = "src-ep2", uri = "fake://ep2")),
+            tracks = PlayerTracks(video = listOf(PlayerVideoTrack(id = "v2", codec = "h264", width = 640, height = 360))),
+        )
+        var currentMedia by mutableStateOf(ep1)
+        runComposeUiTest {
+            // 未出首帧时的无限加载转圈（Indeterminate CircularProgressIndicator）会让默认 autoAdvance=true 的 waitForIdle 永久等待。
+            mainClock.autoAdvance = false
+            setContent {
+                Theme {
+                    VideoPlayerUi(
+                        player = player,
+                        media = currentMedia,
+                        onExit = {},
+                        pageLock = lock,
+                        videoSurface = { _, _ -> },
+                    )
+                }
+            }
+            repeat(3) { mainClock.advanceTimeByFrame() }
+
+            val ep1Epoch = runBlocking {
+                player.load(ep1)
+                checkNotNull(player.currentSessionEpoch)
+            }
+            currentMedia = ep2
+            val ep2Epoch = runBlocking {
+                player.load(ep2)
+                checkNotNull(player.currentSessionEpoch)
+            }
+            assertTrue(ep2Epoch > ep1Epoch)
+
+            // 模拟 ep2 进入等待首帧阶段（hasRenderedFirstFrame = false，桌面缓冲/首帧遮罩转圈显示）。
+            player.injectEvent(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Loading, sessionEpoch = ep2Epoch))
+            repeat(5) { mainClock.advanceTimeByFrame() }
+            onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists(
+                "前置：ep2 尚未收到自身 FirstFrameRendered 时应维持首帧等待遮罩/转圈",
+            )
+
+            // 释放旧集 ep1 的迟到 FirstFrameRendered / ActionFailed / SourceChanged / BufferingChanged 与无标签事件。
+            listOf(
+                PlayerEvent.FirstFrameRendered(sessionEpoch = ep1Epoch),
+                PlayerEvent.FirstFrameRendered(sessionEpoch = null),
+                PlayerEvent.ActionFailed(PlayerError.PlaybackFailed("stale ep1 action error"), sessionEpoch = ep1Epoch),
+                PlayerEvent.ActionFailed(PlayerError.PlaybackFailed("untagged action error"), sessionEpoch = null),
+                PlayerEvent.SourceChanged("src-ep1", sessionEpoch = ep1Epoch),
+                PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false), sessionEpoch = ep1Epoch),
+            ).forEach { player.injectEvent(it) }
+            repeat(5) { mainClock.advanceTimeByFrame() }
+
+            // 旧集 FirstFrameRendered 不得提前撤掉新集首帧遮罩；旧集 ActionFailed 不得污染新集命令错误。
+            onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists(
+                "旧会话或无标签 FirstFrameRendered 不得提前撤掉 ep2 首帧遮罩",
+            )
+            onNodeWithText("stale ep1 action error").assertDoesNotExist()
+            onNodeWithText("untagged action error").assertDoesNotExist()
+
+            // 新集 ep2 自身的 FirstFrameRendered 到达后正常撤掉首帧遮罩。
+            player.injectEvent(PlayerEvent.FirstFrameRendered(sessionEpoch = ep2Epoch))
+            repeat(5) { mainClock.advanceTimeByFrame() }
+            onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
         }
     }
 

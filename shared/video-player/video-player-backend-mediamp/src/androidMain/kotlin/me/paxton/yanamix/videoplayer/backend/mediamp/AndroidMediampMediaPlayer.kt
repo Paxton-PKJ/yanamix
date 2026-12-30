@@ -157,7 +157,7 @@ internal class AndroidMediampMediaPlayer(
                     val rate = feature.value
                     if (rate > 0f) emit(PlayerEvent.SpeedChanged(PlaybackSpeed(rate)))
                 }
-                if (firstFrame) emit(PlayerEvent.FirstFrameRendered)
+                if (firstFrame) emit(PlayerEvent.FirstFrameRendered())
                 if (next.completionPending) complete(next)
                 PlayerResult.Success(Unit)
             }
@@ -387,9 +387,9 @@ internal class AndroidMediampMediaPlayer(
                     val timeline = native.currentTimeline
                     if (timeline.getIndexOfPeriod(periodUid) == C.INDEX_UNSET) return
                     val periods = (0 until timeline.periodCount).mapTo(mutableSetOf()) { timeline.getUidOfPeriod(it) }
-                    if (epoch.ready(active.epoch, periods)) emit(PlayerEvent.FirstFrameRendered)
+                    if (epoch.ready(active.epoch, periods)) emit(PlayerEvent.FirstFrameRendered())
                 }
-                if (epoch.rendered(active.epoch, periodUid)) emit(PlayerEvent.FirstFrameRendered)
+                if (epoch.rendered(active.epoch, periodUid)) emit(PlayerEvent.FirstFrameRendered())
             }
         }
         frameListener = listener

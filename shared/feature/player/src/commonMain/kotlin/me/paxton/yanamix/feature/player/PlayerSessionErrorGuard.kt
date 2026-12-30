@@ -41,10 +41,17 @@ internal class PlayerSessionErrorGuard {
             val identity: Any,
             val backendSessionEpoch: Long?,
         ) : SessionPhase
+        data class SwitchingSource(
+            val epoch: Long,
+            val identity: Any,
+            val previousBackendSessionEpoch: Long?,
+            val switchToken: Long,
+        ) : SessionPhase
     }
 
     private var creationEpoch: Long = 0L
     private var sessionEpoch: Long = 0L
+    private var sourceSwitchToken: Long = 0L
     private var supersededBackendSessionEpoch: Long? = null
     private var phase: SessionPhase = SessionPhase.Idle
 
@@ -106,6 +113,78 @@ internal class PlayerSessionErrorGuard {
         return true
     }
 
+    /**
+     * 开始一次**受控的同集换播放源**（`PlayerRoute` 发起 `selectSource`）：仅允许当前 [SessionPhase.Active]
+     * 且身份匹配的会话进入 [SessionPhase.SwitchingSource]，返回本次换源令牌。
+     *
+     * 此时尚不把旧源代际标为已作废：若 `selectSource` 在前置校验阶段失败（动作级失败，未触发重载），
+     * 经 [cancelSourceSwitch] 无损恢复到原源的 `Active` 状态。
+     */
+    fun beginSourceSwitch(identity: Any): Long? {
+        val active = phase as? SessionPhase.Active ?: return null
+        if (active.identity !== identity) return null
+        sourceSwitchToken += 1L
+        val token = sourceSwitchToken
+        phase = SessionPhase.SwitchingSource(
+            epoch = active.epoch,
+            identity = active.identity,
+            previousBackendSessionEpoch = active.backendSessionEpoch,
+            switchToken = token,
+        )
+        return token
+    }
+
+    /**
+     * 受控换源成功返回后，将活跃会话的底层身份由旧源显式交接为 [newBackendSessionEpoch]；
+     * 若新旧代际不同，同步把旧源代际记入已作废上界，拒绝旧源迟到事件。
+     */
+    fun completeSourceSwitch(
+        switchToken: Long,
+        newBackendSessionEpoch: Long?,
+    ): Boolean {
+        val current = phase as? SessionPhase.SwitchingSource ?: return false
+        if (current.switchToken != switchToken) return false
+        val previous = current.previousBackendSessionEpoch
+        if (previous != null && newBackendSessionEpoch != null && newBackendSessionEpoch != previous) {
+            recordSupersededBackendEpoch(previous)
+        }
+        phase = SessionPhase.Active(
+            epoch = current.epoch,
+            identity = current.identity,
+            backendSessionEpoch = newBackendSessionEpoch,
+        )
+        return true
+    }
+
+    /**
+     * 受控换源在前置校验阶段失败（未触发后端重载，属动作级失败）或被取消时，恢复原源的 [SessionPhase.Active]。
+     */
+    fun cancelSourceSwitch(switchToken: Long): Boolean {
+        val current = phase as? SessionPhase.SwitchingSource ?: return false
+        if (current.switchToken != switchToken) return false
+        phase = SessionPhase.Active(
+            epoch = current.epoch,
+            identity = current.identity,
+            backendSessionEpoch = current.previousBackendSessionEpoch,
+        )
+        return true
+    }
+
+    /**
+     * 受控换源进入后端重载后发生致命失败：作废旧源与本次失败重载的代际，并回退到 [SessionPhase.Idle]。
+     */
+    fun failSourceSwitch(
+        switchToken: Long,
+        failedBackendSessionEpoch: Long? = null,
+    ): Boolean {
+        val current = phase as? SessionPhase.SwitchingSource ?: return false
+        if (current.switchToken != switchToken) return false
+        recordSupersededBackendEpoch(current.previousBackendSessionEpoch)
+        recordSupersededBackendEpoch(failedBackendSessionEpoch)
+        phase = SessionPhase.Idle
+        return true
+    }
+
     /** 当前会话的 `prepare()` / `load()` 确定性失败后回退到 [SessionPhase.Idle]。 */
     fun markSessionFailed(epoch: Long): Boolean {
         if (sessionEpoch != epoch) return false
@@ -117,7 +196,7 @@ internal class PlayerSessionErrorGuard {
      * 是否接受来自事件流的 `PlayerEvent.ErrorOccurred`：
      * 1. 当前存在已装载的活跃会话（[SessionPhase.Active]），且 [bridgeIdentity] 与当前会话身份一致；
      * 2. 若底层后端提供会话代际（`backendSessionEpoch != null`），必须与事件携带的 [eventSessionEpoch]
-     *    严格一致；不再依赖猜测 `activePlayer.state.value`。
+     *    严格一致；绝不放行任意更大的未授权代际，也不依赖猜测 `activePlayer.state.value`。
      */
     fun shouldAcceptPlaybackError(
         bridgeIdentity: Any?,
@@ -135,20 +214,24 @@ internal class PlayerSessionErrorGuard {
 
     /**
      * 是否接受来自事件流的非 `ErrorOccurred` 会话事件（如 `StateChanged` / `PlaybackCompleted` /
-     * `PositionChanged` / `SeekCompleted` / `PauseCheckpoint` / `TracksChanged`）：
+     * `PositionChanged` / `SeekCompleted` / `PauseCheckpoint` / `TracksChanged` / `FirstFrameRendered` /
+     * `SourceChanged` / `BufferingChanged` / `ActionFailed`）：
      * - [isSessionScoped] 为 `true` 时，对会话归属事件实施严格代际校验：
      *   - `Loading` 阶段若存在已作废的底层代际（`supersededBackendSessionEpoch != null`），
      *     拒绝 `eventSessionEpoch == null` 或 `<= supersededBackendSessionEpoch` 的旧/未打标事件；
      *   - `Active` 阶段当底层提供 `backendSessionEpoch` 时，**严格**要求 `eventSessionEpoch == backendSessionEpoch`
-     *     （同步拦截旧代际事件与未打标的 `null` 事件），防止旧会话缓冲的 `PlaybackCompleted` / `StateChanged` /
-     *     进度事件在新会话激活后污染新 bridge 或误触发自动续播。
-     * - [isSessionScoped] 为 `false` 时（如 `BufferingChanged`、`FirstFrameRendered`、`SurfaceChanged` 等
-     *   播放器级事件），在 `Loading` / `Active` 且 `bridgeIdentity` 匹配时放行。
+     *     （同步拦截旧代际、任意未授权更大代际与未打标的 `null` 事件）；
+     *   - `SwitchingSource` 阶段（仅在受控 `selectSource` 在途期间）：允许本次换源在后端递增出的
+     *     [currentBackendSessionEpoch] 对应事件，拒绝旧源代际与其他无关代际；
+     *   - 兼容尚未透出 `currentSessionEpoch` 的过渡后端（双 `null`）。
+     * - [isSessionScoped] 为 `false` 时（如 `SurfaceChanged`、`SpeedChanged` 等播放器级事件），
+     *   在 `Loading` / `Active` / `SwitchingSource` 且 `bridgeIdentity` 匹配时放行。
      */
     fun shouldAcceptSessionEvent(
         bridgeIdentity: Any?,
         eventSessionEpoch: Long?,
         isSessionScoped: Boolean = true,
+        currentBackendSessionEpoch: Long? = null,
     ): Boolean {
         if (bridgeIdentity == null) return false
         return when (val current = phase) {
@@ -173,17 +256,30 @@ internal class PlayerSessionErrorGuard {
                     eventSessionEpoch == null
                 }
             }
+            is SessionPhase.SwitchingSource -> {
+                if (current.identity !== bridgeIdentity) return false
+                if (!isSessionScoped) return true
+                val previous = current.previousBackendSessionEpoch
+                if (previous != null) {
+                    currentBackendSessionEpoch != null &&
+                        currentBackendSessionEpoch >= previous &&
+                        eventSessionEpoch == currentBackendSessionEpoch
+                } else {
+                    eventSessionEpoch == null
+                }
+            }
         }
     }
 
     /**
      * 是否接受 `bridge.onEvent(...)` 返回的 `DomainResult.Failure`：
-     * 仅当该 [bridgeIdentity] 仍是当前会话（`Loading` 或 `Active`）的身份时返回 true，
+     * 仅当该 [bridgeIdentity] 仍是当前会话（`Loading`、`Active` 或 `SwitchingSource`）的身份时返回 true，
      * 防止旧会话挂起的网络上报失败在换集后覆盖新会话状态。
      */
     fun shouldAcceptBridgeFailure(bridgeIdentity: Any): Boolean = when (val current = phase) {
         is SessionPhase.Loading -> current.identity === bridgeIdentity
         is SessionPhase.Active -> current.identity === bridgeIdentity
+        is SessionPhase.SwitchingSource -> current.identity === bridgeIdentity
         SessionPhase.Idle, is SessionPhase.Preparing -> false
     }
 

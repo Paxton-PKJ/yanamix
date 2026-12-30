@@ -1,5 +1,6 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
@@ -11,9 +12,9 @@ import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 /**
  * Android / Desktop MediaMP 后端共享的**会话事件身份映射器**。
  *
- * 所有影响终态、进度、选轨与自动续播的会话事件都必须通过显式非空 [originEpoch]（在产生事件的原始
- * `load` / `Session` / 回调入口处捕获，早于任何 `invalidate()` 或切集）打标，绝不允许在会话切换或
- * 失效后用读取时的当前代际补标。
+ * 所有归属于具体装载/会话的事件（终态、进度、首帧、缓冲、源、选轨、异步动作失败与自动续播）都必须通过
+ * 显式非空 [originEpoch]（在产生事件的原始 `load` / `Session` / 回调入口处捕获，早于任何 `invalidate()`
+ * 或切集/换源）打标，绝不允许在会话切换或失效后用读取时的当前代际补标。
  *
  * 唯一落点分工：
  * - Android 端（PR #19 `AndroidMediampMediaPlayer`）：由 `AndroidMediampMediaPlayerEpoch` 分配并在
@@ -35,6 +36,33 @@ internal object MediampSessionEventMapper {
 
     fun playbackCompleted(originEpoch: Long): PlayerEvent.PlaybackCompleted =
         PlayerEvent.PlaybackCompleted(sessionEpoch = originEpoch)
+
+    fun firstFrameRendered(originEpoch: Long): PlayerEvent.FirstFrameRendered =
+        PlayerEvent.FirstFrameRendered(sessionEpoch = originEpoch)
+
+    fun sourceChanged(
+        originEpoch: Long,
+        sourceId: String,
+    ): PlayerEvent.SourceChanged = PlayerEvent.SourceChanged(
+        sourceId = sourceId,
+        sessionEpoch = originEpoch,
+    )
+
+    fun bufferingChanged(
+        originEpoch: Long,
+        buffering: PlayerBufferingState,
+    ): PlayerEvent.BufferingChanged = PlayerEvent.BufferingChanged(
+        buffering = buffering,
+        sessionEpoch = originEpoch,
+    )
+
+    fun actionFailed(
+        originEpoch: Long,
+        error: PlayerError,
+    ): PlayerEvent.ActionFailed = PlayerEvent.ActionFailed(
+        error = error,
+        sessionEpoch = originEpoch,
+    )
 
     fun errorOccurred(
         originEpoch: Long,

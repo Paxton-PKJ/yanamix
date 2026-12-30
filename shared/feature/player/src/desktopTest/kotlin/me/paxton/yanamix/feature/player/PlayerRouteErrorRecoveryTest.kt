@@ -664,7 +664,286 @@ class PlayerRouteErrorRecoveryTest {
             assertEquals(listOf(ref("ep2")), f.episodeSwitchTargets)
         }
 
+    @Test
+    fun sameEpisodeSourceSwitchHandsOffEpochAndAcceptsNewSourceProgressAndCompletion() = runComposeUiTest {
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val ep1WithTwoSources = episodeMedia("ep1").copy(
+            sources = listOf(
+                PlayerMediaSource(
+                    id = "src-ep1-primary",
+                    uri = "fake://ep1/primary",
+                    tracks = PlayerTracks(
+                        video = listOf(PlayerVideoTrack("v-a", "h264", width = 1920, height = 1080, title = "PrimaryVersion")),
+                    ),
+                ),
+                PlayerMediaSource(
+                    id = "src-ep1-alt",
+                    uri = "fake://ep1/alt",
+                    tracks = PlayerTracks(
+                        video = listOf(PlayerVideoTrack("v-b", "hevc", width = 3840, height = 2160, title = "AltVersion")),
+                    ),
+                ),
+            ),
+        )
+        val medias = seriesMedias() + (ref("ep1") to ep1WithTwoSources)
+        val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+        // 通过真实版本菜单切到同一集的第二个播放源（后端按 Android/Desktop 语义整体重载并递增 epoch）。
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitUntil { (f.player.currentSessionEpoch ?: 0L) > epochA && f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochB = checkNotNull(f.player.currentSessionEpoch)
+        assertTrue(epochB > epochA, "换源必须产生新的单调递增 epoch")
+
+        // 旧源 A 迟到事件（进度、错误、完成）不得污染新源 B。
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(29.seconds, 30.seconds),
+                sessionEpoch = epochA,
+            ),
+        )
+        f.player.injectBufferedEvent(
+            PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("stale source A error"), sessionEpoch = epochA),
+        )
+        f.player.injectBufferedEvent(PlayerEvent.PlaybackCompleted(sessionEpoch = epochA))
+        waitForIdle()
+        onNodeWithText("stale source A error").assertDoesNotExist()
+        assertTrue(f.useCase.completedSessions.isEmpty(), "旧源迟到完成不得上报或跳集")
+        assertTrue(f.episodeSwitchTargets.isEmpty())
+
+        // 新源 B 的合法进度与自然播完必须被接受，且不改变同一集服务器上报契约（不重建会话、不误报 stop）。
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(18.seconds, 30.seconds),
+                sessionEpoch = epochB,
+            ),
+        )
+        waitUntil { f.useCase.progressReports.any { it.second == 18.seconds } }
+        assertTrue(f.useCase.stoppedSessions.isEmpty(), "同集换源不得误报旧会话 stop")
+        assertEquals(1, f.useCase.prepareCalls, "同集换源不得重新 prepare 新播放会话")
+
+        f.player.completePlayback()
+        waitUntil { f.currentRef == ref("ep2") && f.useCase.prepareCalls == 2 }
+        waitForIdle()
+        assertEquals(listOf(PlaybackSessionId("session-ep1-1")), f.useCase.completedSessions.map { it.id })
+        assertEquals(listOf(ref("ep2")), f.episodeSwitchTargets)
+    }
+
+    @Test
+    fun sameEpisodeSourceSwitchPrecheckFailureKeepsPreviousSourceActiveWithoutFatalBoundary() = runComposeUiTest {
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+        val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+        // 切源前置校验失败（动作级失败，未进入重载）：不替换视频为 fatal ErrorState，旧源 A 保持有效。
+        f.player.nextSelectSourcePrecheckFailure = PlayerError.InvalidState("source unavailable")
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitForIdle()
+
+        assertEquals(epochA, f.player.currentSessionEpoch, "前置校验失败不得递增会话 epoch")
+        onNodeWithText("source unavailable").assertExists()
+        onNodeWithText("重试").assertDoesNotExist()
+        assertEquals(PlayerState.Playing, f.player.state.value)
+
+        // 旧源 A 仍继续接受合法进度并正常完成续播。
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(15.seconds, 30.seconds),
+                sessionEpoch = epochA,
+            ),
+        )
+        waitUntil { f.useCase.progressReports.any { it.second == 15.seconds } }
+        f.player.completePlayback()
+        waitUntil { f.currentRef == ref("ep2") && f.useCase.prepareCalls == 2 }
+        waitForIdle()
+        assertEquals(listOf(PlaybackSessionId("session-ep1-1")), f.useCase.completedSessions.map { it.id })
+    }
+
+    @Test
+    fun sameEpisodeSourceSwitchReloadFailureRoutesToErrorBoundaryAndAllowsRetry() = runComposeUiTest {
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+        val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+        // 切源已进入真实重载后失败（致命失败）：进入恢复边界（重试 + 退出），且旧源迟到完成不会误跳集。
+        f.player.nextSelectSourceReloadFailure = PlayerError.MediaLoadFailed("4K stream failed")
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitUntil { (f.player.currentSessionEpoch ?: 0L) > epochA && f.player.state.value == PlayerState.Error }
+        waitForIdle()
+
+        onNodeWithText("4K stream failed").assertExists()
+        onNodeWithText("重试").assertExists()
+        onNodeWithText(exitLabel).assertExists()
+
+        // 失败态下旧源 A 的迟到完成不得误跳集。
+        f.player.injectBufferedEvent(PlayerEvent.PlaybackCompleted(sessionEpoch = epochA))
+        waitForIdle()
+        assertTrue(f.useCase.completedSessions.isEmpty())
+        assertTrue(f.episodeSwitchTargets.isEmpty())
+
+        // 点击重试可干净重载并恢复播放。
+        onNodeWithText("重试").performClick()
+        waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        onNodeWithText("4K stream failed").assertDoesNotExist()
+    }
+
+    @Test
+    fun sameEpisodeSourceSwitchMidPlaybackFatalErrorRoutesToErrorBoundary() = runComposeUiTest {
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
+        val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochA = checkNotNull(f.player.currentSessionEpoch)
+
+        onNodeWithContentDescription(sourceMenuLabel).assertExists().performClick()
+        waitForIdle()
+        onNodeWithText("AltVersion").assertExists().performClick()
+        waitUntil { (f.player.currentSessionEpoch ?: 0L) > epochA && f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+
+        // 换源成功后，新源 B 播放中致命错误必须被 PlayerRoute 接管到恢复边界（重试 + 退出）。
+        f.player.triggerFatalError(PlayerError.PlaybackFailed("source B fatal"))
+        waitForIdle()
+        onNodeWithText("source B fatal").assertExists()
+        onNodeWithText("重试").assertExists()
+        onNodeWithText(exitLabel).assertExists()
+
+        onNodeWithText("重试").performClick()
+        waitUntil { f.useCase.prepareCalls == 2 && f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        onNodeWithText("source B fatal").assertDoesNotExist()
+    }
+
+    @Test
+    fun unapprovedArbitraryLargerEpochIsRejectedWithoutControlledSourceSwitch() = runComposeUiTest {
+        val f = ErrorRecoveryFixture(seriesMedias(), startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
+        setContent { f.Content() }
+        waitUntil { f.player.state.value == PlayerState.Playing }
+        waitForIdle()
+        val epochA = checkNotNull(f.player.currentSessionEpoch)
+        val rogueEpoch = epochA + 10L
+
+        // 未经过受控换源/切集交接时，任意更大的 epoch 都必须被严格拒绝，不得自动放行。
+        f.player.injectBufferedEvent(
+            PlayerEvent.PositionChanged(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(25.seconds, 30.seconds),
+                sessionEpoch = rogueEpoch,
+            ),
+        )
+        f.player.injectBufferedEvent(
+            PlayerEvent.ErrorOccurred(PlayerError.PlaybackFailed("rogue epoch error"), sessionEpoch = rogueEpoch),
+        )
+        f.player.injectBufferedEvent(PlayerEvent.PlaybackCompleted(sessionEpoch = rogueEpoch))
+        waitForIdle()
+
+        assertTrue(f.useCase.progressReports.none { it.second == 25.seconds }, "未授权更大 epoch 的进度必须被拒绝")
+        onNodeWithText("rogue epoch error").assertDoesNotExist()
+        assertTrue(f.useCase.completedSessions.isEmpty(), "未授权更大 epoch 的完成不得上报或跳集")
+        assertTrue(f.episodeSwitchTargets.isEmpty())
+    }
+
+    @Test
+    fun staleLoadingEventAfterNewEpisodeActiveDoesNotClearOrRefetchNewEpisodeDanmaku() = runComposeUiTest {
+        // DanmakuHost 在开启且播放时会持续逐帧推进动画，因此关闭 autoAdvance 并显式推进帧避免 waitForIdle 永久等待。
+        mainClock.autoAdvance = false
+        val danmakuUseCase = RecordingDanmakuUseCase()
+        val f = ErrorRecoveryFixture(
+            mediaByRef = seriesMedias(),
+            startRef = ref("ep1"),
+            locked = false,
+            danmakuUseCase = danmakuUseCase,
+            danmakuEnabled = true,
+        )
+        setContent { f.Content() }
+        waitUntil {
+            mainClock.advanceTimeByFrame()
+            f.factory.player?.state?.value == PlayerState.Playing && danmakuUseCase.resolveCalls == 1
+        }
+        val ep1Epoch = checkNotNull(f.player.currentSessionEpoch)
+
+        // 切到 ep2 并等待 ep2 播放且弹幕装载完成。
+        f.currentRef = ref("ep2")
+        waitUntil {
+            mainClock.advanceTimeByFrame()
+            f.player.state.value == PlayerState.Playing &&
+                (f.player.currentSessionEpoch ?: 0L) > ep1Epoch
+        }
+        repeat(5) { mainClock.advanceTimeByFrame() }
+        val ep2Epoch = checkNotNull(f.player.currentSessionEpoch)
+        val resolveCallsAfterEp2Active = danmakuUseCase.resolveCalls
+        assertTrue(resolveCallsAfterEp2Active >= 2, "前置：ep2 弹幕已装载")
+
+        // ep2 生效后释放 ep1 的迟到 Loading 与 SeekCompleted：弹幕加载器不得被清空并重拉。
+        f.player.injectBufferedEvent(
+            PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Loading, sessionEpoch = ep1Epoch),
+        )
+        f.player.injectBufferedEvent(
+            PlayerEvent.SeekCompleted(
+                me.paxton.yanamix.videoplayer.api.PlayerPosition(25.seconds, 30.seconds),
+                sessionEpoch = ep1Epoch,
+            ),
+        )
+        repeat(5) { mainClock.advanceTimeByFrame() }
+
+        assertEquals(
+            resolveCallsAfterEp2Active,
+            danmakuUseCase.resolveCalls,
+            "旧集 ep1 的迟到 Loading 不得清空 ep2 弹幕并触发重拉",
+        )
+
+        // 对照：ep2 自身的合法 Loading 仍照常触发重拉。
+        f.player.injectBufferedEvent(
+            PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Loading, sessionEpoch = ep2Epoch),
+        )
+        waitUntil {
+            mainClock.advanceTimeByFrame()
+            danmakuUseCase.resolveCalls == resolveCallsAfterEp2Active + 1
+        }
+    }
+
     // ---------------------------------------------------------------- Fixtures
+
+    private fun episodeMediaWithTwoSources(id: String): PlayerMedia = episodeMedia(id).copy(
+        sources = listOf(
+            PlayerMediaSource(
+                id = "src-$id-primary",
+                uri = "fake://$id/primary",
+                tracks = PlayerTracks(
+                    video = listOf(PlayerVideoTrack("v-a", "h264", width = 1920, height = 1080, title = "PrimaryVersion")),
+                ),
+            ),
+            PlayerMediaSource(
+                id = "src-$id-alt",
+                uri = "fake://$id/alt",
+                tracks = PlayerTracks(
+                    video = listOf(PlayerVideoTrack("v-b", "hevc", width = 3840, height = 2160, title = "AltVersion")),
+                ),
+            ),
+        ),
+    )
 
     private fun ref(id: String): MediaRef = MediaRef(ServerId("srv"), MediaId(id))
 
@@ -698,10 +977,21 @@ class PlayerRouteErrorRecoveryTest {
         startRef: MediaRef,
         locked: Boolean,
         exposeSessionEpoch: Boolean = true,
+        reloadOnSelectSource: Boolean = false,
+        private val danmakuUseCase: DanmakuUseCase = NoopDanmakuUseCase,
+        danmakuEnabled: Boolean = false,
     ) {
         val lockState = PlayerPageLockState().also { if (locked) it.lock() }
         val useCase = FakePlaybackUseCase(mediaByRef)
-        val factory = FalliblePlayerFactory(exposeSessionEpoch = exposeSessionEpoch)
+        val factory = FalliblePlayerFactory(
+            exposeSessionEpoch = exposeSessionEpoch,
+            reloadOnSelectSource = reloadOnSelectSource,
+        )
+        private val danmakuSettingsRepository: DanmakuSettingsRepository = if (danmakuEnabled) {
+            me.paxton.yanamix.data.danmaku.FakeDanmakuSettingsRepository(initialConfig = DanmakuConfig(enabled = true))
+        } else {
+            NoopDanmakuSettingsRepository
+        }
         var currentRef by mutableStateOf(startRef)
         var exitCount = 0
         val episodeSwitchTargets = mutableListOf<MediaRef>()
@@ -716,8 +1006,8 @@ class PlayerRouteErrorRecoveryTest {
                 playbackUseCase = useCase,
                 playerFactory = factory,
                 trackSelectionRepository = NoopTrackSelectionRepository,
-                danmakuUseCase = NoopDanmakuUseCase,
-                danmakuSettingsRepository = NoopDanmakuSettingsRepository,
+                danmakuUseCase = danmakuUseCase,
+                danmakuSettingsRepository = danmakuSettingsRepository,
                 danmakuFontStore = NoopDanmakuFontStore,
                 playerInteractionSettingsRepository = NoopInteractionSettingsRepository,
                 onExit = { exitCount++ },
@@ -733,17 +1023,21 @@ class PlayerRouteErrorRecoveryTest {
 
     private class FalliblePlayerFactory(
         private val exposeSessionEpoch: Boolean = true,
+        private val reloadOnSelectSource: Boolean = false,
     ) : MediaPlayerFactory {
         var created = 0
         var creationFailure: Throwable? = null
         var player: ComposeCanvasFakePlayer? = null
 
-        override val capabilities = PlayerCapabilities()
+        override val capabilities = PlayerCapabilities(supportsSourceSelection = reloadOnSelectSource)
 
         override suspend fun createPlayer(): MediaPlayer {
             created++
             creationFailure?.let { throw it }
-            val instance = ComposeCanvasFakePlayer(exposeSessionEpoch = exposeSessionEpoch)
+            val instance = ComposeCanvasFakePlayer(
+                exposeSessionEpoch = exposeSessionEpoch,
+                reloadOnSelectSource = reloadOnSelectSource,
+            )
             player = instance
             return instance
         }
@@ -752,17 +1046,23 @@ class PlayerRouteErrorRecoveryTest {
     private class ComposeCanvasFakePlayer(
         private val delegate: FakeMediaPlayer = FakeMediaPlayer(),
         private val exposeSessionEpoch: Boolean = true,
+        private val reloadOnSelectSource: Boolean = false,
     ) : MediaPlayer by delegate {
         override val currentSessionEpoch: Long?
             get() = if (exposeSessionEpoch) delegate.currentSessionEpoch else null
 
         override val capabilities = PlayerCapabilities(
+            supportsSourceSelection = reloadOnSelectSource,
             supportsSurfaceBinding = true,
             surfaceCapabilities = PlayerSurfaceCapabilities(
                 supportedHosts = setOf(PlayerSurfaceHost.DesktopComposeCanvas),
                 renderPaths = setOf(PlayerRenderPath.ComposeCanvas),
             ),
         )
+
+        private var loadedMedia: PlayerMedia? = null
+        var nextSelectSourcePrecheckFailure: PlayerError? = null
+        var nextSelectSourceReloadFailure: PlayerError? = null
 
         private val injectedEvents = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 32)
         private var suppressNextDelegateErrorEvent = false
@@ -808,7 +1108,33 @@ class PlayerRouteErrorRecoveryTest {
                     loadSuspended = false
                 }
             }
+            loadedMedia = media
             return delegate.load(media, startPosition)
+        }
+
+        override suspend fun selectSource(sourceId: String): PlayerResult<Unit> {
+            if (!reloadOnSelectSource) return delegate.selectSource(sourceId)
+            nextSelectSourcePrecheckFailure?.let { error ->
+                nextSelectSourcePrecheckFailure = null
+                return PlayerResult.Failure(error)
+            }
+            val media = loadedMedia ?: return PlayerResult.Failure(
+                PlayerError.InvalidState("Cannot select a source before media is loaded."),
+            )
+            val source = media.sources.firstOrNull { it.id == sourceId }
+                ?: return PlayerResult.Failure(
+                    PlayerError.InvalidState("Source $sourceId is not available in the current media."),
+                )
+            nextSelectSourceReloadFailure?.let { error ->
+                nextSelectSourceReloadFailure = null
+                delegate.triggerErrorOnNextLoad(error)
+                return delegate.load(media, startPosition = null)
+            }
+            val result = delegate.load(media, startPosition = null)
+            if (result is PlayerResult.Success) {
+                injectedEvents.tryEmit(PlayerEvent.SourceChanged(source.id))
+            }
+            return result
         }
 
         override suspend fun stop(): PlayerResult<Unit> {
@@ -845,11 +1171,11 @@ class PlayerRouteErrorRecoveryTest {
             is PlayerEvent.SeekCompleted -> copy(sessionEpoch = null)
             is PlayerEvent.PauseCheckpoint -> copy(sessionEpoch = null)
             is PlayerEvent.TracksChanged -> copy(sessionEpoch = null)
-            is PlayerEvent.BufferingChanged,
-            is PlayerEvent.SourceChanged,
+            is PlayerEvent.BufferingChanged -> copy(sessionEpoch = null)
+            is PlayerEvent.SourceChanged -> copy(sessionEpoch = null)
+            is PlayerEvent.FirstFrameRendered -> copy(sessionEpoch = null)
+            is PlayerEvent.ActionFailed -> copy(sessionEpoch = null)
             is PlayerEvent.SurfaceChanged,
-            PlayerEvent.FirstFrameRendered,
-            is PlayerEvent.ActionFailed,
             is PlayerEvent.SpeedChanged,
             -> this
         }
@@ -987,6 +1313,39 @@ class PlayerRouteErrorRecoveryTest {
             DomainResult.Success(Unit)
 
         override fun observe(ref: MediaRef): Flow<UserTrackSelection?> = flowOf(null)
+    }
+
+    private class RecordingDanmakuUseCase : DanmakuUseCase {
+        var resolveCalls = 0
+
+        override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> {
+            resolveCalls++
+            return DomainResult.Success(
+                DanmakuResolveOutcome(
+                    danmaku = listOf(
+                        me.paxton.yanamix.danmaku.api.Danmaku(
+                            id = "d-$resolveCalls",
+                            providerId = "test",
+                            playTimeMs = 5_000L,
+                            color = 0xFFFFFF,
+                            text = "弹幕 $resolveCalls",
+                            location = me.paxton.yanamix.danmaku.api.DanmakuLocation.ROLLING,
+                        ),
+                    ),
+                    sourceName = "TestSource",
+                    animeTitle = query.title,
+                ),
+            )
+        }
+
+        override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> =
+            DomainResult.Success(DanmakuResolveOutcome.Empty)
+
+        override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int> =
+            DomainResult.Success(0)
     }
 
     private object NoopDanmakuUseCase : DanmakuUseCase {

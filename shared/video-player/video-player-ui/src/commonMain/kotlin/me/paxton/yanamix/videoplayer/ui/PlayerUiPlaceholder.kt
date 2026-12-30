@@ -42,6 +42,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
+import me.paxton.yanamix.videoplayer.api.matchesSessionEpoch
 
 /**
  * 平台特定的播放器 Surface 内容实现
@@ -112,6 +113,7 @@ fun VideoPlayerUi(
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
+    onSelectSource: (suspend (String) -> PlayerResult<Unit>)? = null,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
     // Forces the buffering spinner on regardless of the player's own state. The host raises it during
@@ -162,6 +164,7 @@ fun VideoPlayerUi(
     // one ordered coroutine. `currentMedia` exposes the latest episode's baseline to that reset.
     val currentMedia by rememberUpdatedState(media)
     val currentLoadingOverride by rememberUpdatedState(loadingOverride)
+    val currentOnSelectSource by rememberUpdatedState(onSelectSource)
 
     var position by remember { mutableStateOf(PlayerPosition(Duration.ZERO, media?.duration)) }
     var buffering by remember { mutableStateOf(PlayerBufferingState(isBuffering = false)) }
@@ -186,49 +189,36 @@ fun VideoPlayerUi(
     LaunchedEffect(player) {
         var surfaceAutoplayStarted = false
         player.events.collect { event ->
-            val matchesSession = matchesCurrentSession(
-                eventSessionEpoch = event.sessionEpoch,
-                activeSessionEpoch = player.currentSessionEpoch,
-            )
+            if (!event.matchesSessionEpoch(player.currentSessionEpoch)) return@collect
             when (event) {
-                is PlayerEvent.PositionChanged -> if (matchesSession) {
-                    position = position.withRetainedDuration(event.position)
-                }
+                is PlayerEvent.PositionChanged -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.BufferingChanged -> buffering = event.buffering
-                is PlayerEvent.TracksChanged -> if (matchesSession) {
+                is PlayerEvent.TracksChanged -> {
                     tracks = event.tracks
                     selected = event.selected
                 }
                 is PlayerEvent.SourceChanged -> selected = selected.copy(sourceId = event.sourceId)
-                is PlayerEvent.SeekCompleted -> if (matchesSession) {
-                    position = position.withRetainedDuration(event.position)
-                }
-                is PlayerEvent.PauseCheckpoint -> if (matchesSession) {
-                    position = position.withRetainedDuration(event.position)
-                }
+                is PlayerEvent.SeekCompleted -> position = position.withRetainedDuration(event.position)
+                is PlayerEvent.PauseCheckpoint -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.ErrorOccurred -> {
-                    if (!currentLoadingOverride && matchesSession) {
+                    if (!currentLoadingOverride) {
                         playerError = event.error
                     }
                 }
                 // 后端异步发现的动作级失败（如 file-loaded 时外挂字幕被拒）：与同步命令失败同口径，进 overlay
                 // 的命令错误提示，不替换视频。
                 is PlayerEvent.ActionFailed -> commandError = event.error
-                is PlayerEvent.PlaybackCompleted -> {
-                    if (matchesSession) {
-                        commandError = null
-                    }
-                }
-                PlayerEvent.FirstFrameRendered -> hasRenderedFirstFrame = true
+                is PlayerEvent.PlaybackCompleted -> commandError = null
+                is PlayerEvent.FirstFrameRendered -> hasRenderedFirstFrame = true
                 is PlayerEvent.StateChanged -> {
                     // A new load restarts the render lifecycle. Reset every per-episode state to the
                     // incoming episode's baseline so an in-place switch starts clean; the load's
                     // TracksChanged/Position/FirstFrameRendered events then refine these in order. Keyed
                     // on Loading because mpv emits it on every loadfile (in-place included), and the
                     // reset runs in this same collector coroutine, so it can never race the events it
-                    // precedes. Guarded by matchesSession so a stale buffered Loading from a superseded
-                    // episode never wipes the active episode's position, tracks, or first-frame flag.
-                    if (matchesSession && event.to == PlayerState.Loading) {
+                    // precedes. Guarded by matchesSessionEpoch above so a stale buffered Loading from a
+                    // superseded episode never wipes the active episode's position, tracks, or first-frame flag.
+                    if (event.to == PlayerState.Loading) {
                         val nextMedia = currentMedia
                         position = PlayerPosition(Duration.ZERO, nextMedia?.duration)
                         buffering = PlayerBufferingState(isBuffering = false)
@@ -401,7 +391,12 @@ fun VideoPlayerUi(
                         selectSubtitleTrack(track?.id)
                     }
                 },
-                onSourceSelected = { source -> runCommand { selectSource(source.id) } },
+                onSourceSelected = { source ->
+                    runCommand {
+                        val controlled = currentOnSelectSource
+                        if (controlled != null) controlled(source.id) else selectSource(source.id)
+                    }
+                },
                 onToggleStats = if (player.capabilities.supportsStatsOverlay) {
                     { runCommand { toggleStatsOverlay() } }
                 } else {
@@ -507,15 +502,6 @@ private fun Anime4kModeMenu(
 // `time-pos` updates before (and during buffering/seek, around) the `duration` property settling, so a
 // raw assignment would blank the timeline's end time and disable the slider. Buffering must not strip
 // already-resolved overlay state, so the previous non-null duration is retained.
-private fun matchesCurrentSession(
-    eventSessionEpoch: Long?,
-    activeSessionEpoch: Long?,
-): Boolean = when {
-    eventSessionEpoch != null && activeSessionEpoch != null -> eventSessionEpoch == activeSessionEpoch
-    eventSessionEpoch == null && activeSessionEpoch == null -> true
-    else -> false
-}
-
 private fun PlayerPosition.withRetainedDuration(next: PlayerPosition): PlayerPosition =
     if (next.duration == null && duration != null) next.copy(duration = duration) else next
 
