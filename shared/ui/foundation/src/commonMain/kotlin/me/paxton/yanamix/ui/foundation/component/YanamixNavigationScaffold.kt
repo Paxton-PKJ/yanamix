@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.Image
 import kotlin.math.roundToInt
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
 import me.paxton.yanamix.ui.foundation.theme.FrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
@@ -476,7 +477,7 @@ fun YanamixNavigationScaffold(
                             }
                         }
                         .semantics {
-                            contentDescription = "关闭导航"
+                            contentDescription = localizedAppText("关闭导航", "Close navigation")
                         },
                 )
             }
