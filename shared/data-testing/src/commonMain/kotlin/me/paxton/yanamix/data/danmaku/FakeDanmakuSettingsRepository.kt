@@ -110,10 +110,10 @@ class FakeDanmakuSettingsRepository(
 }
 
 private fun ensureBuiltinDandanplay(sources: List<DanmakuSourceEntry>): List<DanmakuSourceEntry> {
-    return if (sources.none { it.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+    return if (sources.none { it.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID }) {
         listOf(
             DanmakuSourceEntry(
-                providerId = RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
+                providerId = DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
                 name = "弹弹play",
                 enabled = true,
                 address = null,

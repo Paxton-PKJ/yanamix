@@ -8,6 +8,7 @@ plugins {
 kotlin {
     sourceSets {
         commonMain.dependencies {
+            api(projects.shared.dataApi)
             implementation(projects.datasource.datasourceApi)
             implementation(projects.shared.domain)
             implementation(projects.shared.platform.api)
@@ -22,19 +23,11 @@ kotlin {
         }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
-        }
-        getByName("desktopMain") {
-            dependencies {
-                implementation(libs.ktor.client.okhttp)
-            }
-        }
-        androidMain.dependencies {
             implementation(libs.sqldelight.driver.android)
         }
-        getByName("desktopMain") {
-            dependencies {
-                implementation(libs.sqldelight.driver.jvm)
-            }
+        desktopMain.dependencies {
+            implementation(libs.ktor.client.okhttp)
+            implementation(libs.sqldelight.driver.jvm)
         }
         commonTest.dependencies {
             implementation(projects.shared.dataTesting)
