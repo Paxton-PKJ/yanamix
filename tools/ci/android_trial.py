@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -24,6 +26,23 @@ def fingerprint(module):
     return {"merged_manifest": hashlib.sha256(normalized.encode()).hexdigest(), "entries": hashes}
 
 
+def dex_classes(modules):
+    # Use only the Android SDK's installed reader. No APK or disassembly is uploaded.
+    lib = Path(os.environ["ANDROID_HOME"], "cmdline-tools/latest/lib")
+    jars = sorted(path for path in lib.rglob("*.jar") if path.name.startswith(
+        ("smali-", "guava-", "jsr305-", "failureaccess-")))
+    if not any(p.name.startswith("smali-baksmali-") for p in jars):
+        raise RuntimeError("Android SDK cmdline-tools has no baksmali reader")
+    print("Android SDK comparison tools:", [p.name for p in jars])
+    args = []
+    for module in modules:
+        apk, = Path("app", module, "build/outputs/apk/debug").glob("*.apk")
+        args.extend((module, str(apk)))
+    subprocess.run(["java", "-cp", os.pathsep.join(map(str, jars)),
+                    "tools/ci/AndroidDexProbe.java", *args], check=True)
+
+
 if __name__ == "__main__":
     results = {name: fingerprint(name) for name in ("android-mobile", "android-tv")}
     Path("build/reports/android-trial.json").write_text(json.dumps(results, sort_keys=True), encoding="utf-8")
+    dex_classes(results)

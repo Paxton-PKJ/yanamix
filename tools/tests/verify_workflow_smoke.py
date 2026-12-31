@@ -41,6 +41,14 @@ def outcomes(job, cases):
 
 
 class VerificationSmokeTest(unittest.TestCase):
+    def test_control_upload_path_matches_the_collector_target(self):
+        job = workflow("_verify.yml")["jobs"]["regression"]
+        self.assertEqual(job["env"]["VERIFY_TARGET"],
+                         "${{ matrix.target == 'android-windows' && 'android' || matrix.target }}")
+        upload = next(step for step in job["steps"] if step.get("name") == "Preserve target summary")
+        self.assertEqual(upload["with"]["path"], "ci-reports/${{ env.VERIFY_TARGET }}/*")
+        self.assertIn("matrix.target == 'android-windows' && 'control'", upload["with"]["name"])
+
     def test_event_and_runner_wiring(self):
         caller = workflow("verify.yml")
         shared = workflow("_verify.yml")

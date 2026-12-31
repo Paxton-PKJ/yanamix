@@ -160,7 +160,7 @@ jobs:
         with:
           # Keep control reports out of the verify-report-* download.
           name: ${{ matrix.target == 'android-windows' && 'control' || 'verify' }}-report-${{ env.VERIFY_TARGET }}-${{ github.run_attempt }}
-          path: ci-reports/${{ matrix.target }}/*
+          path: ci-reports/${{ env.VERIFY_TARGET }}/*
           if-no-files-found: error
       - name: Preserve raw failure and test evidence
         if: always() && steps.gradle.outcome != 'skipped'
@@ -171,6 +171,7 @@ jobs:
             gradle.log
             build/reports/build-model.json
             build/reports/android-trial.json
+            build/reports/dex-classes.tsv
             app/**/build/test-results/**/TEST-*.xml
             shared/**/build/test-results/**/TEST-*.xml
             datasource/**/build/test-results/**/TEST-*.xml
