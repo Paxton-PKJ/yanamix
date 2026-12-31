@@ -13,7 +13,7 @@ import org.koin.dsl.onClose
  * `getAll<DanmakuProvider>()` 收集。若本模块未装配，弹幕加载链路将因无可用 provider
  * 而直接返回 Failure（"No enabled danmaku providers"）。
  */
-val dandanplayModule = module {
+val dandanplayModule get() = module {
     single {
         DandanplayClient(tokenStore = get<TokenStore>(), logger = getOrNull())
     } onClose { it?.close() }

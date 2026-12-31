@@ -1,5 +1,6 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -30,10 +31,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -42,6 +45,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevels
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import org.junit.Test
 import org.openani.mediamp.InternalForInheritanceMediampApi
@@ -861,6 +865,267 @@ class DesktopMediampLoadCancellationAndReleaseTest {
     }
 
     @Test(timeout = 30_000)
+    fun uncaughtBackgroundScopeExceptionLogsAndEmitsNonBlockingErrorWithoutBlockingRelease() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val errorLogged = CompletableDeferred<Unit>()
+            val recordedLogs = CopyOnWriteArrayList<Triple<Int, String, String>>()
+            val logSink = object : MpvLogSink {
+                override fun beginSession(label: String?) = Unit
+                override fun write(rawLevel: Int, prefix: String, line: String, instanceHandle: Long) {
+                    recordedLogs.add(Triple(rawLevel, prefix, line))
+                    if (rawLevel == MpvLogLevels.ERROR && prefix == "yanamix/mediamp" && line.contains("settings-scope-boom")) {
+                        errorLogged.complete(Unit)
+                    }
+                }
+            }
+            val boomGate = CompletableDeferred<Unit>()
+            val throwingSettings = flow<PlayerEngineSettings> {
+                boomGate.await()
+                throw IllegalStateException("settings-scope-boom")
+            }
+
+            val player = DesktopMediampMediaPlayer(
+                mediamp = fake,
+                capabilities = mediampWindowsCapabilities(),
+                enhancementSettings = throwingSettings,
+                logSink = logSink,
+            )
+            val recorder = MediampPlayerEventRecorder(player, this)
+            try {
+                boomGate.complete(Unit)
+                withTimeout(5_000) { errorLogged.await() }
+                val events = recorder.awaitRecorded(5_000, "ErrorOccurred from uncaught background scope exception") { list ->
+                    list.any { event ->
+                        event is PlayerEvent.ErrorOccurred &&
+                            event.error is PlayerError.BackendFailure &&
+                            (event.error as PlayerError.BackendFailure).cause == "settings-scope-boom"
+                    }
+                }
+                assertTrue(
+                    events.any { it is PlayerEvent.ErrorOccurred && it.error is PlayerError.BackendFailure },
+                )
+                assertTrue(
+                    recordedLogs.any { (level, prefix, line) ->
+                        level == MpvLogLevels.ERROR && prefix == "yanamix/mediamp" && line.contains("settings-scope-boom")
+                    },
+                )
+                assertIs<PlayerResult.Success<Unit>>(withTimeout(2_000) { player.release() })
+                assertEquals(PlayerState.Released, player.state.value)
+                assertTrue(player.backgroundWorkStoppedForTest())
+            } finally {
+                recorder.close()
+                player.release()
+                fake.shutdown()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun enhancementControllerFailuresEmitActionFailedLogDiagnosticsAndKeepPlaybackRunning() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val enhancementProperties = listOf(
+                "correct-downscaling",
+                "linear-downscaling",
+                "sigmoid-upscaling",
+                "scale",
+                "dscale",
+                "cscale",
+                "scale-antiring",
+                "dscale-antiring",
+                "deband",
+                "deband-iterations",
+                "deband-threshold",
+                "deband-range",
+                "deband-grain",
+            )
+            val recordedLogs = CopyOnWriteArrayList<Triple<Int, String, String>>()
+            val shaderAppended = CompletableDeferred<Unit>()
+            val logSink = object : MpvLogSink {
+                override fun beginSession(label: String?) = Unit
+                override fun write(rawLevel: Int, prefix: String, line: String, instanceHandle: Long) {
+                    recordedLogs.add(Triple(rawLevel, prefix, line))
+                    if (prefix == "yanamix/anime4k" && line.startsWith("shader-append accepted=true path=")) {
+                        shaderAppended.complete(Unit)
+                    }
+                }
+            }
+
+            val player = DesktopMediampMediaPlayer(
+                mediamp = fake,
+                capabilities = mediampWindowsCapabilities(),
+                logSink = logSink,
+            )
+            val recorder = MediampPlayerEventRecorder(player, this)
+            try {
+                assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep1", "s1"), null))
+                assertIs<PlayerResult.Success<Unit>>(player.play())
+                assertEquals(PlayerState.Playing, player.state.value)
+
+                // 1. IllegalArgumentException (missing mpv property) via setMode
+                player.setVideoEnhancementVideoSize(640, 360)
+                player.setVideoEnhancementViewport(1920, 1080)
+                val beforeMissingProp = recorder.size
+                player.setVideoEnhancementMode(VideoEnhancementMode.Performance)
+                recorder.awaitRecorded(5_000, "ActionFailed for missing mpv property") { list ->
+                    list.drop(beforeMissingProp).any { event ->
+                        event is PlayerEvent.ActionFailed &&
+                            event.error is PlayerError.BackendFailure &&
+                            (event.error as PlayerError.BackendFailure).cause?.contains("mpv property is unavailable") == true
+                    }
+                }
+                assertEquals(PlayerState.Playing, player.state.value)
+
+                // 2. IllegalStateException (rejected shader) via setViewport
+                enhancementProperties.forEach { name -> fake.fakeHandle.properties[name] = "no" }
+                fake.fakeHandle.onCommand = { false }
+                val beforeRejectedShader = recorder.size
+                player.setVideoEnhancementViewport(2560, 1440)
+                recorder.awaitRecorded(5_000, "ActionFailed for rejected Anime4K shader") { list ->
+                    list.drop(beforeRejectedShader).any { event ->
+                        event is PlayerEvent.ActionFailed &&
+                            event.error is PlayerError.BackendFailure &&
+                            (event.error as PlayerError.BackendFailure).cause?.contains("mpv rejected Anime4K shader") == true
+                    }
+                }
+                assertEquals(PlayerState.Playing, player.state.value)
+
+                // 3. IOException via setVideoSize
+                fake.fakeHandle.onCommand = { throw IOException("shader-io-boom") }
+                val beforeIoFailure = recorder.size
+                player.setVideoEnhancementVideoSize(640, 360)
+                recorder.awaitRecorded(5_000, "ActionFailed for IOException") { list ->
+                    list.drop(beforeIoFailure).any { event ->
+                        event is PlayerEvent.ActionFailed &&
+                            event.error is PlayerError.BackendFailure &&
+                            (event.error as PlayerError.BackendFailure).cause == "shader-io-boom"
+                    }
+                }
+                assertEquals(PlayerState.Playing, player.state.value)
+
+                // 4. Unexpected RuntimeException caught by enhancementCommandScope's CoroutineExceptionHandler
+                fake.fakeHandle.onCommand = { throw UnsupportedOperationException("enhancement-scope-boom") }
+                val beforeScopeFallback = recorder.size
+                player.setVideoEnhancementViewport(1920, 1080)
+                recorder.awaitRecorded(5_000, "ActionFailed from enhancementCommandScope handler") { list ->
+                    list.drop(beforeScopeFallback).any { event ->
+                        event is PlayerEvent.ActionFailed &&
+                            event.error is PlayerError.BackendFailure &&
+                            (event.error as PlayerError.BackendFailure).cause == "enhancement-scope-boom"
+                    }
+                }
+                assertEquals(PlayerState.Playing, player.state.value)
+                assertTrue(
+                    recorder.snapshot().none { it is PlayerEvent.ErrorOccurred },
+                    "Enhancement failures must not emit ErrorOccurred",
+                )
+
+                // 5. Subsequent enhancement command still succeeds because enhancementCommandScope stayed alive.
+                fake.fakeHandle.onCommand = null
+                player.setVideoEnhancementViewport(1920, 1080)
+                withTimeout(5_000) { shaderAppended.await() }
+                assertTrue(
+                    recordedLogs.any { (level, prefix, line) ->
+                        level == MpvLogLevels.ERROR && prefix == "yanamix/anime4k" && line.contains("setMode failed")
+                    },
+                )
+                assertTrue(
+                    recordedLogs.any { (level, prefix, line) ->
+                        level == MpvLogLevels.ERROR && prefix == "yanamix/anime4k" && line.contains("setViewport failed")
+                    },
+                )
+                assertTrue(
+                    recordedLogs.any { (level, prefix, line) ->
+                        level == MpvLogLevels.ERROR && prefix == "yanamix/anime4k" && line.contains("setVideoSize failed")
+                    },
+                )
+                assertTrue(
+                    recordedLogs.any { (level, prefix, line) ->
+                        level == MpvLogLevels.ERROR && prefix == "yanamix/anime4k" && line.contains("background failed")
+                    },
+                )
+            } finally {
+                recorder.close()
+                player.release()
+                fake.shutdown()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun cancellingLoadDuringSupersededStopCleanupCompletesStopUnderNonCancellableAndRethrowsCancellation() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val recordedLogs = CopyOnWriteArrayList<Triple<Int, String, String>>()
+            val logSink = object : MpvLogSink {
+                override fun beginSession(label: String?) = Unit
+                override fun write(rawLevel: Int, prefix: String, line: String, instanceHandle: Long) {
+                    recordedLogs.add(Triple(rawLevel, prefix, line))
+                }
+            }
+            val player = DesktopMediampMediaPlayer(
+                mediamp = fake,
+                capabilities = mediampWindowsCapabilities(),
+                logSink = logSink,
+            )
+            try {
+                val openEntered = CompletableDeferred<Unit>()
+                val openGate = CompletableDeferred<Unit>()
+                fake.onSetMediaData = { _, _, _ ->
+                    withContext(NonCancellable) {
+                        openEntered.complete(Unit)
+                        openGate.await()
+                    }
+                }
+
+                val supersededStopEntered = CompletableDeferred<Unit>()
+                val supersededStopGate = CountDownLatch(1)
+                fake.onStopPlayback = {
+                    if (fake.stopCalls.get() == 2) {
+                        supersededStopEntered.complete(Unit)
+                        supersededStopGate.await()
+                        throw IllegalStateException("superseded-stop-boom")
+                    }
+                }
+
+                val loadJob = launch(Dispatchers.Default) {
+                    player.load(sampleMedia("ep1", "s1"), null)
+                }
+                withTimeout(5_000) { openEntered.await() }
+
+                // stop() invalidates the active epoch (stopCalls -> 1) while setMediaData ignores cancellation.
+                assertIs<PlayerResult.Success<Unit>>(withTimeout(2_000) { player.stop() })
+                assertEquals(1, fake.stopCalls.get())
+
+                // Release setMediaData so loadJob enters the superseded stopPlayback() cleanup (stopCalls -> 2).
+                openGate.complete(Unit)
+                withTimeout(5_000) { supersededStopEntered.await() }
+
+                // Cancel the caller while superseded stopPlayback() is running; NonCancellable must let it finish,
+                // log the non-cancellation stop failure, and then propagate CancellationException to the caller.
+                loadJob.cancel()
+                supersededStopGate.countDown()
+                withTimeout(5_000) { loadJob.join() }
+
+                assertTrue(loadJob.isCancelled, "Cancelled load must propagate CancellationException after cleanup")
+                assertEquals(2, fake.stopCalls.get(), "Superseded stop cleanup must run exactly once under NonCancellable")
+                assertTrue(
+                    recordedLogs.any { (level, prefix, line) ->
+                        level == MpvLogLevels.WARN &&
+                            prefix == "yanamix/mediamp" &&
+                            line.contains("superseded-stop-boom")
+                    },
+                    "Non-cancellation stop failure during superseded cleanup must be logged",
+                )
+            } finally {
+                player.release()
+                fake.shutdown()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
     fun loadAndSelectSourceRejectInvalidHttpHeadersBeforeSetMediaData() {
         runBlocking {
             val fake = FakeMediampPlayer()
@@ -942,19 +1207,29 @@ private class FakeDesktopMpvHandle : DesktopMpvHandle {
     val setPropertyCalls = CopyOnWriteArrayList<Pair<String, String>>()
     val commandCalls = CopyOnWriteArrayList<List<String>>()
 
+    @Volatile
+    var onGetProperty: ((String) -> String?)? = null
+
+    @Volatile
+    var onSetProperty: ((String, String) -> Boolean)? = null
+
+    @Volatile
+    var onCommand: ((List<String>) -> Boolean)? = null
+
     override fun getPropertyString(name: String): String? {
         getPropertyCalls.add(name)
-        return properties[name]
+        return onGetProperty?.invoke(name) ?: properties[name]
     }
 
     override fun setPropertyString(name: String, value: String): Boolean {
         setPropertyCalls.add(name to value)
-        return true
+        return onSetProperty?.invoke(name, value) ?: true
     }
 
     override fun command(vararg args: String): Boolean {
-        commandCalls.add(args.toList())
-        return true
+        val argList = args.toList()
+        commandCalls.add(argList)
+        return onCommand?.invoke(argList) ?: true
     }
 }
 
@@ -1010,6 +1285,9 @@ private class FakeMediampPlayer : MediampPlayer {
     @Volatile
     var onClose: () -> Unit = {}
 
+    @Volatile
+    var onStopPlayback: () -> Unit = {}
+
     private fun checkMachineThread(command: String) {
         check(Thread.currentThread() === machineThread) {
             "$command must run on mediamp.mainDispatcher ($machineThreadName), was ${Thread.currentThread().name}"
@@ -1040,6 +1318,7 @@ private class FakeMediampPlayer : MediampPlayer {
         checkMachineThread("stopPlayback")
         stopCalls.incrementAndGet()
         stateFlow.value = MediampState(MediaStatus.Idle, playWhenReady = false, isBuffering = false)
+        onStopPlayback()
     }
 
     override fun seekTo(positionMillis: Long) {

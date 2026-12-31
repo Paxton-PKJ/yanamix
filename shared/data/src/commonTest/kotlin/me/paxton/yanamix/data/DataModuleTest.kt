@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheScope
@@ -943,10 +944,13 @@ class DataModuleTest {
             val context: LogContext?,
         )
 
-        val entries = mutableListOf<Entry>()
+        // The synchronizer can log from a worker while the assertion iterates its snapshot.
+        private val recorded = MutableStateFlow<List<Entry>>(emptyList())
+        val entries: List<Entry> get() = recorded.value
 
         override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-            entries += Entry(message, currentTraceId(), context)
+            val entry = Entry(message, currentTraceId(), context)
+            recorded.update { it + entry }
         }
     }
 

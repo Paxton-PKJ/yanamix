@@ -72,6 +72,15 @@ class Scope:
     paths: tuple[str, ...] = ()
 
     @property
+    def package_required(self):
+        # Preserve the former build.yml PR path filter, including deleted files.
+        return self.mode == "full" and any(
+            path in (".github/workflows/build.yml", ".github/workflows/_package.yml")
+            or re.fullmatch(r"tools/ci/package_[^/]*", path)
+            for path in self.paths
+        )
+
+    @property
     def prediction(self):
         if docs_only(self.paths):
             return "none"
@@ -102,7 +111,11 @@ def classify(allow, event):
         return Scope("draft", "Draft PR, preview only", paths)
     if docs_only(paths):
         return Scope("docs", "Only allowlisted prose files changed", paths)
-    return Scope("full", "Changes require both regression targets", paths)
+    # A label is a one-shot request. Existing labels on a synchronize event
+    # must never authorize the next commit or start another full regression.
+    if action == "labeled" and event["label"]["name"].casefold() == "ci:full":
+        return Scope("full", "ci:full requested for this PR revision", paths)
+    return Scope("preview", "Preflight only. Add ci:full to a ready PR for full verification", paths)
 
 
 def publish_scope(scope):
@@ -111,9 +124,13 @@ def publish_scope(scope):
         print("Changed path:", quote(path))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         stream.write(f"mode={scope.mode}\nreason={scope.reason}\n")
+        stream.write(f"package_required={str(scope.package_required).lower()}\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
             stream.write(f"Verification: **{scope.mode}** — {scope.reason}.\n\n")
+            if scope.mode in ("draft", "preview"):
+                stream.write("Mark the PR ready before adding `ci:full`. If already present, remove and add it "
+                             "again. Wait for `verify` on the latest revision before merging.\n\n")
             if scope.paths:
                 stream.write(f"Prediction only: {scope.prediction} ({len(scope.paths)} paths). "
                              "This does not change the regression matrix. See the scope log for paths.\n")
@@ -255,6 +272,133 @@ def fetch(client, event_name, event):
         bundles[target] = (summary, manifest)
         artifact_sources.append({"id": matches[0]["id"], "name": name, "sha256": hashlib.sha256(raw).hexdigest()})
     status.update(status="available", reason=None, run_id=run_id, run_attempt=attempt, artifacts=artifact_sources)
+    return status, bundles
+
+
+def check_clean_summary(summary, target):
+    """Apply the existing regression schema and required-task contract in memory."""
+    import report_tests
+
+    if summary.get("ok") is not True or summary.get("diagnostics") != []:
+        raise ValueError("Regression collection is not clean")
+    if summary.get("excluded_reports") != []:
+        raise ValueError("Regression collection contains excluded reports")
+    gradle = summary["gradle"]
+    if type(gradle["exit_code"]) is not int or gradle["exit_code"] != 0:
+        raise ValueError("Regression Gradle invocation failed")
+    if re.fullmatch(r"[0-9a-f]{64}", gradle["log_sha256"]) is None:
+        raise ValueError("Invalid regression log digest")
+    tasks = gradle["tasks"]
+    if any(tasks.get(task) != "EXECUTED" for task in report_tests.REQUIRED[target]):
+        raise ValueError("Required regression task did not execute")
+    if target == "desktop" and not any(task.endswith(":desktopTest") and state == "EXECUTED"
+                                       for task, state in tasks.items()):
+        raise ValueError("No desktopTest task executed")
+    seen = set()
+    covered = set()
+    for record in summary["records"]:
+        key = tuple(record[name] for name in report_tests.IDENTITY)
+        if any(not isinstance(value, str) or not value for value in key) or key in seen:
+            raise ValueError("Invalid or duplicate regression test identity")
+        seen.add(key)
+        task = ":" + record["module"].replace("/", ":") + ":" + record["task"]
+        if not report_tests.target_accepts(target, task) or tasks.get(task) != "EXECUTED":
+            raise ValueError("Regression record has no matching executed task")
+        covered.add(task)
+        outcomes = record["outcomes"]
+        if not outcomes or any(name not in report_tests.OUTCOMES or type(count) is not int or count <= 0
+                               for name, count in outcomes.items()):
+            raise ValueError("Invalid regression outcome counts")
+    totals = report_tests.totals(summary["records"])
+    if not totals["tests"] or totals != summary["totals"] or totals["failure"] or totals["error"]:
+        raise ValueError("Regression totals are missing, inconsistent or failed")
+    if not summary["reports"] or any(
+            not isinstance(report["path"], str) or not report["path"]
+            or re.fullmatch(r"[0-9a-f]{64}", report["sha256"]) is None
+            or type(report["tests"]) is not int or report["tests"] <= 0
+            for report in summary["reports"]):
+        raise ValueError("Missing regression report evidence")
+    if any(report_tests.is_test_task(task) and state != "NO-SOURCE" and task not in covered
+           for task, state in tasks.items()):
+        raise ValueError("Regression task does not have corresponding results")
+    if (sum(report["tests"] for report in summary["reports"]) != totals["tests"] or
+            len({report["path"] for report in summary["reports"]}) != len(summary["reports"])):
+        raise ValueError("Regression reports do not match test counts")
+
+
+def fetch_exact(client, sha, tree):
+    """Read the latest exact dev run without resolving a floating branch.
+
+    Nightly distinguishes an absent run/expired complete evidence from failed,
+    cancelled, partial or corrupt evidence. The older comparison fetch keeps its
+    existing missing-baseline behavior for PR callers.
+    """
+    sha, tree = full_sha(sha), full_sha(tree)
+    commit = client.json("/git/commits/" + sha)
+    if full_sha(commit["sha"]) != sha or full_sha(commit["tree"]["sha"]) != tree:
+        raise ValueError("Exact verification commit/tree does not match checkout tree")
+    status = {"schema_version": 1, "status": "missing", "sha": sha, "tree": tree,
+              "reason": "no-exact-dev-verification"}
+    query = urlencode({"branch": "dev", "event": "push", "head_sha": sha})
+    runs = [run for run in client.pages("/actions/runs?" + query, "workflow_runs")
+            if run["head_sha"] == sha and run["head_branch"] == "dev" and run["event"] == "push"
+            and run["repository"]["full_name"] == client.repository
+            and run["path"] == ".github/workflows/verify.yml"]
+    if not runs:
+        return status, {}
+    run = max(runs, key=lambda item: (int(item["id"]), int(item["run_attempt"])))
+    run_id, attempt = str(run["id"]), str(run["run_attempt"])
+    if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[1-9][0-9]*", attempt):
+        raise ValueError("Invalid verification run/attempt")
+    status.update(run_id=run_id, run_attempt=attempt,
+                  url=f"https://github.com/{client.repository}/actions/runs/{run_id}/attempts/{attempt}")
+    if run["status"] in {"queued", "in_progress", "waiting", "pending", "requested"}:
+        if run["conclusion"] is not None:
+            raise ValueError("Inconsistent verification run status")
+        status.update(status="pending", reason="exact-dev-verification-in-progress")
+        return status, {}
+    if run["status"] != "completed":
+        raise ValueError("Unknown verification run status")
+    if run["conclusion"] != "success":
+        if run["conclusion"] not in {"failure", "cancelled", "timed_out", "skipped", "neutral",
+                                     "action_required", "stale", "startup_failure"}:
+            raise ValueError("Unknown verification run conclusion")
+        status.update(status="blocked", reason="exact-dev-verification-" + run["conclusion"])
+        return status, {}
+    artifacts = list(client.pages(f"/actions/runs/{run_id}/artifacts", "artifacts"))
+    selected = []
+    for target in TARGETS:
+        name = f"verify-report-{target}-{attempt}"
+        matches = [artifact for artifact in artifacts if artifact["name"] == name]
+        if len(matches) != 1 or type(matches[0]["expired"]) is not bool:
+            status.update(status="blocked", reason="incomplete-or-duplicate-exact-verification-reports")
+            return status, {}
+        selected.append((target, matches[0]))
+    if all(artifact["expired"] for _, artifact in selected):
+        status.update(reason="exact-verification-reports-expired")
+        return status, {}
+    if any(artifact["expired"] for _, artifact in selected):
+        status.update(status="blocked", reason="partially-expired-exact-verification-reports")
+        return status, {}
+    bundles, sources = {}, []
+    for target, artifact in selected:
+        expected = {"schema_version": 1, "target": target, "sha": sha, "tree": tree,
+                    "repository": client.repository, "ref": "refs/heads/dev", "event": "push",
+                    "workflow": client.repository + "/.github/workflows/verify.yml@refs/heads/dev",
+                    "run_id": run_id, "run_attempt": attempt}
+        # API failures propagate. Only downloaded report validation becomes a
+        # blocked decision; it must not masquerade as absent/expired evidence.
+        raw = client.archive(artifact["id"])
+        try:
+            result, identity_manifest = read_archive(raw, expected)
+            check_clean_summary(result, target)
+        except (ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile):
+            status.update(status="blocked", reason="invalid-exact-verification-report-" + target)
+            return status, {}
+        bundles[target] = (result, identity_manifest)
+        sources.append({"id": artifact["id"], "name": artifact["name"],
+                        "sha256": hashlib.sha256(raw).hexdigest()})
+    status.update(status="available", reason="exact-dev-verification-available", artifacts=sources)
     return status, bundles
 
 

@@ -92,7 +92,7 @@ private fun desktopDiskCacheDir(): String =
         .also { java.nio.file.Files.createDirectories(it) }
         .toString()
 
-fun main() {
+fun main(args: Array<String>) {
     // Java 18+ 起 stdout.encoding 与 file.encoding 解耦：Windows 上标准输出/错误流默认仍按控制台代码页
     // （简体中文环境为 GBK/936）编码，即使 gradle.properties 设了 -Dfile.encoding=UTF-8 也不改变它。
     // DesktopAppLogger（println/System.err）与 WindowsMpvLogSink（System.err）输出中文时因此以 GBK 字节
@@ -100,6 +100,8 @@ fun main() {
     // 错误重定向为 UTF-8，令日志中文可读、mpv 错误可被正常排查。仅改日志输出编码，不触碰任何数据/播放链路。
     System.setOut(PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8"))
     System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, "UTF-8"))
+    if (portableMaintenanceRequested(args)) return managePortableProfile()
+    prepareDesktopStorage()
     System.getProperty(UNIFIED_CAPTURE_DIR)?.let { directory ->
         UnifiedCapture.start(java.nio.file.Path.of(directory)).use {
             launchDesktopApp(startupProbe = null, exitProcessOnExit = false)
@@ -176,22 +178,17 @@ private fun launchDesktopApp(
     exitProcessOnExit: Boolean = startupProbe == null,
 ) {
     val playerDiskCacheDirectory = desktopDiskCacheDir()
-    val datasourceModule = embyDatasourceModule(version = yanamixAppVersion)
-    val platformModule = desktopPlatformModule()
-    val dataModule = dataRealServerModule
     val processScope = createDesktopProcessScope()
     val mpvLogStore = MpvLogStore(scope = processScope)
-    val playerBackendModule: org.koin.core.module.Module
     val container = try {
-        playerBackendModule = settingsDrivenMediaPlayerModule(
-            diskCacheDir = playerDiskCacheDirectory,
-            logSink = mpvLogStore,
-        )
         createYanamixApplication(
-            platformModule = platformModule,
-            dataModule = dataModule,
-            datasourceModule = datasourceModule,
-            playerBackendModule = playerBackendModule,
+            platformModule = desktopPlatformModule(),
+            dataModule = dataRealServerModule,
+            datasourceModule = embyDatasourceModule(version = yanamixAppVersion),
+            playerBackendModule = settingsDrivenMediaPlayerModule(
+                diskCacheDir = playerDiskCacheDirectory,
+                logSink = mpvLogStore,
+            ),
             uiFormFactor = UiFormFactor.Desktop,
         )
     } catch (failure: Throwable) {
@@ -322,10 +319,7 @@ private fun launchDesktopApp(
         ) {
         YanamixApp(
             application = container,
-            platformModule = platformModule,
-            dataModule = dataModule,
-            datasourceModule = datasourceModule,
-            playerBackendModule = playerBackendModule,
+            hasRealDataSource = true,
             playerBackendDiagnosticsConfig = playerBackendDiagnostics,
             startupProbe = startupProbe,
             playerDiskCacheDirectoryPath = playerDiskCacheDirectory,
