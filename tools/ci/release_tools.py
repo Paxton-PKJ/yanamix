@@ -132,18 +132,19 @@ class GitHub:
                 return result
             page += 1
 
-    def require_draft_visibility(self, tag: str, source: str) -> None:
-        repository, _ = self.request(f"/repos/{self.repository}")
-        require(repository.get("permissions", {}).get("push") is True,
-                "complete draft history requires repository push permission")
-        # Repository permissions alone describe the user/installation and may
-        # overstate a restricted PAT's scopes. This non-mutating API explicitly
-        # requires Contents:write, proving the effective token can see drafts.
-        # It generates text only; it never creates or modifies a release/tag.
+    def require_draft_visibility(self, tag: str, source: str, *, previous_tag: str | None = None) -> str:
+        # Actions installation tokens may lack the repository's user permissions.push
+        # field even with contents:write (run 52997573586). Check the token itself.
+        # GitHub requires Contents:write for this non-mutating call, including for apps:
+        # https://docs.github.com/rest/releases/releases#generate-release-notes-content-for-a-release
+        data = {"tag_name": tag, "target_commitish": source}
+        if previous_tag is not None:
+            data["previous_tag_name"] = previous_tag
         notes, _ = self.request(f"/repos/{self.repository}/releases/generate-notes", method="POST",
-                                data={"tag_name": tag, "target_commitish": source})
+                                data=data)
         require(isinstance(notes, dict) and isinstance(notes.get("body"), str),
                 "could not establish effective write permission for complete draft history")
+        return notes["body"]
 
     def release_assets(self, release: dict) -> list[dict]:
         require(type(release.get("id")) is int and release["id"] > 0, "invalid historical release id")

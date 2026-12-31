@@ -130,6 +130,7 @@ class NightlyReleaseTests(unittest.TestCase):
         client = Mock(spec=release.GitHub)
         client.repository = REPOSITORY
         client.releases.return_value = []
+        client.require_draft_visibility.return_value = "notes"
         client.tag_commit.return_value = COMMIT
         changes = []
         def request(path, *, method="GET", data=None):
@@ -141,13 +142,22 @@ class NightlyReleaseTests(unittest.TestCase):
                              for c in "bcde"] if path.endswith("&page=1") else []), {}
                 return {"default_branch": "dev"}, {}
             if path.endswith("/generate-notes"):
-                return {"body": "notes"}, {}
+                self.fail("Nightly should reuse notes from the permission check")
             changes.append((method, path, data))
             if path.endswith("/git/refs"):
                 return {}, {}
             return dict(data, id=99, tag_name=self.plan["tag"]), {}
         client.request.side_effect = request
         return client, changes
+
+    def test_denied_write_probe_stops_before_draft_history_or_reservation(self):
+        self.signed()
+        client, changes = self.publisher()
+        client.require_draft_visibility.side_effect = RuntimeError("read-only token")
+        with self.assertRaisesRegex(RuntimeError, "read-only token"):
+            publish.publish(self.plan, self.output, client)
+        client.releases.assert_not_called()
+        self.assertEqual(changes, [])
 
     def test_stale_number_or_existing_draft_never_writes(self):
         self.signed()
@@ -176,6 +186,9 @@ class NightlyReleaseTests(unittest.TestCase):
                     publish.publish(self.plan, self.output, client)
                 self.assertEqual(changes[0][2]["ref"], "refs/tags/" + self.plan["tag"])
                 self.assertTrue(changes[1][2]["draft"])
+                self.assertTrue(changes[1][2]["body"].endswith("notes"))
+                client.require_draft_visibility.assert_called_once_with(
+                    self.plan["tag"], self.plan["sha"], previous_tag="nightly-20261230-bbbbbbbbbbbb")
                 public = mode == "publish" and not broken
                 self.assertEqual(len(changes), 3 if public else 2)
                 self.assertEqual(verify.called, public)
