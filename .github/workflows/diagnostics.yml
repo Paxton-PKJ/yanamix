@@ -1,8 +1,13 @@
 name: Targeted diagnostics
+run-name: ${{ inputs.android_cache_trial && 'Android cold and warm comparison' || 'Targeted diagnostics' }}
 
 on:
   workflow_dispatch:
     inputs:
+      android_cache_trial:
+        description: Compare Windows and Ubuntu with isolated Gradle homes on the experiment branch
+        type: boolean
+        default: false
       module:
         description: Allowed module (class-to-task allowlist is in tools/ci/diagnostics_tests.py)
         type: choice
@@ -30,7 +35,35 @@ permissions:
   contents: read
 
 jobs:
+  android-cache:
+    if: inputs.android_cache_trial && github.ref == 'refs/heads/ci/verify-ab-20261231'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+        with:
+          isolated_gradle: 'true'
+      - name: Cold Android build with an empty Gradle home
+        shell: pwsh
+        run: python tools/ci/android_cache_trial.py cold
+      - name: Warm offline Android build in a fresh checkout
+        shell: pwsh
+        run: python tools/ci/android_cache_trial.py warm
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: android-cache-${{ runner.os }}-${{ github.run_attempt }}
+          path: cache-trial/
+          if-no-files-found: error
+
   diagnostics:
+    if: ${{ !inputs.android_cache_trial }}
     runs-on: windows-2025
     defaults:
       run:

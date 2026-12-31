@@ -1,5 +1,9 @@
 name: Set up the build environment
 description: Corretto 21, Python 3.11, catalog-selected Android SDK and read-only-by-default Gradle dependency caches
+inputs:
+  isolated_gradle:
+    description: Skip Gradle cache integration for the manual empty-home experiment
+    default: 'false'
 
 runs:
   using: composite
@@ -12,6 +16,7 @@ runs:
       with:
         python-version: '3.11'
     - uses: gradle/actions/setup-gradle@v5
+      if: inputs.isolated_gradle != 'true'
       with:
         # PRs (including forks), manual builds and release tags cannot write.
         cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
