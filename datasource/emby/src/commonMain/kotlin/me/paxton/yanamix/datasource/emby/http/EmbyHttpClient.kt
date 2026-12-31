@@ -73,19 +73,30 @@ internal class EmbyHttpClient(
         append(baseUrl.host)
         if (baseUrl.port != baseUrl.protocol.defaultPort) append(":").append(baseUrl.port)
     }
+    private val baseOrigin: EmbyHttpOrigin? = parseStrictHttpOrigin(originUrlString)
+
+    internal val originUrl: String get() = originUrlString
 
     internal fun buildUrl(request: EmbyRequest): Url = URLBuilder(baseUrl).apply {
         appendPathSegments(request.endpoint.pathSegments, encodeSlash = true)
         request.queryParameters.forEach { parameter -> parameters.append(parameter.name, parameter.value) }
     }.build()
 
-    internal fun resolveUrl(rawUrl: String): String {
+    internal fun resolveUrl(rawUrl: String): String? {
+        val expectedOrigin = baseOrigin ?: return null
         val trimmedUrl = rawUrl.trim()
-        return when {
-            trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://") -> trimmedUrl
+        if (trimmedUrl.isEmpty()) return null
+        if (trimmedUrl.startsWith("//") || trimmedUrl.startsWith("/\\") || trimmedUrl.startsWith("\\")) {
+            return null
+        }
+        val candidate = when {
+            hasUriScheme(trimmedUrl) -> trimmedUrl
             trimmedUrl.startsWith("/") -> originUrlString + trimmedUrl
             else -> "$baseUrlString/$trimmedUrl"
         }
+        val parsedOrigin = parseStrictHttpOrigin(candidate) ?: return null
+        if (parsedOrigin != expectedOrigin) return null
+        return candidate
     }
 
     internal suspend inline fun <reified Response : Any> send(

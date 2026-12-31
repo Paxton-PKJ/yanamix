@@ -32,9 +32,20 @@ class DefaultPlaybackResolver : PlaybackResolver {
             )
         }
 
+        val expectedOrigin = playback.originUrl?.let { rawOrigin ->
+            parsePlaybackHttpOrigin(rawOrigin) ?: return DomainResult.Failure(
+                PlaybackError.ResolverFailure("Playback origin URL is invalid for media ${playback.mediaId.value}.")
+            )
+        }
+
         val sources = playback.sources
-            .map { source -> source.toPlayerSource(preference, capabilities, userSelection) }
+            .mapNotNull { source -> source.toPlayerSourceOrNull(preference, capabilities, userSelection, expectedOrigin) }
             .orderByPreference(preference, capabilities)
+        if (sources.isEmpty()) {
+            return DomainResult.Failure(
+                PlaybackError.ResolverFailure("No valid playback sources remain for media ${playback.mediaId.value}.")
+            )
+        }
         val mediaTracks = sources.first().tracks
 
         return DomainResult.Success(
@@ -48,19 +59,30 @@ class DefaultPlaybackResolver : PlaybackResolver {
         )
     }
 }
-private fun DatasourcePlaybackSource.toPlayerSource(
+private fun DatasourcePlaybackSource.toPlayerSourceOrNull(
     preference: PlaybackPreference,
     capabilities: PlayerCapabilities,
     userSelection: UserTrackSelection?,
-): PlayerMediaSource {
+    expectedOrigin: PlaybackHttpOrigin?,
+): PlayerMediaSource? {
+    val sourceOrigin = parsePlaybackHttpOrigin(uri) ?: return null
+    if (expectedOrigin != null && sourceOrigin != expectedOrigin) return null
+    val validatedSubtitles = subtitleTracks
+        .mapNotNull { subtitle ->
+            val rawUrl = subtitle.url
+            if (rawUrl != null) {
+                val subtitleOrigin = parsePlaybackHttpOrigin(rawUrl) ?: return@mapNotNull null
+                if (expectedOrigin != null && subtitleOrigin != expectedOrigin) return@mapNotNull null
+            }
+            subtitle.toPlayerTrack()
+        }
+        .orderSubtitleTracks(preference, capabilities)
     val tracks = PlayerTracks(
         video = videoTracks.map { it.toPlayerTrack() },
         audio = audioTracks
             .map { it.toPlayerTrack() }
             .orderAudioTracks(preference, capabilities),
-        subtitles = subtitleTracks
-            .map { it.toPlayerTrack() }
-            .orderSubtitleTracks(preference, capabilities),
+        subtitles = validatedSubtitles,
     )
     return PlayerMediaSource(
         id = id,
@@ -71,7 +93,11 @@ private fun DatasourcePlaybackSource.toPlayerSource(
         sizeBytes = sizeBytes,
         tracks = tracks,
         selectedTracks = tracks.selectedTrackState(id, preference, capabilities, userSelection),
-        requiredHttpHeaders = requiredHttpHeaders,
+        requiredHttpHeaders = sanitizePlaybackHttpHeaders(
+            headers = requiredHttpHeaders,
+            targetOrigin = sourceOrigin,
+            allowedOrigin = expectedOrigin,
+        ),
     )
 }
 

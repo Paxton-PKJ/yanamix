@@ -40,19 +40,39 @@ internal fun buildMediampLoadSession(
     media: PlayerMedia,
     source: PlayerMediaSource,
     startPosition: PlayerPosition?,
-): MediampLoadSession = MediampLoadSession(
-    mediaId = media.id,
-    sourceId = source.id,
-    uri = source.uri,
-    httpHeaders = source.requiredHttpHeaders,
-    tracks = source.tracks,
-    selectedTracks = source.selectedTracks.copy(sourceId = source.id),
-    externalSubtitles = source.tracks.subtitles.filter { it.isExternal && it.url != null },
-    videoOrdinals = source.tracks.video.map { it.id }.datasourceToMpvOrdinalMap(),
-    audioOrdinals = source.tracks.audio.map { it.id }.datasourceToMpvOrdinalMap(),
-    subtitleOrdinals = source.tracks.subtitles
-        .filterNot { it.isExternal }
-        .map { it.id }
-        .datasourceToMpvOrdinalMap(),
-    startPosition = startPosition,
-)
+): MediampLoadSession {
+    val sourceOrigin = parseMediampHttpOrigin(source.uri)
+        ?: throw IllegalArgumentException("Playback source URI must be a valid http or https URL without userinfo.")
+    val validatedSubtitles = source.tracks.subtitles.filter { subtitle ->
+        val rawUrl = subtitle.url
+        if (rawUrl == null) {
+            true
+        } else {
+            parseMediampHttpOrigin(rawUrl) == sourceOrigin
+        }
+    }
+    val validatedTracks = source.tracks.copy(subtitles = validatedSubtitles)
+    val validatedExternalSubtitles = validatedSubtitles.filter { it.isExternal && it.url != null }
+    val selectedSubtitleId = source.selectedTracks.subtitleTrackId?.takeIf { selectedId ->
+        validatedSubtitles.any { it.id == selectedId }
+    }
+    return MediampLoadSession(
+        mediaId = media.id,
+        sourceId = source.id,
+        uri = source.uri,
+        httpHeaders = sanitizeMediampHttpHeaders(source.requiredHttpHeaders),
+        tracks = validatedTracks,
+        selectedTracks = source.selectedTracks.copy(
+            sourceId = source.id,
+            subtitleTrackId = selectedSubtitleId,
+        ),
+        externalSubtitles = validatedExternalSubtitles,
+        videoOrdinals = validatedTracks.video.map { it.id }.datasourceToMpvOrdinalMap(),
+        audioOrdinals = validatedTracks.audio.map { it.id }.datasourceToMpvOrdinalMap(),
+        subtitleOrdinals = validatedSubtitles
+            .filterNot { it.isExternal }
+            .map { it.id }
+            .datasourceToMpvOrdinalMap(),
+        startPosition = startPosition,
+    )
+}

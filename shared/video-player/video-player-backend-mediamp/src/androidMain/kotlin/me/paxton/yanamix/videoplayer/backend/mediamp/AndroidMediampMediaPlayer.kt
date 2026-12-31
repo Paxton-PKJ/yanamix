@@ -122,7 +122,13 @@ internal class AndroidMediampMediaPlayer(
             detach()
             tracks.clear()
             val merged = androidMediampTracks(media, source)
-            val data = tracks.mediaData(source, merged)
+            val data = try {
+                tracks.mediaData(source, merged)
+            } catch (_: IllegalArgumentException) {
+                delegate.stopPlayback()
+                tracks.clear()
+                return@command fail(PlayerError.MediaLoadFailed("Media source URI failed validation."))
+            }
             val next = Session(epoch.begin(), media, source, merged, data, source.selectedTracks.copy(sourceId = source.id))
             request = next
             session = next

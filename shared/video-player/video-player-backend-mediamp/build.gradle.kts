@@ -54,6 +54,12 @@ kotlin {
             dependencies {
                 implementation(libs.kotlin.test)
                 implementation(libs.kotlinx.coroutines.test)
+                // Test-only: end-to-end playback origin validation check across EmbyDatasource -> DefaultPlaybackResolver -> MediampLoadSession.
+                implementation(projects.datasource.datasourceApi)
+                implementation(projects.datasource.emby)
+                implementation(projects.shared.domain)
+                implementation(projects.shared.platform.api)
+                implementation(projects.shared.playback.playbackResolver)
                 // 真实 surface 夹具用公开 ComposeWindow + 公开 MediampVideoSurface 装配渲染环境
                 // （MediaMP 0.5 Windows 首次 open 依赖实际 SkiaLayer redrawer，无 surface 会停在 Opening）。
                 // 0.5.1 起上游把 compose-ui-test-junit4 从 desktopMain 移到 desktopTest（Compose 运行时

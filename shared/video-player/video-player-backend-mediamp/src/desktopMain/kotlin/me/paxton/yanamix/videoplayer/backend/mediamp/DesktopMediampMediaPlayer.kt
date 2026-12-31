@@ -214,6 +214,9 @@ internal class DesktopMediampMediaPlayer(
     private var session: MediampLoadSession? = null
     private var activeSurfaceHandle: PlayerSurfaceHandle? = null
 
+    /** 上一次装载源的归一化 origin，用于在跨 origin 或无头请求前清空全局 http-header-fields。 */
+    private var lastLoadedOrigin: MediampHttpOrigin? = null
+
     /** 播放意图：play→true，pause→false；stop 不改（见类注释）。 */
     @Volatile
     private var desiredPlaying = false
@@ -351,11 +354,25 @@ internal class DesktopMediampMediaPlayer(
                         fail(PlayerError.MediaLoadFailed("Media ${media.id} has no playable sources.")),
                     )
                 }
+            val validatedSession = try {
+                buildMediampLoadSession(media, source, startPosition)
+            } catch (_: IllegalArgumentException) {
+                currentMedia = null
+                session = null
+                lastLoadedOrigin = null
+                loadEpoch.invalidate()
+                cancelSessionObservers()
+                cancelNetworkStatsCollector()
+                clearMpvHttpHeaderFields()
+                return@executeLoad SessionValidation.Rejected(
+                    fail(PlayerError.MediaLoadFailed("Media ${media.id} has an invalid playback source URI.")),
+                )
+            }
             setVideoEnhancementVideoSize(
                 media.tracks.video.firstOrNull()?.width,
                 media.tracks.video.firstOrNull()?.height,
             )
-            SessionValidation.Valid(media, buildMediampLoadSession(media, source, startPosition))
+            SessionValidation.Valid(media, validatedSession)
         }
 
     /**
@@ -408,6 +425,12 @@ internal class DesktopMediampMediaPlayer(
                 applyPreloadTrackProperty("vid", selected.videoTrackId?.let(newSession::mpvVideoId) ?: "auto")
                 applyPreloadTrackProperty("aid", selected.audioTrackId?.let(newSession::mpvAudioId) ?: "auto")
                 applyPreloadTrackProperty("sid", selected.subtitleTrackId?.let(newSession::mpvSubtitleId) ?: "auto")
+
+                val newOrigin = parseMediampHttpOrigin(newSession.uri)
+                if (newSession.httpHeaders.isEmpty() || (lastLoadedOrigin != null && lastLoadedOrigin != newOrigin)) {
+                    clearMpvHttpHeaderFields()
+                }
+                lastLoadedOrigin = newOrigin
 
                 val mediaData = UriMediaData(
                     uri = newSession.uri,
@@ -489,9 +512,11 @@ internal class DesktopMediampMediaPlayer(
                     if (loadEpoch.invalidateIfCurrent(epochId)) {
                         currentMedia = null
                         session = null
+                        lastLoadedOrigin = null
                         cancelSessionObservers()
                         cancelNetworkStatsCollector()
                         try {
+                            clearMpvHttpHeaderFields()
                             onMachineThread { mediamp.stopPlayback() }
                             clearNetworkRateAndTransition(PlayerState.Stopped)
                         } catch (cleanupError: Exception) {
@@ -519,6 +544,8 @@ internal class DesktopMediampMediaPlayer(
                 if (!loadEpoch.invalidateIfCurrent(epochId)) {
                     return@withLock supersededLoadFailure(newSession.mediaId, error)
                 }
+                lastLoadedOrigin = null
+                clearMpvHttpHeaderFields()
                 cancelSessionObservers()
                 cancelNetworkStatsCollector()
                 fail(
@@ -533,6 +560,8 @@ internal class DesktopMediampMediaPlayer(
                 if (!loadEpoch.invalidateIfCurrent(epochId)) {
                     return@withLock supersededLoadFailure(newSession.mediaId, error)
                 }
+                lastLoadedOrigin = null
+                clearMpvHttpHeaderFields()
                 cancelSessionObservers()
                 cancelNetworkStatsCollector()
                 fail(
@@ -584,8 +613,10 @@ internal class DesktopMediampMediaPlayer(
         // 既取消任何在途 openJob，又避免 stopPlayback 切回 Idle 或延迟回调向 Stopped 之后注入状态/事件。
         session = null
         currentMedia = null
+        lastLoadedOrigin = null
         loadEpoch.invalidate()
         cancelSessionObservers()
+        clearMpvHttpHeaderFields()
         // stop 不清 desiredPlaying：唯一的调用方是换集流程（stop→load 下一集，播放意图延续）
         // 与保留的命令链（overlay 已移除 stop 按钮）。
         onMachineThread { mediamp.stopPlayback() }
@@ -645,7 +676,13 @@ internal class DesktopMediampMediaPlayer(
             val externalUrl = activeSession.externalSubtitles.firstOrNull { it.id == trackId }?.url
             val applied = if (externalUrl != null) {
                 val external = activeSession.externalSubtitles.first { it.id == trackId }
-                addExternalSubtitle(externalUrl, external.displayName ?: trackId, external.language, select = true)
+                addExternalSubtitle(
+                    url = externalUrl,
+                    sourceUri = activeSession.uri,
+                    title = external.displayName ?: trackId,
+                    language = external.language,
+                    select = true,
+                )
             } else {
                 handle.setPropertyString("sid", activeSession.mpvSubtitleId(trackId) ?: trackId)
             }
@@ -684,7 +721,14 @@ internal class DesktopMediampMediaPlayer(
                 actionFailure(PlayerError.InvalidState("Source $sourceId is not available in the current media.")),
             )
         // 与 backend-mpv 语义一致：换清晰度为整体重载（startPosition=null，从头解码）。
-        SessionValidation.Valid(media, buildMediampLoadSession(media, source, startPosition = null))
+        val validatedSession = try {
+            buildMediampLoadSession(media, source, startPosition = null)
+        } catch (_: IllegalArgumentException) {
+            return@executeLoad SessionValidation.Rejected(
+                actionFailure(PlayerError.MediaLoadFailed("Source $sourceId has an invalid playback source URI.")),
+            )
+        }
+        SessionValidation.Valid(media, validatedSession)
     }
 
     private suspend fun updateSelectedTracksLocked(
@@ -874,6 +918,7 @@ internal class DesktopMediampMediaPlayer(
             activeSurfaceHandle = null
             currentMedia = null
             session = null
+            lastLoadedOrigin = null
             loadEpoch.release()
             try {
                 // 释放边界前置：先停速率订阅并在 bufferingMutex 下清空/停用速率，再停观察协程与 close
@@ -909,6 +954,7 @@ internal class DesktopMediampMediaPlayer(
                             enhancementCommandScope.coroutineContext[Job]?.cancelAndJoin()
                         }
                         withContext(mediamp.mainDispatcher) {
+                            clearMpvHttpHeaderFields()
                             try {
                                 enhancementController.restore()
                             } catch (error: IllegalStateException) {
@@ -1311,6 +1357,7 @@ internal class DesktopMediampMediaPlayer(
             val url = subtitle.url ?: return@forEach
             val accepted = addExternalSubtitle(
                 url = url,
+                sourceUri = activeSession.uri,
                 title = subtitle.displayName ?: subtitle.id,
                 language = subtitle.language,
                 select = subtitle.id == selectedId,
@@ -1327,7 +1374,16 @@ internal class DesktopMediampMediaPlayer(
         }
     }
 
-    private fun addExternalSubtitle(url: String, title: String, language: String?, select: Boolean): Boolean {
+    internal fun addExternalSubtitle(
+        url: String,
+        sourceUri: String,
+        title: String,
+        language: String?,
+        select: Boolean,
+    ): Boolean {
+        if (!isSameMediampHttpOrigin(candidateUrl = url, expectedOriginUrl = sourceUri)) {
+            return false
+        }
         val args = buildList {
             add("sub-add")
             add(url)
@@ -1336,6 +1392,11 @@ internal class DesktopMediampMediaPlayer(
             language?.let(::add)
         }
         return handle.command(*args.toTypedArray())
+    }
+
+    /** 清空 libmpv 全局 http-header-fields，防止会话请求头泄漏到后续跨 origin / 无头请求或残留到拆除期。 */
+    private fun clearMpvHttpHeaderFields() {
+        handle.setPropertyString("http-header-fields", "")
     }
 
     /** 装载前的轨道预选属性写入；失败仅记录（mpv 默认自动选轨仍可播放），不阻断装载。 */
