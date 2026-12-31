@@ -1894,6 +1894,168 @@ class PendingOperationStoreTest {
         assertEquals(0, lifecycleStore.terminatedPlaybackSessionCountForTest())
     }
 
+    @Test
+    fun pausedReportProgressAfterValidationPreventsEarlyReleaseAndSuppressesLateSetProgressAfterStopCompletion() = runTest {
+        val store = PendingOperationStore(
+            cache = YanamixCache(newDriver()),
+            clock = { 10_000L },
+        )
+        val releasedSessions = mutableListOf<String>()
+        var gateProgressEntered: CompletableDeferred<Unit>? = null
+        var gateProgressRelease: CompletableDeferred<Unit>? = null
+        val stopOperationIds = mutableListOf<Long>()
+        var nextClientSession = 0
+
+        val manager = me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager(
+            sessionIdFactory = me.paxton.yanamix.playback.testing.FakePlaybackSessionIdFactory()::nextId,
+            clientSessionIdFactory = { "client-session-${++nextClientSession}" },
+            progressSink = object : me.paxton.yanamix.playback.session.PlaybackProgressSink {
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackProgressReport,
+                ): me.paxton.yanamix.domain.error.DomainResult<Unit> = enqueue(report, null)
+
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackProgressReport,
+                    clientPlaybackSessionId: String?,
+                ): me.paxton.yanamix.domain.error.DomainResult<Unit> {
+                    gateProgressEntered?.complete(Unit)
+                    gateProgressRelease?.await()
+                    store.enqueueProgressForSession(
+                        report = report,
+                        clientPlaybackSessionId = clientPlaybackSessionId,
+                        lastPlayedEpochMs = 10_500L,
+                    )
+                    return me.paxton.yanamix.domain.error.DomainResult.Success(Unit)
+                }
+            },
+            stopSink = object : me.paxton.yanamix.playback.session.PlaybackStopSink {
+                override suspend fun enqueue(
+                    report: me.paxton.yanamix.datasource.api.PlaybackStopReport,
+                    clientPlaybackSessionId: String?,
+                ): me.paxton.yanamix.domain.error.DomainResult<me.paxton.yanamix.playback.session.PlaybackStopReceipt> {
+                    val record = store.enqueueStop(
+                        report = report,
+                        lastPlayedEpochMs = 10_100L,
+                        clientPlaybackSessionId = clientPlaybackSessionId,
+                    )
+                    stopOperationIds += record.id
+                    return me.paxton.yanamix.domain.error.DomainResult.Success(
+                        me.paxton.yanamix.playback.session.PlaybackStopReceipt(
+                            operationId = record.id,
+                            serverId = report.serverId,
+                            userId = report.userId,
+                            clientPlaybackSessionId = clientPlaybackSessionId,
+                        ),
+                    )
+                }
+
+                override suspend fun releaseSession(
+                    serverId: ServerId,
+                    userId: UserId,
+                    mediaId: me.paxton.yanamix.domain.id.MediaId,
+                    clientPlaybackSessionId: String,
+                ) {
+                    releasedSessions += clientPlaybackSessionId
+                    store.releaseTerminatedPlaybackSession(
+                        serverId = serverId.value,
+                        userId = userId.value,
+                        entityId = mediaId.value,
+                        clientPlaybackSessionId = clientPlaybackSessionId,
+                    )
+                }
+            },
+        )
+
+        fun prepareRequest(mediaId: String) = me.paxton.yanamix.playback.session.PlaybackSessionPrepareRequest(
+            ref = me.paxton.yanamix.domain.id.MediaRef(ServerId("server-1"), me.paxton.yanamix.domain.id.MediaId(mediaId)),
+            userId = UserId("user-1"),
+            media = me.paxton.yanamix.videoplayer.api.PlayerMedia(
+                id = mediaId,
+                duration = 60_000.milliseconds,
+                sources = listOf(
+                    me.paxton.yanamix.videoplayer.api.PlayerMediaSource(
+                        id = "source-1",
+                        uri = "https://media.example.invalid/$mediaId.mp4",
+                    ),
+                ),
+            ),
+            reporter = me.paxton.yanamix.playback.testing.FakePlaybackReporter(),
+            playSessionId = "play-session-1",
+            mediaSourceId = "media-source-1",
+        )
+
+        // Case 1: reportProgress pauses after validation while reportStopped commits and completes stop.
+        val s1 = assertIs<me.paxton.yanamix.domain.error.DomainResult.Success<me.paxton.yanamix.playback.session.PreparedPlaybackSession>>(
+            manager.prepare(prepareRequest("media-stop-race")),
+        ).value.ref
+        assertIs<me.paxton.yanamix.domain.error.DomainResult.Success<Unit>>(manager.reportStarted(s1, 5_000.milliseconds))
+
+        val progressEntered1 = CompletableDeferred<Unit>()
+        val progressRelease1 = CompletableDeferred<Unit>()
+        gateProgressEntered = progressEntered1
+        gateProgressRelease = progressRelease1
+        val inFlightProgress1 = async {
+            manager.reportProgress(
+                s1,
+                15_000.milliseconds,
+                me.paxton.yanamix.playback.session.PlaybackProgressReportReason.Checkpoint,
+            )
+        }
+        progressEntered1.await()
+
+        assertIs<me.paxton.yanamix.domain.error.DomainResult.Success<Unit>>(manager.reportStopped(s1, 45_000.milliseconds))
+        val stopOp1 = stopOperationIds.single()
+        store.markInFlight(stopOp1)
+        assertTrue(store.completeStop(stopOp1, 45_000L, 60_000L, 10_100L, 10_200L))
+
+        // Producer has an in-flight progress write, so releaseSession must NOT have run early and
+        // terminatedPlaybackSessions must retain the session key even though the stop row is inactive.
+        assertEquals(emptyList(), releasedSessions)
+        assertEquals(1, store.terminatedPlaybackSessionCountForTest())
+
+        progressRelease1.complete(Unit)
+        assertIs<me.paxton.yanamix.domain.error.DomainResult.Success<Unit>>(inFlightProgress1.await())
+
+        // Stale SetProgress must be suppressed (zero pending rows) and session key reclaimed on exit.
+        assertEquals(emptyList(), store.pendingByBucket("server-1", "user-1", "media-stop-race"))
+        assertEquals(listOf("client-session-1"), releasedSessions)
+        assertEquals(0, store.terminatedPlaybackSessionCountForTest())
+
+        // Case 2: reportProgress pauses after validation while close() commits and completes stop.
+        val s2 = assertIs<me.paxton.yanamix.domain.error.DomainResult.Success<me.paxton.yanamix.playback.session.PreparedPlaybackSession>>(
+            manager.prepare(prepareRequest("media-close-race")),
+        ).value.ref
+        assertIs<me.paxton.yanamix.domain.error.DomainResult.Success<Unit>>(manager.reportStarted(s2, 20_000.milliseconds))
+
+        val progressEntered2 = CompletableDeferred<Unit>()
+        val progressRelease2 = CompletableDeferred<Unit>()
+        gateProgressEntered = progressEntered2
+        gateProgressRelease = progressRelease2
+        val inFlightProgress2 = async {
+            manager.reportProgress(
+                s2,
+                12_000.milliseconds,
+                me.paxton.yanamix.playback.session.PlaybackProgressReportReason.Checkpoint,
+            )
+        }
+        progressEntered2.await()
+
+        assertIs<me.paxton.yanamix.domain.error.DomainResult.Success<Unit>>(manager.close(s2))
+        val stopOp2 = stopOperationIds.last()
+        store.markInFlight(stopOp2)
+        assertTrue(store.completeStop(stopOp2, 20_000L, 60_000L, 10_100L, 10_200L))
+
+        assertEquals(listOf("client-session-1"), releasedSessions)
+        assertEquals(1, store.terminatedPlaybackSessionCountForTest())
+
+        progressRelease2.complete(Unit)
+        assertIs<me.paxton.yanamix.domain.error.DomainResult.Success<Unit>>(inFlightProgress2.await())
+
+        assertEquals(emptyList(), store.pendingByBucket("server-1", "user-1", "media-close-race"))
+        assertEquals(listOf("client-session-1", "client-session-2"), releasedSessions)
+        assertEquals(0, store.terminatedPlaybackSessionCountForTest())
+    }
+
     /**
      * ADR-0051 v1.2 主判据之一：队列的全部落库工作必须跑在注入的存储上下文上，而不是调用方线程。
      *
