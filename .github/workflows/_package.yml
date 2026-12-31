@@ -4,21 +4,33 @@ on:
   workflow_call:
     inputs:
       target:
-        description: all, windows-portable, windows-msi, android-mobile or android-tv
+        description: all, android-all, windows-portable, windows-msi, android-mobile or android-tv
         type: string
         default: all
       variant:
-        description: debug or release; official packages require release
+        description: debug, release or nightly; official packages require release
         type: string
         default: debug
       official:
         description: Prepare unsigned release inputs for the separate signing workflow
         type: boolean
         default: false
+      channel:
+        description: development, nightly, preview or stable; legacy official calls infer from the tag
+        type: string
+        default: development
+      nightly_code:
+        description: Reserved positive Nightly Android versionCode (required only for nightly)
+        type: string
+        default: ''
+      upload_packages:
+        description: Upload inspected packages; false keeps all payloads on the runner for dry runs
+        type: boolean
+        default: true
     outputs:
       artifact-pattern:
         description: Each matching artifact contains one payload, SHA256SUMS.txt and build-info.json
-        value: package-*-${{ github.run_attempt }}
+        value: ${{ inputs.upload_packages && format('package-*-{0}', github.run_attempt) || '' }}
 
 # No secrets, signing credentials or repository write permissions enter packaging.
 permissions:
@@ -29,6 +41,7 @@ jobs:
     runs-on: windows-2025
     outputs:
       targets: ${{ steps.select.outputs.targets }}
+      channel: ${{ steps.select.outputs.channel }}
     steps:
       - id: select
         shell: pwsh
@@ -36,13 +49,48 @@ jobs:
           TARGET: ${{ inputs.target }}
           VARIANT: ${{ inputs.variant }}
           OFFICIAL: ${{ inputs.official }}
+          CHANNEL: ${{ inputs.channel }}
+          NIGHTLY_CODE: ${{ inputs.nightly_code }}
+          EVENT_NAME: ${{ github.event_name }}
+          SOURCE_REF: ${{ github.ref }}
+          WINDOWS_DISTRIBUTION_APPROVED: ${{ vars.WINDOWS_DISTRIBUTION_APPROVED }}
         run: |
           $targets = @('windows-portable', 'windows-msi', 'android-mobile', 'android-tv')
-          if ($env:TARGET -ne 'all' -and $env:TARGET -notin $targets) { throw 'Unsupported target' }
-          if ($env:VARIANT -notin @('debug', 'release')) { throw 'Unsupported variant' }
+          if ($env:TARGET -notin (@('all', 'android-all') + $targets)) { throw 'Unsupported target' }
+          if ($env:VARIANT -notin @('debug', 'release', 'nightly')) { throw 'Unsupported variant' }
+          if ($env:CHANNEL -notin @('development', 'nightly', 'preview', 'stable')) { throw 'Unsupported channel' }
           if ($env:OFFICIAL -eq 'true' -and $env:VARIANT -ne 'release') { throw 'Official packaging requires release' }
-          $selected = if ($env:TARGET -eq 'all') { $targets } else { @($env:TARGET) }
+          if (($env:VARIANT -eq 'nightly') -ne ($env:CHANNEL -eq 'nightly')) { throw 'Nightly channel requires nightly variant' }
+          if ($env:CHANNEL -eq 'nightly') {
+            if ($env:OFFICIAL -eq 'true' -or $env:EVENT_NAME -notin @('workflow_dispatch', 'schedule') -or $env:SOURCE_REF -cne 'refs/heads/dev') {
+              throw 'Nightly requires non-official manual or scheduled dev packaging'
+            }
+            # Android limits versionCode to 2,100,000,000; reject overflow before conversion.
+            if ($env:NIGHTLY_CODE -cnotmatch '^[1-9][0-9]*$' -or $env:NIGHTLY_CODE.Length -gt 10 -or [long]$env:NIGHTLY_CODE -gt 2100000000) {
+              throw 'Invalid reserved Nightly versionCode'
+            }
+            if ($env:TARGET -notin @('android-all', 'android-mobile', 'android-tv', 'windows-portable')) { throw 'Nightly does not support all or MSI' }
+            if ($env:TARGET -eq 'windows-portable' -and $env:WINDOWS_DISTRIBUTION_APPROVED -cne 'true') { throw 'Windows Nightly requires distribution approval' }
+          } elseif ($env:NIGHTLY_CODE -ne '') {
+            throw 'Nightly versionCode is only valid in the nightly channel'
+          }
+          if ($env:OFFICIAL -eq 'true') {
+            if ($env:EVENT_NAME -ne 'push' -or $env:SOURCE_REF -cnotmatch '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(?:-(alpha|beta|rc)\.(?:0|[1-9][0-9]*))?$') {
+              throw 'Official packaging requires an official version tag push'
+            }
+            $expectedChannel = if ($Matches[1]) { 'preview' } else { 'stable' }
+            if ($env:CHANNEL -ne 'development' -and $env:CHANNEL -ne $expectedChannel) { throw 'Official channel differs from the version tag' }
+            $env:CHANNEL = $expectedChannel
+          } elseif ($env:CHANNEL -in @('stable', 'preview')) {
+            throw 'Preview and Stable require official release packaging'
+          }
+          $selected = switch ($env:TARGET) {
+            'all' { $targets }
+            'android-all' { @('android-mobile', 'android-tv') }
+            default { @($env:TARGET) }
+          }
           "targets=$(ConvertTo-Json -InputObject @($selected) -Compress)" >> $env:GITHUB_OUTPUT
+          "channel=$env:CHANNEL" >> $env:GITHUB_OUTPUT
 
   package:
     needs: select
@@ -58,6 +106,8 @@ jobs:
       PACKAGE_TARGET: ${{ matrix.target }}
       PACKAGE_VARIANT: ${{ inputs.variant }}
       PACKAGE_OFFICIAL: ${{ inputs.official }}
+      PACKAGE_CHANNEL: ${{ needs.select.outputs.channel }}
+      PACKAGE_NIGHTLY_CODE: ${{ inputs.nightly_code }}
       WINDOWS_DISTRIBUTION_APPROVED: ${{ vars.WINDOWS_DISTRIBUTION_APPROVED }}
     steps:
       - uses: actions/checkout@v6
@@ -77,11 +127,22 @@ jobs:
             'android-tv' { ':app:android-tv:assemble' + (Get-Culture).TextInfo.ToTitleCase($env:PACKAGE_VARIANT) }
             default { throw 'Unsupported target' }
           }
+          $arguments = @($task, '--console=plain', '--stacktrace')
+          if ($env:PACKAGE_CHANNEL -eq 'nightly') {
+            $arguments += "-Pyanamix.nightlyVersionCode=$env:PACKAGE_NIGHTLY_CODE"
+            if ($env:PACKAGE_TARGET.StartsWith('android-')) {
+              $arguments += @('--no-configuration-cache', '--init-script', 'tools/ci/build-model.init.gradle',
+                ':app:android-mobile:processNightlyMainManifest', ':app:android-tv:processNightlyMainManifest')
+            }
+          }
           $env:PSModulePath = $env:YANAMIX_PS5_MODULE_PATH
-          .\gradlew.bat $task --console=plain --stacktrace
+          .\gradlew.bat @arguments
           $gradleExit = $LASTEXITCODE
           "GRADLE_EXIT=$gradleExit"
           if ($gradleExit -ne 0) { exit $gradleExit }
+      - name: Verify Nightly identities and both merged manifests
+        if: inputs.channel == 'nightly' && startsWith(matrix.target, 'android-')
+        run: python tools/ci/check_build_model.py --nightly-version-code $env:PACKAGE_NIGHTLY_CODE
       - name: Inspect MSI identity and embedded cabinets
         if: matrix.target == 'windows-msi'
         run: |
@@ -90,12 +151,14 @@ jobs:
         run: |
           $arguments = @('tools/ci/package_artifacts.py', '--target', $env:PACKAGE_TARGET,
             '--variant', $env:PACKAGE_VARIANT, '--sha', $env:GITHUB_SHA,
+            '--channel', $env:PACKAGE_CHANNEL,
             '--run-id', $env:GITHUB_RUN_ID, '--run-attempt', $env:GITHUB_RUN_ATTEMPT)
+          if ($env:PACKAGE_CHANNEL -eq 'nightly') { $arguments += @('--nightly-code', $env:PACKAGE_NIGHTLY_CODE) }
           if ($env:PACKAGE_OFFICIAL -eq 'true') { $arguments += '--official' }
           python @arguments
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check Windows distribution approval before any upload
-        if: github.event_name != 'pull_request' && startsWith(matrix.target, 'windows-')
+        if: inputs.upload_packages && github.event_name != 'pull_request' && startsWith(matrix.target, 'windows-')
         run: |
           if ($env:WINDOWS_DISTRIBUTION_APPROVED -eq 'true') {
             'Windows distribution upload enabled by repository variable WINDOWS_DISTRIBUTION_APPROVED=true.' >> $env:GITHUB_STEP_SUMMARY
@@ -104,10 +167,14 @@ jobs:
           }
       # Public Actions artifacts are downloadable. This gate also applies to official callers.
       - name: Upload validated unsigned package
-        if: github.event_name != 'pull_request' && (!startsWith(matrix.target, 'windows-') || vars.WINDOWS_DISTRIBUTION_APPROVED == 'true')
+        if: inputs.upload_packages && github.event_name != 'pull_request' && (!startsWith(matrix.target, 'windows-') || vars.WINDOWS_DISTRIBUTION_APPROVED == 'true')
         uses: actions/upload-artifact@v6
         with:
           name: package-${{ matrix.target }}-${{ github.run_attempt }}
           path: build/ci-packages/${{ matrix.target }}/*
           if-no-files-found: error
           compression-level: 0
+      - name: Report dry-run inspection
+        if: ${{ !inputs.upload_packages }}
+        run: |
+          'Dry run completed package content and identity checks on the runner. No package artifact was uploaded.' >> $env:GITHUB_STEP_SUMMARY

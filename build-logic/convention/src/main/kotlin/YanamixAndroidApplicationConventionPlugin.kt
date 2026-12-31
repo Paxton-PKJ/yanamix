@@ -1,4 +1,7 @@
 import com.android.build.api.dsl.ApplicationExtension
+import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import org.gradle.api.JavaVersion
 import org.gradle.api.Plugin
 import org.gradle.api.Project
@@ -10,6 +13,16 @@ class YanamixAndroidApplicationConventionPlugin : Plugin<Project> {
         pluginManager.apply("org.jetbrains.compose")
         pluginManager.apply("org.jetbrains.kotlin.plugin.compose")
 
+        val nightlyCode = providers.gradleProperty("yanamix.nightlyVersionCode").orNull?.let { value ->
+            // Android's install sequence limit is part of the approved Nightly contract.
+            require(value.matches(Regex("[1-9][0-9]*")) &&
+                value.toLongOrNull()?.let { it <= 2_100_000_000L } == true) {
+                "yanamix.nightlyVersionCode must be a canonical integer in 1..2100000000"
+            }
+            value.toInt()
+        }
+        val nightlyVersionName = nightlyCode?.let { "${version("yanamix-app")}-nightly.$it" }
+
         extensions.configure<ApplicationExtension> {
             namespace = "me.paxton.yanamix"
             compileSdk = version("android-compileSdk").toInt()
@@ -19,6 +32,9 @@ class YanamixAndroidApplicationConventionPlugin : Plugin<Project> {
                 targetSdk = version("android-targetSdk").toInt()
                 versionCode = version("yanamix-android-versionCode").toInt()
                 versionName = version("yanamix-app")
+            }
+            if (nightlyCode != null) {
+                buildFeatures.resValues = true
             }
 
             packaging {
@@ -31,6 +47,18 @@ class YanamixAndroidApplicationConventionPlugin : Plugin<Project> {
                 getByName("release") {
                     isMinifyEnabled = false
                 }
+                // No Nightly tasks exist without an explicit, valid reserved sequence.
+                if (nightlyCode != null) {
+                    create("nightly") {
+                        initWith(getByName("release"))
+                        applicationIdSuffix = ".nightly"
+                        isDebuggable = false
+                        isMinifyEnabled = false
+                        signingConfig = null
+                        matchingFallbacks += "release"
+                        resValue("string", "nightly_app_name", nightlyApplicationName())
+                    }
+                }
             }
 
             compileOptions {
@@ -38,5 +66,29 @@ class YanamixAndroidApplicationConventionPlugin : Plugin<Project> {
                 targetCompatibility = JavaVersion.VERSION_11
             }
         }
+        if (nightlyCode != null) {
+            extensions.configure<ApplicationAndroidComponentsExtension> {
+                onVariants(selector().withBuildType("nightly")) { variant ->
+                    variant.outputs.forEach { output ->
+                        output.versionCode.set(nightlyCode)
+                        output.versionName.set(nightlyVersionName!!)
+                    }
+                }
+            }
+        }
     }
+}
+
+private fun nightlyApplicationName(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "Yanamix Nightly"
+    AppDisplayLanguage.TraditionalChinese -> "Yanamix Nightly"
+    AppDisplayLanguage.English -> "Yanamix Nightly"
+    AppDisplayLanguage.Japanese -> "Yanamix Nightly"
+    AppDisplayLanguage.Korean -> "Yanamix Nightly"
+    AppDisplayLanguage.French -> "Yanamix Nightly"
+    AppDisplayLanguage.German -> "Yanamix Nightly"
+    AppDisplayLanguage.Spanish -> "Yanamix Nightly"
+    AppDisplayLanguage.Portuguese -> "Yanamix Nightly"
+    AppDisplayLanguage.Russian -> "Yanamix Nightly"
+    AppDisplayLanguage.Italian -> "Yanamix Nightly"
 }
