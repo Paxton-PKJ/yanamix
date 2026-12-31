@@ -46,6 +46,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
@@ -347,9 +348,13 @@ private fun ExternalLinks(
     }
 }
 
-private fun openUri(uriHandler: UriHandler, url: String, errorTemplate: String): String? = try {
-    uriHandler.openUri(url)
-    null
-} catch (error: Throwable) {
-    errorTemplate.replace("__DETAIL__", error.message ?: url)
+internal fun openUri(uriHandler: UriHandler, url: String, errorTemplate: String): String? {
+    val sanitizedUrl = sanitizeExternalHttpUrl(url)
+        ?: return errorTemplate.replace("__DETAIL__", url)
+    return try {
+        uriHandler.openUri(sanitizedUrl)
+        null
+    } catch (error: Throwable) {
+        errorTemplate.replace("__DETAIL__", error.message ?: sanitizedUrl)
+    }
 }
