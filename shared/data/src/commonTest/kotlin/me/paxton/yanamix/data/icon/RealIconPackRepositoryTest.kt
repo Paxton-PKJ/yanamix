@@ -2958,19 +2958,23 @@ class RealIconPackRepositoryTest {
             "Test manifest should remain well below MAX_MANIFEST_BYTES",
         )
         val targetIconUrl = icons.last().second
+        val requestedUrls = mutableListOf<String>()
         val client = iconPackHttpClient(
             packJson = { manifestJson },
             imageBytes = mapOf(targetIconUrl to byteArrayOf(7, 8, 9)),
+            requests = requestedUrls,
         )
         try {
             val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client)
             val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
             assertEquals(largeIconCount, imported.icons.size)
+            assertEquals(listOf(rawPackUrl), requestedUrls)
 
             val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(targetIconUrl)))
             assertEquals(largeIconCount, cached.icons.size)
             assertEquals(1, cached.icons.count { it.localFilePath.isNotBlank() })
             assertTrue(cached.icons.last().localFilePath.isNotBlank())
+            assertEquals(listOf(rawPackUrl, targetIconUrl), requestedUrls)
         } finally {
             client.close()
         }
