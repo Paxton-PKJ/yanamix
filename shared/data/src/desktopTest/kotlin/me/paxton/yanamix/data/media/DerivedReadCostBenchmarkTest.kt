@@ -5,17 +5,25 @@ import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import java.lang.reflect.Proxy
+import java.nio.file.Files
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.system.measureTimeMillis
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.CachedMediaAggregateVersion
 import me.paxton.yanamix.data.cache.CachedImageOwnerKind
+import me.paxton.yanamix.data.cache.MediaSummaryBatchSize
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.cachedMediaJson
+import me.paxton.yanamix.data.cache.createDesktopCacheDriver
+import me.paxton.yanamix.data.cache.toPayload
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.sync.PendingOperationInput
 import me.paxton.yanamix.data.sync.PendingOperationKind
@@ -34,16 +42,20 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.CachePolicy
+import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -51,7 +63,10 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -118,6 +133,348 @@ class DerivedReadCostBenchmarkTest {
         // docs/fix-reports/local-first-data-layer-p7.md .1 节）。favorites/watchHistory 两组
         // 的 ≤100 上界依据（.2f-b 的 3⌈N/900⌉+3）不受影响。
     }
+
+    @Test
+    fun mixedLibraryWatchHistoryReadCostWithCachedDetails() = runTest(timeout = 30.minutes) {
+        if (!benchmarkEnabled()) {
+            println("$SKIP_PREFIX mixedLibraryWatchHistoryReadCostWithCachedDetails (set -D$BENCH_PROPERTY=1)")
+            return@runTest
+        }
+        val rows = listOf(
+            measureMixedLibraryScenario(movieCount = 200, seriesCount = 50, episodesPerSeries = 24),
+            measureMixedLibraryScenario(movieCount = 1_000, seriesCount = 200, episodesPerSeries = 24),
+        )
+        println("=== MIXED_LIBRARY WatchHistory read cost (movies + series + CachedMediaDetail) ===")
+        println(MixedCostRow.header())
+        rows.forEach { println(it.render()) }
+        rows.forEach { row ->
+            val maxSeriesBatches = (row.seriesCount + MediaSummaryBatchSize - 1) / MediaSummaryBatchSize
+            assertEquals(0, row.coldSelectByScope, "Cold WatchHistory read must never call selectByScope")
+            assertEquals(0, row.warmSelectByScope, "Warm WatchHistory read must never call selectByScope")
+            assertTrue(
+                row.coldMetadataQueries <= maxSeriesBatches,
+                "Cold selectMetadataByIds (${row.coldMetadataQueries}) must be <= ceil(S/900) ($maxSeriesBatches)",
+            )
+            assertTrue(
+                row.coldPayloadQueries <= maxSeriesBatches,
+                "Cold selectByIds (${row.coldPayloadQueries}) must be <= ceil(S/900) ($maxSeriesBatches)",
+            )
+            assertEquals(0, row.warmPayloadQueries, "Warm WatchHistory re-read must read zero CachedMediaDetail.payload blobs")
+            assertTrue(row.warmResults >= row.seriesCount, "WatchHistory must include next episodes for partially watched series")
+        }
+    }
+
+    private suspend fun measureMixedLibraryScenario(
+        movieCount: Int,
+        seriesCount: Int,
+        episodesPerSeries: Int,
+    ): MixedCostRow {
+        val directory = Files.createTempDirectory("mixed-wh-bench-")
+        val recorder = StatementRecorder()
+        var rawDriver: SqlDriver? = null
+        try {
+            rawDriver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val wrappedDriver = recorder.wrap(rawDriver)
+            val cache = YanamixCache(wrappedDriver)
+            val lifecycle = SqlCacheLifecycle(cache)
+            val settingsStore = BenchSettingsStore()
+            val tokenStore = BenchTokenStore()
+            settingsStore.writeString(
+                "emby.servers",
+                """{"servers":[{"id":"${SERVER_ID.value}","name":"Bench","baseUrl":"https://example.test","type":"Emby","session":{"sessionId":"session-1","userId":"${USER_ID.value}","userName":"Bench"}}]}""",
+            )
+            tokenStore.write(RealServerRepository.tokenKey(SERVER_ID), "token-1")
+            val pendingOperationStore = PendingOperationStore(cache, { 1_000L })
+            val repository = CachingMediaRepository(
+                datasource = UnusedDatasource(),
+                sqlCacheLifecycle = lifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(wrappedDriver),
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                refreshScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()),
+                dataChangeBus = RealDataChangeBus(),
+                clock = { 1_000L },
+                pendingOperationStore = pendingOperationStore,
+                storageContext = EmptyCoroutineContext,
+            )
+            val commits = MediaCacheCommitPipeline(
+                sqlCacheLifecycle = lifecycle,
+                inFlightCoordinator = CacheInFlightCoordinator(),
+                monotonicClock = ::currentMonotonicNanos,
+                logger = null,
+                readSession = { null },
+            )
+            val writes = MediaCacheWrites(
+                sqlCacheLifecycle = lifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(wrappedDriver),
+                clock = { 1_000L },
+                logger = null,
+                commits = commits,
+                readSession = { null },
+            )
+            val scope = CacheScope(SERVER_ID, USER_ID)
+
+            cache.transaction {
+                repeat(movieCount) { i ->
+                    val movieId = "bench-movie-$i"
+                    val isWatched = i % 2 == 0
+                    cache.cachedMediaItemQueries.insertOrReplaceProjected(
+                        server_id = SERVER_ID.value,
+                        user_id = USER_ID.value,
+                        media_id = movieId,
+                        title = "Movie %05d".format(i),
+                        type = MediaType.Movie.name,
+                        library_id = "library-${i % LIBRARY_COUNT}",
+                        overview = "Overview for $movieId",
+                        runtime_ms = 5_400_000L,
+                        production_year = 2022L,
+                        production_end_year = null,
+                        episode_count = null,
+                        community_rating = 7.8,
+                        genres = null,
+                        content_rating = null,
+                        tags = null,
+                        series_id = null,
+                        series_title = null,
+                        season_number = null,
+                        episode_number = null,
+                        aggregate_version = CachedMediaAggregateVersion,
+                        projected_commit_id = 1L,
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                    cache.cachedMediaImageQueries.insertOrReplace(
+                        server_id = SERVER_ID.value,
+                        user_id = USER_ID.value,
+                        owner_kind = CachedImageOwnerKind.Media.name,
+                        owner_id = movieId,
+                        source_key = "bench-mixed",
+                        source_kind = "Browse",
+                        url = "https://example.test/$movieId/primary",
+                        full_size_url = "https://example.test/$movieId/primary/full",
+                        kind = MediaImageKind.Primary.name,
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                    cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(SERVER_ID.value, USER_ID.value, movieId)
+                    val movieDetail = MediaDetail(
+                        ref = MediaRef(SERVER_ID, MediaId(movieId)),
+                        title = "Movie %05d".format(i),
+                        type = MediaType.Movie,
+                        libraryId = LibraryId("library-${i % LIBRARY_COUNT}"),
+                        overview = "Cached movie detail payload for $movieId",
+                        watchedState = WatchedState(
+                            SERVER_ID, USER_ID, MediaId(movieId),
+                            if (isWatched) WatchStatus.Watched else WatchStatus.Unwatched,
+                        ),
+                        isFavorite = false,
+                    )
+                    val payload = cachedMediaJson.encodeToString(movieDetail.toPayload())
+                    writes.writeCachedDetailRows(scope, movieDetail.ref, movieDetail, payload, 1_000L + i)
+                }
+
+                repeat(seriesCount) { s ->
+                    val seriesId = "bench-series-%04d".format(s)
+                    val libraryId = LibraryId("library-${s % LIBRARY_COUNT}")
+                    cache.cachedMediaItemQueries.insertOrReplaceProjected(
+                        server_id = SERVER_ID.value,
+                        user_id = USER_ID.value,
+                        media_id = seriesId,
+                        title = "Series %04d".format(s),
+                        type = MediaType.Series.name,
+                        library_id = libraryId.value,
+                        overview = "Overview for $seriesId",
+                        runtime_ms = null,
+                        production_year = 2021L,
+                        production_end_year = null,
+                        episode_count = episodesPerSeries.toLong(),
+                        community_rating = 8.4,
+                        genres = null,
+                        content_rating = null,
+                        tags = null,
+                        series_id = null,
+                        series_title = null,
+                        season_number = null,
+                        episode_number = null,
+                        aggregate_version = CachedMediaAggregateVersion,
+                        projected_commit_id = 1L,
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                    cache.cachedMediaImageQueries.insertOrReplace(
+                        server_id = SERVER_ID.value,
+                        user_id = USER_ID.value,
+                        owner_kind = CachedImageOwnerKind.Media.name,
+                        owner_id = seriesId,
+                        source_key = "bench-mixed",
+                        source_kind = "Browse",
+                        url = "https://example.test/$seriesId/primary",
+                        full_size_url = "https://example.test/$seriesId/primary/full",
+                        kind = MediaImageKind.Primary.name,
+                        cached_at_epoch_ms = 1_000L,
+                    )
+                    cache.cachedMediaLibraryMembershipQueries.insertOrIgnore(SERVER_ID.value, USER_ID.value, seriesId)
+                    val episodes = (1..episodesPerSeries).map { ep ->
+                        val epId = "$seriesId-ep-$ep"
+                        EpisodeSummary(
+                            id = MediaId(epId),
+                            title = "Episode $ep of Series $s",
+                            seasonNumber = ((ep - 1) / 12) + 1,
+                            episodeNumber = ep,
+                            runtime = 42.minutes,
+                            images = listOf(MediaImage("https://example.test/$epId.jpg", kind = MediaImageKind.Primary)),
+                            watchedState = WatchedState(
+                                serverId = SERVER_ID,
+                                userId = USER_ID,
+                                mediaId = MediaId(epId),
+                                status = if (ep <= 3) WatchStatus.Watched else WatchStatus.Unwatched,
+                            ),
+                        )
+                    }
+                    val seriesDetail = MediaDetail(
+                        ref = MediaRef(SERVER_ID, MediaId(seriesId)),
+                        title = "Series %04d".format(s),
+                        type = MediaType.Series,
+                        libraryId = libraryId,
+                        watchedState = WatchedState(SERVER_ID, USER_ID, MediaId(seriesId), WatchStatus.Unwatched),
+                        seasons = listOf(
+                            SeasonSummary(
+                                id = MediaId("$seriesId-s1"),
+                                title = "Season 1",
+                                seasonNumber = 1,
+                                watchedState = WatchedState(SERVER_ID, USER_ID, MediaId("$seriesId-s1"), WatchStatus.Unwatched),
+                            ),
+                            SeasonSummary(
+                                id = MediaId("$seriesId-s2"),
+                                title = "Season 2",
+                                seasonNumber = 2,
+                                watchedState = WatchedState(SERVER_ID, USER_ID, MediaId("$seriesId-s2"), WatchStatus.Unwatched),
+                            ),
+                        ),
+                        episodes = episodes,
+                    )
+                    val payload = cachedMediaJson.encodeToString(seriesDetail.toPayload())
+                    writes.writeCachedDetailRows(scope, seriesDetail.ref, seriesDetail, payload, 2_000L + s)
+                }
+
+                cache.cachedMediaSyncWatermarkQueries.upsert(
+                    server_id = SERVER_ID.value,
+                    user_id = USER_ID.value,
+                    watermark_epoch_ms = 900L,
+                    last_refresh_epoch_ms = 1_000L,
+                )
+            }
+
+            recorder.reset()
+            var coldResults: List<MediaItem>
+            val coldMs = measureTimeMillis {
+                coldResults = assertSuccess(
+                    repository.observeWatchHistory(cacheOnly()).readOnce(CachePolicy.CacheOnly),
+                )
+            }
+            val coldStatements = recorder.count()
+            val coldSelectByScope = recorder.countMatching {
+                it.contains("FROM CachedMediaDetail") && !it.contains("media_id IN") && !it.contains("media_id =")
+            }
+            val coldMetadataQueries = recorder.countMatching {
+                it.startsWith("SELECT media_id, payload_version, cached_at_epoch_ms") && it.contains("FROM CachedMediaDetail")
+            }
+            val coldPayloadQueries = recorder.countMatching {
+                it.contains("FROM CachedMediaDetail") && it.contains("payload,") && it.contains("media_id IN")
+            }
+
+            // Simulate a playback progress update + unrelated movie detail write, then measure warm re-read.
+            pendingOperationStore.enqueue(
+                PendingOperationInput(
+                    serverId = SERVER_ID.value,
+                    userId = USER_ID.value,
+                    entityId = "bench-series-0000-ep-4",
+                    kind = PendingOperationKind.SetProgress,
+                    payload = """{"positionMs":180000,"durationMs":2520000,"lastPlayedEpochMs":9000}""",
+                ),
+            )
+            cache.transaction {
+                val updatedMovie = MediaDetail(
+                    ref = MediaRef(SERVER_ID, MediaId("bench-movie-0")),
+                    title = "Movie 00000 (opened)",
+                    type = MediaType.Movie,
+                    libraryId = LibraryId("library-0"),
+                    watchedState = WatchedState(SERVER_ID, USER_ID, MediaId("bench-movie-0"), WatchStatus.Watched),
+                )
+                val payload = cachedMediaJson.encodeToString(updatedMovie.toPayload())
+                writes.writeCachedDetailRows(scope, updatedMovie.ref, updatedMovie, payload, 9_000L)
+            }
+
+            recorder.reset()
+            var warmResults: List<MediaItem>
+            val warmMs = measureTimeMillis {
+                warmResults = assertSuccess(
+                    repository.observeWatchHistory(cacheOnly()).readOnce(CachePolicy.CacheOnly),
+                )
+            }
+            val warmStatements = recorder.count()
+            val warmSelectByScope = recorder.countMatching {
+                it.contains("FROM CachedMediaDetail") && !it.contains("media_id IN") && !it.contains("media_id =")
+            }
+            val warmMetadataQueries = recorder.countMatching {
+                it.startsWith("SELECT media_id, payload_version, cached_at_epoch_ms") && it.contains("FROM CachedMediaDetail")
+            }
+            val warmPayloadQueries = recorder.countMatching {
+                it.contains("FROM CachedMediaDetail") && it.contains("payload,") && it.contains("media_id IN")
+            }
+
+            return MixedCostRow(
+                movieCount = movieCount,
+                seriesCount = seriesCount,
+                episodesPerSeries = episodesPerSeries,
+                coldStatements = coldStatements,
+                coldMs = coldMs,
+                coldResults = coldResults.size,
+                coldSelectByScope = coldSelectByScope,
+                coldMetadataQueries = coldMetadataQueries,
+                coldPayloadQueries = coldPayloadQueries,
+                warmStatements = warmStatements,
+                warmMs = warmMs,
+                warmResults = warmResults.size,
+                warmSelectByScope = warmSelectByScope,
+                warmMetadataQueries = warmMetadataQueries,
+                warmPayloadQueries = warmPayloadQueries,
+            )
+        } finally {
+            rawDriver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
+        }
+    }
+
+    private data class MixedCostRow(
+        val movieCount: Int,
+        val seriesCount: Int,
+        val episodesPerSeries: Int,
+        val coldStatements: Int,
+        val coldMs: Long,
+        val coldResults: Int,
+        val coldSelectByScope: Int,
+        val coldMetadataQueries: Int,
+        val coldPayloadQueries: Int,
+        val warmStatements: Int,
+        val warmMs: Long,
+        val warmResults: Int,
+        val warmSelectByScope: Int,
+        val warmMetadataQueries: Int,
+        val warmPayloadQueries: Int,
+    ) {
+        fun render(): String =
+            "MIXED_WH | %6d | %6d | %4d | %9d | %7d | %8d | %8d | %9d | %7d | %8d | %8d |".format(
+                movieCount, seriesCount, episodesPerSeries,
+                coldStatements, coldMs, coldMetadataQueries, coldPayloadQueries,
+                warmStatements, warmMs, warmMetadataQueries, warmPayloadQueries,
+            )
+
+        companion object {
+            fun header(): String =
+                "MIXED_WH | movies | series |  eps | cold_stmt | cold_ms | cold_mta | cold_pay | warm_stmt | warm_ms | warm_mta | warm_pay |"
+        }
+    }
+
+    private fun silentLogger(): AppLogger =
+        Proxy.newProxyInstance(AppLogger::class.java.classLoader, arrayOf(AppLogger::class.java)) { _, _, _ -> null } as AppLogger
 
     private suspend fun measureScenario(memberCount: Int): CostRow {
         val recorder = StatementRecorder()
@@ -324,6 +681,9 @@ class DerivedReadCostBenchmarkTest {
         fun reset() = statements.clear()
 
         fun count(): Int = statements.size
+
+        fun countMatching(predicate: (String) -> Boolean): Int =
+            statements.count { sql -> predicate(sql.trim().replace(Regex("\\s+"), " ")) }
 
         /** 按语句首个 FROM/INTO 目标聚合，给出「哪条查询贡献了多少次」。 */
         fun breakdown(): String = statements
