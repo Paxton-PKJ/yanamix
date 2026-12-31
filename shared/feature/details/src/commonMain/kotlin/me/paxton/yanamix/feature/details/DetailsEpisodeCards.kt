@@ -51,6 +51,8 @@ import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
+import me.paxton.yanamix.ui.foundation.theme.ColorFavoriteDark
+import me.paxton.yanamix.ui.foundation.theme.ColorPrimary
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.AppStrings
@@ -122,7 +124,7 @@ internal fun EpisodeCard(
                         if (episode.isFavorite) AppStrings.details_episode_favorited else AppStrings.details_episode_favorite,
                     ),
                     icon = if (episode.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    tint = if (episode.isFavorite) Color(0xFFE53935) else Color.White,
+                    tint = if (episode.isFavorite) ColorFavoriteDark else Color.White,
                     modifier = Modifier.align(Alignment.TopStart),
                 )
                 DetailsCardCornerButton(
@@ -132,7 +134,7 @@ internal fun EpisodeCard(
                         if (watched) AppStrings.details_episode_watched else AppStrings.details_episode_mark_watched,
                     ),
                     icon = if (watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                    tint = if (watched) MaterialTheme.colorScheme.primary else Color.White,
+                    tint = if (watched) ColorPrimary else Color.White,
                     modifier = Modifier.align(Alignment.TopEnd),
                 )
                 // InProgress：底部悬浮进度条（不贴左右/底边）+ 上排「已观看/总时长」「剩余」时长文本。

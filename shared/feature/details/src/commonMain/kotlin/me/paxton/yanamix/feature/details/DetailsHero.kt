@@ -55,6 +55,7 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
+import me.paxton.yanamix.ui.foundation.theme.HeroEdgeScrim
 import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
 import me.paxton.yanamix.ui.foundation.theme.pageOverlayTextShadow
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -95,25 +96,10 @@ private fun DetailsHeroEdgeGradient(
     frostedPageBackgroundEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier.drawWithCache {
-            val brush = if (frostedPageBackgroundEnabled) {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.45f to Color.Transparent,
-                        0.72f to gradientColor.copy(alpha = 0.42f),
-                        1.0f to Color.Transparent,
-                    ),
-                )
-            } else {
-                Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
-                    startY = size.height * 0.35f,
-                    endY = size.height,
-                )
-            }
-            onDrawBehind { drawRect(brush) }
-        },
+    HeroEdgeScrim(
+        gradientColor = gradientColor,
+        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+        modifier = modifier,
     )
 }
 
@@ -274,7 +260,9 @@ private fun DetailsLogoText(title: String) {
     val textColor = detailsNeutralForeground()
     Text(
         text = title,
-        style = MaterialTheme.typography.headlineMedium,
+        style = MaterialTheme.typography.headlineMedium.copy(
+            shadow = pageOverlayTextShadow(),
+        ),
         color = textColor,
         fontWeight = FontWeight.Bold,
     )
@@ -285,14 +273,14 @@ private fun DetailsLogoText(title: String) {
  * 暗色主题白、亮色主题黑（与 [DetailsLogoText] 同口径）。
  * 不沿用封面动态取色派生的 onSurfaceVariant——那是带封面主色染色的低强调色，会随封面漂移、显脏。
  * 此处走固定黑白，配合 [pageOverlayTextShadow] 保证在封面图 / 模糊背景 / 纯色背景上都可辨。
- * [emphasized] 为 false 时降到 0.85 alpha 作次要信息，仍保持中性不染色。
+ * [emphasized] 为 false 时降到 0.92 alpha 作次要信息，仍保持中性不染色且满足 4.5:1 对比度。
  */
 @Composable
 internal fun rememberDetailsHeroContentColor(emphasized: Boolean): Color {
     // 极性由 detailsNeutralForeground 统一决定（与分区标题、顶部按钮等同一结论），
     // 次要层级只在其上降 alpha，不单独再判一次——否则同一页的主/次文本可能落到相反极性。
     val base = detailsNeutralForeground()
-    return if (emphasized) base else base.copy(alpha = 0.85f)
+    return if (emphasized) base else base.copy(alpha = 0.92f)
 }
 
 /** hero 图片顶部区域亮度低于此值视为暗背景（需亮色按钮）。沿用项目既有 0.5 明暗分界。 */

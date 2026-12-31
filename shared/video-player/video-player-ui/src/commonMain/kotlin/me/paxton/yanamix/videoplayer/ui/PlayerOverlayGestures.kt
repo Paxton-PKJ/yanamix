@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.foundation.component.ScrimPillSurface
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -347,19 +349,23 @@ internal fun BoxScope.PlayerGestureHudLayer(
         )
     }
 
-    // 长按加速指示器：视口正中显示当前倍率 + 快进符号「»」，如「2.0× »」。非空即长按加速进行中；
-    // 数字/符号语言中立，无需本地化。纯样式无胶囊底（对齐 ADR-0037 Q12），白色前景叠在视频上。
+    // 长按加速指示器：视口正中显示当前倍率 + 快进符号「»」，如「2.0× »」。使用共享半透明深色胶囊底保障亮画面可读。
     if (longPressSpeedLabel != null) {
-        Text(
-            text = "${formatSpeedMultiplier(longPressSpeedLabel)} »",
-            style = MaterialTheme.typography.headlineSmall,
-            color = Color.White,
+        ScrimPillSurface(
             modifier = Modifier.align(Alignment.Center),
-        )
+            shape = RoundedCornerShape(999.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = "${formatSpeedMultiplier(longPressSpeedLabel)} »",
+                style = MaterialTheme.typography.headlineSmall,
+                color = Color.White,
+            )
+        }
     }
 }
 
-// 图标 + 竖向轨（底部填充表示当前量）+ 百分比。纯样式无胶囊底（见 ADR-0037 Q12）。白色前景叠在视频上。
+// 图标 + 竖向轨（底部填充表示当前量）+ 百分比。使用共享半透明深色胶囊底保障亮画面可读。
 @Composable
 private fun GestureValueBar(
     icon: ImageVector,
@@ -367,37 +373,42 @@ private fun GestureValueBar(
     fraction: Float,
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(spacingS),
+    ScrimPillSurface(
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = Color.White,
-            modifier = Modifier.size(28.dp),
-        )
-        Box(
-            modifier = Modifier
-                .width(6.dp)
-                .height(160.dp)
-                .clip(RoundedCornerShape(cornerRadiusS))
-                .background(Color.White.copy(alpha = 0.24f)),
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = Color.White,
+                modifier = Modifier.size(28.dp),
+            )
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(clamped)
+                    .width(6.dp)
+                    .height(160.dp)
                     .clip(RoundedCornerShape(cornerRadiusS))
-                    .background(Color.White),
+                    .background(Color.White.copy(alpha = 0.36f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(clamped)
+                        .clip(RoundedCornerShape(cornerRadiusS))
+                        .background(Color.White),
+                )
+            }
+            Text(
+                text = "${(clamped * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
             )
         }
-        Text(
-            text = "${(clamped * 100).roundToInt()}%",
-            style = MaterialTheme.typography.labelLarge,
-            color = Color.White,
-        )
     }
 }
 
@@ -406,20 +417,25 @@ private fun SeekPreviewHud(
     preview: PlayerSeekPreview,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    ScrimPillSurface(
         modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(spacingXS),
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text(
-            text = "${preview.targetMillis.milliseconds.formatClock()} / ${preview.durationMillis.milliseconds.formatClock()}",
-            style = MaterialTheme.typography.titleLarge,
-            color = Color.White,
-        )
-        Text(
-            text = formatSignedClock(preview.deltaMillis),
-            style = MaterialTheme.typography.titleMedium,
-            color = Color.White,
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            Text(
+                text = "${preview.targetMillis.milliseconds.formatClock()} / ${preview.durationMillis.milliseconds.formatClock()}",
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+            )
+            Text(
+                text = formatSignedClock(preview.deltaMillis),
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+            )
+        }
     }
 }

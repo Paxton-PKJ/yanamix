@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,6 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.time.Duration
+import me.paxton.yanamix.ui.foundation.component.ScrimPillSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
@@ -155,32 +158,43 @@ internal fun PlayerOverlayInfoCluster(
         null
     }
     val batteryLabel = if (showBattery && batteryPercent != null) "$batteryPercent%" else null
+    val hasAnyItem = speedLabel != null || batteryLabel != null || timeLabel != null
 
-    Row(
+    if (!hasAnyItem) {
+        Row(modifier = modifier) {}
+        return
+    }
+
+    ScrimPillSurface(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacingM),
+        shape = RoundedCornerShape(999.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        if (speedLabel != null) {
-            Text(
-                text = speedLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = contentColor,
-            )
-        }
-        if (batteryLabel != null) {
-            Text(
-                text = batteryLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = contentColor,
-            )
-        }
-        if (timeLabel != null) {
-            Text(
-                text = timeLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = contentColor,
-            )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
+        ) {
+            if (speedLabel != null) {
+                Text(
+                    text = speedLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
+                )
+            }
+            if (batteryLabel != null) {
+                Text(
+                    text = batteryLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
+                )
+            }
+            if (timeLabel != null) {
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor,
+                )
+            }
         }
     }
 }

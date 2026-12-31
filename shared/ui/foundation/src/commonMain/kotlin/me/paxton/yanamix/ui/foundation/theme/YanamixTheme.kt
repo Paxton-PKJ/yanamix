@@ -5,6 +5,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 
@@ -24,6 +27,71 @@ val ColorScheme.cardHighlightShadow: Color
     } else {
         Color.Black.copy(alpha = 0.14f)
     }
+
+/**
+ * Theme-aware semantic status color tokens for standard surfaces and inverse surfaces (e.g. snackbars).
+ * Standard tokens target >= 4.5:1 text contrast on surface/background; inverse tokens target >= 3:1
+ * non-text contrast against [ColorScheme.inverseSurface].
+ */
+@Immutable
+data class SemanticStatusColors(
+    val success: Color,
+    val warning: Color,
+    val info: Color,
+    val error: Color,
+    val inverseSuccess: Color,
+    val inverseWarning: Color,
+    val inverseInfo: Color,
+    val inverseError: Color,
+)
+
+/**
+ * Resolves WCAG 2.2 AA semantic status tokens for any [ColorScheme] (Light, Dark, AMOLED, or dynamic seed).
+ */
+fun resolveSemanticStatusColors(colorScheme: ColorScheme): SemanticStatusColors {
+    val isDarkSurface = colorScheme.background.luminance() < 0.5f
+    val isDarkInverse = colorScheme.inverseSurface.luminance() < 0.5f
+
+    val standardRefBg = colorScheme.surfaceContainerHigh
+    val inverseRefBg = colorScheme.inverseSurface
+
+    val baseSuccess = if (isDarkSurface) ColorSuccess else ColorSuccessLight
+    val baseWarning = if (isDarkSurface) ColorWarning else ColorWarningLight
+    val baseInfo = if (isDarkSurface) ColorInfo else ColorInfoLight
+    val baseError = if (isDarkSurface) ColorError else ColorSemanticErrorLight
+
+    val baseInverseSuccess = if (isDarkInverse) ColorSuccess else ColorSuccessLight
+    val baseInverseWarning = if (isDarkInverse) ColorWarning else ColorWarningLight
+    val baseInverseInfo = if (isDarkInverse) ColorInfo else ColorInfoLight
+    val baseInverseError = if (isDarkInverse) ColorError else ColorSemanticErrorLight
+
+    return SemanticStatusColors(
+        success = ensureContrastOnBackground(baseSuccess, standardRefBg, MinReadableContrastRatio),
+        warning = ensureContrastOnBackground(baseWarning, standardRefBg, MinReadableContrastRatio),
+        info = ensureContrastOnBackground(baseInfo, standardRefBg, MinReadableContrastRatio),
+        error = ensureContrastOnBackground(baseError, standardRefBg, MinReadableContrastRatio),
+        inverseSuccess = ensureContrastOnBackground(baseInverseSuccess, inverseRefBg, MinNonTextContrastRatio),
+        inverseWarning = ensureContrastOnBackground(baseInverseWarning, inverseRefBg, MinNonTextContrastRatio),
+        inverseInfo = ensureContrastOnBackground(baseInverseInfo, inverseRefBg, MinNonTextContrastRatio),
+        inverseError = ensureContrastOnBackground(baseInverseError, inverseRefBg, MinNonTextContrastRatio),
+    )
+}
+
+private fun ensureContrastOnBackground(
+    preferred: Color,
+    background: Color,
+    minRatio: Float,
+): Color {
+    if (contrastRatio(preferred, background) >= minRatio) return preferred
+    return readableColorOnBackground(preferred, background)
+}
+
+val ColorScheme.semanticColors: SemanticStatusColors
+    get() = resolveSemanticStatusColors(this)
+
+val LocalSemanticStatusColors = staticCompositionLocalOf {
+    resolveSemanticStatusColors(DarkColorScheme)
+}
 
 // v1.1: DarkColorScheme / LightColorScheme 作为基础方案，供 resolveColorScheme 消费。
 // 场景覆盖（播放页强制深色、详情页/媒体库动态主题）与全局主题都由 resolveColorScheme 派生。
@@ -94,10 +162,14 @@ fun YanamixTheme(
     colorScheme: ColorScheme = DarkColorScheme,
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = rememberYanamixTypography(),
-        shapes = YanamixShapes,
-        content = content,
-    )
+    CompositionLocalProvider(
+        LocalSemanticStatusColors provides resolveSemanticStatusColors(colorScheme),
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = rememberYanamixTypography(),
+            shapes = YanamixShapes,
+            content = content,
+        )
+    }
 }

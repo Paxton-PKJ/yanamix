@@ -61,6 +61,8 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 import me.paxton.yanamix.ui.foundation.theme.iconSizeLarge
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.ColorFavoriteDark
+import me.paxton.yanamix.ui.foundation.theme.ColorPrimary
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.AppStrings
@@ -399,7 +401,7 @@ private fun SeasonCard(
                         season.title,
                     ),
                     icon = if (season.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    tint = if (season.isFavorite) Color(0xFFE53935) else Color.White,
+                    tint = if (season.isFavorite) ColorFavoriteDark else Color.White,
                     modifier = Modifier.align(Alignment.TopStart),
                 )
                 DetailsCardCornerButton(
@@ -410,7 +412,7 @@ private fun SeasonCard(
                         season.title,
                     ),
                     icon = if (watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                    tint = if (watched) MaterialTheme.colorScheme.primary else Color.White,
+                    tint = if (watched) ColorPrimary else Color.White,
                     modifier = Modifier.align(Alignment.TopEnd),
                     enabled = watchedButtonEnabled && watchedOperationSeasonId == null,
                     loading = watchedOperationSeasonId == season.id,

@@ -672,6 +672,9 @@
     <string name="player_danmaku_rematch">重新匹配</string>
     <string name="player_danmaku_reset">复位</string>
     <string name="player_danmaku_search_label">搜索番名</string>
+    <string name="player_danmaku_high_contrast_summary">为弹幕添加深色胶囊底板，并保证最低描边与不透明度</string>
+    <string name="player_danmaku_high_contrast_title">高对比度底板</string>
+    <string name="player_danmaku_low_readability_warning">当前不透明度或描边过低，在亮色画面下可能难以辨认。建议开启高对比度底板或调高数值。</string>
     <string name="player_danmaku_search_prompt">输入番名开始搜索</string>
     <string name="player_danmaku_searching">正在搜索…</string>
     <string name="player_danmaku_settings_title">弹幕设置</string>
