@@ -36,8 +36,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
+import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
-import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
@@ -327,7 +327,7 @@ private fun DanmakuSourceManagerPanel(
             itemsIndexed(sources) { index, source ->
                 DanmakuSourceRow(
                     source = source,
-                    isBuiltIn = source.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
+                    isBuiltIn = source.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
                     onToggle = { onToggle(index, it) },
                     onDelete = { onDelete(index) },
                 )

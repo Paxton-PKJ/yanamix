@@ -1,0 +1,162 @@
+package me.paxton.yanamix.data.aggregation
+
+import me.paxton.yanamix.domain.aggregation.EpisodeMediaDelivery
+import me.paxton.yanamix.domain.aggregation.EpisodeQualitySummary
+import me.paxton.yanamix.domain.aggregation.progressiveResolution
+import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
+import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
+import me.paxton.yanamix.domain.settings.CrossServerHdrType
+
+data class QualityComparison(
+    val order: Int,
+    val decisiveCriterion: CrossServerComparisonCriterion?,
+)
+
+fun compareQuality(
+    left: EpisodeQualitySummary,
+    right: EpisodeQualitySummary,
+    criteria: List<CrossServerComparisonCriterion>,
+    hdrOrder: List<CrossServerHdrType>? = null,
+    audioCodecOrder: List<CrossServerAudioCodec>? = null,
+): QualityComparison {
+    criteria.forEach { criterion ->
+        val order = when (criterion) {
+            CrossServerComparisonCriterion.Delivery -> compareKnown(left.delivery.rank(), right.delivery.rank())
+            CrossServerComparisonCriterion.Resolution ->
+                compareKnown(left.progressiveResolution(), right.progressiveResolution())
+            CrossServerComparisonCriterion.Hdr -> compareKnown(left.hdrRank(hdrOrder), right.hdrRank(hdrOrder))
+            CrossServerComparisonCriterion.FrameRate -> comparePositive(left.frameRate, right.frameRate)
+            CrossServerComparisonCriterion.VideoBitrate -> comparePositive(left.videoBitrate, right.videoBitrate)
+            CrossServerComparisonCriterion.AudioCodec -> compareKnown(
+                audioCodecRank(left.audioCodec, left.audioProfile, audioCodecOrder),
+                audioCodecRank(right.audioCodec, right.audioProfile, audioCodecOrder),
+            )
+            CrossServerComparisonCriterion.AudioChannels -> comparePositive(left.audioChannels, right.audioChannels)
+            CrossServerComparisonCriterion.AudioBitrate -> comparePositive(left.audioBitrate, right.audioBitrate)
+        }
+        if (order != 0) return QualityComparison(order, criterion)
+    }
+    return QualityComparison(0, null)
+}
+
+fun audioCodecRank(
+    codec: String?,
+    profile: String?,
+    customOrder: List<CrossServerAudioCodec>? = null,
+): Int? {
+    val normalizedCodec = codec.normalizedCodecToken()
+    val normalizedProfile = profile.normalizedCodecToken()
+    val combined = listOfNotNull(normalizedCodec, normalizedProfile).joinToString(" ")
+    if (combined.isBlank()) return null
+    val type = classifyAudioCodec(combined) ?: return 1
+    return customOrder?.rankOf(type)?.plus(1) ?: type.defaultRank()
+}
+
+private fun EpisodeMediaDelivery.rank(): Int? = when (this) {
+    EpisodeMediaDelivery.Direct -> 2
+    EpisodeMediaDelivery.Transcoded -> 1
+    EpisodeMediaDelivery.Unknown -> null
+}
+
+private fun EpisodeQualitySummary.hdrRank(customOrder: List<CrossServerHdrType>?): Int? {
+    val type = listOfNotNull(videoRangeType, videoRange)
+        .mapNotNull(::classifyHdrType)
+        .maxByOrNull(CrossServerHdrType::metadataSpecificity)
+        ?: return null
+    return customOrder?.rankOf(type) ?: if (type == CrossServerHdrType.Sdr) 1 else 2
+}
+
+private fun classifyHdrType(value: String): CrossServerHdrType? {
+    val raw = value.trim().lowercase()
+    val normalized = value.normalizedCodecToken() ?: return null
+    val compact = normalized.replace(" ", "")
+    return when {
+        compact == "dv" || compact.contains("dolbyvision") || compact.contains("dovi") || compact.contains("dvhe") ->
+            CrossServerHdrType.DolbyVision
+        raw.contains("hdr10+") || compact.contains("hdr10plus") -> CrossServerHdrType.Hdr10Plus
+        compact.contains("hdr10") -> CrossServerHdrType.Hdr10
+        compact.contains("hlg") -> CrossServerHdrType.Hlg
+        compact.contains("hdr") -> CrossServerHdrType.Hdr
+        compact.contains("sdr") -> CrossServerHdrType.Sdr
+        else -> null
+    }
+}
+
+private fun CrossServerHdrType.metadataSpecificity(): Int = when (this) {
+    CrossServerHdrType.DolbyVision -> 6
+    CrossServerHdrType.Hdr10Plus -> 5
+    CrossServerHdrType.Hdr10 -> 4
+    CrossServerHdrType.Hlg -> 3
+    CrossServerHdrType.Hdr -> 2
+    CrossServerHdrType.Sdr -> 1
+}
+
+private fun classifyAudioCodec(normalized: String): CrossServerAudioCodec? {
+    val compact = normalized.replace(" ", "")
+    return when {
+        compact.contains("truehd") -> CrossServerAudioCodec.TrueHd
+        compact.contains("flac") -> CrossServerAudioCodec.Flac
+        compact.contains("alac") -> CrossServerAudioCodec.Alac
+        compact.contains("lpcm") || compact.contains("pcm") -> CrossServerAudioCodec.Pcm
+        compact.contains("mlp") -> CrossServerAudioCodec.Mlp
+        compact.contains("dtshdma") || compact.contains("dtshdmaster") || compact.contains("dtsmasteraudio") ->
+            CrossServerAudioCodec.DtsHdMaster
+        compact.contains("eac3") || compact.contains("ec3") -> CrossServerAudioCodec.EAc3
+        compact.contains("aac") -> CrossServerAudioCodec.Aac
+        compact.contains("opus") -> CrossServerAudioCodec.Opus
+        compact.contains("dtshdhra") || compact.contains("dtshighresolution") -> CrossServerAudioCodec.DtsHdHra
+        compact.contains("dts") -> CrossServerAudioCodec.DtsCore
+        compact.contains("vorbis") -> CrossServerAudioCodec.Vorbis
+        compact.contains("ac3") -> CrossServerAudioCodec.Ac3
+        compact.contains("mp3") -> CrossServerAudioCodec.Mp3
+        compact.contains("mpegaudio") || compact == "mp2" -> CrossServerAudioCodec.MpegAudio
+        else -> null
+    }
+}
+
+private fun CrossServerAudioCodec.defaultRank(): Int = when (this) {
+    CrossServerAudioCodec.TrueHd,
+    CrossServerAudioCodec.Flac,
+    CrossServerAudioCodec.Alac,
+    CrossServerAudioCodec.Pcm,
+    CrossServerAudioCodec.Mlp,
+    CrossServerAudioCodec.DtsHdMaster,
+    -> 5
+    CrossServerAudioCodec.EAc3,
+    CrossServerAudioCodec.Aac,
+    CrossServerAudioCodec.Opus,
+    -> 4
+    CrossServerAudioCodec.DtsHdHra,
+    CrossServerAudioCodec.DtsCore,
+    CrossServerAudioCodec.Vorbis,
+    -> 3
+    CrossServerAudioCodec.Ac3,
+    CrossServerAudioCodec.Mp3,
+    CrossServerAudioCodec.MpegAudio,
+    -> 2
+}
+
+private fun <T> List<T>.rankOf(value: T): Int = size - indexOf(value)
+
+private fun String?.normalizedCodecToken(): String? = this
+    ?.trim()
+    ?.lowercase()
+    ?.replace(Regex("[^a-z0-9]+"), " ")
+    ?.trim()
+    ?.takeIf(String::isNotEmpty)
+
+private fun <T : Comparable<T>> compareKnown(left: T?, right: T?): Int = when {
+    left != null && right != null -> left.compareTo(right)
+    left != null -> 1
+    right != null -> -1
+    else -> 0
+}
+
+private fun comparePositive(left: Int?, right: Int?): Int =
+    compareKnown(left?.takeIf { it > 0 }, right?.takeIf { it > 0 })
+
+private fun comparePositive(left: Long?, right: Long?): Int =
+    compareKnown(left?.takeIf { it > 0L }, right?.takeIf { it > 0L })
+
+private fun comparePositive(left: Double?, right: Double?): Int =
+    compareKnown(left?.takeIf { it > 0.0 }, right?.takeIf { it > 0.0 })

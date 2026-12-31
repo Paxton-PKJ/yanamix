@@ -30,7 +30,10 @@ import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.ServerStorageRollbackFailure
+import me.paxton.yanamix.domain.error.ServerStorageRollbackTarget
 import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
@@ -489,6 +492,10 @@ class RealServerRepository(
                             message = "Failed to clear local Emby session.",
                             primaryError = error,
                             rollback = rollback,
+                            code = DomainErrorCode.ServerLogoutLocalClearFailed(
+                                primaryErrorType = error.toSanitizedErrorType(),
+                                rollbackFailures = rollback.structuredFailures,
+                            ),
                         )
                     }
                     consistencyGuard.markSessionConfirmed(serverId)
@@ -603,6 +610,10 @@ class RealServerRepository(
                             message = "Failed to delete Emby server.",
                             primaryError = error,
                             rollback = rollback,
+                            code = DomainErrorCode.ServerDeleteLocalFailed(
+                                primaryErrorType = error.toSanitizedErrorType(),
+                                rollbackFailures = rollback.structuredFailures,
+                            ),
                         )
                     }
                     // 阶段 1：仅在多存储提交（pendingCleanupMarker/active/pins/records/token）期间持有 consistencyGuard.withMutation，
@@ -907,12 +918,12 @@ class RealServerRepository(
     ): RollbackOutcome {
         val recorder = RollbackRecorder()
         if (tokenWriteAttempted) {
-            recorder.attempt("token", affectsSessionConsistency = true) {
+            recorder.attempt(ServerStorageRollbackTarget.Token, "token", affectsSessionConsistency = true) {
                 tokenStore.write(storageTokenKey, previousToken)
             }
         }
         if (recordsWriteAttempted) {
-            recorder.attempt("server", affectsSessionConsistency = true) {
+            recorder.attempt(ServerStorageRollbackTarget.ServerRecord, "server", affectsSessionConsistency = true) {
                 writeRecords(previousRecords)
             }
         }
@@ -935,29 +946,33 @@ class RealServerRepository(
         val recorder = RollbackRecorder()
         var recordsRestored = !recordsWriteAttempted
         if (tokenWriteAttempted) {
-            recorder.attempt("token", affectsSessionConsistency = true) {
+            recorder.attempt(ServerStorageRollbackTarget.Token, "token", affectsSessionConsistency = true) {
                 tokenStore.write(storageTokenKey, previousToken)
             }
         }
         if (recordsWriteAttempted) {
-            recorder.attempt("server", affectsSessionConsistency = true) {
+            recorder.attempt(ServerStorageRollbackTarget.ServerRecord, "server", affectsSessionConsistency = true) {
                 writeRecords(previousRecords)
                 recordsRestored = true
             }
         }
         if (pinsWriteAttempted) {
-            recorder.attempt("sidebar pin", affectsSessionConsistency = false) {
+            recorder.attempt(ServerStorageRollbackTarget.SidebarPin, "sidebar pin", affectsSessionConsistency = false) {
                 writeSidebarPinnedIds(previousPinnedIds)
             }
         }
         if (activeWriteAttempted) {
-            recorder.attempt("active server", affectsSessionConsistency = false) {
+            recorder.attempt(ServerStorageRollbackTarget.ActiveServer, "active server", affectsSessionConsistency = false) {
                 settingsStore.writeString(lastActiveServerKey, previousActiveServer)
             }
         }
         // 仅当服务器记录未被删除或已成功恢复时，才撤回待清理标记；若记录回滚失败，必须保留标记以便重试/重启/重加完成清理。
         if (cleanupMarkerWriteAttempted && recordsRestored) {
-            recorder.attempt("pending cleanup marker", affectsSessionConsistency = false) {
+            recorder.attempt(
+                ServerStorageRollbackTarget.PendingCleanupMarker,
+                "pending cleanup marker",
+                affectsSessionConsistency = false,
+            ) {
                 writePendingDeletedServerCleanups(previousPendingCleanups)
             }
         }
@@ -973,16 +988,16 @@ class RealServerRepository(
         activeWriteAttempted: Boolean,
     ): RollbackOutcome {
         val recorder = RollbackRecorder()
-        recorder.attempt("token", affectsSessionConsistency = true) {
+        recorder.attempt(ServerStorageRollbackTarget.Token, "token", affectsSessionConsistency = true) {
             tokenStore.write(storageTokenKey, previousToken)
         }
         if (recordsWriteAttempted) {
-            recorder.attempt("server", affectsSessionConsistency = true) {
+            recorder.attempt(ServerStorageRollbackTarget.ServerRecord, "server", affectsSessionConsistency = true) {
                 writeRecords(previousRecords)
             }
         }
         if (activeWriteAttempted) {
-            recorder.attempt("active server", affectsSessionConsistency = false) {
+            recorder.attempt(ServerStorageRollbackTarget.ActiveServer, "active server", affectsSessionConsistency = false) {
                 settingsStore.writeString(lastActiveServerKey, previousLastActiveServer)
             }
         }
@@ -999,6 +1014,7 @@ class RealServerRepository(
         message: String,
         primaryError: Throwable,
         rollback: RollbackOutcome,
+        code: DomainErrorCode? = DomainErrorCode.ServerStorageFailure,
     ): DomainResult<T> {
         if (primaryError is CancellationException) {
             rollback.cancellation?.let { if (it !== primaryError) primaryError.addSuppressed(it) }
@@ -1010,11 +1026,12 @@ class RealServerRepository(
             rollback.suppressedErrors.forEach { if (it !== cancellation) cancellation.addSuppressed(it) }
             throw cancellation
         }
-        return storageFailure(message, primaryError, rollback.failureSummary)
+        return storageFailure(message, primaryError, rollback.failureSummary, code)
     }
 
     private data class RollbackOutcome(
         val failureSummary: String?,
+        val structuredFailures: List<ServerStorageRollbackFailure>,
         val cancellation: CancellationException?,
         val suppressedErrors: List<Throwable>,
         val sessionConsistencyUnconfirmed: Boolean,
@@ -1022,11 +1039,13 @@ class RealServerRepository(
 
     private class RollbackRecorder {
         private val failures = mutableListOf<String>()
+        private val structuredFailures = mutableListOf<ServerStorageRollbackFailure>()
         private val errors = mutableListOf<Throwable>()
         private var cancellation: CancellationException? = null
         private var sessionConsistencyUnconfirmed = false
 
         suspend inline fun attempt(
+            target: ServerStorageRollbackTarget,
             label: String,
             affectsSessionConsistency: Boolean,
             block: suspend () -> Unit,
@@ -1040,16 +1059,25 @@ class RealServerRepository(
                 } else if (cancellation !== error) {
                     cancellation?.addSuppressed(error)
                 }
+                structuredFailures += ServerStorageRollbackFailure(
+                    target = target,
+                    errorType = error.toSanitizedErrorType(),
+                )
                 failures += "$label rollback failed: ${error.toStorageCause()}"
             } catch (error: Throwable) {
                 if (affectsSessionConsistency) sessionConsistencyUnconfirmed = true
                 errors += error
+                structuredFailures += ServerStorageRollbackFailure(
+                    target = target,
+                    errorType = error.toSanitizedErrorType(),
+                )
                 failures += "$label rollback failed: ${error.toStorageCause()}"
             }
         }
 
         fun finish(): RollbackOutcome = RollbackOutcome(
             failureSummary = failures.takeIf { it.isNotEmpty() }?.joinToString("; "),
+            structuredFailures = structuredFailures.toList(),
             cancellation = cancellation,
             suppressedErrors = errors.toList(),
             sessionConsistencyUnconfirmed = sessionConsistencyUnconfirmed,
@@ -1136,6 +1164,7 @@ class RealServerRepository(
         message: String,
         error: Throwable,
         rollbackFailure: String? = null,
+        code: DomainErrorCode? = DomainErrorCode.ServerStorageFailure,
     ): DomainResult<T> = DomainResult.Failure(
         DomainError.ExternalFailure(
             message = message,
@@ -1146,6 +1175,7 @@ class RealServerRepository(
                     append(rollbackFailure)
                 }
             },
+            code = code,
         ),
     )
 
@@ -1314,8 +1344,10 @@ private fun DatasourceResult<Unit>.toDomainUnit(): DomainResult<Unit> = when (th
     is DatasourceResult.Failure -> DomainResult.Failure(error.toDomainError())
 }
 
+private fun Throwable.toSanitizedErrorType(): String = this::class.simpleName ?: "Throwable"
+
 private fun Throwable.toStorageCause(): String {
-    val type = this::class.simpleName ?: "Throwable"
+    val type = toSanitizedErrorType()
     val detail = message?.takeIf { it.isNotBlank() }
     return if (detail == null) type else "$type: $detail"
 }

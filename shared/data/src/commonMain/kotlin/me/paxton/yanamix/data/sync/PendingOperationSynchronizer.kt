@@ -35,6 +35,7 @@ import me.paxton.yanamix.datasource.api.PlaybackStopReport
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -417,7 +418,8 @@ class PendingOperationSynchronizer(
                                 )
                             }
                             val now = clock()
-                            if (row.nextAttemptAtEpochMs != null && row.nextAttemptAtEpochMs > now) {
+                            val nextAttemptAtEpochMs = row.nextAttemptAtEpochMs
+                            if (nextAttemptAtEpochMs != null && nextAttemptAtEpochMs > now) {
                                 return@withLock StopConfirmationOutcome.NotConfirmed(
                                     DomainError.NetworkFailure(
                                         row.lastErrorDetail ?: "Queued stop operation entered retry backoff.",
@@ -429,9 +431,10 @@ class PendingOperationSynchronizer(
                             // without reaching this ReportStop, so fail immediately instead of hanging.
                             val bucketPending = store.pendingByBucket(row.serverId, row.userId, row.entityId)
                             val blockingPredecessor = bucketPending.firstOrNull { op ->
+                                val opNextAttemptAtEpochMs = op.nextAttemptAtEpochMs
                                 op.id < row.id && (
                                     op.lastErrorKind == blockedErrorKind ||
-                                        (op.nextAttemptAtEpochMs != null && op.nextAttemptAtEpochMs > now)
+                                        (opNextAttemptAtEpochMs != null && opNextAttemptAtEpochMs > now)
                                     )
                             }
                             if (blockingPredecessor != null) {
@@ -791,7 +794,7 @@ class PendingOperationSynchronizer(
             logOffline(operation, networkMonitor.currentState.isOnline)
             return PendingOperationDisposition.Retry(
                 nextAttemptAtEpochMs = clock(),
-                errorKind = "Offline",
+                errorKind = SyncErrorKind.Offline.wireName,
                 errorDetail = "NetworkMonitor reported offline before the request was sent.",
             )
         }
@@ -910,33 +913,33 @@ class PendingOperationSynchronizer(
             decodePendingProgressPayload(operation.payload)
         } catch (error: SerializationException) {
             return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
+                errorKind = SyncErrorKind.Validation.wireName,
                 errorDetail = "SetProgress payload is not valid JSON: ${error.message}",
                 responseReceivedAtEpochMs = clock(),
             )
         }
         if (payload.positionMs == null && payload.durationMs == null && payload.lastPlayedEpochMs == null) {
             return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
+                errorKind = SyncErrorKind.Validation.wireName,
                 errorDetail = "SetProgress payload must contain at least one playback value.",
                 responseReceivedAtEpochMs = clock(),
             )
         }
         val reporter = datasource.playbackReporter(session)
             ?: return PendingOperationDisposition.Failed(
-                errorKind = "Unsupported",
+                errorKind = SyncErrorKind.Unsupported.wireName,
                 errorDetail = "Datasource does not support playback progress writes.",
                 responseReceivedAtEpochMs = clock(),
             )
         val positionMs = payload.positionMs
             ?: return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
+                errorKind = SyncErrorKind.Validation.wireName,
                 errorDetail = "SetProgress payload is missing positionMs.",
                 responseReceivedAtEpochMs = clock(),
             )
         val lastPlayedEpochMs = payload.lastPlayedEpochMs
             ?: return PendingOperationDisposition.Failed(
-                errorKind = "Validation",
+                errorKind = SyncErrorKind.Validation.wireName,
                 errorDetail = "SetProgress payload is missing lastPlayedEpochMs.",
                 responseReceivedAtEpochMs = clock(),
             )
@@ -962,7 +965,7 @@ class PendingOperationSynchronizer(
             throw error
         } catch (error: Throwable) {
             val disposition = PendingOperationDisposition.Failed(
-                errorKind = "StorageFailure",
+                errorKind = SyncErrorKind.StorageFailure.wireName,
                 errorDetail = error.message,
                 responseReceivedAtEpochMs = clock(),
             )
@@ -1217,7 +1220,7 @@ class PendingOperationSynchronizer(
             "false" -> false
             else -> {
                 return PendingOperationDisposition.Failed(
-                    errorKind = "Validation",
+                    errorKind = SyncErrorKind.Validation.wireName,
                     errorDetail = "SetFavorite payload is not a Boolean literal.",
                     responseReceivedAtEpochMs = clock(),
                 )
@@ -1241,7 +1244,7 @@ class PendingOperationSynchronizer(
             throw error
         } catch (error: Throwable) {
             val disposition = PendingOperationDisposition.Failed(
-                errorKind = "StorageFailure",
+                errorKind = SyncErrorKind.StorageFailure.wireName,
                 errorDetail = error.message,
                 responseReceivedAtEpochMs = clock(),
             )
@@ -1308,7 +1311,7 @@ class PendingOperationSynchronizer(
             WatchStatus.Unwatched.name -> WatchStatus.Unwatched
             else -> {
                 return PendingOperationDisposition.Failed(
-                    errorKind = "Validation",
+                    errorKind = SyncErrorKind.Validation.wireName,
                     errorDetail = "SetWatched payload is not a supported WatchStatus.",
                     responseReceivedAtEpochMs = clock(),
                 )
@@ -1316,7 +1319,7 @@ class PendingOperationSynchronizer(
         }
         val reporter = datasource.playbackReporter(session)
             ?: return PendingOperationDisposition.Failed(
-                errorKind = "Unsupported",
+                errorKind = SyncErrorKind.Unsupported.wireName,
                 errorDetail = "Datasource does not support manual watched state writes.",
                 responseReceivedAtEpochMs = clock(),
             )
@@ -1338,7 +1341,7 @@ class PendingOperationSynchronizer(
             throw error
         } catch (error: Throwable) {
             val disposition = PendingOperationDisposition.Failed(
-                errorKind = "StorageFailure",
+                errorKind = SyncErrorKind.StorageFailure.wireName,
                 errorDetail = error.message,
                 responseReceivedAtEpochMs = clock(),
             )
@@ -1446,7 +1449,7 @@ class PendingOperationSynchronizer(
             // reads the new stored credentials without relying on a wakeup that could arrive too early.
             return PendingOperationDisposition.Retry(
                 nextAttemptAtEpochMs = clock(),
-                errorKind = "SupersededAuthenticationFailure",
+                errorKind = SyncErrorKind.SupersededAuthenticationFailure.wireName,
                 errorDetail = detail,
                 responseReceivedAtEpochMs = responseReceivedAtEpochMs,
                 continueImmediately = true,
@@ -2254,14 +2257,14 @@ private fun DomainError.isTransientSyncFailure(): Boolean = when (this) {
 }
 
 private fun DomainError.kindName(): String = when (this) {
-    is DomainError.NetworkFailure -> "NetworkFailure"
-    is DomainError.ResponseFailure -> "ResponseFailure"
-    is DomainError.Unauthorized -> "Unauthorized"
-    is DomainError.PermissionDenied -> "PermissionDenied"
-    is DomainError.Validation -> "Validation"
-    is DomainError.StorageFailure -> "StorageFailure"
-    is DomainError.NotFound -> "NotFound"
-    is DomainError.Unsupported -> "Unsupported"
-    is DomainError.ExternalFailure -> "ExternalFailure"
+    is DomainError.NetworkFailure -> SyncErrorKind.NetworkFailure.wireName
+    is DomainError.ResponseFailure -> SyncErrorKind.ResponseFailure.wireName
+    is DomainError.Unauthorized -> SyncErrorKind.Unauthorized.wireName
+    is DomainError.PermissionDenied -> SyncErrorKind.PermissionDenied.wireName
+    is DomainError.Validation -> SyncErrorKind.Validation.wireName
+    is DomainError.StorageFailure -> SyncErrorKind.StorageFailure.wireName
+    is DomainError.NotFound -> SyncErrorKind.NotFound.wireName
+    is DomainError.Unsupported -> SyncErrorKind.Unsupported.wireName
+    is DomainError.ExternalFailure -> SyncErrorKind.ExternalFailure.wireName
     else -> this::class.simpleName ?: "DomainError"
 }

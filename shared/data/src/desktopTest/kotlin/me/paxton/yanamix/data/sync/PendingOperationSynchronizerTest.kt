@@ -1408,7 +1408,8 @@ class PendingOperationSynchronizerTest {
         synchronizer.drainOnce()
         val afterTransient = store.pendingOperations().single()
         assertEquals("ResponseFailure", afterTransient.lastErrorKind)
-        assertTrue(afterTransient.nextAttemptAtEpochMs != null && afterTransient.nextAttemptAtEpochMs > 1_000L)
+        val nextAttemptAtEpochMs = afterTransient.nextAttemptAtEpochMs
+        assertTrue(nextAttemptAtEpochMs != null && nextAttemptAtEpochMs > 1_000L)
 
         // 401 blocks server until session updated.
         val database2 = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
