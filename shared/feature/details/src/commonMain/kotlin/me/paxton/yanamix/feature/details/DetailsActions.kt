@@ -51,7 +51,6 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.strings.asString
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
-import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -60,6 +59,7 @@ private val DetailsPlayButtonWidth = 144.dp
 @Composable
 internal fun ActionRow(
     state: DetailsUiState.Content,
+    versionDisplayNames: Map<String, String>,
     onPlay: (MediaRef, Boolean, Duration?) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
@@ -88,7 +88,7 @@ internal fun ActionRow(
             // 第二行：版本 + 音轨 + 字幕合并为单个三分胶囊；任一段无数据则隐藏该段，全无则整胶囊不显示。
             TrackSegmentedPicker(
                 sources = state.displaySources,
-                versionDisplayNames = versionDisplayNames(state.displaySources, state.versionNameContext()),
+                versionDisplayNames = versionDisplayNames,
                 selectionEnabled = state.trackSelectionEnabled,
                 selectedSourceId = state.selectedTracks.preferredSourceId,
                 tracks = tracks,
@@ -117,6 +117,7 @@ internal fun ActionRow(
             controls = { stacked, includeSourceTags ->
                 LandscapeActionControls(
                     state = state,
+                    versionDisplayNames = versionDisplayNames,
                     tracks = tracks,
                     selectedSource = selectedSource,
                     stacked = stacked,
@@ -211,6 +212,7 @@ private enum class LandscapeActionSlot { Play, Divider, InlineControlsHeader, In
 @Composable
 private fun LandscapeActionControls(
     state: DetailsUiState.Content,
+    versionDisplayNames: Map<String, String>,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
     selectedSource: MediaSourceInfo?,
     stacked: Boolean,
@@ -223,7 +225,7 @@ private fun LandscapeActionControls(
         // 版本/音轨/字幕合并为单个三分胶囊；横屏堆叠时填满宽度，内联时按内容宽度。
         TrackSegmentedPicker(
             sources = state.displaySources,
-            versionDisplayNames = versionDisplayNames(state.displaySources, state.versionNameContext()),
+            versionDisplayNames = versionDisplayNames,
             selectionEnabled = state.trackSelectionEnabled,
             selectedSourceId = state.selectedTracks.preferredSourceId,
             tracks = tracks,
