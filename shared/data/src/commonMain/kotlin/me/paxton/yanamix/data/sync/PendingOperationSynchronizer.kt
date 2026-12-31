@@ -386,7 +386,8 @@ class PendingOperationSynchronizer(
                                 )
                             }
                             val now = clock()
-                            if (row.nextAttemptAtEpochMs != null && row.nextAttemptAtEpochMs > now) {
+                            val nextAttemptAtEpochMs = row.nextAttemptAtEpochMs
+                            if (nextAttemptAtEpochMs != null && nextAttemptAtEpochMs > now) {
                                 return@withLock StopConfirmationOutcome.NotConfirmed(
                                     DomainError.NetworkFailure(
                                         row.lastErrorDetail ?: "Queued stop operation entered retry backoff.",
@@ -398,9 +399,10 @@ class PendingOperationSynchronizer(
                             // without reaching this ReportStop, so fail immediately instead of hanging.
                             val bucketPending = store.pendingByBucket(row.serverId, row.userId, row.entityId)
                             val blockingPredecessor = bucketPending.firstOrNull { op ->
+                                val opNextAttemptAtEpochMs = op.nextAttemptAtEpochMs
                                 op.id < row.id && (
                                     op.lastErrorKind == blockedErrorKind ||
-                                        (op.nextAttemptAtEpochMs != null && op.nextAttemptAtEpochMs > now)
+                                        (opNextAttemptAtEpochMs != null && opNextAttemptAtEpochMs > now)
                                     )
                             }
                             if (blockingPredecessor != null) {

@@ -7,19 +7,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.player.ForwardCacheDuration
+import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
-import me.paxton.yanamix.data.player.RealPlayerCacheSettingsRepository
-import me.paxton.yanamix.data.player.RealPlayerEngineSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
+import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 
 /**
@@ -43,6 +47,24 @@ class SettingsWriteFailureTest {
         override suspend fun writeString(key: String, value: String?) = throw failure
         override suspend fun readBoolean(key: String): Boolean? = null
         override suspend fun writeBoolean(key: String, value: Boolean?) = throw failure
+    }
+
+    private class FailingPlayerCacheSettingsRepository(
+        private val defaults: PlayerCacheConfig,
+        private val failure: Throwable,
+    ) : PlayerCacheSettingsRepository {
+        override suspend fun getConfig(): PlayerCacheConfig = defaults
+        override suspend fun setConfig(config: PlayerCacheConfig) = throw failure
+        override fun observeConfig(): Flow<PlayerCacheConfig> = flowOf(defaults)
+    }
+
+    private class FailingPlayerEngineSettingsRepository(
+        private val failure: Throwable,
+    ) : PlayerEngineSettingsRepository {
+        private val defaults = PlayerEngineSettings()
+        override suspend fun getSettings(): PlayerEngineSettings = defaults
+        override suspend fun setSettings(settings: PlayerEngineSettings) = throw failure
+        override fun observeSettings(): Flow<PlayerEngineSettings> = flowOf(defaults)
     }
 
     private suspend fun TestScope.withScope(block: suspend (CoroutineScope) -> Unit) {
@@ -106,7 +128,7 @@ class SettingsWriteFailureTest {
         withScope { scope ->
             val options = PlayerCacheOptions.Desktop
             val holder = PlayerCacheSettingsStateHolder(
-                RealPlayerCacheSettingsRepository(FailingSettingsStore(failure), options),
+                FailingPlayerCacheSettingsRepository(options.defaults, failure),
                 options,
                 scope,
                 SettingsWriteErrors(logger) { reported += it },
@@ -129,7 +151,7 @@ class SettingsWriteFailureTest {
         val reported = mutableListOf<Throwable>()
         withScope { scope ->
             val holder = PlayerEngineSettingsStateHolder(
-                RealPlayerEngineSettingsRepository(FailingSettingsStore(failure)),
+                FailingPlayerEngineSettingsRepository(failure),
                 scope,
                 SettingsWriteErrors(logger) { reported += it },
             )
