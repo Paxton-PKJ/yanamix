@@ -173,22 +173,17 @@ private fun launchDesktopApp(
     exitProcessOnExit: Boolean = startupProbe == null,
 ) {
     val playerDiskCacheDirectory = desktopDiskCacheDir()
-    val datasourceModule = embyDatasourceModule(version = yanamixAppVersion)
-    val platformModule = desktopPlatformModule()
-    val dataModule = dataRealServerModule
     val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val mpvLogStore = MpvLogStore(scope = processScope)
-    val playerBackendModule: org.koin.core.module.Module
     val container = try {
-        playerBackendModule = settingsDrivenMediaPlayerModule(
-            diskCacheDir = playerDiskCacheDirectory,
-            logSink = mpvLogStore,
-        )
         createYanamixApplication(
-            platformModule = platformModule,
-            dataModule = dataModule,
-            datasourceModule = datasourceModule,
-            playerBackendModule = playerBackendModule,
+            platformModule = desktopPlatformModule(),
+            dataModule = dataRealServerModule,
+            datasourceModule = embyDatasourceModule(version = yanamixAppVersion),
+            playerBackendModule = settingsDrivenMediaPlayerModule(
+                diskCacheDir = playerDiskCacheDirectory,
+                logSink = mpvLogStore,
+            ),
             uiFormFactor = UiFormFactor.Desktop,
         )
     } catch (failure: Throwable) {
@@ -319,10 +314,7 @@ private fun launchDesktopApp(
         ) {
         YanamixApp(
             application = container,
-            platformModule = platformModule,
-            dataModule = dataModule,
-            datasourceModule = datasourceModule,
-            playerBackendModule = playerBackendModule,
+            hasRealDataSource = true,
             playerBackendDiagnosticsConfig = playerBackendDiagnostics,
             startupProbe = startupProbe,
             playerDiskCacheDirectoryPath = playerDiskCacheDirectory,

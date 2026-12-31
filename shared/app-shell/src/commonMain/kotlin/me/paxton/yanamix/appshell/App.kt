@@ -165,16 +165,15 @@ import me.paxton.yanamix.ui.foundation.transition.Register
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import org.koin.compose.getKoin
 import org.koin.compose.koinInject
+import org.koin.core.KoinApplication
 import org.koin.core.module.Module
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun YanamixApp(
-    platformModule: Module,
-    dataModule: Module,
-    datasourceModule: Module?,
-    playerBackendModule: Module,
+    application: KoinApplication,
+    hasRealDataSource: Boolean,
     playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig,
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
     inputMode: InputMode = InputMode.Touch,
@@ -206,23 +205,16 @@ fun YanamixApp(
     // 启动工作负载探针（Task 1）：默认 null = 生产关闭，不启动帧采样 effect、不加 Coil interceptor、
     // Holder 不接收诊断接缝。非空时由应用入口创建并在退出后一次性导出。
     startupProbe: LibraryStartupProbe? = null,
-    // Platform entry owns the process container; previews/tests may omit it.
-    application: org.koin.core.KoinApplication? = null,
 ) {
-    val dataDiagnosticsConfig = if (datasourceModule != null) {
+    val dataDiagnosticsConfig = if (hasRealDataSource) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
     } else {
         DataDiagnosticsConfig.fake(playerBackendDiagnosticsConfig)
     }
-    YanamixApplicationContext(application, createApplication = {
-        createYanamixApplication(
-            platformModule = platformModule,
-            dataModule = dataModule,
-            datasourceModule = datasourceModule,
-            playerBackendModule = playerBackendModule,
-            uiFormFactor = uiFormFactor,
-        )
-    }) {
+    YanamixApplicationContext(
+        application = application,
+        createApplication = { error("Pre-built KoinApplication must be reused") },
+    ) {
         ProvideAppDisplayLanguage(AppLanguageSettings.lockedDisplayLanguage) {
             ResolvedYanamixTheme { globalTheme ->
                 AdaptiveScaffold(
@@ -243,13 +235,67 @@ fun YanamixApp(
                         detachedWindowRenderer = detachedWindowRenderer,
                         mpvLogStore = mpvLogStore,
                         playerDiskCacheDirectoryPath = playerDiskCacheDirectoryPath,
-                        hasRealDataSource = datasourceModule != null,
+                        hasRealDataSource = hasRealDataSource,
                         startupProbe = startupProbe,
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+fun YanamixApp(
+    platformModule: Module,
+    dataModule: Module,
+    datasourceModule: Module?,
+    playerBackendModule: Module,
+    playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig,
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig,
+    inputMode: InputMode = InputMode.Touch,
+    uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
+    windowOverlay: (@Composable () -> Unit)? = null,
+    windowContentTopPadding: Dp = 0.dp,
+    onPortraitPlayerNavigationRequested: () -> Unit = {},
+    systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    onPlayerFullscreenChanged: (Boolean) -> Unit = {},
+    playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)? = null,
+    retainPlayerContentOnExit: Boolean = false,
+    detachedWindowRenderer: DetachedWindowRenderer? = null,
+    mpvLogStore: MpvLogStore? = null,
+    playerDiskCacheDirectoryPath: String? = null,
+    startupProbe: LibraryStartupProbe? = null,
+    // Platform entry owns the process container; previews/tests may omit it.
+    application: KoinApplication? = null,
+) {
+    val resolvedApplication = rememberYanamixApplication(application) {
+        createYanamixApplication(
+            platformModule = platformModule,
+            dataModule = dataModule,
+            datasourceModule = datasourceModule,
+            playerBackendModule = playerBackendModule,
+            uiFormFactor = uiFormFactor,
+        )
+    }
+    YanamixApp(
+        application = resolvedApplication,
+        hasRealDataSource = datasourceModule != null,
+        playerBackendDiagnosticsConfig = playerBackendDiagnosticsConfig,
+        platformDiagnosticsConfig = platformDiagnosticsConfig,
+        inputMode = inputMode,
+        uiFormFactor = uiFormFactor,
+        windowOverlay = windowOverlay,
+        windowContentTopPadding = windowContentTopPadding,
+        onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
+        systemBackHandler = systemBackHandler,
+        onPlayerFullscreenChanged = onPlayerFullscreenChanged,
+        playerVideoSurface = playerVideoSurface,
+        retainPlayerContentOnExit = retainPlayerContentOnExit,
+        detachedWindowRenderer = detachedWindowRenderer,
+        mpvLogStore = mpvLogStore,
+        playerDiskCacheDirectoryPath = playerDiskCacheDirectoryPath,
+        startupProbe = startupProbe,
+    )
 }
 
 @OptIn(coil3.annotation.ExperimentalCoilApi::class)
