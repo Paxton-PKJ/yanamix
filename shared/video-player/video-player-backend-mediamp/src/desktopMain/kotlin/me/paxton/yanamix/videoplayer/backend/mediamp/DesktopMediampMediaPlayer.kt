@@ -1,7 +1,9 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -150,11 +152,21 @@ internal class DesktopMediampMediaPlayer(
             instanceHandle = 0L,
         )
     }
-    private val enhancementCommandScope = CoroutineScope(SupervisorJob() + mediamp.mainDispatcher)
+    private val enhancementExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        reportEnhancementFailure("background", throwable)
+    }
+    private val enhancementCommandScope = CoroutineScope(
+        SupervisorJob() + mediamp.mainDispatcher + enhancementExceptionHandler,
+    )
 
     override val videoEnhancementMode: VideoEnhancementMode
         get() = enhancementController.mode
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        reportBackgroundScopeFailure(throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + scopeExceptionHandler)
     private val commandMutex = Mutex()
 
     /**
@@ -266,35 +278,96 @@ internal class DesktopMediampMediaPlayer(
      */
     private var statsOverlayClosed = false
 
-    override fun setVideoEnhancementViewport(width: Int, height: Int) {
+    private fun launchEnhancementCommand(
+        operation: String,
+        block: () -> Unit,
+    ) {
         enhancementCommandScope.launch {
+            try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: IllegalArgumentException) {
+                reportEnhancementFailure(operation, error)
+            } catch (error: IllegalStateException) {
+                reportEnhancementFailure(operation, error)
+            } catch (error: IOException) {
+                reportEnhancementFailure(operation, error)
+            }
+        }
+    }
+
+    private fun reportEnhancementFailure(operation: String, error: Throwable) {
+        val detail = error.message ?: error::class.qualifiedName
+        System.err.println("[Yanamix anime4k][error] $operation failed: $detail")
+        logSink.write(
+            rawLevel = MpvLogLevels.ERROR,
+            prefix = "yanamix/anime4k",
+            line = "$operation failed: $detail",
+            instanceHandle = 0L,
+        )
+        if (!isReleased()) {
+            emit(
+                PlayerEvent.ActionFailed(
+                    PlayerError.BackendFailure(
+                        message = "Desktop video enhancement $operation failed.",
+                        cause = detail,
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun reportBackgroundScopeFailure(error: Throwable) {
+        val detail = error.message ?: error::class.qualifiedName
+        System.err.println("[Yanamix mediamp][error] uncaught background coroutine failure: $detail")
+        logSink.write(
+            rawLevel = MpvLogLevels.ERROR,
+            prefix = "yanamix/mediamp",
+            line = "uncaught background coroutine failure: $detail",
+            instanceHandle = 0L,
+        )
+        if (!isReleased()) {
+            emit(
+                PlayerEvent.ErrorOccurred(
+                    PlayerError.BackendFailure(
+                        message = "Desktop MediaMP background coroutine failed.",
+                        cause = detail,
+                    ),
+                ),
+            )
+        }
+    }
+
+    override fun setVideoEnhancementViewport(width: Int, height: Int) {
+        launchEnhancementCommand("setViewport") {
             if (!isReleased()) enhancementController.setViewport(width, height)
         }
     }
 
     override fun setVideoEnhancementVideoSize(width: Int?, height: Int?) {
-        enhancementCommandScope.launch {
+        launchEnhancementCommand("setVideoSize") {
             if (!isReleased()) enhancementController.setVideoSize(width, height)
         }
     }
 
     private fun setVideoEnhancementVideoSizeForEpoch(epochId: Long, width: Int?, height: Int?) {
-        enhancementCommandScope.launch {
+        launchEnhancementCommand("setVideoSize") {
             if (loadEpoch.ownsActive(epochId)) enhancementController.setVideoSize(width, height)
         }
     }
 
     override fun setVideoEnhancementMode(mode: VideoEnhancementMode) {
-        enhancementCommandScope.launch {
+        launchEnhancementCommand("setMode") {
             if (!isReleased()) enhancementController.setMode(mode)
         }
     }
 
     init {
-        enhancementCommandScope.launch {
+        launchEnhancementCommand("setMode") {
             if (!isReleased()) enhancementController.setMode(enhancementMode)
         }
-        enhancementCommandScope.launch {
+        launchEnhancementCommand("setVideoSize") {
             if (!isReleased() && loadEpoch.current == null && !loadEpoch.loading) {
                 enhancementController.setVideoSize(null, null)
             }
@@ -462,6 +535,7 @@ internal class DesktopMediampMediaPlayer(
         val openJob = ready.openJob
 
         var setMediaDataReturned = false
+        var supersededStopAttempted = false
         try {
             beforeOpenForTest?.invoke(epochId, newSession.uri)
             if (!loadEpoch.owns(epochId)) {
@@ -486,8 +560,12 @@ internal class DesktopMediampMediaPlayer(
                 if (isReleased() || !loadEpoch.owns(epochId)) {
                     // 若底层 setMediaData 忽略取消并在 stop() 之后（无新代际）正常返回，补一次停播避免后台泄漏播放。
                     if (!isReleased() && loadEpoch.current == null) {
-                        runCatching { onMachineThread { mediamp.stopPlayback() } }
+                        supersededStopAttempted = true
+                        withContext(NonCancellable) {
+                            stopSupersededPlaybackLogged()
+                        }
                     }
+                    currentCoroutineContext().ensureActive()
                     return@withLock supersededLoadFailure(newSession.mediaId)
                 }
                 currentMedia = media
@@ -531,10 +609,11 @@ internal class DesktopMediampMediaPlayer(
                                 ),
                             )
                         }
-                    } else if (setMediaDataReturned && !isReleased() && loadEpoch.current == null) {
+                    } else if (setMediaDataReturned && !supersededStopAttempted && !isReleased() && loadEpoch.current == null) {
                         // 底层 setMediaData 忽略取消并正常返回，但退出 withContext(openJob) 时因 stop() 已取消
                         // openJob 而抛 CancellationException：此时无新代际接管，补一次停播避免后台泄漏播放。
-                        runCatching { onMachineThread { mediamp.stopPlayback() } }
+                        supersededStopAttempted = true
+                        stopSupersededPlaybackLogged()
                     }
                 }
             }
@@ -584,6 +663,25 @@ internal class DesktopMediampMediaPlayer(
                 cause = cause?.let { it.message ?: it::class.qualifiedName },
             ),
         )
+
+    private suspend fun stopSupersededPlaybackLogged() {
+        try {
+            onMachineThread { mediamp.stopPlayback() }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val detail = error.message ?: error::class.qualifiedName
+            System.err.println(
+                "[Yanamix mediamp][warn] failed to stop superseded playback after setMediaData returned: $detail",
+            )
+            logSink.write(
+                rawLevel = MpvLogLevels.WARN,
+                prefix = "yanamix/mediamp",
+                line = "failed to stop superseded playback after setMediaData returned: $detail",
+                instanceHandle = 0L,
+            )
+        }
+    }
 
     // ------------------------------------------------------- playback control
 

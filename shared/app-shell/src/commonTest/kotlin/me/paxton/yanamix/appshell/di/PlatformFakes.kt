@@ -112,7 +112,7 @@ class FakePlatformServices(
     override val crashReporter: CrashReporter,
 ) : PlatformServices
 
-val platformFakeModule = module {
+val platformFakeModule get() = module {
     singleOf(::FakeTokenStore) bind TokenStore::class
     singleOf(::FakeSettingsStore) bind SettingsStore::class
     // Constructor DSL resolves even optional arguments from Koin; use the fake's default tag here.
