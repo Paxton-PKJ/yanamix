@@ -21187,11 +21187,23 @@ class CachingMediaRepositoryTest {
         assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${episodeId.value}'"))
         assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = '${episodeId.value}' AND source_key = '$detailEpisodesKey'"))
 
-        // Clear parent series detail (and its detail-ref index), membership row, and pending operation, then run GC via membership sync.
-        fixture.driver.execute(null, "DELETE FROM CachedMediaDetail WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
-        fixture.driver.execute(null, "DELETE FROM CachedMediaDetailRef WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        // Remove membership row and pending operation while parent series detail + CachedMediaDetailRef (#36) still exist.
+        // synchronizeLibraryMembership's runScopeMediaGc must keep the materialized episode alive via CachedMediaDetailRef.
         fixture.driver.execute(null, "DELETE FROM CachedMediaLibraryMembership WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
         fixture.driver.execute(null, "DELETE FROM PendingOperation WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${episodeId.value}'"),
+            "CachedMediaDetailRef (#36) must keep materialized episode alive during membership GC",
+        )
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = '${episodeId.value}'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = '${episodeId.value}'"))
+
+        // Clear parent series detail (and its detail-ref index), then run GC via membership sync.
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetail WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
+        fixture.driver.execute(null, "DELETE FROM CachedMediaDetailRef WHERE server_id = '${serverId.value}' AND user_id = '${userId.value}'", 0, null)
         assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
 
         assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = '${episodeId.value}'"))

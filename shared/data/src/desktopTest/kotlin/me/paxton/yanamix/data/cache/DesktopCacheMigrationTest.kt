@@ -613,9 +613,11 @@ class DesktopCacheMigrationTest {
     }
 
     /**
-     * 13→14 迁移：删除历史非快照写入残留的 `membership:%:user` 与 `detail-episodes:%` 行
-     * （同时覆盖 `CachedQueryResult` 与 `CacheMetadata`），保留普通查询快照与无 `:user` 后缀的
-     * `membership:<server>:<user>` 键。
+     * 13→14 迁移：按行所属 `(server_id, user_id)` 精确删除历史非快照写入残留的
+     * `membership:<server_id>:<user_id>:user` 与 `detail-episodes:<server_id>:<user_id>:<seriesId>` 行
+     * （同时覆盖 `CachedQueryResult` 与 `CacheMetadata`），保留普通查询快照、无额外 `:user` 后缀的
+     * `membership:<server>:<user>`（包括 `user_id = 'user'` 时的 `membership:server-1:user`）
+     * 以及不匹配当前行 scope 前缀的键。
      */
     @Test
     fun migrationThirteenPurgesLegacyNonSnapshotQueryResultsAndMetadata() {
@@ -631,7 +633,10 @@ class DesktopCacheMigrationTest {
                 """
                 INSERT INTO CachedQueryResult (cache_key, media_id, server_id, user_id, position)
                 VALUES ('membership:server-1:user-1:user', 'media-pinned-membership', 'server-1', 'user-1', 0),
+                       ('membership:server-1:user:user', 'media-pinned-literal-user', 'server-1', 'user', 0),
+                       ('membership:server-1:user', 'media-plain-literal-user', 'server-1', 'user', 0),
                        ('detail-episodes:server-1:user-1:series-1', 'episode-pinned-detail', 'server-1', 'user-1', 0),
+                       ('detail-episodes:server-2:user-2:series-1', 'episode-other-scope-key', 'server-1', 'user-1', 0),
                        ('browse:v8:server-1:user-1:lib-1', 'media-browse', 'server-1', 'user-1', 0),
                        ('favorites:v2:server-1:user-1:', 'media-fav', 'server-1', 'user-1', 0)
                 """.trimIndent(),
@@ -643,7 +648,10 @@ class DesktopCacheMigrationTest {
                 """
                 INSERT INTO CacheMetadata (cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)
                 VALUES ('membership:server-1:user-1:user', 'server-1', 'user-1', 'membership:server-1:user-1:user', 100),
+                       ('membership:server-1:user:user', 'server-1', 'user', 'membership:server-1:user:user', 100),
+                       ('membership:server-1:user', 'server-1', 'user', 'membership', 100),
                        ('detail-episodes:server-1:user-1:series-1', 'server-1', 'user-1', 'detail-episodes:server-1:user-1:series-1', 101),
+                       ('detail-episodes:server-2:user-2:series-1', 'server-1', 'user-1', 'detail-episodes:server-2:user-2:series-1', 101),
                        ('membership:server-1:user-1', 'server-1', 'user-1', 'membership', 102),
                        ('browse:v8:server-1:user-1:lib-1', 'server-1', 'user-1', 'browse', 103),
                        ('favorites:v2:server-1:user-1:', 'server-1', 'user-1', 'favorites', 104)
@@ -657,28 +665,78 @@ class DesktopCacheMigrationTest {
             assertEquals(14L, driver.singleLong("PRAGMA user_version"))
             assertEquals(
                 0L,
-                driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key LIKE 'membership:%:user'"),
-                "升级后 membership:%:user 的 CachedQueryResult 行必须删除",
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'membership:server-1:user-1:user' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "升级后 membership:server-1:user-1:user 的 CachedQueryResult 行必须删除",
             )
             assertEquals(
                 0L,
-                driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key LIKE 'detail-episodes:%'"),
-                "升级后 detail-episodes:% 的 CachedQueryResult 行必须删除",
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'membership:server-1:user:user' AND server_id = 'server-1' AND user_id = 'user'",
+                ),
+                "升级后 user_id='user' 对应的伪快照键 membership:server-1:user:user 必须删除",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'membership:server-1:user' AND server_id = 'server-1' AND user_id = 'user'",
+                ),
+                "无额外 :user 后缀、实际 user_id 为 user 的普通键 membership:server-1:user 不得被误删",
             )
             assertEquals(
                 0L,
-                driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key LIKE 'membership:%:user'"),
-                "升级后 membership:%:user 的 CacheMetadata 行必须删除",
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'detail-episodes:server-1:user-1:series-1' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "升级后匹配当前 scope 的 detail-episodes CachedQueryResult 行必须删除",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'detail-episodes:server-2:user-2:series-1' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "不匹配行所属 scope 前缀的 detail-episodes CachedQueryResult 键不得被误删",
             )
             assertEquals(
                 0L,
-                driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key LIKE 'detail-episodes:%'"),
-                "升级后 detail-episodes:% 的 CacheMetadata 行必须删除",
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'membership:server-1:user-1:user' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "升级后 membership:server-1:user-1:user 的 CacheMetadata 行必须删除",
             )
             assertEquals(
-                2L,
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'membership:server-1:user:user' AND server_id = 'server-1' AND user_id = 'user'",
+                ),
+                "升级后 user_id='user' 对应的伪快照 CacheMetadata 行必须删除",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'membership:server-1:user' AND server_id = 'server-1' AND user_id = 'user'",
+                ),
+                "无额外 :user 后缀、实际 user_id 为 user 的普通 CacheMetadata 键 membership:server-1:user 不得被误删",
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'detail-episodes:server-1:user-1:series-1' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "升级后匹配当前 scope 的 detail-episodes CacheMetadata 行必须删除",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'detail-episodes:server-2:user-2:series-1' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "不匹配行所属 scope 前缀的 detail-episodes CacheMetadata 键不得被误删",
+            )
+            assertEquals(
+                4L,
                 driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult"),
-                "普通 browse/favorites 查询快照必须保留",
+                "普通 browse/favorites、非目标 scope 剧集键及普通 membership:server-1:user 必须保留",
             )
             assertEquals(
                 1L,
