@@ -15,7 +15,22 @@ import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.videoplayer.backend.mediamp.MediampVideoSurface
 
+internal fun shouldUseLightSystemBars(
+    isDarkTheme: Boolean,
+    fullscreen: Boolean,
+): Boolean = !isDarkTheme && !fullscreen
+
+internal fun fullscreenRequestedOrientation(fullscreen: Boolean): Int =
+    if (fullscreen) {
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    } else {
+        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
 class MainActivity : ComponentActivity() {
+    private var isDarkTheme: Boolean = false
+    private var isFullscreen: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -36,12 +51,27 @@ class MainActivity : ComponentActivity() {
                         onBack = onBack,
                     )
                 },
-                // 移动端全屏语义：沉浸式隐藏系统栏 + 锁横屏；退出时恢复系统栏与自动方向。
+                onDarkThemeChanged = { darkTheme ->
+                    isDarkTheme = darkTheme
+                    applySystemBarAppearance()
+                },
+                // 移动端全屏语义：沉浸式隐藏系统栏 + 双向传感器横屏；退出时恢复系统栏、图标对比度与自动方向。
                 onPlayerFullscreenChanged = { fullscreen ->
+                    isFullscreen = fullscreen
                     applyFullscreen(fullscreen)
                 },
             )
         }
+    }
+
+    private fun applySystemBarAppearance() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        val useLightBars = shouldUseLightSystemBars(
+            isDarkTheme = isDarkTheme,
+            fullscreen = isFullscreen,
+        )
+        controller.isAppearanceLightStatusBars = useLightBars
+        controller.isAppearanceLightNavigationBars = useLightBars
     }
 
     private fun applyFullscreen(fullscreen: Boolean) {
@@ -50,10 +80,10 @@ class MainActivity : ComponentActivity() {
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+        requestedOrientation = fullscreenRequestedOrientation(fullscreen)
+        applySystemBarAppearance()
     }
 }
