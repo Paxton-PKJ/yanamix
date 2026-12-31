@@ -375,6 +375,11 @@ private fun AppShell(
     val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
+    ObserveAppSessionRestore(
+        serverRepo = serverRepo,
+        activeServer = activeServer,
+        aggregationEnabled = aggregationEnabled,
+    )
 
     // 全局主题由 ResolvedYanamixTheme 解析，场景主题只处理当前页面的取色与过渡。
     val sceneTheme = rememberAppSceneTheme(
