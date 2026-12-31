@@ -63,10 +63,6 @@ sealed interface DomainErrorCode {
         val iconName: String? = null,
     ) : DomainErrorCode
 
-    data class IconPackTooManyIcons(
-        val maxIcons: Int,
-    ) : DomainErrorCode
-
     data class IconPackPayloadTooLarge(
         val maxBytes: Long,
     ) : DomainErrorCode

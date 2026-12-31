@@ -850,19 +850,6 @@ class RealIconPackRepository(
                 ),
             )
         }
-        if (remotePack.icons.size > MAX_ICON_COUNT) {
-            logDiagnostic(
-                LogLevel.Warning,
-                "parse_pack",
-                "status=rejected; reason=too_many_icons; count=${remotePack.icons.size}; max=$MAX_ICON_COUNT",
-            )
-            return DomainResult.Failure(
-                DomainError.Validation(
-                    message = "Icon pack exceeds the maximum of $MAX_ICON_COUNT icons.",
-                    code = DomainErrorCode.IconPackTooManyIcons(MAX_ICON_COUNT),
-                ),
-            )
-        }
         val icons = remotePack.icons.map { remoteIcon ->
             val iconName = remoteIcon.name.trim().ifBlank {
                 return DomainResult.Failure(
@@ -1351,8 +1338,7 @@ class RealIconPackRepository(
         private const val iconPacksKey = "iconPacks.v1"
         const val DEFAULT_MAX_CONCURRENT_DOWNLOADS: Int = 4
         // Security bounds for untrusted remote icon packs (SSRF & unbounded download DoS mitigation):
-        // cap manifest size (1 MiB), individual icon image size (5 MiB), icon count (500), and redirect hops (5).
-        const val MAX_ICON_COUNT: Int = 500
+        // cap manifest size (1 MiB), individual icon image size (5 MiB), and redirect hops (5).
         const val MAX_MANIFEST_BYTES: Long = 1L * 1024L * 1024L
         const val MAX_ICON_BYTES: Long = 5L * 1024L * 1024L
         const val MAX_REDIRECT_HOPS: Int = 5

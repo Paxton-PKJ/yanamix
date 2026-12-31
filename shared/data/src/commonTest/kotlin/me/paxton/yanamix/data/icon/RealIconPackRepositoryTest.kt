@@ -2947,20 +2947,30 @@ class RealIconPackRepositoryTest {
     }
 
     @Test
-    fun importRejectsManifestExceedingMaxIconCount() = runTest {
-        val excessiveIcons = (1..(RealIconPackRepository.MAX_ICON_COUNT + 1)).map { idx ->
+    fun importAllowsManifestWithMoreThanFiveHundredValidIconsWithinByteLimit() = runTest {
+        val largeIconCount = 501
+        val icons = (1..largeIconCount).map { idx ->
             "icon-$idx" to "https://cdn.example.test/icon-$idx.png"
         }
+        val manifestJson = packJson(*icons.toTypedArray())
+        assertTrue(
+            manifestJson.encodeToByteArray().size.toLong() < RealIconPackRepository.MAX_MANIFEST_BYTES,
+            "Test manifest should remain well below MAX_MANIFEST_BYTES",
+        )
+        val targetIconUrl = icons.last().second
         val client = iconPackHttpClient(
-            packJson = { packJson(*excessiveIcons.toTypedArray()) },
-            imageBytes = emptyMap(),
+            packJson = { manifestJson },
+            imageBytes = mapOf(targetIconUrl to byteArrayOf(7, 8, 9)),
         )
         try {
             val repository = repository(MemorySettingsStore(), MemoryFileSystem(), client)
-            val result = repository.importOrUpdate(rawPackUrl)
-            val failure = assertIs<DomainResult.Failure>(result)
-            val error = assertIs<DomainError.Validation>(failure.error)
-            assertEquals(DomainErrorCode.IconPackTooManyIcons(RealIconPackRepository.MAX_ICON_COUNT), error.code)
+            val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+            assertEquals(largeIconCount, imported.icons.size)
+
+            val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(targetIconUrl)))
+            assertEquals(largeIconCount, cached.icons.size)
+            assertEquals(1, cached.icons.count { it.localFilePath.isNotBlank() })
+            assertTrue(cached.icons.last().localFilePath.isNotBlank())
         } finally {
             client.close()
         }

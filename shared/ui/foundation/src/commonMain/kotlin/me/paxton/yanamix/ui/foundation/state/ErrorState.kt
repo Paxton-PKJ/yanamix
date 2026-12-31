@@ -72,7 +72,6 @@ fun DomainError.toUiText(): UiText = when (val errorCode = code) {
     DomainErrorCode.ServerStorageFailure,
     is DomainErrorCode.IconPackIconNotFound,
     is DomainErrorCode.IconPackInvalidIconUrl,
-    is DomainErrorCode.IconPackTooManyIcons,
     is DomainErrorCode.IconPackPayloadTooLarge,
     DomainErrorCode.MembershipMissingHttpDate,
     DomainErrorCode.MembershipIncompletePage,

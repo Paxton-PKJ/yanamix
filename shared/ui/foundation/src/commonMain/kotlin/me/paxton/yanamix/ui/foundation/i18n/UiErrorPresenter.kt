@@ -94,8 +94,6 @@ fun presentDomainErrorCode(
                 if (iconName != null) "Icon \"$iconName\" has an invalid or disallowed image URL." else "Icon has an invalid or disallowed image URL."
             }
         }
-        is DomainErrorCode.IconPackTooManyIcons ->
-            if (isChinese) "图标包包含的图标数量超出上限（最多 ${code.maxIcons} 个）。" else "Icon pack exceeds the maximum of ${code.maxIcons} icons."
         is DomainErrorCode.IconPackPayloadTooLarge ->
             if (isChinese) "图标包或图标文件体积超出允许上限。" else "Icon pack or icon file exceeds the maximum allowed size."
         is DomainErrorCode.IconPackRequestFailed -> {

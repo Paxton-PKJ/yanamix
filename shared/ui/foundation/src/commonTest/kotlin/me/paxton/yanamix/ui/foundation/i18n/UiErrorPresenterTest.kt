@@ -87,7 +87,6 @@ class UiErrorPresenterTest {
             DomainErrorCode.IconPackMissingIconUrl("emby"),
             DomainErrorCode.IconPackInvalidIconUrl("emby"),
             DomainErrorCode.IconPackInvalidIconUrl(null),
-            DomainErrorCode.IconPackTooManyIcons(500),
             DomainErrorCode.IconPackPayloadTooLarge(1024 * 1024),
             DomainErrorCode.IconPackRequestFailed(httpStatusCode = 404),
             DomainErrorCode.IconPackRequestFailed(httpStatusCode = null),
