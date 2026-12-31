@@ -66,9 +66,16 @@ class MediampUrlSecurityTest {
         val unsafeUris = listOf(
             "",
             "file://evil.example.test/share/video.mkv",
+            "file:////evil.example.test/share/video.mkv",
+            "file:///\\evil.example.test\\share\\video.mkv",
             "file:///",
             "av://lavfi:",
             "av://other:source",
+            "lavfi://testsrc2",
+            "mpv://test",
+            "javascript:alert(1)",
+            "content://media/external/video/1",
+            "smb://evil.example.test/share/video.mkv",
             "data://text/plain;base64,SGVsbG8=",
             "ftp://emby.example.test/video.mkv",
             "//evil.example.test/video.mkv",
@@ -434,6 +441,24 @@ class MediampUrlSecurityTest {
                     select = true,
                 ),
             )
+            listOf(
+                "file:////evil.example.test/share/sub.srt",
+                "file:///\\evil.example.test\\share\\sub.srt",
+                "\\\\evil.example.test\\share\\sub.srt",
+                "/\\evil.example.test\\share\\sub.srt",
+                "smb://evil.example.test/share/sub.srt",
+            ).forEach { uncOrRemoteSub ->
+                assertFalse(
+                    player.addExternalSubtitle(
+                        url = uncOrRemoteSub,
+                        sourceUri = lavfiSource.uri,
+                        title = "unc-sub",
+                        language = "eng",
+                        select = true,
+                    ),
+                    "Synthetic/local source must reject UNC or remote subtitle path: $uncOrRemoteSub",
+                )
+            }
             assertFalse(
                 player.addExternalSubtitle(
                     url = localWinSub.url!!,

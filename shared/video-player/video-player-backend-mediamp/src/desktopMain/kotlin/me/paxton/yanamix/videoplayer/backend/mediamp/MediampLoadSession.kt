@@ -51,13 +51,19 @@ internal fun parseDesktopMediampSourceTarget(rawUri: String): DesktopMediampSour
     parseMediampHttpOrigin(rawUri)?.let { origin ->
         return DesktopMediampSourceTarget.Http(origin)
     }
-    if (rawUri.startsWith("file:///", ignoreCase = true) && rawUri.length > "file:///".length) {
+    if (rawUri.startsWith("file:///", ignoreCase = true) && isSafeLocalFileUriPath(rawUri.substring("file:///".length))) {
         return DesktopMediampSourceTarget.LocalFile
     }
     if (rawUri.startsWith("av://lavfi:", ignoreCase = true) && rawUri.length > "av://lavfi:".length) {
         return DesktopMediampSourceTarget.LavfiSynthetic
     }
     return null
+}
+
+private fun isSafeLocalFileUriPath(pathAfterTripleSlash: String): Boolean {
+    if (pathAfterTripleSlash.isEmpty()) return false
+    // Reject UNC/SMB authority bypasses such as file:////host/share or file:///\host\share.
+    return pathAfterTripleSlash[0] != '/' && pathAfterTripleSlash[0] != '\\'
 }
 
 internal fun isAllowedDesktopExternalSubtitle(
@@ -77,9 +83,9 @@ private fun isValidDesktopLocalSubtitlePath(rawPath: String): Boolean {
         if (ch < ' ' || ch == '\u007F') return false
     }
     if (rawPath.startsWith("file:///", ignoreCase = true)) {
-        return rawPath.length > "file:///".length
+        return isSafeLocalFileUriPath(rawPath.substring("file:///".length))
     }
-    if (rawPath.startsWith("//") || rawPath.contains("://")) return false
+    if (rawPath.startsWith("//") || rawPath.startsWith("/\\") || rawPath.contains("://")) return false
     val isWindowsDrivePath = rawPath.length >= 3 &&
         (rawPath[0] in 'A'..'Z' || rawPath[0] in 'a'..'z') &&
         rawPath[1] == ':' &&
