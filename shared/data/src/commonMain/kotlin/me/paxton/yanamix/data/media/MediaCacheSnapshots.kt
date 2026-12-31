@@ -12,6 +12,7 @@ import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -19,6 +20,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
@@ -60,11 +64,26 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 
 internal class MediaCacheSnapshots(
-    sqlCacheLifecycle: SqlCacheLifecycle,
+    private val sqlCacheLifecycle: SqlCacheLifecycle,
     private val storageContext: CoroutineContext,
 ) {
     private val cache = sqlCacheLifecycle.sqlCache
     private val json = cachedMediaJson
+    private val decodedDetailCache = MutableStateFlow<Map<CacheScope, ScopeDecodedDetailCache>>(emptyMap())
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private val watchHistoryDetailDecodeCount = AtomicInt(0)
+
+    internal fun cachedDecodedDetailIdsForTest(scope: CacheScope): Set<String> =
+        decodedDetailCache.value[scope]?.entries?.keys.orEmpty()
+
+    @OptIn(ExperimentalAtomicApi::class)
+    internal fun watchHistoryDetailDecodeCountForTest(): Int = watchHistoryDetailDecodeCount.load()
+
+    @OptIn(ExperimentalAtomicApi::class)
+    internal fun resetWatchHistoryDetailDecodeCountForTest() {
+        watchHistoryDetailDecodeCount.store(0)
+    }
 
     internal fun readCachedLibraries(scope: CacheScope, cacheKey: String): CacheRead<List<LibrarySummary>> {
         val rows = cache.cachedLibraryQueries.selectReactiveSnapshotByKey(
@@ -220,6 +239,7 @@ internal class MediaCacheSnapshots(
         return readDerivedItems(scope, query, cacheKey, kind, memberIds)
     }
 
+    @OptIn(ExperimentalAtomicApi::class)
     private fun readDerivedItems(
         scope: CacheScope,
         query: MediaQuery,
@@ -227,8 +247,24 @@ internal class MediaCacheSnapshots(
         kind: DerivedListKind,
         memberIds: List<MediaId>,
     ): CacheRead<List<MediaItem>> {
-        val lastLoadedAtEpochMs = derivedLastLoadedAt(scope) ?: return CacheRead.Miss
-        if (memberIds.isEmpty()) return CacheRead.Hit(emptyList(), lastLoadedAtEpochMs)
+        val readGeneration = sqlCacheLifecycle.currentReadGeneration(scope)
+        val lastLoadedAtEpochMs = derivedLastLoadedAt(scope)
+        if (lastLoadedAtEpochMs == null) {
+            if (kind == DerivedListKind.WatchHistory || readGeneration.isClearing) {
+                evictScopeDecodedDetails(scope)
+            } else {
+                evictScopeDecodedDetailsIfStale(scope, readGeneration)
+            }
+            return CacheRead.Miss
+        }
+        if (memberIds.isEmpty()) {
+            if (kind == DerivedListKind.WatchHistory) {
+                evictScopeDecodedDetails(scope)
+            } else {
+                evictScopeDecodedDetailsIfStale(scope, readGeneration)
+            }
+            return CacheRead.Hit(emptyList(), lastLoadedAtEpochMs)
+        }
         // P5n .2f-b：批量读摘要（`3⌈N/900⌉ + 3` 条语句），替代此前每个成员 3 条的逐条读。
         // 判定顺序仍按 memberIds 的原顺序遍历，故首个损坏/缺行的成员决定返回哪条 Corrupt——
         // 与逐条读时「读到第一个坏的就 return」逐字等价，reason 文本也不变。
@@ -243,35 +279,93 @@ internal class MediaCacheSnapshots(
         val candidates = memberItems.associateBy { it.ref }.toMutableMap()
         if (kind == DerivedListKind.WatchHistory) {
             val seriesById = memberItems.filter { it.type == MediaType.Series }.associateBy { it.ref.mediaId.value }
-            if (seriesById.isNotEmpty()) {
+            if (seriesById.isEmpty()) {
+                evictScopeDecodedDetails(scope)
+            } else {
                 // ADR-0069 §4.1: only already-opened series contribute episode context. Top-level
                 // Movie/Series membership is not an episode enumeration, and detail owns this blob.
-                val detailRows = cache.cachedMediaDetailQueries
-                    .selectByScope(scope.serverId.value, scope.userId.value)
-                    .executeAsList().filter { it.media_id in seriesById }
-                // P5n .2f-b：先把所有已开剧集的 payload 解出来，再**一次**批量读它们涉及的全部
-                // 用户态，替代此前「每个 Series 一条 selectEffectiveUserStates」的 O(Series 数)。
-                // 解码顺序与下方消费顺序同为 detailRows 顺序，故首个 Corrupt 仍是同一条。
-                // 解码本身不发 SQL（decodeCachedDetail 只做 JSON 反序列化），提前解不改变语句数。
-                val decodedByMediaId = LinkedHashMap<String, CacheRead.Hit<DecodedMediaDetail>>(detailRows.size)
-                detailRows.forEach { row ->
-                    val series = seriesById.getValue(row.media_id)
+                val cachedScope = decodedDetailCache.value[scope]
+                val reusableEntries = if (!readGeneration.isClearing && cachedScope?.generation == readGeneration) {
+                    cachedScope.entries
+                } else {
+                    if (cachedScope != null) evictScopeDecodedDetails(scope)
+                    emptyMap()
+                }
+                val seriesIds = seriesById.keys.sorted()
+                val metadataRows = seriesIds.selectInBatches { batch ->
+                    cache.cachedMediaDetailQueries
+                        .selectMetadataByIds(scope.serverId.value, scope.userId.value, batch)
+                        .executeAsList()
+                }.sortedBy { it.media_id }
+
+                val idsToFetch = mutableListOf<String>()
+                var validMetadataCount = 0
+                metadataRows.forEach { meta ->
+                    if (meta.payload_version != CachedMediaDetailPayload.VERSION) return@forEach
+                    validMetadataCount++
+                    val cached = reusableEntries[meta.media_id]
+                    if (cached == null ||
+                        cached.payloadVersion != meta.payload_version ||
+                        cached.cachedAtEpochMs != meta.cached_at_epoch_ms
+                    ) {
+                        idsToFetch += meta.media_id
+                    }
+                }
+
+                val fetchedRowsById = if (idsToFetch.isEmpty()) {
+                    emptyMap()
+                } else {
+                    idsToFetch.selectInBatches { batch ->
+                        cache.cachedMediaDetailQueries
+                            .selectByIds(scope.serverId.value, scope.userId.value, batch)
+                            .executeAsList()
+                    }.associateBy { it.media_id }
+                }
+
+                // 解码顺序按 media_id 升序（与 CachedMediaDetail 主键扫描序一致），故首个 Corrupt
+                // 与全表扫描时逐字相同；未变化剧集直接复用内存解码结果，跳过 JSON 反序列化。
+                val decodedByMediaId = LinkedHashMap<String, CacheRead.Hit<DecodedMediaDetail>>(validMetadataCount)
+                val newlyDecoded = LinkedHashMap<String, CachedDecodedMediaDetail>(idsToFetch.size)
+                metadataRows.forEach { meta ->
+                    if (meta.payload_version != CachedMediaDetailPayload.VERSION) return@forEach
+                    val cached = reusableEntries[meta.media_id]
+                    if (cached != null &&
+                        cached.payloadVersion == meta.payload_version &&
+                        cached.cachedAtEpochMs == meta.cached_at_epoch_ms
+                    ) {
+                        decodedByMediaId[meta.media_id] = CacheRead.Hit(cached.decoded, cached.cachedAtEpochMs)
+                        return@forEach
+                    }
+                    val series = seriesById.getValue(meta.media_id)
+                    val row = fetchedRowsById[meta.media_id]
+                    if (row != null && row.payload_version == CachedMediaDetailPayload.VERSION) {
+                        watchHistoryDetailDecodeCount.fetchAndAdd(1)
+                    }
                     when (val read = decodeCachedDetail(row, series.ref)) {
-                        is CacheRead.Hit -> decodedByMediaId[row.media_id] = read
-                        // An old payload version is unavailable context, as on the detail read path.
+                        is CacheRead.Hit -> {
+                            val fetchedRow = requireNotNull(row)
+                            decodedByMediaId[meta.media_id] = read
+                            newlyDecoded[meta.media_id] = CachedDecodedMediaDetail(
+                                payloadVersion = fetchedRow.payload_version,
+                                cachedAtEpochMs = fetchedRow.cached_at_epoch_ms,
+                                decoded = read.value,
+                            )
+                        }
+                        // An old payload version or concurrently removed row is unavailable context.
                         CacheRead.Miss -> Unit
                         is CacheRead.Corrupt -> return read
                     }
                 }
+
                 // 传给 toCacheRead 的是所有剧集用户态的**并集**。这不改变任何一份详情的还原结果：
                 // CachedMediaDetailPayload.toDomain 只按 id 做键查（`userStates[mediaId.value]`、
                 // `userStates[id]`），从不遍历该 map、也不看它的大小，故超集与精确集等价。
                 val batchedUserStates = cache.readEffectiveUserStates(
                     scope, decodedByMediaId.values.flatMap { it.value.mediaIds },
                 )
-                detailRows.forEach { row ->
-                    val series = seriesById.getValue(row.media_id)
-                    val decoded = decodedByMediaId[row.media_id] ?: return@forEach
+                metadataRows.forEach { meta ->
+                    val series = seriesById.getValue(meta.media_id)
+                    val decoded = decodedByMediaId[meta.media_id] ?: return@forEach
                     val detail = when (
                         val read = decoded.value.toCacheRead(
                             scope, series.ref, batchedUserStates, decoded.lastLoadedAtEpochMs,
@@ -296,22 +390,24 @@ internal class MediaCacheSnapshots(
                         }
                     }
                 }
+
+                val retainedMediaIds = decodedByMediaId.keys
+                val needsPruning = cachedScope != null &&
+                    (cachedScope.generation != readGeneration || cachedScope.entries.keys.any { it !in retainedMediaIds })
+                val needsScopeInit = cachedScope == null && retainedMediaIds.isNotEmpty()
+                if (newlyDecoded.isNotEmpty() || needsPruning || needsScopeInit) {
+                    updateScopeDecodedDetails(
+                        scope = scope,
+                        readGeneration = readGeneration,
+                        retainedMediaIds = retainedMediaIds,
+                        newlyDecoded = newlyDecoded,
+                    )
+                }
             }
         }
         val allItems = candidates.values.toList()
         val nextEpisodes = if (kind == DerivedListKind.WatchHistory) {
-            allItems
-                .filter { it.watchedState?.status == me.paxton.yanamix.domain.playback.WatchStatus.Watched && !it.hasResumeActivity() }
-                .groupBy { it.seriesRef }
-                .mapNotNull { (seriesRef, watched) ->
-                    val maxEpisode = watched.maxOfOrNull { it.episodeNumber ?: Int.MIN_VALUE } ?: return@mapNotNull null
-                    allItems.filter { candidate ->
-                        candidate.seriesRef == seriesRef &&
-                            (candidate.episodeNumber ?: Int.MIN_VALUE) > maxEpisode &&
-                            candidate.watchedState?.status != me.paxton.yanamix.domain.playback.WatchStatus.Watched
-                    }.minByOrNull { it.episodeNumber ?: Int.MAX_VALUE }
-                }
-                .toSet()
+            selectNextEpisodes(allItems)
         } else {
             emptySet()
         }
@@ -325,6 +421,111 @@ internal class MediaCacheSnapshots(
         val sorted = items.sortedWith(derivedComparator(query))
         val page = sorted.drop(query.page.offset).let { values -> query.page.limit?.let(values::take) ?: values }
         return CacheRead.Hit(page, lastLoadedAtEpochMs)
+    }
+
+    private fun selectNextEpisodes(allItems: List<MediaItem>): Set<MediaItem> {
+        val maxWatchedEpisodeBySeries = HashMap<MediaRef, Int>()
+        val unwatchedCandidatesBySeries = HashMap<MediaRef, MutableList<MediaItem>>()
+        for (item in allItems) {
+            val seriesRef = item.seriesRef ?: continue
+            val status = item.watchedState?.status
+            if (status == WatchStatus.Watched) {
+                if (!item.hasResumeActivity()) {
+                    val episodeNumber = item.episodeNumber ?: Int.MIN_VALUE
+                    val previous = maxWatchedEpisodeBySeries[seriesRef]
+                    if (previous == null || episodeNumber > previous) {
+                        maxWatchedEpisodeBySeries[seriesRef] = episodeNumber
+                    }
+                }
+            } else {
+                unwatchedCandidatesBySeries.getOrPut(seriesRef) { mutableListOf() }.add(item)
+            }
+        }
+        if (maxWatchedEpisodeBySeries.isEmpty()) return emptySet()
+        val nextEpisodes = HashSet<MediaItem>(maxWatchedEpisodeBySeries.size)
+        for ((seriesRef, maxEpisode) in maxWatchedEpisodeBySeries) {
+            val seriesCandidates = unwatchedCandidatesBySeries[seriesRef] ?: continue
+            var best: MediaItem? = null
+            var bestEpisodeNumber = Int.MAX_VALUE
+            for (candidate in seriesCandidates) {
+                val episodeNumber = candidate.episodeNumber ?: Int.MIN_VALUE
+                if (episodeNumber > maxEpisode && (best == null || episodeNumber < bestEpisodeNumber)) {
+                    best = candidate
+                    bestEpisodeNumber = episodeNumber
+                }
+            }
+            if (best != null) {
+                nextEpisodes += best
+            }
+        }
+        return nextEpisodes
+    }
+
+    private fun evictScopeDecodedDetails(scope: CacheScope) {
+        if (scope !in decodedDetailCache.value) return
+        decodedDetailCache.update { current ->
+            if (scope !in current) current else current - scope
+        }
+    }
+
+    private fun evictScopeDecodedDetailsIfStale(
+        scope: CacheScope,
+        readGeneration: SqlCacheLifecycle.ReadGeneration,
+    ) {
+        val cachedScope = decodedDetailCache.value[scope] ?: return
+        if (readGeneration.isClearing || cachedScope.generation != readGeneration) {
+            evictScopeDecodedDetails(scope)
+        }
+    }
+
+    private fun updateScopeDecodedDetails(
+        scope: CacheScope,
+        readGeneration: SqlCacheLifecycle.ReadGeneration,
+        retainedMediaIds: Set<String>,
+        newlyDecoded: Map<String, CachedDecodedMediaDetail>,
+    ) {
+        if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+            evictScopeDecodedDetails(scope)
+            return
+        }
+        decodedDetailCache.update { current ->
+            val cleaned = LinkedHashMap<CacheScope, ScopeDecodedDetailCache>(current.size + 1)
+            for ((existingScope, existingCache) in current) {
+                if (existingScope == scope) continue
+                if (sqlCacheLifecycle.isCurrentReadGeneration(existingScope, existingCache.generation)) {
+                    cleaned[existingScope] = existingCache
+                }
+            }
+            if (!sqlCacheLifecycle.isCurrentReadGeneration(scope, readGeneration)) {
+                return@update cleaned
+            }
+            if (retainedMediaIds.isEmpty()) {
+                return@update cleaned
+            }
+            val existingScopeCache = current[scope]
+            val merged = LinkedHashMap<String, CachedDecodedMediaDetail>(retainedMediaIds.size)
+            if (existingScopeCache != null && existingScopeCache.generation == readGeneration) {
+                for ((mediaId, entry) in existingScopeCache.entries) {
+                    if (mediaId in retainedMediaIds) {
+                        merged[mediaId] = entry
+                    }
+                }
+            }
+            for ((mediaId, entry) in newlyDecoded) {
+                if (mediaId !in retainedMediaIds) continue
+                val existing = merged[mediaId]
+                if (existing == null ||
+                    existing.payloadVersion != entry.payloadVersion ||
+                    entry.cachedAtEpochMs >= existing.cachedAtEpochMs
+                ) {
+                    merged[mediaId] = entry
+                }
+            }
+            if (merged.isNotEmpty()) {
+                cleaned[scope] = ScopeDecodedDetailCache(generation = readGeneration, entries = merged)
+            }
+            cleaned
+        }
     }
 
     private fun MediaItem.hasResumeActivity(): Boolean {
@@ -902,6 +1103,17 @@ internal class MediaCacheSnapshots(
     private data class DecodedMediaDetail(
         val payload: CachedMediaDetailPayload,
         val mediaIds: List<String>,
+    )
+
+    private data class CachedDecodedMediaDetail(
+        val payloadVersion: Long,
+        val cachedAtEpochMs: Long,
+        val decoded: DecodedMediaDetail,
+    )
+
+    private data class ScopeDecodedDetailCache(
+        val generation: SqlCacheLifecycle.ReadGeneration,
+        val entries: Map<String, CachedDecodedMediaDetail>,
     )
 
     private data class DecodedPersonDetail(
