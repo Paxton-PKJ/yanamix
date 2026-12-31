@@ -8,7 +8,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 /**
  * Business-level acceptance assertions for [AppShellStrings] message templates on `dev`.
  *
- * Exercises the existing module-internal [appShellStrings] entry point under the current
+ * Exercises the existing module-internal [resolveAppShellStrings] entry point under the current
  * [AppLanguageSettings.lockedDisplayLanguage], covering 0/1/2 counts, positional argument
  * placement, and arguments containing `%` / format specifiers.
  */
@@ -16,7 +16,7 @@ class AppShellMessagesAcceptanceTest {
 
     @Test
     fun syncFailedSummaryAndSyncFailedCoverZeroOneTwoCounts() {
-        val strings = appShellStrings()
+        val strings = resolveAppShellStrings()
         assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
 
         assertEquals("有 0 条同步失败记录", strings.syncFailedSummary(0))
@@ -30,7 +30,7 @@ class AppShellMessagesAcceptanceTest {
 
     @Test
     fun parameterizedMessagesPlaceArgumentsAndPreservePercentSigns() {
-        val strings = appShellStrings()
+        val strings = resolveAppShellStrings()
         val detailWithPercent = "100% 超时 (%s / %d / %1\$s)"
         val serverNameWithPercent = "家庭影院 100% %s %1\$s"
 

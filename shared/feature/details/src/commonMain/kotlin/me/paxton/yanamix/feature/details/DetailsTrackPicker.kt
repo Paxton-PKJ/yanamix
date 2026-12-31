@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -51,6 +52,8 @@ import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 import me.paxton.yanamix.ui.mediaselect.versionTags
 import me.paxton.yanamix.ui.mediaselect.versionTitle
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 选轨胶囊 / 版本标签底色的主题着色浓度：从中性 surface 向 secondaryContainer 插值的比例
@@ -89,7 +92,6 @@ internal fun TrackSegmentedPicker(
     selectedSourceId: String?,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
     previewState: TrackPreviewState,
-    appDisplayLanguage: AppDisplayLanguage,
     selectedAudioTrackId: String?,
     selectedSubtitleTrackId: String?,
     /**
@@ -102,6 +104,7 @@ internal fun TrackSegmentedPicker(
     onSelectSubtitleTrack: (String?) -> Unit,
     fillWidth: Boolean,
     modifier: Modifier = Modifier,
+    appDisplayLanguage: AppDisplayLanguage = LocalAppDisplayLanguage.current,
 ) {
     // 有内容可显示（无论来自真协商还是本地缓存）就不画占位：占位是「什么都不知道」的表达，
     // 而此刻我们知道版本 / 音轨 / 字幕分别是什么，只是还不能让用户改（见 selectionEnabled）。
@@ -125,6 +128,11 @@ internal fun TrackSegmentedPicker(
         )
     } ?: emptyList()
 
+    val versionLabel = appStringResource(AppStrings.details_track_version)
+    val audioLabel = appStringResource(AppStrings.details_track_audio)
+    val subtitleLabel = appStringResource(AppStrings.details_track_subtitle)
+    val defaultLabel = appStringResource(AppStrings.details_track_default)
+    val offLabel = appStringResource(AppStrings.details_track_off)
     val readySegmentCount = (if (sources.isNotEmpty() && selectedSource != null) 1 else 0) +
         (if (audioOptions.isNotEmpty()) 1 else 0) +
         (if (subtitleOptions.isNotEmpty()) 1 else 0)
@@ -137,7 +145,7 @@ internal fun TrackSegmentedPicker(
         if (sources.isNotEmpty() && selectedSource != null) {
             add {
                 TrackSegmentButton(
-                    label = "版本",
+                    label = versionLabel,
                     selectedLabel = selectedSource.versionTitle(versionDisplayNames),
                     appDisplayLanguage = appDisplayLanguage,
                     stacked = stackReadySegments,
@@ -159,8 +167,8 @@ internal fun TrackSegmentedPicker(
         if (audioOptions.isNotEmpty()) {
             add {
                 TrackSegmentButton(
-                    label = "音轨",
-                    selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label ?: "默认",
+                    label = audioLabel,
+                    selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label ?: defaultLabel,
                     appDisplayLanguage = appDisplayLanguage,
                     stacked = stackReadySegments,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
@@ -178,16 +186,16 @@ internal fun TrackSegmentedPicker(
         if (subtitleOptions.isNotEmpty()) {
             add {
                 TrackSegmentButton(
-                    label = "字幕",
+                    label = subtitleLabel,
                     selectedLabel = subtitleOptions.firstOrNull { it.id == selectedSubtitleTrackId }?.label
-                        ?: if (selectedSubtitleTrackId == null) "关闭" else "默认",
+                        ?: if (selectedSubtitleTrackId == null) offLabel else defaultLabel,
                     appDisplayLanguage = appDisplayLanguage,
                     stacked = stackReadySegments,
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                     enabled = selectionEnabled,
                 ) { onDismiss ->
                     YanamixDropdownMenuItem(
-                        text = "关闭",
+                        text = offLabel,
                         onClick = { onDismiss(); onSelectSubtitleTrack(null) },
                     )
                     subtitleOptions.forEach { option ->
@@ -209,10 +217,10 @@ internal fun TrackSegmentedPicker(
     // 保持三段结构不变，让 Loading→Ready 在同一 Row 内就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
     // CachedPreview 走真实分段是本轮的要点：缓存已经知道版本 / 音轨 / 字幕是什么，
     // 画占位等于把已知信息藏起来，用户仍旧对着三段转圈。
-    val unavailableLabel = trackUnavailableLabel(appDisplayLanguage)
+    val unavailableLabel = appStringResource(AppStrings.details_track_unavailable)
     val segments: List<@Composable RowScope.() -> Unit> = when (phase) {
         CapsulePhase.Ready, CapsulePhase.CachedPreview -> readySegments
-        else -> listOf("版本", "音轨", "字幕").map { label ->
+        else -> listOf(versionLabel, audioLabel, subtitleLabel).map { label ->
             {
                 TrackSegmentButton(
                     label = label,
@@ -449,9 +457,3 @@ private fun SourceTag(text: String) {
             .padding(horizontal = spacingS, vertical = 2.dp),
     )
 }
-
-private fun trackUnavailableLabel(appDisplayLanguage: AppDisplayLanguage): String =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "不可用"
-        else -> "Unavailable"
-    }

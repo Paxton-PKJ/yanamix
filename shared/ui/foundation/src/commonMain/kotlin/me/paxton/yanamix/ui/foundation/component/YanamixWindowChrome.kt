@@ -26,7 +26,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 data class YanamixWindowControlBounds(
     val left: Float,
@@ -74,7 +75,7 @@ fun YanamixDesktopWindowControlsOverlay(
         Row(verticalAlignment = Alignment.CenterVertically) {
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphMinimize,
-                contentDescription = localizedAppText("最小化窗口", "Minimize window"),
+                contentDescription = appStringResource(AppStrings.window_control_minimize),
                 onBoundsChanged = { updateButtonBounds("min", it) },
                 onClick = onMinimize,
             )
@@ -84,17 +85,19 @@ fun YanamixDesktopWindowControlsOverlay(
                 } else {
                     DesktopWindowControlGlyphMaximize
                 },
-                contentDescription = if (isMaximized) {
-                    localizedAppText("还原窗口", "Restore window")
-                } else {
-                    localizedAppText("最大化窗口", "Maximize window")
-                },
+                contentDescription = appStringResource(
+                    if (isMaximized) {
+                        AppStrings.window_control_restore
+                    } else {
+                        AppStrings.window_control_maximize
+                    },
+                ),
                 onBoundsChanged = { updateButtonBounds("max", it) },
                 onClick = onToggleMaximize,
             )
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphClose,
-                contentDescription = localizedAppText("关闭窗口", "Close window"),
+                contentDescription = appStringResource(AppStrings.window_control_close),
                 isClose = true,
                 onBoundsChanged = { updateButtonBounds("close", it) },
                 onClick = onClose,

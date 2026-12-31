@@ -54,8 +54,6 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackIcon
 import me.paxton.yanamix.domain.icon.IconPackId
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import kotlinx.coroutines.flow.distinctUntilChanged
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
@@ -76,6 +74,8 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // 「添加图标包 / 更新所有图标包」这两项页级操作已移到顶栏（IconManagementTopBarActions），
 // 故本组件不再接收 onImportPack / onUpdateAll。
@@ -699,52 +699,31 @@ private fun ImportIconPackDialog(
     }
 }
 
-private fun iconManagementStrings(): IconManagementStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> IconManagementStrings(
-        loading = "正在加载图标包…",
-        manageTitle = "图标管理",
-        pickTitle = "选择服务器图标",
-        pageOptions = "图标管理选项",
-        addPack = "添加图标包",
-        updateAllPacks = "更新所有图标包",
-        searchIcon = "搜索图标名称",
-        importPack = "导入图标包",
-        deletePackTitle = "删除图标包",
-        delete = "删除",
-        cancel = "取消",
-        packOptions = "图标包选项",
-        update = "更新",
-        importAction = "导入",
-        importing = "正在导入图标包…",
-        updatingPack = "正在更新图标包…",
-        updatingAll = "正在更新所有图标包…",
-        deleting = "正在删除图标包…",
-        picking = "正在设置服务器图标…",
-        packUrl = "图标包链接",
-        deletePackMessage = { packName -> "确定要删除图标包「$packName」吗？" },
-    )
-    else -> IconManagementStrings(
-        loading = "Loading icon packs...",
-        manageTitle = "Icon Management",
-        pickTitle = "Choose Server Icon",
-        pageOptions = "Icon management options",
-        addPack = "Add icon pack",
-        updateAllPacks = "Update all icon packs",
-        searchIcon = "Search icons",
-        importPack = "Import icon pack",
-        deletePackTitle = "Delete icon pack",
-        delete = "Delete",
-        cancel = "Cancel",
-        packOptions = "Icon pack options",
-        update = "Update",
-        importAction = "Import",
-        importing = "Importing icon pack...",
-        updatingPack = "Updating icon pack...",
-        updatingAll = "Updating all icon packs...",
-        deleting = "Deleting icon pack...",
-        picking = "Setting server icon...",
-        packUrl = "Icon pack URL",
-        deletePackMessage = { packName -> "Delete icon pack \"$packName\"?" },
+@Composable
+private fun iconManagementStrings(): IconManagementStrings {
+    val deletePackMessageTemplate = appStringResource(AppStrings.icon_management_delete_pack_message, "__NAME__")
+    return IconManagementStrings(
+        loading = appStringResource(AppStrings.icon_management_loading),
+        manageTitle = appStringResource(AppStrings.icon_management_title),
+        pickTitle = appStringResource(AppStrings.icon_management_pick_title),
+        pageOptions = appStringResource(AppStrings.icon_management_page_options),
+        addPack = appStringResource(AppStrings.icon_management_add_pack),
+        updateAllPacks = appStringResource(AppStrings.icon_management_update_all_packs),
+        searchIcon = appStringResource(AppStrings.icon_management_search_icon),
+        importPack = appStringResource(AppStrings.icon_management_import_pack),
+        deletePackTitle = appStringResource(AppStrings.icon_management_delete_pack_title),
+        delete = appStringResource(AppStrings.common_delete),
+        cancel = appStringResource(AppStrings.common_cancel),
+        packOptions = appStringResource(AppStrings.icon_management_pack_options),
+        update = appStringResource(AppStrings.icon_management_update),
+        importAction = appStringResource(AppStrings.icon_management_import_action),
+        importing = appStringResource(AppStrings.icon_management_importing),
+        updatingPack = appStringResource(AppStrings.icon_management_updating_pack),
+        updatingAll = appStringResource(AppStrings.icon_management_updating_all),
+        deleting = appStringResource(AppStrings.icon_management_deleting),
+        picking = appStringResource(AppStrings.icon_management_picking),
+        packUrl = appStringResource(AppStrings.icon_management_pack_url),
+        deletePackMessage = { packName -> deletePackMessageTemplate.replace("__NAME__", packName) },
     )
 }
 

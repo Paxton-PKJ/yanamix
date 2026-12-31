@@ -24,10 +24,11 @@ import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 「交互与界面选项」子页。三组：
@@ -59,16 +60,13 @@ fun PlayerInteractionSettingsScreen(
             // —— 第一组:滑动手势(触摸独占)——
             if (isTouch) {
                 SettingsSectionHeader(
-                    title = localizedAppText(simplifiedChinese = "滑动手势", english = "Swipe gestures"),
+                    title = appStringResource(AppStrings.interaction_swipe_gestures_section),
                 )
                 SettingsGroup {
                     entry { pad ->
                         InteractionToggleRow(
-                            title = localizedAppText(simplifiedChinese = "左侧亮度手势", english = "Left-side brightness swipe"),
-                            summary = localizedAppText(
-                                simplifiedChinese = "在画面左半区上下滑动调节亮度",
-                                english = "Swipe up/down on the left half to adjust brightness",
-                            ),
+                            title = appStringResource(AppStrings.interaction_brightness_gesture_title),
+                            summary = appStringResource(AppStrings.interaction_brightness_gesture_summary),
                             checked = config.brightnessGestureEnabled,
                             onCheckedChange = { onConfigChange(config.copy(brightnessGestureEnabled = it)) },
                             contentPadding = pad,
@@ -76,11 +74,8 @@ fun PlayerInteractionSettingsScreen(
                     }
                     entry { pad ->
                         InteractionToggleRow(
-                            title = localizedAppText(simplifiedChinese = "右侧音量手势", english = "Right-side volume swipe"),
-                            summary = localizedAppText(
-                                simplifiedChinese = "在画面右半区上下滑动调节音量",
-                                english = "Swipe up/down on the right half to adjust volume",
-                            ),
+                            title = appStringResource(AppStrings.interaction_volume_gesture_title),
+                            summary = appStringResource(AppStrings.interaction_volume_gesture_summary),
                             checked = config.volumeGestureEnabled,
                             onCheckedChange = { onConfigChange(config.copy(volumeGestureEnabled = it)) },
                             contentPadding = pad,
@@ -88,11 +83,8 @@ fun PlayerInteractionSettingsScreen(
                     }
                     entry { pad ->
                         InteractionToggleRow(
-                            title = localizedAppText(simplifiedChinese = "横向进度手势", english = "Horizontal seek swipe"),
-                            summary = localizedAppText(
-                                simplifiedChinese = "左右横向滑动快进 / 快退",
-                                english = "Swipe left/right to seek",
-                            ),
+                            title = appStringResource(AppStrings.interaction_seek_gesture_title),
+                            summary = appStringResource(AppStrings.interaction_seek_gesture_summary),
                             checked = config.seekGestureEnabled,
                             onCheckedChange = { onConfigChange(config.copy(seekGestureEnabled = it)) },
                             contentPadding = pad,
@@ -103,16 +95,13 @@ fun PlayerInteractionSettingsScreen(
 
             // —— 第二组：overlay 顶栏显示项 ——
             SettingsSectionHeader(
-                title = localizedAppText(simplifiedChinese = "overlay 显示", english = "Overlay display"),
+                title = appStringResource(AppStrings.interaction_overlay_display_section),
             )
             SettingsGroup {
                 entry { pad ->
                     InteractionToggleRow(
-                        title = localizedAppText(simplifiedChinese = "缓冲速度", english = "Buffer speed"),
-                        summary = localizedAppText(
-                            simplifiedChinese = "在顶栏显示实时缓冲 / 下载速率",
-                            english = "Show live buffering/download rate in the top bar",
-                        ),
+                        title = appStringResource(AppStrings.interaction_buffer_speed_title),
+                        summary = appStringResource(AppStrings.interaction_buffer_speed_summary),
                         checked = config.showBufferSpeed,
                         onCheckedChange = { onConfigChange(config.copy(showBufferSpeed = it)) },
                         contentPadding = pad,
@@ -120,11 +109,8 @@ fun PlayerInteractionSettingsScreen(
                 }
                 entry { pad ->
                     InteractionToggleRow(
-                        title = localizedAppText(simplifiedChinese = "系统时间", english = "System time"),
-                        summary = localizedAppText(
-                            simplifiedChinese = "在顶栏显示当前时间",
-                            english = "Show the current time in the top bar",
-                        ),
+                        title = appStringResource(AppStrings.interaction_system_time_title),
+                        summary = appStringResource(AppStrings.interaction_system_time_summary),
                         checked = config.showSystemTime,
                         onCheckedChange = { onConfigChange(config.copy(showSystemTime = it)) },
                         contentPadding = pad,
@@ -134,11 +120,8 @@ fun PlayerInteractionSettingsScreen(
                     entry { pad ->
                         // 剩余电量为触摸独占：仅移动端有电量数据源，桌面/TV 不显示此项。
                         InteractionToggleRow(
-                            title = localizedAppText(simplifiedChinese = "剩余电量", english = "Battery level"),
-                            summary = localizedAppText(
-                                simplifiedChinese = "在顶栏显示剩余电量百分比",
-                                english = "Show battery percentage in the top bar",
-                            ),
+                            title = appStringResource(AppStrings.interaction_battery_title),
+                            summary = appStringResource(AppStrings.interaction_battery_summary),
                             checked = config.showBattery,
                             onCheckedChange = { onConfigChange(config.copy(showBattery = it)) },
                             contentPadding = pad,
@@ -147,11 +130,8 @@ fun PlayerInteractionSettingsScreen(
                 }
                 entry { pad ->
                     InteractionToggleRow(
-                        title = localizedAppText(simplifiedChinese = "节目 Logo", english = "Title logo"),
-                        summary = localizedAppText(
-                            simplifiedChinese = "在顶栏显示节目标志",
-                            english = "Show the title logo in the top bar",
-                        ),
+                        title = appStringResource(AppStrings.interaction_title_logo_title),
+                        summary = appStringResource(AppStrings.interaction_title_logo_summary),
                         checked = config.showLogo,
                         onCheckedChange = { onConfigChange(config.copy(showLogo = it)) },
                         contentPadding = pad,
@@ -162,15 +142,8 @@ fun PlayerInteractionSettingsScreen(
                         // 悬停预览为指针独占：触摸端没有「悬停」这一交互态（按下即拖动），
                         // 故该项只对有指针的端显示。时间提示不受此开关控制，恒显示。
                         InteractionToggleRow(
-                            title = localizedAppText(
-                                simplifiedChinese = "显示进度缩略图",
-                                english = "Show seek preview thumbnails",
-                            ),
-                            summary = localizedAppText(
-                                simplifiedChinese = "鼠标悬停进度条时，在时间上方显示该位置的画面预览（需服务器已生成预览图）",
-                                english = "While hovering the progress bar, show a frame preview above the time " +
-                                    "(requires server-generated previews)",
-                            ),
+                            title = appStringResource(AppStrings.interaction_seek_preview_title),
+                            summary = appStringResource(AppStrings.interaction_seek_preview_summary),
                             checked = config.showSeekPreviewThumbnails,
                             onCheckedChange = { onConfigChange(config.copy(showSeekPreviewThumbnails = it)) },
                             contentPadding = pad,
@@ -182,16 +155,13 @@ fun PlayerInteractionSettingsScreen(
             // —— 第三组：长按加速（触摸独占）——
             if (isTouch) {
                 SettingsSectionHeader(
-                    title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press speed-up"),
+                    title = appStringResource(AppStrings.interaction_long_press_section),
                 )
                 SettingsGroup {
                     entry { pad ->
                         InteractionToggleRow(
-                            title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press to speed up"),
-                            summary = localizedAppText(
-                                simplifiedChinese = "长按画面临时加速播放",
-                                english = "Press and hold to temporarily speed up playback",
-                            ),
+                            title = appStringResource(AppStrings.interaction_long_press_title),
+                            summary = appStringResource(AppStrings.interaction_long_press_summary),
                             checked = config.longPressSpeedEnabled,
                             onCheckedChange = { onConfigChange(config.copy(longPressSpeedEnabled = it)) },
                             contentPadding = pad,
@@ -207,11 +177,8 @@ fun PlayerInteractionSettingsScreen(
                     }
                     entry { pad ->
                         InteractionToggleRow(
-                            title = localizedAppText(simplifiedChinese = "长按滑动调速", english = "Slide to adjust rate"),
-                            summary = localizedAppText(
-                                simplifiedChinese = "长按时左右滑动实时调整倍率",
-                                english = "Slide left/right while holding to adjust the rate",
-                            ),
+                            title = appStringResource(AppStrings.interaction_long_press_slide_title),
+                            summary = appStringResource(AppStrings.interaction_long_press_slide_summary),
                             checked = config.longPressSlideAdjustEnabled,
                             onCheckedChange = { onConfigChange(config.copy(longPressSlideAdjustEnabled = it)) },
                             enabled = config.longPressSpeedEnabled,
@@ -285,7 +252,7 @@ private fun InteractionMultiplierRow(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = localizedAppText(simplifiedChinese = "加速倍率", english = "Speed-up rate"),
+                text = appStringResource(AppStrings.interaction_speed_up_rate),
                 style = MaterialTheme.typography.bodyLarge,
                 color = labelColor,
             )

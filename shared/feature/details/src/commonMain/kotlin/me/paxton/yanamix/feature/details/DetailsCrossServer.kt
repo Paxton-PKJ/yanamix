@@ -72,8 +72,6 @@ import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.id.MediaRef
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
@@ -93,6 +91,9 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.asString
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 「其他服务器上的同一部」卡片区（ADR-0042 聚合模式 surface 4）。
@@ -108,7 +109,6 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXS
 @Composable
 internal fun CrossServerSection(
     state: CrossServerMatchState,
-    appDisplayLanguage: AppDisplayLanguage,
     onMatchClick: (MediaRef) -> Unit,
     onPartitionRetry: (ServerProfile) -> Unit,
     onFindSameMedia: () -> Unit,
@@ -116,7 +116,7 @@ internal fun CrossServerSection(
     railContentPadding: PaddingValues,
 ) {
     if (state is CrossServerMatchState.Hidden) return
-    val strings = crossServerStrings(appDisplayLanguage)
+    val strings = crossServerStrings()
     Spacer(Modifier.height(spacingL))
     SectionTitle(strings.sectionTitle, modifier = titleModifier)
     Spacer(Modifier.height(spacingS))
@@ -142,7 +142,7 @@ internal fun CrossServerSection(
             )
             Column(modifier = titleModifier) {
                 Text(
-                    text = strings.error(state.message),
+                    text = appStringResource(AppStrings.details_cross_server_error, state.message),
                     style = MaterialTheme.typography.bodySmall,
                     color = errorColor,
                 )
@@ -169,7 +169,6 @@ internal fun CrossServerSection(
                     CrossServerPartitionCard(
                         partition = partition,
                         evaluationState = state.episodeEvaluation,
-                        appDisplayLanguage = appDisplayLanguage,
                         strings = strings,
                         onRetry = { onPartitionRetry(partition.server) },
                         onMatchClick = onMatchClick,
@@ -185,7 +184,6 @@ internal fun CrossServerSection(
 private fun CrossServerPartitionCard(
     partition: ServerPartition<MediaMatch>,
     evaluationState: CrossServerEpisodeEvaluationState,
-    appDisplayLanguage: AppDisplayLanguage,
     strings: CrossServerStrings,
     onRetry: () -> Unit,
     onMatchClick: (MediaRef) -> Unit,
@@ -210,7 +208,6 @@ private fun CrossServerPartitionCard(
                 CrossServerMatchCard(
                     match = match,
                     evaluationState = evaluationState,
-                    appDisplayLanguage = appDisplayLanguage,
                     strings = strings,
                     // 当前服务器自身不可点（已在此详情页），其余命中点击导航到对应服务器的详情。
                     onClick = if (match.isCurrentServer) null else { { onMatchClick(match.ref) } },
@@ -223,7 +220,6 @@ private fun CrossServerPartitionCard(
                         partition = partition,
                         cardState = displayedState,
                         evaluationState = evaluationState,
-                        appDisplayLanguage = appDisplayLanguage,
                         strings = strings,
                     ),
                     strings = strings,
@@ -353,11 +349,11 @@ private fun crossServerTerminalIcon(cardState: CrossServerCardState): ImageVecto
     -> error("Terminal cross-server card expected")
 }
 
+@Composable
 private fun crossServerStatusMessage(
     partition: ServerPartition<MediaMatch>,
     cardState: CrossServerCardState,
     evaluationState: CrossServerEpisodeEvaluationState,
-    appDisplayLanguage: AppDisplayLanguage,
     strings: CrossServerStrings,
 ): String = when (cardState) {
     // 下面 Match / Loading-under-Degraded / items 落空三处，在「一致快照」里都不可能与 cardState 组合出现
@@ -372,16 +368,17 @@ private fun crossServerStatusMessage(
     } else {
         strings.checkingServer
     }
-    CrossServerCardState.Missing -> crossServerMissingEpisodeLabel(appDisplayLanguage)
+    CrossServerCardState.Missing -> crossServerMissingEpisodeLabel().asString()
     CrossServerCardState.NotFound -> strings.notFound
     CrossServerCardState.Degraded -> when (val status = partition.status) {
-        is PartitionStatus.Degraded -> strings.partitionError(status.error.message)
+        is PartitionStatus.Degraded -> appStringResource(AppStrings.details_cross_server_partition_error, status.error.message)
         // 重试进行中：live status 已回到 Loading，旧的 Degraded 帧回退到加载文案，不崩溃。
         PartitionStatus.Loading -> partition.crossServerTransitionMessage(strings)
         PartitionStatus.Success -> when (evaluationState) {
-            is CrossServerEpisodeEvaluationState.Failed -> strings.partitionError(evaluationState.message)
+            is CrossServerEpisodeEvaluationState.Failed ->
+                appStringResource(AppStrings.details_cross_server_partition_error, evaluationState.message)
             else -> partition.items.firstOrNull()?.let { match ->
-                crossServerCardPresentation(match, evaluationState, appDisplayLanguage).status
+                crossServerCardPresentation(match, evaluationState).status?.asString()
             }
                 // items 在动画中被清空（旧帧读到空 items）时回退，不 requireNotNull 崩溃。
                 ?: partition.crossServerTransitionMessage(strings)
@@ -398,14 +395,12 @@ private fun ServerPartition<MediaMatch>.crossServerTransitionMessage(strings: Cr
 private fun CrossServerMatchCard(
     match: MediaMatch,
     evaluationState: CrossServerEpisodeEvaluationState,
-    appDisplayLanguage: AppDisplayLanguage,
     strings: CrossServerStrings,
     onClick: (() -> Unit)?,
 ) {
     val presentation = crossServerCardPresentation(
         match = match,
         evaluationState = evaluationState,
-        language = appDisplayLanguage,
     )
     val posterUrl = crossServerPosterUrl(match)
     var posterLoaded by remember(posterUrl) { mutableStateOf(false) }
@@ -426,13 +421,19 @@ private fun CrossServerMatchCard(
         label = "crossServerCardShadow",
     )
     val cardShape = RoundedCornerShape(cornerRadiusM)
+    val statusText = presentation.status?.asString()
+    val deliveryText = presentation.deliveryLabel?.asString()
+    val recommendationText = presentation.recommendationDescription?.asString()
+    val resolvedMediaRows = presentation.mediaInfoRows.map { row ->
+        Triple(row.kind, row.label.asString(), row.value.asString())
+    }
     val cardContentDescription = buildList {
         add(presentation.serverName)
         presentation.episodeLabel?.let { add(it) }
-        presentation.status?.let { add(it) }
-        presentation.deliveryLabel?.let { add(it) }
-        presentation.mediaInfoRows.forEach { row -> add("${row.label} ${row.value}") }
-        presentation.recommendationDescription?.let { add(it) }
+        statusText?.let { add(it) }
+        deliveryText?.let { add(it) }
+        resolvedMediaRows.forEach { (_, label, value) -> add("$label $value") }
+        recommendationText?.let { add(it) }
         if (presentation.isWeakMatch) add(strings.maybeMatch)
     }.joinToString(", ")
     Box(
@@ -588,9 +589,9 @@ private fun CrossServerMatchCard(
                                 .background(accentColor),
                         )
                         Spacer(Modifier.height(5.dp))
-                        if (presentation.status != null && presentation.statusKind != null) {
+                        if (statusText != null && presentation.statusKind != null) {
                             CrossServerStatusPill(
-                                label = presentation.status,
+                                label = statusText,
                                 kind = presentation.statusKind,
                                 accentColor = accentColor,
                                 errorColor = errorTextColor,
@@ -714,12 +715,12 @@ private fun CrossServerMediaInfo(
         Spacer(Modifier.width(6.dp))
         Column {
             Text(
-                text = row.label,
+                text = row.label.asString(),
                 style = MaterialTheme.typography.labelSmall.copy(lineHeight = 11.sp),
                 color = labelColor,
             )
             Text(
-                text = row.value,
+                text = row.value.asString(),
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 14.sp),
                 color = valueColor,
                 fontWeight = FontWeight.Medium,
@@ -761,8 +762,6 @@ private data class CrossServerStrings(
     val idleHint: String,
     /** 未发起态的触发按钮文案（ADR-0055）。 */
     val findAcrossServers: String,
-    val error: (String) -> String,
-    val partitionError: (String) -> String,
 )
 
 /**
@@ -796,38 +795,16 @@ private fun CrossServerLookupButton(
     }
 }
 
-/**
- * 「其他服务器上的同一部」卡片区文案（ADR-0042 surface 4）。遵守应用展示语言分支
- * （[AppLanguageSettings.lockedDisplayLanguage]），当前仅简体中文锁定，为后续多语言解锁预留唯一入口。
- */
-private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossServerStrings =
-    when (appDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> CrossServerStrings(
-            sectionTitle = "其他服务器上的同一部",
-            loading = "正在跨服务器查找同一部…",
-            loadingServer = "正在加载此服务器…",
-            checkingServer = "正在检测",
-            notFound = "服务器未收录该剧",
-            retry = "重试",
-            maybeMatch = "可能是",
-            singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器对照。",
-            idleHint = "跨服务器查找需要逐台搜索，故不在进入页面时自动进行。",
-            findAcrossServers = "在其他服务器上查找",
-            error = { message -> "跨服务器查找失败：$message" },
-            partitionError = { message -> "此服务器加载失败：$message" },
-        )
-        else -> CrossServerStrings(
-            sectionTitle = "Same title on other servers",
-            loading = "Searching the same title across servers…",
-            loadingServer = "Loading this server…",
-            checkingServer = "Checking",
-            notFound = "This server does not have this title",
-            retry = "Retry",
-            maybeMatch = "Possible match",
-            singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to compare across servers.",
-            idleHint = "Looking across servers searches each one in turn, so it does not start automatically.",
-            findAcrossServers = "Look on other servers",
-            error = { message -> "Cross-server lookup failed: $message" },
-            partitionError = { message -> "Failed to load this server: $message" },
-        )
-    }
+@Composable
+private fun crossServerStrings(): CrossServerStrings = CrossServerStrings(
+    sectionTitle = appStringResource(AppStrings.details_cross_server_title),
+    loading = appStringResource(AppStrings.details_cross_server_loading),
+    loadingServer = appStringResource(AppStrings.details_cross_server_loading_server),
+    checkingServer = appStringResource(AppStrings.details_cross_server_checking_server),
+    notFound = appStringResource(AppStrings.details_cross_server_not_found),
+    retry = appStringResource(AppStrings.common_retry),
+    maybeMatch = appStringResource(AppStrings.details_cross_server_maybe_match),
+    singleServerFallback = appStringResource(AppStrings.details_cross_server_single_server_fallback),
+    idleHint = appStringResource(AppStrings.details_cross_server_idle_hint),
+    findAcrossServers = appStringResource(AppStrings.details_cross_server_find),
+)

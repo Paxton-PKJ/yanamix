@@ -13,14 +13,84 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
+import me.paxton.yanamix.ui.foundation.i18n.presentDomainErrorCode
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.asString
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.appStringResource
+
+/**
+ * Resolves a [DomainError] into a [UiText] suitable for UI display, preferring a typed
+ * [DomainErrorCode] resource when present and falling back to [DomainError.message].
+ */
+fun DomainError.toUiText(): UiText = when (val errorCode = code) {
+    DomainErrorCode.IconPackBlankSourceUrl -> UiText.Resource(AppStrings.error_icon_pack_blank_source_url)
+    is DomainErrorCode.IconPackNotFound -> UiText.Resource(AppStrings.error_icon_pack_not_found_id, errorCode.packId)
+    is DomainErrorCode.IconPackOccupiedByServers -> UiText.Plural(
+        AppPlurals.error_icon_pack_occupied_by_servers,
+        errorCode.serverCount,
+        errorCode.serverCount,
+    )
+    DomainErrorCode.IconPackJsonParseFailed -> UiText.Resource(AppStrings.error_icon_pack_json_parse_failed)
+    DomainErrorCode.IconPackBlankName -> UiText.Resource(AppStrings.error_icon_pack_blank_pack_name)
+    DomainErrorCode.IconPackBlankIconName -> UiText.Resource(AppStrings.error_icon_pack_blank_icon_name)
+    is DomainErrorCode.IconPackMissingIconUrl -> UiText.Resource(
+        AppStrings.error_icon_pack_missing_icon_url,
+        errorCode.iconName,
+    )
+    is DomainErrorCode.IconPackRequestFailed -> if (errorCode.httpStatusCode == null) {
+        UiText.Resource(AppStrings.error_icon_pack_request_failed)
+    } else {
+        UiText.Raw(presentDomainErrorCode(errorCode))
+    }
+    is DomainErrorCode.IconPackIconDownloadFailed -> if (errorCode.httpStatusCode == null) {
+        UiText.Resource(AppStrings.error_icon_pack_download_failed)
+    } else {
+        UiText.Raw(presentDomainErrorCode(errorCode))
+    }
+    DomainErrorCode.IconPackLocalStorageFailed -> UiText.Resource(AppStrings.error_icon_pack_local_storage_failed)
+    DomainErrorCode.IconPackChangedDuringCaching -> UiText.Resource(AppStrings.error_icon_pack_changed_during_caching)
+    DomainErrorCode.IconPackChangedDuringUpdate -> UiText.Resource(AppStrings.error_icon_pack_changed_during_update)
+    DomainErrorCode.MembershipNonMediaItem -> UiText.Resource(AppStrings.error_membership_non_media_item)
+    DomainErrorCode.MembershipForeignMediaRef -> UiText.Resource(AppStrings.error_membership_foreign_ref)
+    DomainErrorCode.MembershipIncompleteDetails -> UiText.Resource(
+        AppStrings.error_membership_incomplete_episode_details,
+    )
+    DomainErrorCode.MembershipMissingSeriesContext -> UiText.Resource(
+        AppStrings.error_membership_missing_series_context,
+    )
+    is DomainErrorCode.ServerLogoutLocalClearFailed,
+    is DomainErrorCode.ServerDeleteLocalFailed,
+    DomainErrorCode.ServerStorageFailure,
+    is DomainErrorCode.IconPackIconNotFound,
+    DomainErrorCode.MembershipMissingHttpDate,
+    DomainErrorCode.MembershipIncompletePage,
+    DomainErrorCode.DanmakuNoEnabledSources,
+    DomainErrorCode.DanmakuAllSourcesSearchFailed,
+    is DomainErrorCode.DanmakuProviderNotFound,
+    DomainErrorCode.DanmakuMissingProviderAddress,
+    DomainErrorCode.DanmakuInvalidEpisodeId,
+    is DomainErrorCode.DanmakuProviderHttpFailure,
+    DomainErrorCode.DanmakuProviderBusinessFailure,
+    DomainErrorCode.DanmakuProviderRequestFailure,
+    DomainErrorCode.DanmakuBindingSaveFailed,
+    -> UiText.Raw(presentDomainErrorCode(errorCode))
+    null -> UiText.Raw(message)
+}
+
+@Composable
+fun DomainError.toLocalizedMessage(): String = toUiText().asString()
 
 /**
  * 错误页。[secondaryActionText] 与 [onSecondaryAction] 同时非空时，在「重试」旁加一个次要动作（如播放器的
- * 「退出播放」），文案由调用方按 `AppDisplayLanguage` 提供；缺省不显示，既有调用方不变。
+ * 「退出播放」），文案由调用方通过 Compose 字符串资源提供；缺省不显示，既有调用方不变。
  */
 @Composable
 fun ErrorState(
@@ -58,7 +128,7 @@ fun ErrorState(
                 Spacer(modifier = Modifier.height(spacingM))
                 Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
                     if (onRetry != null) {
-                        YanamixButton(text = "重试", onClick = onRetry)
+                        YanamixButton(text = appStringResource(AppStrings.common_retry), onClick = onRetry)
                     }
                     secondary?.let { (text, onClick) ->
                         YanamixTonalButton(text = text, onClick = onClick)

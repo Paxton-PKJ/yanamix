@@ -38,6 +38,8 @@ import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
+import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
+import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
@@ -61,13 +63,13 @@ class DetailsActionsAndTrackPickerDesktopTest {
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         PlayButton(
-                            button = PlaybackButtonState(text = "播放", enabled = true),
+                            button = PlaybackButtonState(text = UiText.Raw("播放"), enabled = true),
                             onClick = { clicks++ },
                             modifier = Modifier.widthIn(min = 144.dp).testTag("zh-play"),
                         )
                         PlayButton(
                             button = PlaybackButtonState(
-                                text = "Continue watching S01E02",
+                                text = UiText.Raw("Continue watching S01E02"),
                                 progressFraction = 0.45f,
                                 enabled = true,
                             ),
@@ -76,7 +78,7 @@ class DetailsActionsAndTrackPickerDesktopTest {
                         )
                         PlayButton(
                             button = PlaybackButtonState(
-                                text = "Continue watching Season 01 Episode 02 Extended Director Cut",
+                                text = UiText.Raw("Continue watching Season 01 Episode 02 Extended Director Cut"),
                                 enabled = true,
                             ),
                             onClick = { clicks++ },
@@ -122,7 +124,7 @@ class DetailsActionsAndTrackPickerDesktopTest {
                     Surface(modifier = Modifier.width(360.dp).padding(16.dp)) {
                         PlayButton(
                             button = PlaybackButtonState(
-                                text = "متابعة المشاهدة",
+                                text = UiText.Raw("متابعة المشاهدة"),
                                 progressFraction = 0.5f,
                                 enabled = true,
                             ),
@@ -167,7 +169,7 @@ class DetailsActionsAndTrackPickerDesktopTest {
                         playButton = {
                             PlayButton(
                                 button = PlaybackButtonState(
-                                    text = "Continue watching Season 01 Episode 02",
+                                    text = UiText.Raw("Continue watching Season 01 Episode 02"),
                                     enabled = true,
                                 ),
                                 onClick = {},
@@ -224,9 +226,10 @@ class DetailsActionsAndTrackPickerDesktopTest {
             subtitles = listOf(PlayerSubtitleTrack(id = "sub-1", displayName = "English (SRT)")),
         )
         composeRule.setContent {
-            MaterialTheme(colorScheme = DarkColorScheme) {
-                Surface(modifier = Modifier.width(360.dp).padding(16.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ProvideAppDisplayLanguage(AppDisplayLanguage.SimplifiedChinese) {
+                MaterialTheme(colorScheme = DarkColorScheme) {
+                    Surface(modifier = Modifier.width(360.dp).padding(16.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         TrackSegmentedPicker(
                             sources = sources,
                             versionDisplayNames = mapOf("src-1" to "4K HDR"),
@@ -281,6 +284,7 @@ class DetailsActionsAndTrackPickerDesktopTest {
                         }
                     }
                 }
+            }
             }
         }
         composeRule.waitForIdle()

@@ -20,14 +20,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
@@ -36,6 +33,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 「关于」子页。四段：
@@ -52,7 +51,7 @@ fun AboutScreen(
     info: AboutInfo,
     onNavigateToLicenses: () -> Unit,
 ) {
-    val strings = remember { aboutStrings() }
+    val strings = aboutStrings()
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     FormContentHost {
@@ -224,36 +223,18 @@ internal data class AboutStrings(
     val licensesEntrySummary: String,
 )
 
-internal fun aboutStrings(): AboutStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> AboutStrings(
-        appName = "Yanamix",
-        tagline = "跨平台 Emby 媒体库客户端，支持手机、平板、TV 与桌面。",
-        versionSection = "版本信息",
-        appVersion = "应用版本",
-        platform = "运行平台",
-        playerBackend = "播放器后端",
-        mediaDataSource = "媒体数据源",
-        techStackSection = "技术构成",
-        techStackBody = "使用 Kotlin Multiplatform 与 Compose Multiplatform 共享界面与业务逻辑，" +
-            "平台差异集中在 app 入口与平台能力实现；播放由 mpv 后端承担，弹幕、缓存与图片加载均为跨端实现。",
-        licenseSection = "开源许可",
-        licensesEntry = "Licenses",
-        licensesEntrySummary = "查看第三方开源组件及其许可证，点击条目可打开项目主页",
-    )
-    else -> AboutStrings(
-        appName = "Yanamix",
-        tagline = "A cross-platform Emby client for phone, tablet, TV, and desktop.",
-        versionSection = "Version",
-        appVersion = "App version",
-        platform = "Platform",
-        playerBackend = "Player backend",
-        mediaDataSource = "Media data source",
-        techStackSection = "Built with",
-        techStackBody = "UI and business logic are shared through Kotlin Multiplatform and Compose Multiplatform, " +
-            "with platform differences confined to the app entry points and platform capability implementations. " +
-            "Playback runs on the mpv backend; danmaku, caching, and image loading are all shared code.",
-        licenseSection = "Open source licenses",
-        licensesEntry = "Licenses",
-        licensesEntrySummary = "Third-party open source components and their licenses; tap an entry to open its project page",
-    )
-}
+@Composable
+internal fun aboutStrings(): AboutStrings = AboutStrings(
+    appName = appStringResource(AppStrings.about_app_name),
+    tagline = appStringResource(AppStrings.about_tagline),
+    versionSection = appStringResource(AppStrings.about_version_section),
+    appVersion = appStringResource(AppStrings.about_app_version),
+    platform = appStringResource(AppStrings.about_platform),
+    playerBackend = appStringResource(AppStrings.about_player_backend),
+    mediaDataSource = appStringResource(AppStrings.about_media_data_source),
+    techStackSection = appStringResource(AppStrings.about_tech_stack_section),
+    techStackBody = appStringResource(AppStrings.about_tech_stack_body),
+    licenseSection = appStringResource(AppStrings.about_license_section),
+    licensesEntry = appStringResource(AppStrings.about_licenses_entry),
+    licensesEntrySummary = appStringResource(AppStrings.about_licenses_entry_summary),
+)

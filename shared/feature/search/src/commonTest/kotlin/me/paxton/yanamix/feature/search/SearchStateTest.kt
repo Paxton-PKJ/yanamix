@@ -189,7 +189,7 @@ class SearchStateTest {
                 type = MediaType.Series,
                 productionYear = 2008,
                 productionEndYear = 2013,
-            ).searchYearRangeLabel(AppDisplayLanguage.SimplifiedChinese),
+            ).searchYearRangeLabel(ongoingPresent = "至今"),
         )
         assertEquals(
             "2008-至今",
@@ -198,7 +198,7 @@ class SearchStateTest {
                 title = "Ongoing Series",
                 type = MediaType.Series,
                 productionYear = 2008,
-            ).searchYearRangeLabel(AppDisplayLanguage.SimplifiedChinese),
+            ).searchYearRangeLabel(ongoingPresent = "至今"),
         )
     }
 

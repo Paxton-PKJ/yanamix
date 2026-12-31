@@ -2,8 +2,9 @@ package me.paxton.yanamix.feature.logviewer
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.logging.LogEntry
-import me.paxton.yanamix.ui.foundation.image.logPageLabel
+import me.paxton.yanamix.ui.foundation.image.resolveLogPageLabel
 
 /**
  * 保留取值的「常量 ↔ 文案」跨模块契约护栏。
@@ -18,15 +19,15 @@ import me.paxton.yanamix.ui.foundation.image.logPageLabel
 class LogPageLabelContractTest {
 
     @Test
-    fun reservedOriginsMapToTheirDeclaredLabels() {
+    fun reservedOriginsMapToTheirDeclaredLabels() = runTest {
         assertEquals(
             "同步",
-            logPageLabel(LogEntry.PAGE_SCOPE_SYNC),
+            resolveLogPageLabel(LogEntry.PAGE_SCOPE_SYNC),
             "常量与文案映射分居两个模块，改一边必须同步另一边",
         )
         assertEquals(
             "会话恢复",
-            logPageLabel(LogEntry.PAGE_SCOPE_SESSION_RESTORE),
+            resolveLogPageLabel(LogEntry.PAGE_SCOPE_SESSION_RESTORE),
             "常量与文案映射分居两个模块，改一边必须同步另一边",
         )
     }

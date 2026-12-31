@@ -4,6 +4,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 
 class ImageLogScopeTest {
     @Test
@@ -44,38 +46,41 @@ class ImageLogScopeTest {
     }
 
     @Test
-    fun pageLabelMapsRouteIdentifierToLocalizedName() {
+    fun pageLabelMapsRouteIdentifierToLocalizedName() = runTest {
         // 页面标识存的是路由类简单名（内部标识），展示前须映射为本地化页面名——日志查看器的图片节点
         // 用它取代「图片」域名（标题已是「加载图片」，域名纯属重复）。
-        assertEquals("媒体库", logPageLabel("Library"))
-        assertEquals("媒体详情", logPageLabel("Details"))
-        assertEquals("未知页面", logPageLabel(ImageLogScope.UnknownPage))
+        assertEquals("媒体库", resolveLogPageLabel("Library", AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("媒体详情", resolveLogPageLabel("Details", AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("未知页面", resolveLogPageLabel(ImageLogScope.UnknownPage, AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
-    fun pageLabelReturnsUnmappedIdentifierAsIs() {
+    fun pageLabelReturnsUnmappedIdentifierAsIs() = runTest {
         // 未映射的标识按原样返回，不吞成「未知页面」：新增路由若忘记补映射，露出内部名能被一眼发现，
         // 吞掉则会静默混作一团。
-        assertEquals("SomeFutureRoute", logPageLabel("SomeFutureRoute"))
+        assertEquals("SomeFutureRoute", resolveLogPageLabel("SomeFutureRoute", AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
-    fun nonPageOriginsAreLocalized() {
+    fun nonPageOriginsAreLocalized() = runTest {
         // 非页面发起方（LogEntry.pageScope 的保留取值）：后台同步 / 启动期会话恢复不属于任何页面，
         // 此前只能留空、标签退回业务域（「收藏」「媒体库」），与「从收藏页发起」的显示完全一样——
         // 用户无从区分「我刚点的」与「它自己在跑」。故这两个取值必须有各自的文案。
-        assertEquals("同步", logPageLabel("Sync"))
-        assertEquals("会话恢复", logPageLabel("SessionRestore"))
+        assertEquals("同步", resolveLogPageLabel("Sync", AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("会话恢复", resolveLogPageLabel("SessionRestore", AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
-    fun retiredBackendSettingsLogScopeKeepsTheCurrentPlayerSettingsLabel() {
-        assertEquals("播放器设置", logPageLabel("PlayerSettings"))
-        assertEquals(logPageLabel("PlayerSettings"), logPageLabel("PlayerBackendSettings"))
+    fun retiredBackendSettingsLogScopeKeepsTheCurrentPlayerSettingsLabel() = runTest {
+        assertEquals("播放器设置", resolveLogPageLabel("PlayerSettings", AppDisplayLanguage.SimplifiedChinese))
+        assertEquals(
+            resolveLogPageLabel("PlayerSettings", AppDisplayLanguage.SimplifiedChinese),
+            resolveLogPageLabel("PlayerBackendSettings", AppDisplayLanguage.SimplifiedChinese),
+        )
     }
 
     @Test
-    fun logPageLabelsArePairwiseDistinct() {
+    fun logPageLabelsArePairwiseDistinct() = runTest {
         // 护栏：两个 key 映射到同一文案，日志里就会出现两个同名标签且无从区分（本仓实例：拟名
         // "Startup" 会与既有 "Splash" → 「启动」撞车，故新取值改叫 "SessionRestore"）。
         // logPageLabel 是 when 表达式、无法反射枚举，故 key 列表手工维护——新增页面/来源时加一行，
@@ -109,7 +114,7 @@ class ImageLogScopeTest {
         )
 
         val duplicates = keys
-            .groupBy { logPageLabel(it) }
+            .groupBy { resolveLogPageLabel(it, AppDisplayLanguage.SimplifiedChinese) }
             .filterValues { it.size > 1 }
 
         assertTrue(duplicates.isEmpty(), "以下文案被多个页面/来源共用，用户无法区分：$duplicates")
@@ -152,17 +157,17 @@ class ImageLogScopeTest {
     }
 
     @Test
-    fun iconKindKeysAreLocalizedForDisplay() {
+    fun iconKindKeysAreLocalizedForDisplay() = runTest {
         // 数据层只存稳定 key，文案在展示侧解析（AGENTS 全局 i18n 前提）。
-        assertEquals("服务器图标", imageLogKindLabel(ImageLogScope.KindServerIcon))
-        assertEquals("图标包", imageLogKindLabel(ImageLogScope.KindIconPack))
+        assertEquals("服务器图标", resolveImageLogKindLabel(ImageLogScope.KindServerIcon, AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("图标包", resolveImageLogKindLabel(ImageLogScope.KindIconPack, AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
-    fun embyKindsAndUnknownKeysPassThroughUnchanged() {
+    fun embyKindsAndUnknownKeysPassThroughUnchanged() = runTest {
         // Emby 类型本身可读，不需要映射；未知 key 按原样返回而非吞成「未知类型」——新增类型忘记补映射时
         // 露出内部 key 能被一眼发现（与 logPageLabel 同一取舍）。
-        assertEquals("Images/Primary", imageLogKindLabel("Images/Primary"))
-        assertEquals("icon.future", imageLogKindLabel("icon.future"))
+        assertEquals("Images/Primary", resolveImageLogKindLabel("Images/Primary", AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("icon.future", resolveImageLogKindLabel("icon.future", AppDisplayLanguage.SimplifiedChinese))
     }
 }

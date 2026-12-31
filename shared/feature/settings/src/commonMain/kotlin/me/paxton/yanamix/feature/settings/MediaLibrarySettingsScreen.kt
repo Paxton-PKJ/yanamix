@@ -10,11 +10,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
@@ -22,6 +19,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun MediaLibrarySettingsScreen(
@@ -29,7 +28,7 @@ fun MediaLibrarySettingsScreen(
     onQualitySelected: (MediaImageQuality) -> Unit,
     onDismissError: () -> Unit,
 ) {
-    val strings = remember { mediaLibrarySettingsStrings() }
+    val strings = mediaLibrarySettingsStrings()
     val listState = rememberLazyListState()
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
@@ -98,26 +97,15 @@ internal data class MediaLibrarySettingsStrings(
     }
 }
 
+@Composable
 internal fun mediaLibrarySettingsStrings(): MediaLibrarySettingsStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> MediaLibrarySettingsStrings(
-            title = "媒体库",
-            imageQuality = "媒体图片质量",
-            high = "高",
-            medium = "中",
-            low = "低",
-            qualitySummary = "更高画质更清晰但占用更多流量与内存",
-            saveFailed = "设置保存失败",
-            dismiss = "关闭",
-        )
-        else -> MediaLibrarySettingsStrings(
-            title = "Media library",
-            imageQuality = "Media image quality",
-            high = "High",
-            medium = "Medium",
-            low = "Low",
-            qualitySummary = "Higher quality is sharper but uses more bandwidth and memory.",
-            saveFailed = "Failed to save settings",
-            dismiss = "Dismiss",
-        )
-    }
+    MediaLibrarySettingsStrings(
+        title = appStringResource(AppStrings.settings_media_library_title),
+        imageQuality = appStringResource(AppStrings.settings_media_library_summary),
+        high = appStringResource(AppStrings.media_library_quality_high),
+        medium = appStringResource(AppStrings.media_library_quality_medium),
+        low = appStringResource(AppStrings.media_library_quality_low),
+        qualitySummary = appStringResource(AppStrings.media_library_quality_summary),
+        saveFailed = appStringResource(AppStrings.settings_save_failed),
+        dismiss = appStringResource(AppStrings.common_dismiss),
+    )

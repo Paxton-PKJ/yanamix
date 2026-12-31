@@ -11,9 +11,10 @@ import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackIcon
 import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.repository.IconPackRepository
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 class IconManagementStateHolder(
     private val iconPackRepository: IconPackRepository,
@@ -57,7 +58,7 @@ class IconManagementStateHolder(
             when (val result = iconPackRepository.importOrUpdate(sourceUrl)) {
                 is DomainResult.Success -> refreshPacks(
                     operationId = operationId,
-                    message = iconManagementStateStrings().imported(result.value.name),
+                    message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.icon_pack_imported, result.value.name),
                     selectedPackId = result.value.id.value,
                 )
                 is DomainResult.Failure -> showError(result.error, operationId = operationId)
@@ -84,7 +85,7 @@ class IconManagementStateHolder(
                         packs = latest.packs.map { if (it.id == result.value.id) result.value else it },
                         operation = if (finishOperation) IconManagementOperation.Idle else latest.operation,
                         updatingPackId = if (finishOperation) null else latest.updatingPackId,
-                        message = iconManagementStateStrings().updated(result.value.name),
+                        message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.icon_pack_updated, result.value.name),
                     )
                 }
                 is DomainResult.Failure -> showError(result.error, operationId = operationId)
@@ -118,7 +119,7 @@ class IconManagementStateHolder(
                 // 保留当前选中项（selectedPackId = null 表示沿用旧选中）。
                 is DomainResult.Success -> refreshPacks(
                     operationId = operationId,
-                    message = iconManagementStateStrings().updatedAll,
+                    message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.icon_pack_updated_all),
                 )
                 is DomainResult.Failure -> showError(result.error, operationId = operationId)
             }
@@ -133,7 +134,7 @@ class IconManagementStateHolder(
             when (val result = iconPackRepository.delete(IconPackId(packId), confirmClearServerIcons)) {
                 is DomainResult.Success -> refreshPacks(
                     operationId = operationId,
-                    message = iconManagementStateStrings().deleted,
+                    message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.icon_pack_deleted),
                 )
                 is DomainResult.Failure -> showError(result.error, operationId = operationId)
             }
@@ -301,29 +302,6 @@ class IconManagementStateHolder(
 }
 
 private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
-
-private fun iconManagementStateStrings(): IconManagementStateStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> IconManagementStateStrings(
-            imported = { packName -> "已导入图标包：$packName" },
-            updated = { packName -> "已更新图标包：$packName" },
-            updatedAll = "已更新全部图标包",
-            deleted = "已删除图标包",
-        )
-        else -> IconManagementStateStrings(
-            imported = { packName -> "Imported icon pack: $packName" },
-            updated = { packName -> "Updated icon pack: $packName" },
-            updatedAll = "Updated all icon packs",
-            deleted = "Deleted icon pack",
-        )
-    }
-
-private data class IconManagementStateStrings(
-    val imported: (String) -> String,
-    val updated: (String) -> String,
-    val updatedAll: String,
-    val deleted: String,
-)
 
 
 

@@ -55,7 +55,9 @@ import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 import org.koin.compose.getKoin
 import org.koin.core.Koin
 import org.koin.core.module.Module
@@ -143,8 +145,8 @@ class AppLanguageIsolationTest {
 
     private fun assertNonComposableLanguageConsistent(platformServices: PlatformServices) {
         assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
-        assertEquals("简体中文入口", localizedAppText("简体中文入口", "English entry"))
-        assertEquals("设置", appShellStrings().backToSettings.removePrefix("返回"))
+        assertEquals("设置", resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.app_shell_nav_settings))
+        assertEquals("设置", resolveAppShellStrings().backToSettings.removePrefix("返回"))
 
         val playerConfig = PlayerBackendDiagnosticsConfig.mediamp()
         val dataConfig = DataDiagnosticsConfig.emby(playerConfig)
@@ -195,7 +197,7 @@ class AppLanguageIsolationTest {
                         playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
                         windowOverlay = {
                             val koin = getKoin()
-                            val text = localizedAppText("简体中文入口", "English entry")
+                            val text = appStringResource(AppStrings.app_shell_nav_settings)
                             val strings = appShellStrings()
                             SideEffect {
                                 capturedKoin = koin
@@ -213,8 +215,8 @@ class AppLanguageIsolationTest {
                 assertEquals(initialHostLocale, Locale.getDefault())
                 assertSame(application.koin, capturedKoin)
                 assertEquals("en-US", application.koin.get<SystemLanguageProvider>().currentLanguageTag())
-                assertEquals("简体中文入口", overlayLocalizedText)
-                assertEquals(appShellStrings(), overlayShellStrings)
+                assertEquals("设置", overlayLocalizedText)
+                assertEquals(resolveAppShellStrings(), overlayShellStrings)
                 assertNonComposableLanguageConsistent(application.koin.get<PlatformServices>())
                 assertTrue(
                     onAllNodes(hasText("设置")).fetchSemanticsNodes().isNotEmpty(),
@@ -229,7 +231,7 @@ class AppLanguageIsolationTest {
 
             assertEquals(initialHostLocale, Locale.getDefault())
             assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
-            assertEquals("简体中文入口", localizedAppText("简体中文入口", "English entry"))
+            assertEquals("设置", resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.app_shell_nav_settings))
         }
 
     @Test
@@ -287,7 +289,7 @@ class AppLanguageIsolationTest {
                                     playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
                                     windowOverlay = {
                                         val koin = getKoin()
-                                        val text = localizedAppText("根A中文", "Root A English")
+                                        val text = appStringResource(AppStrings.app_shell_nav_library)
                                         SideEffect {
                                             koinA = koin
                                             textA = text
@@ -311,7 +313,7 @@ class AppLanguageIsolationTest {
                                     playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
                                     windowOverlay = {
                                         val koin = getKoin()
-                                        val text = localizedAppText("根B中文", "Root B English")
+                                        val text = appStringResource(AppStrings.app_shell_nav_search)
                                         SideEffect {
                                             koinB = koin
                                             textB = text
@@ -346,8 +348,8 @@ class AppLanguageIsolationTest {
                 assertNotSame(settingsA, settingsB)
                 assertEquals("en-US", resolvedKoinA.get<SystemLanguageProvider>().currentLanguageTag())
                 assertEquals("ja-JP", resolvedKoinB.get<SystemLanguageProvider>().currentLanguageTag())
-                assertEquals("根A中文", textA)
-                assertEquals("根B中文", textB)
+                assertEquals("媒体库", textA)
+                assertEquals("搜索", textB)
                 assertEquals(initialHostLocale, Locale.getDefault())
                 assertNonComposableLanguageConsistent(appA.koin.get<PlatformServices>())
                 assertNonComposableLanguageConsistent(appB.koin.get<PlatformServices>())
@@ -361,7 +363,7 @@ class AppLanguageIsolationTest {
                     assertSame(appB.koin, koinB)
                     assertSame(settingsB, resolvedKoinB.get<SettingsRepository>())
                     assertEquals("ja-JP", resolvedKoinB.get<SystemLanguageProvider>().currentLanguageTag())
-                    assertEquals("根B中文", textB)
+                    assertEquals("搜索", textB)
                     assertEquals(initialHostLocale, Locale.getDefault())
                     assertNonComposableLanguageConsistent(appB.koin.get<PlatformServices>())
                     assertTrue(
@@ -380,7 +382,7 @@ class AppLanguageIsolationTest {
                     assertSame(appA.koin, koinA)
                     assertSame(settingsA, resolvedKoinA.get<SettingsRepository>())
                     assertEquals("en-US", resolvedKoinA.get<SystemLanguageProvider>().currentLanguageTag())
-                    assertEquals("根A中文", textA)
+                    assertEquals("媒体库", textA)
                     assertEquals(initialHostLocale, Locale.getDefault())
                     assertNonComposableLanguageConsistent(appA.koin.get<PlatformServices>())
                     assertTrue(
@@ -403,7 +405,7 @@ class AppLanguageIsolationTest {
 
             assertEquals(initialHostLocale, Locale.getDefault())
             assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
-            assertEquals("简体中文入口", localizedAppText("简体中文入口", "English entry"))
+            assertEquals("设置", resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.app_shell_nav_settings))
         }
 
     /**

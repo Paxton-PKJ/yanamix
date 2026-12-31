@@ -1,13 +1,15 @@
 package me.paxton.yanamix.feature.player
 
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 internal const val PlayerVideoEnhancementLogTag = "VideoPlayerUi"
 
@@ -17,21 +19,22 @@ internal suspend fun logVideoEnhancementChange(
     error: Throwable? = null,
 ) {
     val appLogger = logger ?: return
+    val language = AppLanguageSettings.lockedDisplayLanguage
     withNewTrace {
         withPageScope(PlayerPageScope) {
             val label = when (mode) {
-                VideoEnhancementMode.Off -> localizedAppText("关闭", "Off")
-                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
-                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
+                VideoEnhancementMode.Off -> resolveAppString(language, AppStrings.player_log_enhancement_off)
+                VideoEnhancementMode.Performance -> resolveAppString(language, AppStrings.player_log_enhancement_performance)
+                VideoEnhancementMode.Quality -> resolveAppString(language, AppStrings.player_log_enhancement_quality)
             }
-            val operation = localizedAppText("切换 Anime4K 画质增强档位", "Change Anime4K enhancement mode")
+            val operation = resolveAppString(language, AppStrings.player_log_enhancement_op)
             appLogger.log(
                 level = if (error == null) LogLevel.Info else LogLevel.Warning,
                 tag = PlayerVideoEnhancementLogTag,
                 message = if (error == null) {
-                    localizedAppText("切换 Anime4K 画质增强档位", "Changed Anime4K enhancement mode") + ": $label"
+                    resolveAppString(language, AppStrings.player_log_enhancement_changed) + ": $label"
                 } else {
-                    localizedAppText("保存 Anime4K 画质增强档位失败", "Failed to save Anime4K enhancement mode") + ": $label — ${error.message}"
+                    resolveAppString(language, AppStrings.player_log_enhancement_failed) + ": $label — ${error.message}"
                 },
                 cause = error,
                 context = LogContext(

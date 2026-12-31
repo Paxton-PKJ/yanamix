@@ -37,7 +37,10 @@ class UiErrorPresenterAcceptanceTest {
             ),
         )
 
-        // English 0 and 2 use plural "servers." on dev; English singular (1) is tracked for #60.
+        assertEquals(
+            "This icon pack is used by 1 server.",
+            presentDomainErrorCode(DomainErrorCode.IconPackOccupiedByServers(1), AppDisplayLanguage.English),
+        )
         assertEquals(
             "This icon pack is used by 0 servers.",
             presentDomainErrorCode(DomainErrorCode.IconPackOccupiedByServers(0), AppDisplayLanguage.English),

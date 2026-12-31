@@ -21,7 +21,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 
@@ -34,7 +33,6 @@ internal fun EpisodeRail(
     episodeWatched: (EpisodeSummary) -> Boolean,
     onToggleEpisodeFavorite: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
     onToggleEpisodeWatched: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
-    appDisplayLanguage: AppDisplayLanguage,
     contentPadding: PaddingValues,
 ) {
     val listState = rememberLazyListState()
@@ -65,7 +63,6 @@ internal fun EpisodeRail(
                 onClick = { onEpisodeClick(episode.id) },
                 onToggleFavorite = { onToggleEpisodeFavorite(episode.id) },
                 onToggleWatched = { onToggleEpisodeWatched(episode.id) },
-                appDisplayLanguage = appDisplayLanguage,
             )
         }
     }

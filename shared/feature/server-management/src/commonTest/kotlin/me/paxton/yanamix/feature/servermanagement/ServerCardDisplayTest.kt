@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
@@ -23,7 +24,7 @@ class ServerCardDisplayTest {
         showLastPlayed = "显示上次观看时间",
         signedOut = "未登录",
         loginExpired = "登录失效",
-        lastPlayedDays = serverCardStatusStrings(AppDisplayLanguage.SimplifiedChinese).lastPlayedDays,
+        lastPlayedDays = { "${it}天前" },
         movies = "电影数量",
         series = "剧集数量",
         type = { type -> when (type) { ServerType.Emby -> "Emby"; ServerType.Jellyfin -> "Jellyfin"; else -> "未知" } },
@@ -95,8 +96,8 @@ class ServerCardDisplayTest {
     }
 
     @Test
-    fun localizedTypeMappingHasNoTypePrefix() {
-        val localized = serverCardStatusStrings()
+    fun localizedTypeMappingHasNoTypePrefix() = runTest {
+        val localized = resolveServerCardStatusStrings()
 
         ServerType.entries.forEach { type ->
             assertFalse(localized.type(type).startsWith("类型"))
@@ -105,16 +106,17 @@ class ServerCardDisplayTest {
     }
 
     @Test
-    fun lastPlayedTextOnlyUsesWholeDaysAndHidesUnavailableValues() {
+    fun lastPlayedTextOnlyUsesWholeDaysAndHidesUnavailableValues() = runTest {
         val now = kotlin.time.Instant.parse("2026-07-12T12:00:00Z")
-        val englishStrings = serverCardStatusStrings(AppDisplayLanguage.English)
+        val englishStrings = resolveServerCardStatusStrings(AppDisplayLanguage.English)
+        val zhStrings = resolveServerCardStatusStrings(AppDisplayLanguage.SimplifiedChinese)
 
         assertEquals(
             "3天前",
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-09T11:59:59Z")),
                 now,
-                strings,
+                zhStrings,
             ),
         )
         assertEquals(
@@ -122,7 +124,7 @@ class ServerCardDisplayTest {
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-12T11:00:00Z")),
                 now,
-                strings,
+                zhStrings,
             ),
         )
         // 未来时间（服务端/客户端时钟偏差）按 0 天显示（ADR-0042 v1.4）。
@@ -131,7 +133,7 @@ class ServerCardDisplayTest {
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-13T12:00:00Z")),
                 now,
-                strings,
+                zhStrings,
             ),
         )
         // 跨午夜未满一天（昨天 23:55 到今天 00:05）：仍按整天数显示 0天前 / 0d ago，不误标为「今天」。
@@ -142,7 +144,7 @@ class ServerCardDisplayTest {
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(beforeMidnight),
                 afterMidnight,
-                strings,
+                zhStrings,
             ),
         )
         assertEquals(
@@ -159,7 +161,7 @@ class ServerCardDisplayTest {
             serverCardLastPlayedText(
                 ServerCardFieldState.Ready(kotlin.time.Instant.parse("2026-07-11T12:00:00Z")),
                 now,
-                strings,
+                zhStrings,
             ),
         )
         assertEquals(

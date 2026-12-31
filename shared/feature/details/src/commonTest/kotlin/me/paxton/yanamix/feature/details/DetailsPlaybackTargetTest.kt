@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -15,22 +16,24 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.resolve
 
 class DetailsPlaybackTargetTest {
     private val serverId = ServerId("server-1")
 
     @Test
-    fun moviePlaybackButtonShowsPlayWhenUnwatched() {
+    fun moviePlaybackButtonShowsPlayWhenUnwatched() = runTest {
         val detail = detail(type = MediaType.Movie, mediaId = "movie-1")
 
         val button = detail.playbackButtonState(MediaRef(serverId, MediaId("movie-1")))
-        assertEquals("播放", button.text)
+        assertEquals("播放", button.text.resolve(AppDisplayLanguage.SimplifiedChinese))
         assertEquals(true, button.enabled)
         assertNull(button.progressFraction)
     }
 
     @Test
-    fun moviePlaybackButtonShowsContinueWithProgressWhenInProgress() {
+    fun moviePlaybackButtonShowsContinueWithProgressWhenInProgress() = runTest {
         val detail = detail(
             type = MediaType.Movie,
             mediaId = "movie-1",
@@ -38,12 +41,12 @@ class DetailsPlaybackTargetTest {
         )
 
         val button = detail.playbackButtonState(MediaRef(serverId, MediaId("movie-1")))
-        assertEquals("继续", button.text)
+        assertEquals("继续", button.text.resolve(AppDisplayLanguage.SimplifiedChinese))
         assertEquals(0.25f, button.progressFraction)
     }
 
     @Test
-    fun seriesPlaybackButtonShowsSeasonEpisodeOfTarget() {
+    fun seriesPlaybackButtonShowsSeasonEpisodeOfTarget() = runTest {
         val detail = detail(
             type = MediaType.Series,
             mediaId = "series-1",
@@ -54,11 +57,11 @@ class DetailsPlaybackTargetTest {
         )
 
         val button = detail.playbackButtonState(MediaRef(serverId, MediaId("e1")))
-        assertEquals("播放 季1 - 集1", button.text)
+        assertEquals("播放 季1 - 集1", button.text.resolve(AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
-    fun seriesPlaybackButtonShowsContinueWhenTargetInProgress() {
+    fun seriesPlaybackButtonShowsContinueWhenTargetInProgress() = runTest {
         val target = episode(
             "e2",
             season = 1,
@@ -72,16 +75,16 @@ class DetailsPlaybackTargetTest {
         )
 
         val button = detail.playbackButtonState(MediaRef(serverId, MediaId("e2")))
-        assertEquals("继续 季1 - 集2", button.text)
+        assertEquals("继续 季1 - 集2", button.text.resolve(AppDisplayLanguage.SimplifiedChinese))
         assertEquals(0.25f, button.progressFraction)
     }
 
     @Test
-    fun seriesWithoutTargetIsDisabled() {
+    fun seriesWithoutTargetIsDisabled() = runTest {
         val detail = detail(type = MediaType.Series, mediaId = "series-1")
 
         val button = detail.playbackButtonState(targetRef = null)
-        assertEquals("暂无可播放剧集", button.text)
+        assertEquals("暂无可播放剧集", button.text.resolve(AppDisplayLanguage.SimplifiedChinese))
         assertEquals(false, button.enabled)
     }
 

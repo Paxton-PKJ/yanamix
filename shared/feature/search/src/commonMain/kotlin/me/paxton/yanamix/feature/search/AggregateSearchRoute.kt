@@ -32,7 +32,7 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.FallbackNotice
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -49,6 +49,8 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 聚合搜索页 Route（ADR-0042 §4）：聚合模式开启时替代单服务器 [SearchRoute]，同一关键词向各「参与聚合」
@@ -438,35 +440,26 @@ private fun SearchResultRail(
     }
 }
 
-// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
+// region 文案（Compose Multiplatform string resources）
 
+@Composable
 private fun aggregateSearchStrings(): AggregateSearchStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> AggregateSearchStrings(
-            language = AppDisplayLanguage.SimplifiedChinese,
-            idle = "输入关键词后跨已标记聚合的服务器搜索",
-            noParticipatingServers = "尚无服务器参与聚合。请在服务器管理页的「聚合服务器管理」中标记要参与聚合的服务器。",
-            singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器聚合。",
-            partitionEmpty = "该服务器无匹配结果",
-            retry = "重试",
-        )
-        else -> AggregateSearchStrings(
-            language = AppLanguageSettings.lockedDisplayLanguage,
-            idle = "Enter a keyword to search across servers marked for aggregation",
-            noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
-            singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
-            partitionEmpty = "No matching results on this server",
-            retry = "Retry",
-        )
-    }
+    AggregateSearchStrings(
+        idle = appStringResource(AppStrings.aggregate_search_idle),
+        noParticipatingServers = appStringResource(AppStrings.aggregate_history_no_participating_servers),
+        singleServerFallback = appStringResource(AppStrings.aggregate_history_single_server_fallback),
+        partitionEmpty = appStringResource(AppStrings.aggregate_search_partition_empty),
+        retry = appStringResource(AppStrings.common_retry),
+        language = LocalAppDisplayLanguage.current,
+    )
 
 private data class AggregateSearchStrings(
-    val language: AppDisplayLanguage,
     val idle: String,
     val noParticipatingServers: String,
     val singleServerFallback: String,
     val partitionEmpty: String,
     val retry: String,
+    val language: AppDisplayLanguage,
 ) {
     fun partitionDegraded(error: DomainError): String =
         presentAggregatePartitionError(error, language)

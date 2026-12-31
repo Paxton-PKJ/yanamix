@@ -1,83 +1,58 @@
 package me.paxton.yanamix.appshell
 
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.runtime.Composable
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /** 设置/子页 chrome 标题（与返回同行）；文案与各 Screen 原 headline 对齐。 */
-internal fun subPageTitleAppearance(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "外观"
-    else -> "Appearance"
-}
+@Composable
+internal fun subPageTitleAppearance(): String = appStringResource(AppStrings.app_shell_subpage_appearance)
 
-internal fun subPageTitleAggregation(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "聚合与优选"
-    else -> "Aggregation & preference"
-}
+@Composable
+internal fun subPageTitleAggregation(): String = appStringResource(AppStrings.app_shell_subpage_aggregation)
 
-internal fun subPageTitleMediaLibrary(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "媒体库"
-    else -> "Media library"
-}
+@Composable
+internal fun subPageTitleMediaLibrary(): String = appStringResource(AppStrings.app_shell_subpage_media_library)
 
-internal fun subPageTitleDiagnostics(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "诊断信息"
-    else -> "Diagnostics"
-}
+@Composable
+internal fun subPageTitleDiagnostics(): String = appStringResource(AppStrings.app_shell_subpage_diagnostics)
 
-internal fun subPageTitlePlayerInteraction(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "交互与界面选项"
-    else -> "Interaction & interface"
-}
+@Composable
+internal fun subPageTitlePlayerInteraction(): String = appStringResource(AppStrings.app_shell_subpage_player_interaction)
 
-internal fun subPageTitlePlayer(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "播放器"
-    else -> "Player"
-}
+@Composable
+internal fun subPageTitlePlayer(): String = appStringResource(AppStrings.app_shell_subpage_player)
 
-internal fun subPageTitleDanmaku(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "弹幕"
-    else -> "Danmaku"
-}
+@Composable
+internal fun subPageTitleDanmaku(): String = appStringResource(AppStrings.app_shell_subpage_danmaku)
 
-internal fun subPageTitleAbout(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "关于"
-    else -> "About"
-}
+@Composable
+internal fun subPageTitleAbout(): String = appStringResource(AppStrings.app_shell_subpage_about)
 
-internal fun subPageTitleOpenSourceLicenses(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "开源许可"
-    else -> "Open source licenses"
-}
+@Composable
+internal fun subPageTitleOpenSourceLicenses(): String = appStringResource(AppStrings.app_shell_subpage_open_source_licenses)
 
-private fun backLabelToAbout(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> "返回关于"
-    else -> "Back to About"
-}
-
-internal fun subPageTitleIconManagement(mode: IconManagementMode): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> when (mode) {
-        IconManagementMode.ManageOnly -> "图标管理"
-        is IconManagementMode.PickForServer -> "选择服务器图标"
-    }
-    else -> when (mode) {
-        IconManagementMode.ManageOnly -> "Icon Management"
-        is IconManagementMode.PickForServer -> "Choose Server Icon"
-    }
+@Composable
+internal fun subPageTitleIconManagement(mode: IconManagementMode): String = when (mode) {
+    IconManagementMode.ManageOnly -> appStringResource(AppStrings.icon_management_title)
+    is IconManagementMode.PickForServer -> appStringResource(AppStrings.icon_management_pick_title)
 }
 
 internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) {
-    is AppRoute.Details -> "返回详情来源"
-    is AppRoute.PersonDetails -> "返回"
+    is AppRoute.Details -> strings.backToDetailsSource
+    is AppRoute.PersonDetails -> strings.back
     is AppRoute.LibraryBrowse -> strings.backToLibrary
     is AppRoute.MediaList -> strings.back
     is AppRoute.IconManagement -> strings.back
-    is AppRoute.Player -> "退出播放"
-    is AppRoute.Diagnostics -> "返回设置"
-    is AppRoute.AppearanceSettings -> "返回设置"
+    is AppRoute.Player -> strings.exitPlayer
+    is AppRoute.Diagnostics -> strings.backToSettings
+    is AppRoute.AppearanceSettings -> strings.backToSettings
     is AppRoute.AggregationSettings -> strings.backToSettings
     is AppRoute.MediaLibrarySettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
@@ -87,7 +62,7 @@ internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this)
     is AppRoute.LogViewer -> strings.backToSettings
     is AppRoute.About -> strings.backToSettings
     // 开源许可页从关于页进入,返回语义为「返回关于」。
-    is AppRoute.OpenSourceLicenses -> backLabelToAbout()
+    is AppRoute.OpenSourceLicenses -> strings.backToAbout
     AppRoute.Splash,
     AppRoute.ServerManagement,
     AppRoute.Library,
@@ -98,55 +73,33 @@ internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this)
     -> null
 }
 
-internal fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
-    AppDisplayLanguage.SimplifiedChinese -> AppShellStrings(
-        back = "返回",
-        backToLibrary = "返回媒体库",
-        missingServerForLibrary = "请先添加并选择服务器后再浏览媒体库。",
-        missingServerForSearch = "请先添加并选择服务器后再搜索媒体。",
-        favorites = "收藏",
-        aggregateFavorites = "聚合收藏",
-        aggregateSearch = "聚合搜索",
-        missingServerForFavorites = "请先添加并选择服务器后再查看收藏。",
-        backToSettings = "返回设置",
-        aggregateHistory = "聚合历史",
-        aggregationDisabled = "聚合模式未开启。请在设置中开启聚合模式后再查看聚合历史。",
-        sidebarRemoveFailedPrefix = "无法从侧边栏移除服务器：",
-        sidebarReorderFailedPrefix = "无法保存侧边栏服务器顺序：",
-        settingsSaveFailed = "设置保存失败",
-        pageFailed = "页面发生错误",
-        serverRequiresLoginTemplate = "服务器“%s”已退出登录，请重新登录后继续。",
-        relogin = "重新登录",
-        syncFailedSummaryTemplate = "有 %d 条同步失败记录",
-        syncBlockedServerTemplate = "服务器“%s”因登录失效已暂停同步",
-        sync = "同步",
-        view = "查看",
-        syncSheetClose = "关闭同步",
-        syncFailedTemplate = "%d 项更改同步失败",
-    )
-    else -> AppShellStrings(
-        back = "Back",
-        backToLibrary = "Back to library",
-        missingServerForLibrary = "Add and select a server before browsing libraries.",
-        missingServerForSearch = "Add and select a server before searching media.",
-        favorites = "Favorites",
-        aggregateFavorites = "Aggregate favorites",
-        aggregateSearch = "Aggregate search",
-        missingServerForFavorites = "Add and select a server before viewing favorites.",
-        backToSettings = "Back to settings",
-        aggregateHistory = "Aggregate history",
-        aggregationDisabled = "Aggregation mode is off. Enable it in Settings to view aggregate history.",
-        sidebarRemoveFailedPrefix = "Could not remove the server from the sidebar: ",
-        sidebarReorderFailedPrefix = "Could not save the sidebar server order: ",
-        settingsSaveFailed = "Failed to save settings",
-        pageFailed = "A page failed",
-        serverRequiresLoginTemplate = "Server “%s” is signed out. Sign in again to continue.",
-        relogin = "Sign in again",
-        syncFailedSummaryTemplate = "%d sync failures",
-        syncBlockedServerTemplate = "Server “%s” is paused because its login expired",
-        sync = "Sync",
-        view = "View",
-        syncSheetClose = "Close sync",
-        syncFailedTemplate = "%d changes failed to sync",
-    )
-}
+@Composable
+internal fun appShellStrings(): AppShellStrings = resolveAppShellStrings(LocalAppDisplayLanguage.current)
+
+internal fun resolveAppShellStrings(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): AppShellStrings = AppShellStrings(
+    language = language,
+    back = resolveAppString(language, AppStrings.app_shell_field_back),
+    backToDetailsSource = resolveAppString(language, AppStrings.app_shell_back_label_2),
+    exitPlayer = resolveAppString(language, AppStrings.app_shell_back_label_3),
+    backToAbout = resolveAppString(language, AppStrings.app_shell_back_to_about),
+    backToLibrary = resolveAppString(language, AppStrings.app_shell_field_back_to_library),
+    missingServerForLibrary = resolveAppString(language, AppStrings.app_shell_field_missing_server_for_library),
+    missingServerForSearch = resolveAppString(language, AppStrings.app_shell_field_missing_server_for_search),
+    search = resolveAppString(language, AppStrings.app_shell_nav_search),
+    servers = resolveAppString(language, AppStrings.app_shell_nav_servers),
+    library = resolveAppString(language, AppStrings.app_shell_nav_library),
+    settings = resolveAppString(language, AppStrings.app_shell_nav_settings),
+    favorites = resolveAppString(language, AppStrings.app_shell_field_favorites),
+    aggregateFavorites = resolveAppString(language, AppStrings.app_shell_field_aggregate_favorites),
+    aggregateSearch = resolveAppString(language, AppStrings.app_shell_field_aggregate_search),
+    missingServerForFavorites = resolveAppString(language, AppStrings.app_shell_field_missing_server_for_favorites),
+    backToSettings = resolveAppString(language, AppStrings.app_shell_field_back_to_settings),
+    aggregateHistory = resolveAppString(language, AppStrings.app_shell_field_aggregate_history),
+    aggregationDisabled = resolveAppString(language, AppStrings.app_shell_field_aggregation_disabled),
+    relogin = resolveAppString(language, AppStrings.app_shell_field_relogin),
+    sync = resolveAppString(language, AppStrings.app_shell_field_sync),
+    view = resolveAppString(language, AppStrings.app_shell_field_view),
+    syncSheetClose = resolveAppString(language, AppStrings.app_shell_field_sync_sheet_close),
+)

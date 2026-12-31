@@ -54,10 +54,13 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.image.logPageLabel
 import me.paxton.yanamix.ui.foundation.image.imageLogKindLabel
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appPluralStringResource
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun LogViewerScreen(
@@ -87,8 +90,9 @@ fun LogViewerScreen(
 
             is LogViewerUiState.Content -> {
                 Text(
-                    text = "共 ${state.totalCount} 条日志" +
-                            (state.filterLevel?.let { " · 筛选：${it.displayName}" } ?: ""),
+                    text = state.filterLevel?.let { level ->
+                        appStringResource(AppStrings.log_viewer_total_count_filtered, state.totalCount, level.displayName)
+                    } ?: appStringResource(AppStrings.log_viewer_total_count, state.totalCount),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -101,7 +105,7 @@ fun LogViewerScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "暂无日志",
+                            text = appStringResource(AppStrings.log_viewer_empty),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -254,11 +258,9 @@ private fun OperationCard(
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = if (expanded) {
-                            localizedAppText("收起", "Collapse")
-                        } else {
-                            localizedAppText("展开", "Expand")
-                        },
+                        contentDescription = appStringResource(
+                            if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
+                        ),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -359,9 +361,10 @@ private fun OperationCard(
                     // 折叠态给出「缓存 N · 网络 M」是判断「这页图是否真在重下」的唯一依据。
                     // 全部命中缓存属正常态，用中性柔和色；有网络回源用强调色，但不是错误色。
                     node.imageSourceSummary?.let { summary ->
-                        val summaryText = localizedAppText(
-                            "缓存 ${summary.cachedCount} · 网络 ${summary.networkCount}",
-                            "cache ${summary.cachedCount} · net ${summary.networkCount}",
+                        val summaryText = appStringResource(
+                            AppStrings.log_viewer_image_source_summary,
+                            summary.cachedCount,
+                            summary.networkCount,
                         )
                         TintedChip(
                             text = summaryText,
@@ -381,7 +384,7 @@ private fun OperationCard(
 
                     // 条数紧跟在末尾流式排布，不用 weight 顶到行尾——FlowRow 折行后 weight 会让占位符
                     // 吃掉整行剩余宽度，把条数挤到独占一行。
-                    SubtleLabel(localizedAppText("${node.entryCount} 条", "${node.entryCount} logs"))
+                    SubtleLabel(appPluralStringResource(AppPlurals.log_entry_count, node.entryCount, node.entryCount))
                 }
             }
 
@@ -434,11 +437,9 @@ private fun RequestGroupCard(
             ) {
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = if (expanded) {
-                        localizedAppText("收起", "Collapse")
-                    } else {
-                        localizedAppText("展开", "Expand")
-                    },
+                    contentDescription = appStringResource(
+                        if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
+                    ),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
@@ -478,7 +479,7 @@ private fun RequestGroupCard(
                 // 只有真正发生重定向（同一 requestId 内多条传输日志）时才显示。
                 if (group.transportCount > 1) {
                     SubtleLabel(
-                        localizedAppText("${group.transportCount} 跳", "${group.transportCount} hops"),
+                        appStringResource(AppStrings.log_viewer_hops_count, group.transportCount),
                     )
                 }
             }
@@ -676,12 +677,12 @@ private fun LogEntryCard(log: LogEntry, modifier: Modifier = Modifier) {
 }
 
 private val LogLevel.displayName: String
-    get() = when (this) {
-        LogLevel.Verbose -> "详细"
-        LogLevel.Debug -> "调试"
-        LogLevel.Info -> "信息"
-        LogLevel.Warning -> "警告"
-        LogLevel.Error -> "错误"
+    @Composable get() = when (this) {
+        LogLevel.Verbose -> appStringResource(AppStrings.log_viewer_level_verbose)
+        LogLevel.Debug -> appStringResource(AppStrings.log_viewer_level_debug)
+        LogLevel.Info -> appStringResource(AppStrings.log_viewer_level_info)
+        LogLevel.Warning -> appStringResource(AppStrings.log_viewer_level_warning)
+        LogLevel.Error -> appStringResource(AppStrings.log_viewer_level_error)
     }
 
 // ---- 标签体系（ADR-0048）：域 / 层 / 状态码 / 缓存 四类带底 chip + 弱化次位文字 ----
@@ -691,22 +692,22 @@ private val LogLevel.displayName: String
 
 /** 域标签文案：数据层只存 [LogDomain] 枚举 key，文案在此唯一映射（AGENTS：新增文本须走 i18n）。 */
 private val LogDomain.label: String
-    get() = when (this) {
-        LogDomain.Server -> localizedAppText("服务器", "Server")
-        LogDomain.Library -> localizedAppText("媒体库", "Library")
-        LogDomain.Search -> localizedAppText("搜索", "Search")
-        LogDomain.Favorites -> localizedAppText("收藏", "Favorites")
-        LogDomain.Playback -> localizedAppText("播放", "Playback")
-        LogDomain.Danmaku -> localizedAppText("弹幕", "Danmaku")
-        LogDomain.Image -> localizedAppText("图片", "Image")
+    @Composable get() = when (this) {
+        LogDomain.Server -> appStringResource(AppStrings.log_viewer_domain_server)
+        LogDomain.Library -> appStringResource(AppStrings.log_viewer_domain_library)
+        LogDomain.Search -> appStringResource(AppStrings.log_viewer_domain_search)
+        LogDomain.Favorites -> appStringResource(AppStrings.log_viewer_domain_favorites)
+        LogDomain.Playback -> appStringResource(AppStrings.log_viewer_domain_playback)
+        LogDomain.Danmaku -> appStringResource(AppStrings.log_viewer_domain_danmaku)
+        LogDomain.Image -> appStringResource(AppStrings.log_viewer_domain_image)
     }
 
 /** 层标签文案：由 [deriveLayer] 派生，非调用方声明。 */
 private val LogLayer.label: String
-    get() = when (this) {
-        LogLayer.Business -> localizedAppText("业务", "Business")
-        LogLayer.Cache -> localizedAppText("缓存", "Cache")
-        LogLayer.Transport -> localizedAppText("传输", "Transport")
+    @Composable get() = when (this) {
+        LogLayer.Business -> appStringResource(AppStrings.log_viewer_layer_business)
+        LogLayer.Cache -> appStringResource(AppStrings.log_viewer_layer_cache)
+        LogLayer.Transport -> appStringResource(AppStrings.log_viewer_layer_transport)
     }
 
 /**
@@ -716,10 +717,11 @@ private val LogLayer.label: String
  * 未知 key 按原样返回而非吞成空——与 `logPageLabel` 同一取舍：新增用途若忘记补映射，露出内部 key
  * 能被一眼发现，吞掉则会静默混作一团。
  */
+@Composable
 private fun requestKindLabel(kind: String): String = when (kind) {
-    LogContext.REQUEST_KIND_DANMAKU_SEARCH -> localizedAppText("搜索番剧", "Search anime")
-    LogContext.REQUEST_KIND_DANMAKU_BANGUMI -> localizedAppText("取分集列表", "Fetch episodes")
-    LogContext.REQUEST_KIND_DANMAKU_COMMENT -> localizedAppText("取弹幕内容", "Fetch danmaku")
+    LogContext.REQUEST_KIND_DANMAKU_SEARCH -> appStringResource(AppStrings.log_viewer_request_danmaku_search)
+    LogContext.REQUEST_KIND_DANMAKU_BANGUMI -> appStringResource(AppStrings.log_viewer_request_danmaku_bangumi)
+    LogContext.REQUEST_KIND_DANMAKU_COMMENT -> appStringResource(AppStrings.log_viewer_request_danmaku_comment)
     else -> kind
 }
 
@@ -811,19 +813,19 @@ internal fun SubtleLabel(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun cacheChipLabelAndColor(cacheResult: String): Pair<String, Color> = when (cacheResult) {
     LogContext.CACHE_RESULT_HIT_FRESH ->
-        localizedAppText("命中缓存", "Cached") to MaterialTheme.colorScheme.tertiary
+        appStringResource(AppStrings.log_viewer_cache_fresh) to MaterialTheme.colorScheme.tertiary
     LogContext.CACHE_RESULT_HIT_STALE ->
-        localizedAppText("陈旧缓存·刷新中", "Stale · refreshing") to MaterialTheme.colorScheme.tertiary
+        appStringResource(AppStrings.log_viewer_cache_stale) to MaterialTheme.colorScheme.tertiary
     LogContext.CACHE_RESULT_REFRESHED ->
-        localizedAppText("缓存已刷新", "Refreshed") to MaterialTheme.colorScheme.tertiary
+        appStringResource(AppStrings.log_viewer_cache_refreshed) to MaterialTheme.colorScheme.tertiary
     // 陈旧命中但刷新以失败/取消收尾：都不是「还在刷」，故不能沿用「刷新中」。
     // 两者仍是「命中」系，色位与其它缓存态一致（tertiary）——失败也是刷新这件事的结局，不是请求错误。
     LogContext.CACHE_RESULT_STALE_REFRESH_FAILED ->
-        localizedAppText("陈旧缓存·刷新失败", "Stale · refresh failed") to MaterialTheme.colorScheme.tertiary
+        appStringResource(AppStrings.log_viewer_cache_stale_failed) to MaterialTheme.colorScheme.tertiary
     LogContext.CACHE_RESULT_STALE_REFRESH_CANCELLED ->
-        localizedAppText("陈旧缓存·刷新已取消", "Stale · refresh cancelled") to MaterialTheme.colorScheme.tertiary
+        appStringResource(AppStrings.log_viewer_cache_stale_cancelled) to MaterialTheme.colorScheme.tertiary
     else ->
-        localizedAppText("回源", "Network") to MaterialTheme.colorScheme.primary
+        appStringResource(AppStrings.log_viewer_cache_network) to MaterialTheme.colorScheme.primary
 }
 
 private val LogLevel.icon: ImageVector

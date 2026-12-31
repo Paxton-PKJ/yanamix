@@ -4,10 +4,13 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 class LogViewerTrailingActionsDesktopTest {
     @get:Rule
@@ -26,7 +29,7 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription(localizedAppText("打开日志目录", "Open log folder"))
+        composeRule.onNodeWithContentDescription(resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_open_folder))
             .assertExists()
             .performClick()
         assertEquals(1, clicked)
@@ -44,9 +47,9 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription(localizedAppText("打开日志目录", "Open log folder"))
+        composeRule.onNodeWithContentDescription(resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_open_folder))
             .assertDoesNotExist()
-        composeRule.onNodeWithContentDescription(localizedAppText("筛选日志等级", "Filter log level"))
+        composeRule.onNodeWithContentDescription(resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_filter_level_cd))
             .assertExists()
     }
 
@@ -68,7 +71,7 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        val clearLogsDescription = localizedAppText("清空日志", "Clear logs")
+        val clearLogsDescription = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_clear_logs)
         composeRule.onNodeWithContentDescription(clearLogsDescription).performClick()
         composeRule.waitForIdle()
         assertEquals(0, cleared, "点清空按钮只应弹出确认，不应直接清空")

@@ -8,6 +8,8 @@ import me.paxton.yanamix.domain.error.ServerStorageRollbackTarget
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.resolveAppPluralString
 
 /**
  * Exhaustive UI error presenter for [DomainError], [DomainErrorCode], and [SyncErrorKind].
@@ -73,7 +75,7 @@ fun presentDomainErrorCode(
         is DomainErrorCode.IconPackIconNotFound ->
             if (isChinese) "所选图标已不在当前图标包中。" else "The selected icon is no longer in this icon pack."
         is DomainErrorCode.IconPackOccupiedByServers ->
-            if (isChinese) "该图标包正在被 ${code.serverCount} 个服务器使用。" else "This icon pack is used by ${code.serverCount} servers."
+            resolveAppPluralString(language, AppPlurals.icon_pack_occupied_by_servers, code.serverCount, code.serverCount)
         DomainErrorCode.IconPackJsonParseFailed ->
             if (isChinese) "图标包 JSON 解析失败。" else "Failed to parse icon pack JSON."
         DomainErrorCode.IconPackBlankName ->

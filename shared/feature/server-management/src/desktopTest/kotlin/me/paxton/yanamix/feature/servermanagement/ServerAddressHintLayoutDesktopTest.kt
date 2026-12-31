@@ -14,9 +14,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import kotlin.test.assertEquals
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 class ServerAddressHintLayoutDesktopTest {
     @get:Rule
@@ -66,7 +69,7 @@ class ServerAddressHintLayoutDesktopTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription(localizedAppText("添加服务器", "Add server")).performClick()
+        composeRule.onNodeWithContentDescription(resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_management_add)).performClick()
         composeRule.waitForIdle()
 
         val hint = composeRule.onNodeWithText("默认 443，可覆盖")

@@ -18,7 +18,6 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
@@ -27,6 +26,8 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import kotlin.time.Clock
 import kotlin.time.Instant
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 class ServerManagementStateHolder(
     private val serverRepo: ServerRepository,
@@ -109,17 +110,18 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.testConnection(serverUrl)) {
                 is DomainResult.Success -> {
+                    val successText = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_test_connection_success)
                     val latest = currentContent() ?: previous
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
                         dialogMessage = ServerManagementDialogMessage(
-                            text = "连接测试成功",
+                            text = successText,
                             type = ServerManagementDialogMessageType.Success,
                         ),
                     ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
                         dialogMessage = ServerManagementDialogMessage(
-                            text = "连接测试成功",
+                            text = successText,
                             type = ServerManagementDialogMessageType.Success,
                         ),
                     )
@@ -214,7 +216,7 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.logout(server.id)) {
                 is DomainResult.Success -> {
-                    load(message = "已退出登录")
+                    load(message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_signed_out_message))
                     onLoggedOut()
                 }
                 is DomainResult.Failure -> {
@@ -456,11 +458,14 @@ class ServerManagementStateHolder(
         }
         val serversById = previous.servers.associateBy { it.id }
         if (orderedServerIds.size != currentServerIds.size || orderedServerIds.toSet() != currentServerIds.toSet()) {
-            _state.value = previous.copy(
-                message = serverOrderSaveFailedMessage(
-                    DomainError.Validation("Server order does not match current servers."),
-                ),
-            )
+            scope.launch {
+                val latest = currentContent() ?: previous
+                _state.value = latest.copy(
+                    message = serverOrderSaveFailedMessage(
+                        DomainError.Validation("Server order does not match current servers."),
+                    ),
+                )
+            }
             return
         }
         val nextServers = orderedServerIds.map { id -> serversById.getValue(id) }
@@ -1040,66 +1045,29 @@ private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
 private fun logoutFailedMessage(error: DomainError): String = presentDomainError(error)
 
-private fun serverOrderSaveFailedMessage(error: DomainError): String {
-    val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "服务器顺序保存失败：$detail"
-        else -> "Failed to save server order: $detail"
-    }
-}
+private fun serverOrderSaveFailedMessage(error: DomainError): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_order_save_failed, error.toDisplayMessage())
 
 private fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "读取“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
-        else -> "Failed to read the show-username setting: ${error.message ?: error::class.simpleName}"
-    }
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_username_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
 
 private fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "保存“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
-        else -> "Failed to save the show-username setting: ${error.message ?: error::class.simpleName}"
-    }
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_username_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
 
 private fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "读取“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
-        else -> "Failed to read the show-last-watched setting: ${error.message ?: error::class.simpleName}"
-    }
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_last_played_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
 
 private fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "保存“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
-        else -> "Failed to save the show-last-watched setting: ${error.message ?: error::class.simpleName}"
-    }
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_last_played_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private fun serverCustomTagsSaveFailedMessage(error: DomainError): String {
-    val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "服务器标签保存失败：$detail"
-        else -> "Failed to save server tags: $detail"
-    }
-}
+private fun serverCustomTagsSaveFailedMessage(error: DomainError): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_custom_tags_save_failed, error.toDisplayMessage())
 
-private fun cardRefreshFailedMessage(serverName: String, error: DomainError): String {
-    val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "“$serverName”信息刷新失败：$detail"
-        else -> "Failed to refresh \"$serverName\" info: $detail"
-    }
-}
+private fun cardRefreshFailedMessage(serverName: String, error: DomainError): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_card_refresh_failed, serverName, error.toDisplayMessage())
 
-private fun sidebarPinSaveFailedMessage(error: DomainError): String {
-    val detail = error.toDisplayMessage()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "侧边栏钉选设置保存失败：$detail"
-        else -> "Failed to save sidebar pin setting: $detail"
-    }
-}
+private fun sidebarPinSaveFailedMessage(error: DomainError): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_sidebar_pin_save_failed, error.toDisplayMessage())
 
-private fun serverCardCacheDeleteFailedMessage(error: Throwable): String {
-    val detail = error.message ?: error::class.simpleName.orEmpty()
-    return when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "服务器已删除，但本地服务器卡片缓存删除失败：$detail"
-        else -> "The server was deleted, but its local card cache could not be removed: $detail"
-    }
-}
+private fun serverCardCacheDeleteFailedMessage(error: Throwable): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_card_cache_delete_failed, error.message ?: error::class.simpleName.orEmpty())

@@ -35,8 +35,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.media.LibrarySummary
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -44,6 +42,8 @@ import kotlinx.coroutines.launch
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 分类管理列表中的一行数据：一个媒体库分类 + 当前勾选状态。
@@ -246,16 +246,10 @@ private data class LibraryCategoryManagerStrings(
     val moveDown: String,
 )
 
+@Composable
 private fun libraryCategoryManagerStrings(): LibraryCategoryManagerStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> LibraryCategoryManagerStrings(
-            dragHandle = "拖动手柄调整顺序",
-            moveUp = "上移",
-            moveDown = "下移",
-        )
-        else -> LibraryCategoryManagerStrings(
-            dragHandle = "Drag the handle to reorder",
-            moveUp = "Move up",
-            moveDown = "Move down",
-        )
-    }
+    LibraryCategoryManagerStrings(
+        dragHandle = appStringResource(AppStrings.library_category_drag_handle),
+        moveUp = appStringResource(AppStrings.common_move_up),
+        moveDown = appStringResource(AppStrings.common_move_down),
+    )

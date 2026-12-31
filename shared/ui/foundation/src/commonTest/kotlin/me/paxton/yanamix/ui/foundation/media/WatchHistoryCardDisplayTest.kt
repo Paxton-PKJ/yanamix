@@ -15,7 +15,6 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 
 class WatchHistoryCardDisplayTest {
     private val serverId = ServerId("server-1")
@@ -35,7 +34,7 @@ class WatchHistoryCardDisplayTest {
             episodeNumber = 2,
         )
 
-        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        val display = item.toWatchHistoryCardDisplay()
 
         assertEquals("Example Series", display.title)
         assertEquals("S01 · E02 Pilot", display.subtitle)
@@ -71,7 +70,7 @@ class WatchHistoryCardDisplayTest {
             watchedState = watchedState("movie-1", 75.minutes, 100.minutes),
         )
 
-        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        val display = item.toWatchHistoryCardDisplay()
 
         assertEquals("Example Movie", display.title)
         assertEquals(null, display.subtitle)
@@ -88,7 +87,7 @@ class WatchHistoryCardDisplayTest {
             type = MediaType.Movie,
             runtime = 100.minutes,
             watchedState = watchedState("movie-59", 59.minutes, 100.minutes),
-        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        ).toWatchHistoryCardDisplay()
         assertEquals("59:00 / 100:00", fiftyNineMin.progressTimeLabel)
         assertEquals("41:00", fiftyNineMin.remainingLabel)
 
@@ -98,7 +97,7 @@ class WatchHistoryCardDisplayTest {
             type = MediaType.Movie,
             runtime = 100.minutes,
             watchedState = watchedState("movie-60", 60.minutes, 100.minutes),
-        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        ).toWatchHistoryCardDisplay()
         assertEquals("60:00 / 100:00", sixtyMin.progressTimeLabel)
         assertEquals("40:00", sixtyMin.remainingLabel)
 
@@ -108,7 +107,7 @@ class WatchHistoryCardDisplayTest {
             type = MediaType.Movie,
             runtime = 148.minutes,
             watchedState = watchedState("movie-long", 45.minutes, 148.minutes),
-        ).toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        ).toWatchHistoryCardDisplay()
         assertEquals("45:00 / 148:00", overHourRemaining.progressTimeLabel)
         assertEquals("103:00", overHourRemaining.remainingLabel)
     }
@@ -123,7 +122,7 @@ class WatchHistoryCardDisplayTest {
             watchedState = watchedState("movie-2", 65.seconds, 5.minutes),
         )
 
-        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+        val display = item.toWatchHistoryCardDisplay()
 
         // 位置 65s = 01:05，总时长 5min = 05:00，剩余 235s = 03:55；分、秒均补两位。
         assertEquals("01:05 / 05:00", display.progressTimeLabel)

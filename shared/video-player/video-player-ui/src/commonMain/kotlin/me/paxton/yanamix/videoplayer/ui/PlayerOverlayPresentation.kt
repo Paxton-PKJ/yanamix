@@ -32,12 +32,16 @@ import kotlin.math.abs
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 private val PlayerIconButtonSize = 48.dp
 
@@ -277,41 +281,42 @@ internal data class PlayerOverlayStrings(
     val seasonFallback: (Int) -> String,
 )
 
-internal fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
-    play = localizedAppText(simplifiedChinese = "播放", english = "Play"),
-    pause = localizedAppText(simplifiedChinese = "暂停", english = "Pause"),
-    stop = localizedAppText(simplifiedChinese = "停止", english = "Stop"),
-    exit = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player"),
-    logo = localizedAppText(simplifiedChinese = "节目标志", english = "Title logo"),
-    videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
-    audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
-    subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
-    source = localizedAppText(simplifiedChinese = "版本", english = "Version"),
-    subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
-    statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
-    screenshot = localizedAppText(simplifiedChinese = "截图", english = "Screenshot"),
-    lock = localizedAppText(simplifiedChinese = "锁定页面", english = "Lock page"),
-    fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
-    exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
-    buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
-    previousEpisode = localizedAppText(simplifiedChinese = "上一集", english = "Previous episode"),
-    nextEpisode = localizedAppText(simplifiedChinese = "下一集", english = "Next episode"),
-    episodeList = localizedAppText(simplifiedChinese = "选集", english = "Episodes"),
-    watchedBadge = localizedAppText(simplifiedChinese = "已看", english = "Watched"),
-    brightness = localizedAppText(simplifiedChinese = "亮度", english = "Brightness"),
-    volume = localizedAppText(simplifiedChinese = "音量", english = "Volume"),
-    playbackSpeed = localizedAppText(simplifiedChinese = "播放倍速", english = "Playback speed"),
-    increaseSpeed = localizedAppText(simplifiedChinese = "加快倍速", english = "Increase speed"),
-    decreaseSpeed = localizedAppText(simplifiedChinese = "减慢倍速", english = "Decrease speed"),
-    seasonFallback = { number ->
-        localizedAppText(simplifiedChinese = "第 $number 季", english = "Season $number")
-    },
-)
+@Composable
+internal fun playerOverlayStrings(): PlayerOverlayStrings {
+    val seasonPattern = appStringResource(AppStrings.player_season_number, "%s")
+    return PlayerOverlayStrings(
+        play = appStringResource(AppStrings.player_play),
+        pause = appStringResource(AppStrings.player_pause),
+        stop = appStringResource(AppStrings.player_stop),
+        exit = appStringResource(AppStrings.player_exit),
+        logo = appStringResource(AppStrings.player_logo),
+        videoTrack = appStringResource(AppStrings.player_video_track),
+        audioTrack = appStringResource(AppStrings.player_audio_track),
+        subtitleTrack = appStringResource(AppStrings.player_subtitle_track),
+        source = appStringResource(AppStrings.player_source),
+        subtitlesOff = appStringResource(AppStrings.player_subtitles_off),
+        statsOverlay = appStringResource(AppStrings.player_stats_overlay),
+        screenshot = appStringResource(AppStrings.player_screenshot),
+        lock = appStringResource(AppStrings.player_lock),
+        fullscreen = appStringResource(AppStrings.player_fullscreen),
+        exitFullscreen = appStringResource(AppStrings.player_exit_fullscreen),
+        buffering = appStringResource(AppStrings.player_buffering),
+        previousEpisode = appStringResource(AppStrings.player_previous_episode),
+        nextEpisode = appStringResource(AppStrings.player_next_episode),
+        episodeList = appStringResource(AppStrings.player_episode_list),
+        watchedBadge = appStringResource(AppStrings.player_watched_badge),
+        brightness = appStringResource(AppStrings.player_brightness),
+        volume = appStringResource(AppStrings.player_volume),
+        playbackSpeed = appStringResource(AppStrings.player_playback_speed),
+        increaseSpeed = appStringResource(AppStrings.player_increase_speed),
+        decreaseSpeed = appStringResource(AppStrings.player_decrease_speed),
+        seasonFallback = { number -> seasonPattern.replace("%s", number.toString()) },
+    )
+}
 
-internal fun androidMissingVideoSurfaceErrorMessage(): String = localizedAppText(
-    simplifiedChinese = "Android MediaMP 视频输出需要注入 videoSurface。",
-    english = "Android MediaMP video output requires an injected videoSurface.",
-)
+internal fun androidMissingVideoSurfaceErrorMessage(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String = resolveAppString(language, AppStrings.player_android_missing_video_surface)
 
 internal fun Duration.formatClock(): String = LocaleFormatters.formatDuration(this)
 

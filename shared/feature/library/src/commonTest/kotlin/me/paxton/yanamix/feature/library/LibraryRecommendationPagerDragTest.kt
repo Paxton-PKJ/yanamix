@@ -11,6 +11,9 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.media.toMediaCardTypeLabelRes
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 推荐区 Hero「两段速翻页 + 背景优先预加载」纯函数单测（§三–§八 全量重构）。
@@ -400,6 +403,16 @@ class LibraryRecommendationPagerDragTest {
 
     @Test
     fun metaLineOrdersFieldsAndUsesLocalizedTypeLabel() {
+        fun resolveMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
+            val typeLabel = if (media.type != MediaType.Unknown) {
+                resolveAppString(language, media.type.toMediaCardTypeLabelRes())
+            } else {
+                null
+            }
+            val sep = resolveAppString(language, AppStrings.common_list_separator)
+            return formatRecommendationMetaLine(media, typeLabel, sep)
+        }
+
         val movie = mediaItem(
             type = MediaType.Movie,
             productionYear = 2024,
@@ -409,7 +422,7 @@ class LibraryRecommendationPagerDragTest {
         )
         assertEquals(
             "★ 8.5  ·  2024  ·  电影  ·  动作、冒险  ·  PG-13",
-            recommendationMetaLine(movie, AppDisplayLanguage.SimplifiedChinese),
+            resolveMetaLine(movie, AppDisplayLanguage.SimplifiedChinese),
         )
 
         val series = mediaItem(
@@ -421,13 +434,13 @@ class LibraryRecommendationPagerDragTest {
         )
         assertEquals(
             "★ 9.0  ·  2008  ·  剧集  ·  剧情  ·  TV-14",
-            recommendationMetaLine(series, AppDisplayLanguage.SimplifiedChinese),
+            resolveMetaLine(series, AppDisplayLanguage.SimplifiedChinese),
         )
 
         // 英文语言：多流派用逗号空格连接，字段间仍用「 · 」。
         assertEquals(
             "★ 8.5  ·  2024  ·  Movie  ·  Action, Adventure  ·  PG-13",
-            recommendationMetaLine(
+            resolveMetaLine(
                 mediaItem(
                     type = MediaType.Movie,
                     productionYear = 2024,
@@ -448,13 +461,13 @@ class LibraryRecommendationPagerDragTest {
             productionYear = 2024,
             communityRating = 8.5,
         )
-        assertEquals("★ 8.5  ·  2024", recommendationMetaLine(sparse, AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("★ 8.5  ·  2024", formatRecommendationMetaLine(sparse, typeLabel = null, genreSeparator = "、"))
     }
 
     @Test
     fun metaLineIsEmptyWhenNoFieldsPresent() {
         val empty = mediaItem(type = MediaType.Unknown)
-        assertEquals("", recommendationMetaLine(empty, AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("", formatRecommendationMetaLine(empty, typeLabel = null, genreSeparator = "、"))
     }
 
     @Test

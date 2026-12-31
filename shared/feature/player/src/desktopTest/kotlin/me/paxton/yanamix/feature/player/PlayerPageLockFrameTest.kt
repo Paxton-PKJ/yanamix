@@ -12,7 +12,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 
 /**
@@ -24,7 +23,7 @@ import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
  */
 @OptIn(ExperimentalTestApi::class)
 class PlayerPageLockFrameTest {
-    private val unlockLabel = localizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
+    private val unlockLabel = "解除锁定"
     private val errorMessage = "播放器发生错误"
     private val retryLabel = "重试"
     private val videoMarker = "VIDEO-SURFACE"
@@ -84,7 +83,7 @@ class PlayerPageLockFrameTest {
                 }
             }
 
-            onNodeWithText(playerLoadingMessage()).assertDoesNotExist()
+            onNodeWithText("正在加载播放器…").assertDoesNotExist()
             onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused().performClick()
             waitForIdle()
         }
@@ -218,7 +217,7 @@ class PlayerPageLockFrameTest {
                 }
             }
 
-            onNodeWithText(playerLoadingMessage()).assertExists()
+            onNodeWithText("正在加载播放器…").assertExists()
             onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
         }
     }

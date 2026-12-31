@@ -23,7 +23,9 @@ import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.TokenStore
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 「弹幕」设置子页状态持有者（ADR-0039）。从 [SettingsStateHolder] 拆出弹幕域的全部职责：
@@ -71,15 +73,15 @@ class DanmakuSettingsStateHolder(
             val matchingIndices = sources.indices.filter { matches(sources[it]) }
             // 无持久化行 ID 时，外部增删相同键会让出现次序失效；显式报错，不能把编辑转给另一个重复源。
             check(matchingIndices.size == expectedCount) {
-                localizedAppText("弹幕源目标已变化，无法保存本次修改", "The danmaku source has changed; this edit could not be saved.")
+                resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.danmaku_source_changed)
             }
             return checkNotNull(matchingIndices.getOrNull(ordinal)) {
-                localizedAppText("弹幕源目标已变化，无法保存本次修改", "The danmaku source has changed; this edit could not be saved.")
+                resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.danmaku_source_changed)
             }
         }
 
         fun storedOccurrence(): Int = checkNotNull(occurrence) {
-            localizedAppText("弹幕源尚未保存或已被删除", "The danmaku source has not been saved or has been deleted.")
+            resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.danmaku_source_not_saved)
         }
     }
 
@@ -131,6 +133,7 @@ class DanmakuSettingsStateHolder(
                         fonts = fonts,
                         fontId = config.fontId,
                         loadError = null,
+                        loadErrorText = null,
                         dandanplayAppId = dandanplayAppId,
                         dandanplayAppSecret = dandanplayAppSecret,
                     )
@@ -140,10 +143,8 @@ class DanmakuSettingsStateHolder(
                 } catch (error: Throwable) {
                     // 读取失败时保留占位展示并显式提示，绝不把占位状态写回持久化存储，也不标为设置写入失败。
                     _state.value = _state.value.copy(
-                        loadError = localizedAppText(
-                            simplifiedChinese = "弹幕设置读取失败，当前仅显示默认占位，原始配置未改动",
-                            english = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
-                        ),
+                        loadError = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
+                        loadErrorText = UiText.Resource(AppStrings.danmaku_settings_load_error),
                     )
                     writeErrors.reportRead("DanmakuSettingsStateHolder", "读取弹幕设置", error)
                 } finally {
@@ -287,10 +288,7 @@ class DanmakuSettingsStateHolder(
         if (ext == null) {
             edit { state ->
                 state.copy(
-                    fontError = localizedAppText(
-                        simplifiedChinese = "仅支持 .ttf / .otf 字体文件",
-                        english = "Only .ttf / .otf font files are supported.",
-                    ),
+                    fontError = UiText.Resource(AppStrings.danmaku_font_unsupported_format),
                 )
             }
             return
@@ -317,10 +315,7 @@ class DanmakuSettingsStateHolder(
                 // 文件未落盘时只移除本次乐观条目，不能把旧字体列表写回覆盖后续导入。
                 _state.value = _state.value.copy(
                     fonts = _state.value.fonts.filterNot { it.id == id },
-                    fontError = localizedAppText(
-                        simplifiedChinese = "字体文件写入失败",
-                        english = "Failed to write the font file.",
-                    ),
+                    fontError = UiText.Resource(AppStrings.danmaku_font_write_failed),
                 )
                 throw error
             }

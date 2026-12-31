@@ -1,5 +1,7 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDp
@@ -164,10 +166,12 @@ internal fun SideNavigation(
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val baseLabelStyle = LocalTextStyle.current
+    val collapseLabel = appStringResource(AppStrings.log_viewer_collapse)
     val effectiveMaxExpandedWidth = maxExpandedWidth.coerceAtLeast(SideNavigationExpandedWidth)
     val expandedWidth = remember(
         items,
         backLabel,
+        collapseLabel,
         contentOverlap,
         effectiveMaxExpandedWidth,
         density,
@@ -177,7 +181,7 @@ internal fun SideNavigation(
         // 服务器长名称统一由单行省略号收尾。
         val labelTexts = buildList {
             if (backLabel != null) add(backLabel)
-            add("收起")
+            add(collapseLabel)
             items.forEach { add(it.label) }
         }
         val maxLabelWidth = with(density) {
@@ -396,13 +400,15 @@ private fun SideNavigationToggle(
     SideNavigationActionSurface(
         selected = false,
         enabled = true,
-        contentDescription = if (expanded) "收起侧边栏" else "展开侧边栏",
+        contentDescription = appStringResource(
+            if (expanded) AppStrings.app_shell_sidebar_collapse else AppStrings.app_shell_sidebar_expand,
+        ),
         onClick = { onExpandedChange(!expanded) },
         currentWidth = currentWidth,
         itemHeight = itemHeight,
         labelAlpha = labelAlpha,
         contentOverlap = contentOverlap,
-        label = { NavigationSingleLineText(text = "收起") },
+        label = { NavigationSingleLineText(text = appStringResource(AppStrings.log_viewer_collapse)) },
         icon = {
             Crossfade(
                 targetState = expanded,

@@ -6,14 +6,14 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 /**
- * Acceptance test for [searchStrings] count formatting across 0/1/2 under the locked display language.
+ * Acceptance test for [resolveSearchStrings] count formatting across 0/1/2 under the locked display language.
  */
 class SearchCountAcceptanceTest {
 
     @Test
     fun resultCountAndEpisodeCountCoverZeroOneTwo() {
         assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
-        val strings = searchStrings()
+        val strings = resolveSearchStrings(AppLanguageSettings.lockedDisplayLanguage)
 
         assertEquals("0 个结果", strings.resultCount(0))
         assertEquals("1 个结果", strings.resultCount(1))

@@ -5,15 +5,6 @@ plugins {
 }
 
 kotlin {
-    androidLibrary {
-        // AGP 9 + com.android.kotlin.multiplatform.library 默认关闭 Android 资源处理，
-        // 导致 Compose Multiplatform 的 composeResources（此处的品牌 logo 矢量图）不会被打进
-        // Android assets，运行时抛 MissingResourceException（见 JetBrains CMP-9547）。
-        // 本模块的外链站点 logo 依赖 composeResources，因此必须显式开启资源处理，
-        // 让 CopyResourcesToAndroidAssetsTask 拿到 outputDirectory 并把资源打进 APK。
-        androidResources.enable = true
-    }
-
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)

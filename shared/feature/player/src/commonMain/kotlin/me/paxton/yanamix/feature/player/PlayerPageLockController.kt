@@ -11,11 +11,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerStatsOverlayVisibilitySupport
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
+import me.paxton.yanamix.ui.strings.AppStrings
 
 /**
  * 播放页全页锁定的**生产所有者**：把「锁定 / 解除」这一对页面会话动作与它们的跨层前置收敛在一处，
@@ -48,8 +49,8 @@ internal class PlayerPageLockController(
     private val screenshotController: PlayerScreenshotActionController,
     private val logger: AppLogger? = null,
 ) {
-    private val _notice = MutableStateFlow<String?>(null)
-    val notice: StateFlow<String?> = _notice.asStateFlow()
+    private val _notice = MutableStateFlow<UiText?>(null)
+    val notice: StateFlow<UiText?> = _notice.asStateFlow()
 
     /**
      * 锁定前置（取消在途截图 + 抑制 native 统计）正在进行。对外**可观察**：PlayerRoute 据此让截图入口
@@ -234,14 +235,8 @@ private fun Throwable.lockLogDescription(): String =
 
 internal const val PlayerPageLockLogTag = "PlayerRoute"
 
-internal fun lockSuppressFailedText(): String =
-    localizedAppText(
-        simplifiedChinese = "无法锁定：统计信息无法隐藏",
-        english = "Cannot lock: the stats overlay could not be hidden",
-    )
+internal fun lockSuppressFailedText(): UiText =
+    UiText.Resource(AppStrings.player_lock_suppress_failed)
 
-internal fun unlockRestoreFailedText(): String =
-    localizedAppText(
-        simplifiedChinese = "已解除锁定，但统计信息未能恢复",
-        english = "Unlocked, but the stats overlay could not be restored",
-    )
+internal fun unlockRestoreFailedText(): UiText =
+    UiText.Resource(AppStrings.player_unlock_restore_failed)

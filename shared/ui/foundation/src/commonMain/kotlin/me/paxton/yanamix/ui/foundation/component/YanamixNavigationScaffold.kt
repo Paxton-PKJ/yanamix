@@ -58,13 +58,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.Image
 import kotlin.math.roundToInt
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
 import me.paxton.yanamix.ui.foundation.theme.FrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.rememberAnimatedBackdropColor
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 private val NavigationContentCornerRadius = 24.dp
 
@@ -465,6 +466,7 @@ fun YanamixNavigationScaffold(
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                val closeNavigationDescription = appStringResource(AppStrings.navigation_close)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -477,7 +479,7 @@ fun YanamixNavigationScaffold(
                             }
                         }
                         .semantics {
-                            contentDescription = localizedAppText("关闭导航", "Close navigation")
+                            contentDescription = closeNavigationDescription
                         },
                 )
             }

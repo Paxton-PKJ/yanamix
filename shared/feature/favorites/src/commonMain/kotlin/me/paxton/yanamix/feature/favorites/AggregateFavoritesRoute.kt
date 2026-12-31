@@ -37,7 +37,7 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.FallbackNotice
@@ -62,6 +62,8 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 聚合收藏页 Route（ADR-0042 §5）：聚合模式开启时替代单服务器 [FavoritesRoute]。
@@ -539,32 +541,24 @@ private fun EpisodeRail(
     }
 }
 
-// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
+// region 文案（Compose Multiplatform string resources）
 
+@Composable
 private fun aggregateFavoritesStrings(): AggregateFavoritesStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> AggregateFavoritesStrings(
-            language = AppDisplayLanguage.SimplifiedChinese,
-            noParticipatingServers = "尚无服务器参与聚合。请在服务器管理页的「聚合服务器管理」中标记要参与聚合的服务器。",
-            singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器聚合。",
-            partitionEmpty = "该服务器无此类收藏",
-            retry = "重试",
-        )
-        else -> AggregateFavoritesStrings(
-            language = AppLanguageSettings.lockedDisplayLanguage,
-            noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
-            singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
-            partitionEmpty = "No favorites of this type on this server",
-            retry = "Retry",
-        )
-    }
+    AggregateFavoritesStrings(
+        noParticipatingServers = appStringResource(AppStrings.aggregate_history_no_participating_servers),
+        singleServerFallback = appStringResource(AppStrings.aggregate_history_single_server_fallback),
+        partitionEmpty = appStringResource(AppStrings.aggregate_favorites_partition_empty),
+        retry = appStringResource(AppStrings.common_retry),
+        language = LocalAppDisplayLanguage.current,
+    )
 
 private data class AggregateFavoritesStrings(
-    val language: AppDisplayLanguage,
     val noParticipatingServers: String,
     val singleServerFallback: String,
     val partitionEmpty: String,
     val retry: String,
+    val language: AppDisplayLanguage,
 ) {
     fun partitionDegraded(error: DomainError): String =
         presentAggregatePartitionError(error, language)

@@ -32,8 +32,9 @@ import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.file.canRevealDirectory
 import me.paxton.yanamix.platform.api.file.revealDirectory
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import org.koin.compose.koinInject
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 独立日志窗口的页面内容（ADR-0049）。
@@ -85,18 +86,20 @@ fun DetachedLogViewerContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = localizedAppText(simplifiedChinese = "日志查看器", english = "Log viewer"),
+                    text = appStringResource(AppStrings.log_viewer_title),
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onToggleAlwaysOnTop) {
                         Icon(
                             imageVector = Icons.Default.PushPin,
-                            contentDescription = if (alwaysOnTop) {
-                                localizedAppText(simplifiedChinese = "取消窗口置顶", english = "Unpin window")
-                            } else {
-                                localizedAppText(simplifiedChinese = "窗口置顶", english = "Pin window")
-                            },
+                            contentDescription = appStringResource(
+                                if (alwaysOnTop) {
+                                    AppStrings.log_viewer_unpin_window
+                                } else {
+                                    AppStrings.log_viewer_pin_window
+                                },
+                            ),
                             tint = if (alwaysOnTop) {
                                 MaterialTheme.colorScheme.primary
                             } else {

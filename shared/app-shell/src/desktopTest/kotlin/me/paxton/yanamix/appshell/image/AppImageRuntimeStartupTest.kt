@@ -25,6 +25,7 @@ import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.fakePlayerBackendModule
 import me.paxton.yanamix.appshell.NavId
 import me.paxton.yanamix.appshell.appNavigationItems
+import me.paxton.yanamix.appshell.resolveAppShellStrings
 import me.paxton.yanamix.appshell.di.*
 import me.paxton.yanamix.appshell.diagnostics.LibraryInteractionFixture
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
@@ -199,7 +200,7 @@ class AppImageRuntimeStartupTest {
             assertSame(built.get().imageLoader, consumed.get())
             assertEquals(fixture.serverId, resolvedServer.get())
             if (replaceAfterNavigation) {
-                val settingsLabel = appNavigationItems(null, false, null).first { it.id == NavId.Settings }.label
+                val settingsLabel = appNavigationItems(null, false, null, resolveAppShellStrings()).first { it.id == NavId.Settings }.label
                 onNode(hasContentDescription(settingsLabel) and hasClickAction()).performClick()
                 onNode(hasText("关于")).performScrollTo().performClick()
                 waitUntil { routeScope.get() == "About" }

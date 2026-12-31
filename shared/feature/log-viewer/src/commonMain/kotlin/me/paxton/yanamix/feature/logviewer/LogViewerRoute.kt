@@ -34,7 +34,8 @@ import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 日志查看器页面主体。
@@ -131,10 +132,10 @@ private fun LogViewerSourceTabs(
 
 private val LogViewerSource.label: String
     @Composable get() = when (this) {
-        LogViewerSource.App -> localizedAppText(simplifiedChinese = "应用日志", english = "App")
+        LogViewerSource.App -> appStringResource(AppStrings.log_viewer_source_app)
         // 不叫「后端日志」：当前项目里「后端」一词已被「播放器后端选择（mpv / MediaMP）」占用，
         // 直接写 mpv 才能一眼看出这里是哪一路日志。
-        LogViewerSource.Mpv -> localizedAppText(simplifiedChinese = "mpv 日志", english = "mpv")
+        LogViewerSource.Mpv -> appStringResource(AppStrings.log_viewer_source_mpv)
     }
 
 /**
@@ -168,10 +169,7 @@ fun LogViewerTrailingActions(
             IconButton(onClick = onDetachToWindow) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = localizedAppText(
-                        simplifiedChinese = "弹出为独立窗口",
-                        english = "Open in separate window",
-                    ),
+                    contentDescription = appStringResource(AppStrings.log_viewer_detach_window),
                 )
             }
         }
@@ -181,7 +179,7 @@ fun LogViewerTrailingActions(
             IconButton(onClick = onRevealLogDirectory) {
                 Icon(
                     imageVector = Icons.Outlined.FolderOpen,
-                    contentDescription = localizedAppText("打开日志目录", "Open log folder"),
+                    contentDescription = appStringResource(AppStrings.log_viewer_open_folder),
                 )
             }
         }
@@ -190,11 +188,13 @@ fun LogViewerTrailingActions(
         IconButton(onClick = onToggleAutoRefresh) {
             Icon(
                 imageVector = if (autoRefreshEnabled) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (autoRefreshEnabled) {
-                    localizedAppText("暂停自动刷新", "Pause auto-refresh")
-                } else {
-                    localizedAppText("开启自动刷新", "Resume auto-refresh")
-                },
+                contentDescription = appStringResource(
+                    if (autoRefreshEnabled) {
+                        AppStrings.log_viewer_pause_refresh
+                    } else {
+                        AppStrings.log_viewer_resume_refresh
+                    },
+                ),
             )
         }
 
@@ -204,7 +204,7 @@ fun LogViewerTrailingActions(
                 IconButton(onClick = { showFilterMenu = true }) {
                     Icon(
                         imageVector = Icons.Default.FilterList,
-                        contentDescription = localizedAppText("筛选日志等级", "Filter log level"),
+                        contentDescription = appStringResource(AppStrings.log_viewer_filter_level_cd),
                     )
                 }
 
@@ -213,7 +213,7 @@ fun LogViewerTrailingActions(
                     onDismissRequest = { showFilterMenu = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("全部") },
+                        text = { Text(appStringResource(AppStrings.log_viewer_filter_all)) },
                         onClick = {
                             onFilterLevelSelected(null)
                             showFilterMenu = false
@@ -243,7 +243,7 @@ fun LogViewerTrailingActions(
         IconButton(onClick = { showClearDialog = true }) {
             Icon(
                 imageVector = Icons.Default.Delete,
-                contentDescription = localizedAppText("清空日志", "Clear logs"),
+                contentDescription = appStringResource(AppStrings.log_viewer_clear_logs),
             )
         }
     }
@@ -251,31 +251,31 @@ fun LogViewerTrailingActions(
     if (showClearDialog) {
         YanamixDialog(
             onDismissRequest = { showClearDialog = false },
-            title = "清空日志",
+            title = appStringResource(AppStrings.log_viewer_clear_logs),
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = "确认清空",
+                    primaryText = appStringResource(AppStrings.log_viewer_clear_confirm),
                     onPrimaryClick = {
                         showClearDialog = false
                         onClearLogs()
                     },
-                    dismissText = "取消",
+                    dismissText = appStringResource(AppStrings.common_cancel),
                     onDismissClick = { showClearDialog = false },
                 )
             },
         ) {
-            Text("确定要清空所有日志吗？此操作不可撤销。")
+            Text(appStringResource(AppStrings.log_viewer_clear_message))
         }
     }
 }
 
 private val LogLevel.displayName: String
-    get() = when (this) {
-        LogLevel.Verbose -> "详细"
-        LogLevel.Debug -> "调试"
-        LogLevel.Info -> "信息"
-        LogLevel.Warning -> "警告"
-        LogLevel.Error -> "错误"
+    @Composable get() = when (this) {
+        LogLevel.Verbose -> appStringResource(AppStrings.log_viewer_level_verbose)
+        LogLevel.Debug -> appStringResource(AppStrings.log_viewer_level_debug)
+        LogLevel.Info -> appStringResource(AppStrings.log_viewer_level_info)
+        LogLevel.Warning -> appStringResource(AppStrings.log_viewer_level_warning)
+        LogLevel.Error -> appStringResource(AppStrings.log_viewer_level_error)
     }
 
 private val LogLevel.icon: androidx.compose.ui.graphics.vector.ImageVector

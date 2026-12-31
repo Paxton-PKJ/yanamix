@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
@@ -50,7 +51,6 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.file.FileRef
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
@@ -71,16 +71,16 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 @OptIn(ExperimentalTestApi::class)
 class PlayerRouteErrorRecoveryTest {
     private val retryLabel = "重试"
-    private val exitLabel = playerExitActionText()
-    private val unlockLabel = localizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
-    private val creationFallbackLabel = localizedAppText(
-        simplifiedChinese = "播放器初始化失败",
-        english = "Failed to initialize player",
-    )
+    private val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit_action)
+    private val unlockLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_unlock)
+    private val creationFallbackLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_creation_failed)
 
     @Test
     fun midPlaybackErrorShowsRetryAndExitAndRetryReloadsEpisode() = runComposeUiTest {
@@ -133,7 +133,7 @@ class PlayerRouteErrorRecoveryTest {
         setContent { f.Content() }
         waitForIdle()
 
-        onNodeWithText(playerLoadingMessage()).assertDoesNotExist()
+        onNodeWithText(resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_loading)).assertDoesNotExist()
         onNodeWithText("native backend init failed").assertExists()
         onNodeWithText(retryLabel).assertExists()
         onNodeWithText(exitLabel).assertExists()
@@ -666,7 +666,7 @@ class PlayerRouteErrorRecoveryTest {
 
     @Test
     fun sameEpisodeSourceSwitchHandsOffEpochAndAcceptsNewSourceProgressAndCompletion() = runComposeUiTest {
-        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
         val ep1WithTwoSources = episodeMedia("ep1").copy(
             sources = listOf(
                 PlayerMediaSource(
@@ -737,7 +737,7 @@ class PlayerRouteErrorRecoveryTest {
 
     @Test
     fun sameEpisodeSourceSwitchPrecheckFailureKeepsPreviousSourceActiveWithoutFatalBoundary() = runComposeUiTest {
-        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
         setContent { f.Content() }
@@ -773,8 +773,8 @@ class PlayerRouteErrorRecoveryTest {
 
     @Test
     fun sameEpisodeSourceSwitchReloadFailureRoutesToErrorBoundaryAndAllowsRetry() = runComposeUiTest {
-        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
-        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
+        val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit)
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
         setContent { f.Content() }
@@ -809,8 +809,8 @@ class PlayerRouteErrorRecoveryTest {
 
     @Test
     fun sameEpisodeSourceSwitchMidPlaybackFatalErrorRoutesToErrorBoundary() = runComposeUiTest {
-        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
-        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
+        val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit)
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
         setContent { f.Content() }
@@ -927,7 +927,7 @@ class PlayerRouteErrorRecoveryTest {
     @Test
     fun delayedOldSourceCompletionSuccessAfterSameEpisodeSourceSwitchDoesNotAutoNextOrAllowNoopAutoNext() =
         runComposeUiTest {
-            val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+            val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
             val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
             val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
             setContent { f.Content() }
@@ -967,7 +967,7 @@ class PlayerRouteErrorRecoveryTest {
     @Test
     fun delayedOldSourceCompletionFailureAfterSameEpisodeSourceSwitchDoesNotPolluteNewSourceUi() =
         runComposeUiTest {
-            val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+            val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
             val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
             val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
             setContent { f.Content() }
@@ -1004,7 +1004,7 @@ class PlayerRouteErrorRecoveryTest {
     @Test
     fun delayedOldSourceProgressFailureAfterSameEpisodeSourceSwitchDoesNotPolluteNewSourceAndNewSourceCompletes() =
         runComposeUiTest {
-            val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+            val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
             val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
             val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
             setContent { f.Content() }
@@ -1119,7 +1119,7 @@ class PlayerRouteErrorRecoveryTest {
     @Test
     fun dualNullTransitionalBackendRejectsDelayedOldSourceProgressFailureAfterControlledSourceSwitch() =
         runComposeUiTest {
-            val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+            val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
             val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
             val f = ErrorRecoveryFixture(
                 medias,
@@ -1176,7 +1176,7 @@ class PlayerRouteErrorRecoveryTest {
 
     @Test
     fun sourceSwitchPrecheckFailurePreservesOriginSourceInFlightCompletionQualification() = runComposeUiTest {
-        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
         setContent { f.Content() }
@@ -1243,7 +1243,7 @@ class PlayerRouteErrorRecoveryTest {
 
     @Test
     fun queuedOldSourceCompletionBehindSlowInFlightEventIsDroppedAfterSameEpisodeSourceSwitch() = runComposeUiTest {
-        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val f = ErrorRecoveryFixture(medias, startRef = ref("ep1"), locked = false, reloadOnSelectSource = true)
         setContent { f.Content() }

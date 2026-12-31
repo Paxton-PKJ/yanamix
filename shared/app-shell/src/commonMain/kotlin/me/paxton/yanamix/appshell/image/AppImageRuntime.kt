@@ -28,8 +28,6 @@ import me.paxton.yanamix.appshell.diagnostics.LibraryStartupImageInterceptor
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.domain.image.ImageRequestPolicy
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -143,10 +141,7 @@ private fun preloadDiskJournal(diskCache: DiskCache, logger: AppLogger?) {
         logger?.log(
             LogLevel.Debug,
             tag = imageRuntimeLogTag,
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> "磁盘缓存 journal 已预读：${elapsedMs}ms，记账 $size 字节"
-                else -> "Disk cache journal preloaded: ${elapsedMs}ms, $size bytes accounted"
-            },
+            message = "Disk cache journal preloaded: ${elapsedMs}ms, $size bytes accounted",
             context = LogContext(domain = LogDomain.Image),
         )
     } catch (cancelled: CancellationException) {
@@ -156,10 +151,7 @@ private fun preloadDiskJournal(diskCache: DiskCache, logger: AppLogger?) {
         logger?.log(
             LogLevel.Warning,
             tag = imageRuntimeLogTag,
-            message = when (AppLanguageSettings.lockedDisplayLanguage) {
-                AppDisplayLanguage.SimplifiedChinese -> "磁盘缓存 journal 预读失败，改由首次访问时初始化：$reason"
-                else -> "Disk cache journal preload failed; it will initialize on first access: $reason"
-            },
+            message = "Disk cache journal preload failed; it will initialize on first access: $reason",
             cause = failure,
             context = LogContext(domain = LogDomain.Image),
         )

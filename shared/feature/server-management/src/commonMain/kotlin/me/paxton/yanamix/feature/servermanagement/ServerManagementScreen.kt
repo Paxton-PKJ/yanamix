@@ -57,15 +57,12 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -73,6 +70,8 @@ import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // Product requirement: short server-management loads should not flash a loading indicator
 // during tab switches. This only delays the visual spinner; data loading and errors remain unchanged.
@@ -136,7 +135,7 @@ fun ServerManagementScreen(
 ) {
     when (state) {
         is ServerManagementUiState.Loading -> LoadingState(
-            message = "正在加载服务器…",
+            message = appStringResource(AppStrings.server_management_loading),
             visibilityDelay = ServerManagementLoadingIndicatorDelay,
         )
         is ServerManagementUiState.Error -> ErrorState(
@@ -304,7 +303,7 @@ private fun ServerListContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "服务器管理",
+                    text = appStringResource(AppStrings.server_management_title),
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.weight(1f),
                 )
@@ -332,7 +331,7 @@ private fun ServerListContent(
             }
 
             if (servers.isEmpty()) {
-                EmptyState(message = "没有已配置的服务器")
+                EmptyState(message = appStringResource(AppStrings.server_management_empty))
                 return@Column
             }
 
@@ -493,7 +492,7 @@ private fun ServerListContent(
         ) {
             Icon(
                 imageVector = Icons.Filled.Add,
-                contentDescription = localizedAppText("添加服务器", "Add server"),
+                contentDescription = appStringResource(AppStrings.server_management_add),
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
@@ -502,22 +501,22 @@ private fun ServerListContent(
     // Delete confirmation dialog
     deleteConfirmTarget?.let { server ->
         YanamixDialog(
-            title = "删除服务器",
+            title = appStringResource(AppStrings.server_management_delete_title),
             onDismissRequest = { deleteConfirmTarget = null },
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = "删除",
+                    primaryText = appStringResource(AppStrings.common_delete),
                     onPrimaryClick = {
                         onDeleteServer(server)
                         deleteConfirmTarget = null
                     },
-                    dismissText = "取消",
+                    dismissText = appStringResource(AppStrings.common_cancel),
                     onDismissClick = { deleteConfirmTarget = null },
                 )
             },
         ) {
             Text(
-                text = "确定要删除服务器「${server.name}」吗？\n该操作不可撤销。",
+                text = appStringResource(AppStrings.server_management_delete_message, server.name),
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -525,12 +524,12 @@ private fun ServerListContent(
 
     if (showAddDialog) {
         ServerLoginDialog(
-            title = "添加服务器",
+            title = appStringResource(AppStrings.server_management_add),
             initialServerUrl = "",
             initialServerName = "",
             operation = operation,
             message = dialogMessage,
-            confirmText = "添加",
+            confirmText = appStringResource(AppStrings.common_add),
             onDismiss = {
                 showAddDialog = false
                 onDialogMessageCleared()
@@ -545,13 +544,13 @@ private fun ServerListContent(
 
     editTarget?.let { server ->
         ServerLoginDialog(
-            title = "编辑服务器",
+            title = appStringResource(AppStrings.server_management_edit),
             initialServerUrl = server.baseUrl,
             initialServerName = server.name,
             initialAlternateLines = server.alternateLines,
             operation = operation,
             message = dialogMessage,
-            confirmText = "保存",
+            confirmText = appStringResource(AppStrings.common_save),
             onDismiss = {
                 editTarget = null
                 onDialogMessageCleared()
@@ -620,10 +619,12 @@ private fun ServerMenuButton(
         ServerIconPresentation.Background -> ServerIconPresentation.Leading
     }
 
+    val optionsMenuDescription = appStringResource(AppStrings.server_management_options_menu)
+
     Box {
         YanamixIconButton(
             onClick = { expanded = true },
-            contentDescription = localizedAppText("服务器选项菜单", "Server options menu"),
+            contentDescription = optionsMenuDescription,
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
@@ -635,7 +636,7 @@ private fun ServerMenuButton(
             onDismissRequest = { expanded = false },
         ) {
             YanamixDropdownMenuItem(
-                text = "刷新全部服务器",
+                text = appStringResource(AppStrings.server_management_refresh_all),
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Filled.Refresh,
@@ -694,8 +695,8 @@ private fun ServerMenuButton(
             )
             YanamixDropdownMenuItem(
                 text = when (displayMode) {
-                    ServerDisplayMode.List -> "切换为网格视图"
-                    ServerDisplayMode.Grid -> "切换为列表视图"
+                    ServerDisplayMode.List -> appStringResource(AppStrings.server_management_switch_to_grid)
+                    ServerDisplayMode.Grid -> appStringResource(AppStrings.server_management_switch_to_list)
                 },
                 leadingIcon = {
                     Icon(
@@ -748,27 +749,17 @@ internal fun serverCardSharedBoundsTestTag(
 internal fun serverDisplayModeContentTestTag(displayMode: ServerDisplayMode): String =
     "server-display-mode-${displayMode.name}"
 
+@Composable
 private fun serverManagementIconStrings(): ServerManagementIconStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> ServerManagementIconStrings(
-            iconManagement = "图标管理",
-            customIcon = "自定义图标",
-            editTags = "编辑标签",
-            switchToLeadingIconPresentation = "切换为左侧图标",
-            switchToBackgroundIconPresentation = "切换为背景图标",
-            manageLibraries = "媒体库管理",
-            aggregationManagement = "聚合服务器管理",
-        )
-        else -> ServerManagementIconStrings(
-            iconManagement = "Icon management",
-            customIcon = "Custom icon",
-            editTags = "Edit tags",
-            switchToLeadingIconPresentation = "Switch to leading icon",
-            switchToBackgroundIconPresentation = "Switch to background icon",
-            manageLibraries = "Manage libraries",
-            aggregationManagement = "Aggregation servers",
-        )
-    }
+    ServerManagementIconStrings(
+        iconManagement = appStringResource(AppStrings.server_management_icon_management),
+        customIcon = appStringResource(AppStrings.server_management_custom_icon),
+        editTags = appStringResource(AppStrings.server_management_edit_tags),
+        switchToLeadingIconPresentation = appStringResource(AppStrings.server_management_switch_to_leading_icon),
+        switchToBackgroundIconPresentation = appStringResource(AppStrings.server_management_switch_to_background_icon),
+        manageLibraries = appStringResource(AppStrings.server_category_manager_title),
+        aggregationManagement = appStringResource(AppStrings.server_aggregation_manager_title),
+    )
 
 internal data class ServerManagementIconStrings(
     val iconManagement: String,
@@ -784,8 +775,6 @@ internal data class ServerSidebarPinStrings(
     val pinToSidebar: String,
 )
 
+@Composable
 private fun serverSidebarPinStrings(): ServerSidebarPinStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> ServerSidebarPinStrings(pinToSidebar = "钉在侧边栏")
-        else -> ServerSidebarPinStrings(pinToSidebar = "Pin to sidebar")
-    }
+    ServerSidebarPinStrings(pinToSidebar = appStringResource(AppStrings.server_management_pin_to_sidebar))

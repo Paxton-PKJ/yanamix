@@ -50,9 +50,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogEntry
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevel
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appPluralStringResource
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * mpv 后端日志视图。
@@ -134,17 +137,13 @@ fun MpvLogViewerScreen(
                         Text(
                             // 两种空态语义不同，必须分开：一个是「还没开始播放」（正常，等着即可），
                             // 另一个是「有日志但被筛掉了」（用户需要知道该放宽筛选，否则会误以为没采集到）。
-                            text = if (state.totalCount == 0) {
-                                localizedAppText(
-                                    simplifiedChinese = "暂无 mpv 日志。开始播放后，播放器后端日志会出现在这里。",
-                                    english = "No mpv logs yet. Backend logs appear here once playback starts.",
-                                )
-                            } else {
-                                localizedAppText(
-                                    simplifiedChinese = "当前筛选条件下没有日志",
-                                    english = "No logs match the current filters",
-                                )
-                            },
+                            text = appStringResource(
+                                if (state.totalCount == 0) {
+                                    AppStrings.log_viewer_mpv_empty_none
+                                } else {
+                                    AppStrings.log_viewer_mpv_empty_filtered
+                                },
+                            ),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -215,10 +214,7 @@ private fun MpvLogFilterBar(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = localizedAppText(
-                simplifiedChinese = "共 ${state.totalCount} 条 · 当前 ${state.matchedCount} 条",
-                english = "${state.totalCount} total · ${state.matchedCount} shown",
-            ),
+            text = appStringResource(AppStrings.log_viewer_mpv_count_summary, state.totalCount, state.matchedCount),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -236,7 +232,7 @@ private fun MpvLogFilterBar(
                     IconButton(onClick = { onQueryChange("") }) {
                         Icon(
                             imageVector = Icons.Default.Clear,
-                            contentDescription = localizedAppText("清除搜索", "Clear search"),
+                            contentDescription = appStringResource(AppStrings.log_viewer_mpv_clear_search),
                         )
                     }
                 }
@@ -245,10 +241,7 @@ private fun MpvLogFilterBar(
             },
             placeholder = {
                 Text(
-                    text = localizedAppText(
-                        simplifiedChinese = "搜索日志正文或模块名",
-                        english = "Search message or module",
-                    ),
+                    text = appStringResource(AppStrings.log_viewer_mpv_search_placeholder),
                 )
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -266,7 +259,7 @@ private fun MpvLogFilterBar(
             FilterChip(
                 selected = state.filter.minLevel == null,
                 onClick = { onMinLevelSelected(null) },
-                label = { Text(localizedAppText("全部等级", "All levels")) },
+                label = { Text(appStringResource(AppStrings.log_viewer_mpv_all_levels)) },
             )
             // 倒序展示（Fatal 在前）：严重的在左手边，与"先看错误"的排查顺序一致。
             MpvLogLevel.entries.reversed().forEach { level ->
@@ -291,7 +284,7 @@ private fun MpvLogFilterBar(
                 FilterChip(
                     selected = state.filter.modules.isEmpty(),
                     onClick = onClearModuleSelection,
-                    label = { Text(localizedAppText("全部模块", "All modules")) },
+                    label = { Text(appStringResource(AppStrings.log_viewer_mpv_all_modules)) },
                 )
                 state.availableModules.forEach { facet ->
                     FilterChip(
@@ -340,11 +333,9 @@ private fun MpvSessionCard(
                         } else {
                             Icons.AutoMirrored.Filled.KeyboardArrowRight
                         },
-                        contentDescription = if (expanded) {
-                            localizedAppText("收起", "Collapse")
-                        } else {
-                            localizedAppText("展开", "Expand")
-                        },
+                        contentDescription = appStringResource(
+                            if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
+                        ),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -373,7 +364,7 @@ private fun MpvSessionCard(
                 ) {
                     // 首位 chip 用 primary，与应用日志的「页面归属」同色位：两者都回答「这是哪儿的日志」。
                     TintedChip(
-                        text = localizedAppText("会话 #${node.sessionId}", "Session #${node.sessionId}"),
+                        text = appStringResource(AppStrings.log_viewer_mpv_session_chip, node.sessionId),
                         color = MaterialTheme.colorScheme.primary,
                     )
                     // 最高等级只在值得注意时才挂 chip：正常播放整屏都是 Info/Verbose，逐节点挂一个
@@ -382,9 +373,10 @@ private fun MpvSessionCard(
                         TintedChip(text = node.maxLevel.label, color = node.maxLevel.color)
                     }
                     SubtleLabel(
-                        localizedAppText(
-                            "${node.modules.size} 模块 · ${node.entryCount} 条",
-                            "${node.modules.size} modules · ${node.entryCount} logs",
+                        appStringResource(
+                            AppStrings.mpv_session_summary,
+                            appPluralStringResource(AppPlurals.mpv_module_count, node.modules.size, node.modules.size),
+                            appPluralStringResource(AppPlurals.log_entry_count, node.entryCount, node.entryCount),
                         ),
                     )
                 }
@@ -439,11 +431,9 @@ private fun MpvModuleCard(
                     } else {
                         Icons.AutoMirrored.Filled.KeyboardArrowRight
                     },
-                    contentDescription = if (expanded) {
-                        localizedAppText("收起", "Collapse")
-                    } else {
-                        localizedAppText("展开", "Expand")
-                    },
+                    contentDescription = appStringResource(
+                        if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
+                    ),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
@@ -464,7 +454,7 @@ private fun MpvModuleCard(
                     modifier = Modifier.weight(1f),
                 )
                 SubtleLabel(
-                    localizedAppText("${node.entries.size} 条", "${node.entries.size} logs"),
+                    appPluralStringResource(AppPlurals.log_entry_count, node.entries.size, node.entries.size),
                 )
             }
 
@@ -513,9 +503,9 @@ private fun MpvLogRow(entry: MpvLogEntry, modifier: Modifier = Modifier) {
 @Composable
 private fun MpvSessionNode.sessionTitle(): String = label
     ?: if (sessionId == 0L) {
-        localizedAppText(simplifiedChinese = "播放器初始化", english = "Player initialization")
+        appStringResource(AppStrings.log_viewer_mpv_session_init)
     } else {
-        localizedAppText(simplifiedChinese = "播放会话 #$sessionId", english = "Playback session #$sessionId")
+        appStringResource(AppStrings.log_viewer_mpv_session_playback, sessionId)
     }
 
 /**
@@ -527,13 +517,13 @@ private fun MpvSessionNode.sessionTitle(): String = label
  */
 private val MpvLogLevel.label: String
     @Composable get() = when (this) {
-        MpvLogLevel.Trace -> localizedAppText("追踪", "Trace")
-        MpvLogLevel.Debug -> localizedAppText("调试", "Debug")
-        MpvLogLevel.Verbose -> localizedAppText("详细", "Verbose")
-        MpvLogLevel.Info -> localizedAppText("信息", "Info")
-        MpvLogLevel.Warn -> localizedAppText("警告", "Warn")
-        MpvLogLevel.Error -> localizedAppText("错误", "Error")
-        MpvLogLevel.Fatal -> localizedAppText("致命", "Fatal")
+        MpvLogLevel.Trace -> appStringResource(AppStrings.log_viewer_mpv_level_trace)
+        MpvLogLevel.Debug -> appStringResource(AppStrings.log_viewer_level_debug)
+        MpvLogLevel.Verbose -> appStringResource(AppStrings.log_viewer_level_verbose)
+        MpvLogLevel.Info -> appStringResource(AppStrings.log_viewer_level_info)
+        MpvLogLevel.Warn -> appStringResource(AppStrings.log_viewer_mpv_level_warn)
+        MpvLogLevel.Error -> appStringResource(AppStrings.log_viewer_level_error)
+        MpvLogLevel.Fatal -> appStringResource(AppStrings.log_viewer_mpv_level_fatal)
     }
 
 /** 等级配色：与应用日志侧同一套色位口径（详细=中性、警告=橙、错误=error），使两个源的等级点可互读。 */

@@ -18,9 +18,12 @@ import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 class ServerCardOptionsMenuDesktopTest {
     @get:Rule
@@ -99,7 +102,7 @@ class ServerCardOptionsMenuDesktopTest {
             }
         }
 
-        val serverOptionsDescription = localizedAppText("服务器选项", "Server options")
+        val serverOptionsDescription = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_card_options)
         composeRule.onAllNodesWithContentDescription(
             serverOptionsDescription,
             useUnmergedTree = true,

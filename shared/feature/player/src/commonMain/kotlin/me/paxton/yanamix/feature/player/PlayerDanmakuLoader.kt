@@ -18,7 +18,9 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
@@ -445,11 +447,11 @@ private fun suggestedSearchTitle(media: PlayerMedia): String? =
         ?: media.title
 
 /**
- * 「已装载 N 条弹幕」提示横幅文案，按 AppDisplayLanguage 本地化（AGENTS i18n：新增用户可见文本必须走
- * localizedAppText，为多语言解锁预留唯一入口）。当前锁定简体中文，英文分支预置。
+ * 「已装载 N 条弹幕」提示横幅文案，通过 `:shared:ui:strings` 显式语言表解析。
  */
 private fun danmakuLoadedNoticeText(count: Int): String =
-    localizedAppText(
-        simplifiedChinese = "已装载 $count 条弹幕",
-        english = "Loaded $count danmaku",
+    resolveAppString(
+        AppLanguageSettings.lockedDisplayLanguage,
+        AppStrings.player_danmaku_loaded_notice,
+        count,
     )

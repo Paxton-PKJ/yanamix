@@ -3,9 +3,6 @@ package me.paxton.yanamix.feature.settings.appearance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 @Composable
 fun AppearanceRoute(
@@ -15,10 +12,9 @@ fun AppearanceRoute(
     onFrostedPreviewActiveChange: (Boolean) -> Unit = {},
     /** 退出预览信号（计数器）：app-shell 在预览态收到返回 / Esc 时自增，本页据此退出预览（清拖动 + 清焦点）。 */
     exitPreviewSignal: Int = 0,
-    displayLanguage: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ) {
     val state by holder.state.collectAsState()
-    val strings = remember(displayLanguage) { appearanceStrings(displayLanguage) }
+    val strings = appearanceStrings()
 
     AppearanceScreen(
         state = state,

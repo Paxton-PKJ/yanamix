@@ -32,7 +32,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.runBlocking
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
@@ -56,6 +55,9 @@ import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 完整 [VideoPlayerUi] 装配下的页面锁定验证：
@@ -69,7 +71,7 @@ import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
  */
 @OptIn(ExperimentalTestApi::class)
 class VideoPlayerUiPageLockTest {
-    private val anime4kLabel = localizedAppText(simplifiedChinese = "Anime4K画质增强", english = "Anime4K enhancement")
+    private val anime4kLabel = "Anime4K画质增强"
 
     @Test
     fun fakeWithoutInjectedVideoSurfaceKeepsBindingAndControlsInCompose() {
@@ -275,7 +277,7 @@ class VideoPlayerUiPageLockTest {
     fun standaloneErrorStateExposesExitActionEvenWithoutRetry() {
         val player = ComposeCanvasFakePlayer()
         val lock = PlayerPageLockState()
-        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit)
         var exitCount = 0
         runComposeUiTest {
             setContent {
@@ -306,7 +308,7 @@ class VideoPlayerUiPageLockTest {
     fun standaloneErrorStateExposesBothRetryAndExitWhenRetryProvided() {
         val player = ComposeCanvasFakePlayer()
         val lock = PlayerPageLockState()
-        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit)
         var retryCount = 0
         var exitCount = 0
         runComposeUiTest {
@@ -372,7 +374,7 @@ class VideoPlayerUiPageLockTest {
     fun staleSessionPositionTracksSeekPauseAndLoadingEventsDoNotOverwriteNewEpisodeUi() {
         val player = ComposeCanvasFakePlayer(supportsMultipleAudioTracks = true)
         val lock = PlayerPageLockState()
-        val audioTrackLabel = localizedAppText(simplifiedChinese = "音轨", english = "Audio track")
+        val audioTrackLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_audio_track)
         val ep1 = PlayerMedia(
             id = "ep1",
             title = "第一集",

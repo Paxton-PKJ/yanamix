@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeAvailability
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
@@ -23,6 +24,7 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.resolve
 
 class CrossServerCardPresentationTest {
     private val current = match("current", current = true)
@@ -58,7 +60,7 @@ class CrossServerCardPresentationTest {
     }
 
     @Test
-    fun availableRecommendationShowsOnlyRealQualityFieldsAndReason() {
+    fun availableRecommendationShowsOnlyRealQualityFieldsAndReason() = runTest {
         val quality = EpisodeQualitySummary(
             sourceId = "source",
             delivery = EpisodeMediaDelivery.Direct,
@@ -77,32 +79,32 @@ class CrossServerCardPresentationTest {
                 CrossServerEpisodeAvailability.Available(quality),
                 recommended = true,
             ),
-            language = AppDisplayLanguage.SimplifiedChinese,
         )
 
+        val lang = AppDisplayLanguage.SimplifiedChinese
         assertEquals("S02E05", presentation.episodeLabel)
-        assertEquals("可用", presentation.status)
+        assertEquals("可用", presentation.status?.resolve(lang))
         assertNull(presentation.statusKind)
-        assertEquals("可直放", presentation.deliveryLabel)
+        assertEquals("可直放", presentation.deliveryLabel?.resolve(lang))
         assertEquals(
             listOf(
-                CrossServerMediaInfoRow(CrossServerMediaInfoKind.Resolution, "分辨率", "2160p · HDR10"),
-                CrossServerMediaInfoRow(CrossServerMediaInfoKind.FrameRate, "帧率", "23.976 fps"),
-                CrossServerMediaInfoRow(CrossServerMediaInfoKind.Video, "编码", "hevc · 24600 kbps"),
-                CrossServerMediaInfoRow(CrossServerMediaInfoKind.Audio, "音频", "truehd · 7.1"),
+                Triple(CrossServerMediaInfoKind.Resolution, "分辨率", "2160p · HDR10"),
+                Triple(CrossServerMediaInfoKind.FrameRate, "帧率", "23.976 fps"),
+                Triple(CrossServerMediaInfoKind.Video, "编码", "hevc · 24600 kbps"),
+                Triple(CrossServerMediaInfoKind.Audio, "音频", "truehd · 7.1"),
             ),
-            presentation.mediaInfoRows,
+            presentation.mediaInfoRows.map { Triple(it.kind, it.label.resolve(lang), it.value.resolve(lang)) },
         )
         assertEquals(
             listOf("可直放", "2160p · HDR10", "23.976 fps", "hevc · 24600 kbps", "truehd · 7.1"),
-            presentation.qualityLines,
+            presentation.qualityLines.map { it.resolve(lang) },
         )
         assertTrue(presentation.isRecommended)
-        assertEquals("自动优选 · 可直放", presentation.recommendationDescription)
+        assertEquals("自动优选 · 可直放", presentation.recommendationDescription?.resolve(lang))
     }
 
     @Test
-    fun missingQualityFieldsAreOmittedRatherThanInvented() {
+    fun missingQualityFieldsAreOmittedRatherThanInvented() = runTest {
         val presentation = crossServerCardPresentation(
             match = other,
             evaluationState = readyState(
@@ -110,32 +112,32 @@ class CrossServerCardPresentationTest {
                     EpisodeQualitySummary(sourceId = "source", delivery = EpisodeMediaDelivery.Unknown),
                 ),
             ),
-            language = AppDisplayLanguage.SimplifiedChinese,
         )
 
-        assertEquals(listOf("播放方式未知"), presentation.qualityLines)
-        assertFalse(presentation.qualityLines.any { "0×0" in it || "SDR" in it || "0 kbps" in it })
+        val qualityLines = presentation.qualityLines.map { it.resolve(AppDisplayLanguage.SimplifiedChinese) }
+        assertEquals(listOf("播放方式未知"), qualityLines)
+        assertFalse(qualityLines.any { "0×0" in it || "SDR" in it || "0 kbps" in it })
         assertFalse(presentation.isRecommended)
         assertNull(presentation.recommendationDescription)
     }
 
     @Test
-    fun currentServerKeepsCurrentIdentityWhenItAlsoWinsRecommendation() {
+    fun currentServerKeepsCurrentIdentityWhenItAlsoWinsRecommendation() = runTest {
         val presentation = crossServerCardPresentation(
             match = current,
             evaluationState = readyState(CrossServerEpisodeAvailability.CurrentServer(null), recommended = true),
-            language = AppDisplayLanguage.SimplifiedChinese,
         )
 
+        val lang = AppDisplayLanguage.SimplifiedChinese
         assertTrue(presentation.isCurrentServer)
-        assertEquals("当前", presentation.status)
+        assertEquals("当前", presentation.status?.resolve(lang))
         assertNull(presentation.statusKind)
         assertTrue(presentation.isRecommended)
-        assertEquals("自动优选 · 可直放", presentation.recommendationDescription)
+        assertEquals("自动优选 · 可直放", presentation.recommendationDescription?.resolve(lang))
     }
 
     @Test
-    fun onlyAvailableRecommendationOmitsTheUniqueAvailabilityMarker() {
+    fun onlyAvailableRecommendationOmitsTheUniqueAvailabilityMarker() = runTest {
         val presentation = crossServerCardPresentation(
             match = other,
             evaluationState = readyState(
@@ -145,15 +147,14 @@ class CrossServerCardPresentationTest {
                 recommended = true,
                 recommendationReason = EpisodeRecommendationReason.OnlyAvailable,
             ),
-            language = AppDisplayLanguage.SimplifiedChinese,
         )
 
         assertTrue(presentation.isRecommended)
-        assertEquals("自动优选", presentation.recommendationDescription)
+        assertEquals("自动优选", presentation.recommendationDescription?.resolve(AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
-    fun currentServerPresentationUsesProjectedMediaInfoRows() {
+    fun currentServerPresentationUsesProjectedMediaInfoRows() = runTest {
         val quality = EpisodeQualitySummary(
             sourceId = "current-source",
             delivery = EpisodeMediaDelivery.Transcoded,
@@ -167,17 +168,17 @@ class CrossServerCardPresentationTest {
         val presentation = crossServerCardPresentation(
             match = current,
             evaluationState = readyState(CrossServerEpisodeAvailability.CurrentServer(quality)),
-            language = AppDisplayLanguage.SimplifiedChinese,
         )
 
+        val lang = AppDisplayLanguage.SimplifiedChinese
         assertEquals(3, presentation.mediaInfoRows.size)
-        assertEquals("1080p", presentation.mediaInfoRows[0].value)
-        assertEquals("h264", presentation.mediaInfoRows[1].value)
-        assertEquals("aac · 2 声道", presentation.mediaInfoRows[2].value)
+        assertEquals("1080p", presentation.mediaInfoRows[0].value.resolve(lang))
+        assertEquals("h264", presentation.mediaInfoRows[1].value.resolve(lang))
+        assertEquals("aac · 2 声道", presentation.mediaInfoRows[2].value.resolve(lang))
     }
 
     @Test
-    fun integerFrameRateOmitsDecimalSuffix() {
+    fun integerFrameRateOmitsDecimalSuffix() = runTest {
         val presentation = crossServerCardPresentation(
             match = other,
             evaluationState = readyState(
@@ -189,26 +190,26 @@ class CrossServerCardPresentationTest {
                     ),
                 ),
             ),
-            language = AppDisplayLanguage.SimplifiedChinese,
         )
 
+        val lang = AppDisplayLanguage.SimplifiedChinese
+        val row = presentation.mediaInfoRows.single()
         assertEquals(
-            CrossServerMediaInfoRow(CrossServerMediaInfoKind.FrameRate, "帧率", "60 fps"),
-            presentation.mediaInfoRows.single(),
+            Triple(CrossServerMediaInfoKind.FrameRate, "帧率", "60 fps"),
+            Triple(row.kind, row.label.resolve(lang), row.value.resolve(lang)),
         )
     }
 
     @Test
-    fun missingEpisodeUsesTheNewLocalizedCopy() {
+    fun missingEpisodeUsesTheNewLocalizedCopy() = runTest {
         val presentation = crossServerCardPresentation(
             match = other,
             evaluationState = readyState(
                 CrossServerEpisodeAvailability.Unavailable(CrossServerEpisodeUnavailableReason.MissingEpisode),
             ),
-            language = AppDisplayLanguage.SimplifiedChinese,
         )
 
-        assertEquals("缺少该集", presentation.status)
+        assertEquals("缺少该集", presentation.status?.resolve(AppDisplayLanguage.SimplifiedChinese))
         assertEquals(CrossServerCardStatusKind.Unavailable, presentation.statusKind)
     }
 

@@ -58,9 +58,11 @@ import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.state.toUiText
+import me.paxton.yanamix.ui.strings.UiText
+import me.paxton.yanamix.ui.strings.asString
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -80,6 +82,10 @@ import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockOverlay
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 @Composable
 fun PlayerRoute(
@@ -134,7 +140,7 @@ fun PlayerRoute(
     var media by remember { mutableStateOf<PlayerMedia?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var eventBridgeQueue by remember { mutableStateOf<PlayerPlaybackEventQueue?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<UiText?>(null) }
     // 播放器实例创建的代际：仅当 player == null（如原生初始化失败）且用户点击重试时自增，
     // 以便重新执行 playerFactory.createPlayer()；已有播放器实例时的重试只自增 retryGeneration，
     // 避免重建健康实例。
@@ -252,7 +258,7 @@ fun PlayerRoute(
                     cause = throwable,
                 )
                 switching = false
-                error = throwable.playerCreationErrorMessage()
+                error = throwable.playerCreationErrorUiText()
                 return@withPageScope
             }
             if (!currentCoroutineContext().isActive || !errorGuard.isCurrentPlayerCreation(creationEpoch)) {
@@ -274,7 +280,7 @@ fun PlayerRoute(
                             return@collect
                         }
                         switching = false
-                        error = event.error.displayMessage()
+                        error = UiText.Raw(event.error.displayMessage())
                         if (bridge != null) {
                             autoNextController.invalidateActiveSession(bridge)
                         }
@@ -435,7 +441,7 @@ fun PlayerRoute(
                                     }
                                     is DomainResult.Failure -> {
                                         if (eventBridgeQueue?.bridge === bridge) {
-                                            error = eventResult.error.message
+                                            error = eventResult.error.toUiText()
                                         }
                                         // 完成上报失败：同步作废**本 bridge 身份**的续播资格（保留原错误提示）。否则下一次
                                         // **重复**的 PlaybackCompleted 会走上方 no-op Success 分支并被 claim 放行，把「失败不
@@ -492,7 +498,7 @@ fun PlayerRoute(
                                     closeQueueSafely(newQueue, sessionSnapshot = null, appLogger = appLogger)
                                 }
                                 errorGuard.markSessionFailed(sessionEpoch)
-                                error = loadResult.error.displayMessage()
+                                error = UiText.Raw(loadResult.error.displayMessage())
                                 // load 失败：本会话**确定性**失败，无条件按本 bridge 身份作废——即便此刻仍 pending
                                 // 也要作废，且不得被随后（若有）的 Playing 复活。按身份而非无条件清空：不误伤此后新会话。
                                 autoNextController.invalidateSession(newBridge)
@@ -504,7 +510,7 @@ fun PlayerRoute(
                         if (!errorGuard.isCurrentMediaSession(sessionEpoch)) return@withPageScope
                         errorGuard.markSessionFailed(sessionEpoch)
                         switching = false
-                        error = result.error.message
+                        error = result.error.toUiText()
                     }
                 }
             } catch (cancellation: CancellationException) {
@@ -526,7 +532,7 @@ fun PlayerRoute(
                 }
                 errorGuard.markSessionFailed(sessionEpoch)
                 switching = false
-                error = throwable.playbackSessionErrorMessage()
+                error = throwable.playbackSessionErrorUiText()
             }
         }
     }
@@ -603,7 +609,7 @@ fun PlayerRoute(
                 if (errorGuard.failSourceSwitch(switchToken, afterBackendEpoch)) {
                     switching = false
                     autoNextController.invalidateActiveSession(activeBridge)
-                    error = throwable.playbackSessionErrorMessage()
+                    error = throwable.playbackSessionErrorUiText()
                 }
             } else {
                 errorGuard.cancelSourceSwitch(switchToken)
@@ -634,7 +640,7 @@ fun PlayerRoute(
                     if (errorGuard.failSourceSwitch(switchToken, afterBackendEpoch)) {
                         switching = false
                         autoNextController.invalidateActiveSession(activeBridge)
-                        error = result.error.displayMessage()
+                        error = UiText.Raw(result.error.displayMessage())
                     }
                 } else {
                     errorGuard.cancelSourceSwitch(switchToken)
@@ -711,7 +717,7 @@ fun PlayerRoute(
             ) {
                 PlayerPageBody(
                     locked = lockState.isLocked,
-                    error = error,
+                    error = error?.asString(),
                     // 「重试」在无播放器实例时重新创建实例，已有实例时重新走 prepare + load；退出另给显式入口——
                     // 桌面全屏时错误页没有其他返回路径，不能因为重试不再退出就把用户困在错误页。
                     onRetry = { retryPlayback() },
@@ -808,14 +814,14 @@ fun PlayerRoute(
                     ) {
                         lockNotice?.let { notice ->
                             PlayerScreenshotNotice(
-                                text = notice,
+                                text = notice.asString(),
                                 onDismiss = { lockController.dismissNotice() },
                                 modifier = Modifier.padding(bottom = 8.dp),
                             )
                         }
                         screenshotNotice?.let { notice ->
                             PlayerScreenshotNotice(
-                                text = notice,
+                                text = notice.asString(),
                                 onDismiss = { screenshotController.dismissNotice() },
                             )
                         }
@@ -919,7 +925,7 @@ private fun PlayerScreenshotNotice(
             IconButton(onClick = onDismiss) {
                 Icon(
                     imageVector = Icons.Filled.Close,
-                    contentDescription = localizedAppText("关闭提示", "Dismiss"),
+                    contentDescription = appStringResource(AppStrings.player_notice_dismiss),
                 )
             }
         }
@@ -928,27 +934,23 @@ private fun PlayerScreenshotNotice(
 
 private val PlayerScreenshotNoticeMaxWidth = 480.dp
 
-internal fun playerLoadingMessage(): String = localizedAppText(
-    simplifiedChinese = "正在加载播放器…",
-    english = "Loading player…",
-)
+@Composable
+internal fun playerLoadingMessage(): String = appStringResource(AppStrings.player_loading)
 
-internal fun playerExitActionText(): String = localizedAppText(
-    simplifiedChinese = "退出播放",
-    english = "Exit player",
-)
+@Composable
+internal fun playerExitActionText(): String = appStringResource(AppStrings.player_exit_action)
 
-private fun Throwable.playerCreationErrorMessage(): String =
-    message?.takeIf { it.isNotBlank() } ?: localizedAppText(
-        simplifiedChinese = "播放器初始化失败",
-        english = "Failed to initialize player",
-    )
+private fun Throwable.playerCreationErrorUiText(): UiText =
+    message?.takeIf { it.isNotBlank() }?.let(UiText::Raw)
+        ?: UiText.Resource(AppStrings.player_creation_failed)
+
+private fun Throwable.playbackSessionErrorUiText(): UiText =
+    message?.takeIf { it.isNotBlank() }?.let(UiText::Raw)
+        ?: UiText.Resource(AppStrings.player_session_load_failed)
 
 private fun Throwable.playbackSessionErrorMessage(): String =
-    message?.takeIf { it.isNotBlank() } ?: localizedAppText(
-        simplifiedChinese = "播放会话加载失败",
-        english = "Failed to load playback session",
-    )
+    message?.takeIf { it.isNotBlank() }
+        ?: resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_session_load_failed)
 
 private suspend fun closeQueueSafely(
     queue: PlayerPlaybackEventQueue,

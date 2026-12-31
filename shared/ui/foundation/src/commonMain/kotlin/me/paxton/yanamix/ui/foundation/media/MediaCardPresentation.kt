@@ -1,5 +1,6 @@
 package me.paxton.yanamix.ui.foundation.media
 
+import androidx.compose.runtime.Composable
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.MediaImage
@@ -12,17 +13,28 @@ import me.paxton.yanamix.domain.media.productionYears
 import me.paxton.yanamix.domain.media.seriesEpisodeCount
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStringKey
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 媒体库横向 rail / 媒体库详情网格共用的卡片副标题口径：
  * `类型 · 年份`；剧集年份可带结束年或「至今」；缺年份时仅类型。
  * 文件夹等无年份类型只显示类型标签（如「文件夹」）。
  */
-fun MediaItem.libraryMediaCardSubtitle(
+@Composable
+fun MediaItem.libraryMediaCardSubtitle(): String {
+    val typeName = type.toMediaCardTypeLabel()
+    val yearLabel = productionYearRangeLabel()
+    return yearLabel?.let { "$typeName · $it" } ?: typeName
+}
+
+fun MediaItem.resolveLibraryMediaCardSubtitle(
     language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String {
-    val typeName = type.toMediaCardTypeLabel(language)
-    val yearLabel = productionYearRangeLabel(language)
+    val typeName = resolveAppString(language, type.toMediaCardTypeLabelRes())
+    val yearLabel = resolveProductionYearRangeLabel(language)
     return yearLabel?.let { "$typeName · $it" } ?: typeName
 }
 
@@ -37,36 +49,28 @@ fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
 fun MediaItem.imageUrl(kind: MediaImageKind): String? =
     images.firstOrNull { it.kind == kind }?.url
 
-fun MediaItem.productionYearRangeLabel(language: AppDisplayLanguage): String? =
-    when (val years = productionYears()) {
+@Composable
+fun MediaItem.productionYearRangeLabel(): String? =
+    formatProductionYearRange(productionYears(), appStringResource(AppStrings.media_year_present))
+
+fun MediaItem.resolveProductionYearRangeLabel(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String? = formatProductionYearRange(
+    productionYears(),
+    resolveAppString(language, AppStrings.media_year_present),
+)
+
+/** 媒体年份范围文案，复用 [formatProductionYearRange] 统一口径。 */
+fun MediaItem.yearRangeLabel(ongoingPresent: String): String? =
+    formatProductionYearRange(productionYears(), ongoingPresent)
+
+fun formatProductionYearRange(years: MediaProductionYears?, ongoingLabel: String): String? =
+    when (years) {
         is MediaProductionYears.Single -> years.year.toString()
         is MediaProductionYears.Range -> "${years.startYear}-${years.endYear}"
-        is MediaProductionYears.Ongoing -> "${years.startYear}-${language.ongoingYearLabel()}"
+        is MediaProductionYears.Ongoing -> "${years.startYear}-$ongoingLabel"
         null -> null
     }
-
-/**
- * 统一的年份区间格式化口径（供详情页等持有 `productionYear` / `productionEndYear` 的模型复用）：
- * - 起止年份不同 → `startYear-endYear`
- * - 剧集无结束年份 → `startYear-至今` / `startYear-Present`
- * - 其余有任一年份 → 单一年份
- */
-fun formatProductionYearRange(
-    startYear: Int?,
-    endYear: Int?,
-    isSeries: Boolean,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String? = when {
-    startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
-    startYear != null && endYear == null && isSeries -> "$startYear-${language.ongoingYearLabel()}"
-    startYear != null -> startYear.toString()
-    endYear != null -> endYear.toString()
-    else -> null
-}
-
-/** 媒体年份范围文案，复用 [productionYearRangeLabel] 统一口径。 */
-fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? =
-    productionYearRangeLabel(language)
 
 /** 「集」主标题 = 剧名（无剧名时回退到集自身标题，避免空标题）。 */
 fun MediaItem.episodeMainTitle(): String = seriesTitle ?: title
@@ -117,21 +121,15 @@ fun SearchResult.open(
     }
 }
 
-fun MediaType.toMediaCardTypeLabel(language: AppDisplayLanguage): String = when (language) {
-    AppDisplayLanguage.SimplifiedChinese -> when (this) {
-        MediaType.Movie -> "电影"
-        MediaType.Series -> "剧集"
-        MediaType.Episode -> "单集"
-        MediaType.Season -> "季"
-        MediaType.Collection -> "合集"
-        MediaType.Folder -> "文件夹"
-        MediaType.Unknown -> "未知"
-    }
-    else -> name
+fun MediaType.toMediaCardTypeLabelRes(): AppStringKey = when (this) {
+    MediaType.Movie -> AppStrings.media_type_movie
+    MediaType.Series -> AppStrings.media_type_series
+    MediaType.Episode -> AppStrings.media_type_episode
+    MediaType.Season -> AppStrings.media_type_season
+    MediaType.Collection -> AppStrings.media_type_collection
+    MediaType.Folder -> AppStrings.media_type_folder
+    MediaType.Unknown -> AppStrings.media_type_unknown
 }
 
-fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
-    AppDisplayLanguage.SimplifiedChinese -> "至今"
-    AppDisplayLanguage.TraditionalChinese -> "至今"
-    else -> "Present"
-}
+@Composable
+fun MediaType.toMediaCardTypeLabel(): String = appStringResource(toMediaCardTypeLabelRes())

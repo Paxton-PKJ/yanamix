@@ -111,8 +111,6 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
@@ -164,7 +162,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
+import me.paxton.yanamix.ui.strings.asString
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
 // 命中本地缓存（SQLite，零网络），首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
@@ -271,11 +272,11 @@ fun LibraryScreen(
         } else {
             when (state) {
                 is LibraryUiState.Loading -> LoadingState(
-                    message = "正在加载媒体库…",
+                    message = appStringResource(AppStrings.library_loading),
                     visibilityDelay = PageEntryLoadingIndicatorDelay,
                 )
-                is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-                is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
+                is LibraryUiState.Error -> ErrorState(message = state.messageText?.asString() ?: state.message, onRetry = onRetry)
+                is LibraryUiState.Empty -> EmptyState(message = appStringResource(AppStrings.library_empty))
                 // Content / Partial 已由上面的单点分支处理，不会走到这里。
                 is LibraryUiState.Content, is LibraryUiState.Partial -> Unit
             }
@@ -356,20 +357,12 @@ private data class LibraryRailPlaceholderStrings(
 
 @Composable
 private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> LibraryRailPlaceholderStrings(
-            sectionEmpty = "此媒体库中没有内容",
-            sectionFailed = "此媒体库加载失败",
-            watchHistoryFailed = "继续观看加载失败",
-            retry = "重试",
-        )
-        else -> LibraryRailPlaceholderStrings(
-            sectionEmpty = "No content in this library",
-            sectionFailed = "Failed to load this library",
-            watchHistoryFailed = "Failed to load continue watching",
-            retry = "Retry",
-        )
-    }
+    LibraryRailPlaceholderStrings(
+        sectionEmpty = appStringResource(AppStrings.library_rail_section_empty),
+        sectionFailed = appStringResource(AppStrings.library_rail_section_failed),
+        watchHistoryFailed = appStringResource(AppStrings.library_rail_watch_history_failed),
+        retry = appStringResource(AppStrings.common_retry),
+    )
 
 /**
  * 胶囊上的部分失败提示文案（ADR-0062）：只说明「有内容没刷新成功」，
@@ -378,10 +371,7 @@ private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
  */
 @Composable
 private fun libraryPartialFailureNotice(): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "部分内容刷新失败"
-        else -> "Some content failed to refresh"
-    }
+    appStringResource(AppStrings.library_partial_failure_notice)
 
 @Composable
 private fun LibraryContent(
@@ -613,7 +603,7 @@ private fun LibraryContent(
                 Column {
                     // 分类 rail 标题可点 + `>` chevron 提示：点击打开分类管理弹窗（与服务器胶囊左分区同路径）。
                     SectionHeader(
-                        title = "媒体库",
+                        title = appStringResource(AppStrings.library_section_title),
                         titleStyle = sectionTitleStyle,
                         titleColor = sectionTitleColor,
                         onTitleClick = onManageCategories,
@@ -935,20 +925,12 @@ private data class LibraryCategoryEntryStrings(
 
 @Composable
 private fun libraryCategoryEntryStrings(): LibraryCategoryEntryStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> LibraryCategoryEntryStrings(
-            openManager = "管理媒体库分类",
-            managerTitle = "媒体库管理",
-            emptyCategories = "暂无可管理的分类",
-            close = "关闭",
-        )
-        else -> LibraryCategoryEntryStrings(
-            openManager = "Manage library categories",
-            managerTitle = "Manage libraries",
-            emptyCategories = "No categories to manage",
-            close = "Close",
-        )
-    }
+    LibraryCategoryEntryStrings(
+        openManager = appStringResource(AppStrings.library_category_open_manager),
+        managerTitle = appStringResource(AppStrings.server_category_manager_title),
+        emptyCategories = appStringResource(AppStrings.server_category_manager_empty),
+        close = appStringResource(AppStrings.common_close),
+    )
 
 
 // ── 推荐区 Hero：两段速翻页 + 背景优先预加载（§三–§八 全量重构）─────────────────────────────
@@ -1072,10 +1054,7 @@ private fun RecommendationEmptyPlaceholder(
     verticalParallaxScrollPx: Float = 0f,
     frostedPageBackgroundEnabled: Boolean = true,
 ) {
-    val message = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "暂无可推荐的内容"
-        else -> "No recommendations available"
-    }
+    val message = appStringResource(AppStrings.library_recommendations_empty)
     val bgTranslationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
     val gradientColor = MaterialTheme.colorScheme.background
     Box(modifier = modifier.clip(RectangleShape)) {
@@ -1871,7 +1850,7 @@ private fun RecommendationPageContent(
     val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.fullSizeUrl
     val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
     val logoBounds = recommendationLogoBounds(heroWidth = heroWidth, heroHeight = heroHeight)
-    val metaText = recommendationMetaLine(media, AppLanguageSettings.lockedDisplayLanguage)
+    val metaText = recommendationMetaLine(media)
     // 简介恒占 3 行槽位：有文案时 ellipsis 截断，无文案时以空串 + minLines 保留等高空行，翻页不跳动。
     val overviewText = media.overview?.trim().orEmpty()
 
@@ -2293,27 +2272,30 @@ internal fun recommendationSettleDurationMillis(
 // 信息行文案：评分 · 年份 · 剧集/电影 · 流派 · 分级。缺失字段不加入，joinToString 只在相邻存在项间插分隔符，
 // 天然满足「缺字段不产生分隔符/双分隔符」（§六）。流派有多项时作为同一字段段内连接（不拆成多个 · 段）。
 // 新增用户可见文案经 AppDisplayLanguage 分支（i18n）。
-internal fun recommendationMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
+@Composable
+internal fun recommendationMetaLine(media: MediaItem): String = formatRecommendationMetaLine(
+    media = media,
+    typeLabel = if (media.type != MediaType.Unknown) media.type.toMediaCardTypeLabel() else null,
+    genreSeparator = appStringResource(AppStrings.common_list_separator),
+)
+
+internal fun formatRecommendationMetaLine(
+    media: MediaItem,
+    typeLabel: String?,
+    genreSeparator: String,
+): String {
     val parts = buildList {
-        media.communityRating?.let { add("★ ${LocaleFormatters.formatRating(it, language)}") }
+        media.communityRating?.let { add("★ ${LocaleFormatters.formatRating(it)}") }
         media.productionYear?.let { add(it.toString()) }
-        if (media.type != MediaType.Unknown) add(media.type.toMediaCardTypeLabel(language))
+        typeLabel?.takeIf { it.isNotEmpty() }?.let { add(it) }
         media.genres
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .takeIf { it.isNotEmpty() }
-            ?.let { add(it.joinToString(recommendationGenreListSeparator(language))) }
+            ?.let { add(it.joinToString(genreSeparator)) }
         media.contentRating?.takeIf { it.isNotBlank() }?.let { add(it) }
     }
     return parts.joinToString("  ·  ")
-}
-
-/** 信息行内多个流派的连接符：中文用顿号，其它语言用逗号空格，与字段间「 · 」区分。 */
-internal fun recommendationGenreListSeparator(language: AppDisplayLanguage): String = when (language) {
-    AppDisplayLanguage.SimplifiedChinese,
-    AppDisplayLanguage.TraditionalChinese,
-    -> "、"
-    else -> ", "
 }
 
 /**
@@ -2377,15 +2359,6 @@ private fun PagerIndicator(
     val isDarkChrome = isNeutralPageForegroundLight()
     val activeColor = neutralPageForegroundColor()
     val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
-    val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "跳到第"
-        else -> "Go to page "
-    }
-    val pageLabelSuffix = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "页"
-        else -> ""
-    }
-
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2396,7 +2369,7 @@ private fun PagerIndicator(
                 selected = i == current,
                 activeColor = activeColor,
                 inactiveAlpha = inactiveAlpha,
-                contentDescription = "$pageLabelPrefix${i + 1}$pageLabelSuffix",
+                contentDescription = appStringResource(AppStrings.library_carousel_go_to_page, i + 1),
                 onClick = onDotClick?.let { handler -> { handler(i) } },
             )
         }
@@ -2480,8 +2453,8 @@ private fun CarouselArrowButton(
         CarouselDirection.RIGHT -> Icons.Filled.ChevronRight
     }
     val contentDesc = when (direction) {
-        CarouselDirection.LEFT -> "上一页"
-        CarouselDirection.RIGHT -> "下一页"
+        CarouselDirection.LEFT -> appStringResource(AppStrings.library_carousel_previous_page)
+        CarouselDirection.RIGHT -> appStringResource(AppStrings.library_carousel_next_page)
     }
 
     Box(

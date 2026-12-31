@@ -16,7 +16,6 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.EpisodeSummary
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import org.junit.Rule
 import org.junit.Test
 
@@ -151,7 +150,6 @@ class EpisodeJumpCapsuleDesktopTest {
                     episodes = episodes,
                     selectedEpisodeRef = MediaRef(serverId, selected.value.id),
                     playbackTargetRef = MediaRef(serverId, selected.value.id),
-                    appDisplayLanguage = AppDisplayLanguage.SimplifiedChinese,
                     onSelectEpisode = { selected.value = it },
                 )
             }

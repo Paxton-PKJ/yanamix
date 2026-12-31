@@ -33,9 +33,9 @@ import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.FallbackNotice
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
@@ -55,6 +55,8 @@ import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // 进页面时缓存命中的加载态抑制（ADR-0054，沿用 LibraryBrowserScreen 的同名常量与同一数值）：
 // Holder `_state` 初值是 Loading 且扇出是协程，于是即便所有分区都命中本地缓存（SQLite，零网络），
@@ -398,38 +400,28 @@ private fun ContinueWatchingRail(
     }
 }
 
-// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
+// region 文案（Compose Multiplatform string resources）
 
+@Composable
 private fun aggregateHistoryStrings(): AggregateHistoryStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> AggregateHistoryStrings(
-            language = AppDisplayLanguage.SimplifiedChinese,
-            title = "聚合历史",
-            loading = "正在加载继续观看...",
-            noParticipatingServers = "尚无服务器参与聚合。请在服务器管理页的「聚合服务器管理」中标记要参与聚合的服务器。",
-            singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器聚合。",
-            partitionEmpty = "该服务器暂无继续观看内容",
-            retry = "重试",
-        )
-        else -> AggregateHistoryStrings(
-            language = AppLanguageSettings.lockedDisplayLanguage,
-            title = "Aggregate history",
-            loading = "Loading continue watching...",
-            noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
-            singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
-            partitionEmpty = "No continue-watching items on this server",
-            retry = "Retry",
-        )
-    }
+    AggregateHistoryStrings(
+        title = appStringResource(AppStrings.aggregate_history_title),
+        loading = appStringResource(AppStrings.aggregate_history_loading),
+        noParticipatingServers = appStringResource(AppStrings.aggregate_history_no_participating_servers),
+        singleServerFallback = appStringResource(AppStrings.aggregate_history_single_server_fallback),
+        partitionEmpty = appStringResource(AppStrings.aggregate_history_partition_empty),
+        retry = appStringResource(AppStrings.common_retry),
+        language = LocalAppDisplayLanguage.current,
+    )
 
 private data class AggregateHistoryStrings(
-    val language: AppDisplayLanguage,
     val title: String,
     val loading: String,
     val noParticipatingServers: String,
     val singleServerFallback: String,
     val partitionEmpty: String,
     val retry: String,
+    val language: AppDisplayLanguage,
 ) {
     fun partitionDegraded(error: DomainError): String =
         presentAggregatePartitionError(error, language)

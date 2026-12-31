@@ -35,10 +35,10 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.repository.SessionIdentity
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
+import me.paxton.yanamix.ui.strings.AppStrings
 
 // 推荐区页数硬上限（用户明确要求 2026-07-19）：RecommendationPager 一条目 = 一页，页数过多影响浏览体验。
 // 同时用作本地合成/出口截断的目标，保证「任何情况下推荐区页数 ≤ 10」。
@@ -201,15 +201,13 @@ class LibraryStateHolder(
         }
     }
 
-    private fun sessionChangedMessage(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "会话已切换，请重试。"
-        else -> "Session changed. Please try again."
-    }
+    private fun sessionChangedMessage(): String = "Session changed. Please try again."
 
-    private fun sessionIdentityReadFailedMessage(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "读取当前会话失败，请重试。"
-        else -> "Failed to read current session. Please try again."
-    }
+    private fun sessionChangedUiText(): UiText = UiText.Resource(AppStrings.error_session_changed)
+
+    private fun sessionIdentityReadFailedMessage(): String = "Failed to read current session. Please try again."
+
+    private fun sessionIdentityReadFailedUiText(): UiText = UiText.Resource(AppStrings.error_session_identity_read_failed)
 
     private fun clearInMemorySessionState() {
         cachedLibraries = emptyList()
@@ -235,7 +233,7 @@ class LibraryStateHolder(
         sectionSubscriptionJobs.clear()
         clearInMemorySessionState()
         activeSessionIdentity = null
-        _state.value = LibraryUiState.Error(sessionChangedMessage())
+        _state.value = LibraryUiState.Error(sessionChangedMessage(), sessionChangedUiText())
     }
 
     /**
@@ -538,6 +536,7 @@ class LibraryStateHolder(
             preserved: LibraryUiState?,
             message: String,
             failures: List<LibraryLoadFailure> = emptyList(),
+            messageText: UiText? = null,
         ) {
             if (!isCurrent()) return
             val errors = failures.ifEmpty {
@@ -552,20 +551,20 @@ class LibraryStateHolder(
                     isRefreshing = false,
                 )
                 is LibraryUiState.Partial -> preserved.copy(errors = errors, isRefreshing = false)
-                else -> LibraryUiState.Error(message)
+                else -> LibraryUiState.Error(message, messageText)
             }
         }
         val requestSession = readSessionIdentity()
         if (!isCurrent()) return
         when (requestSession) {
             is SessionIdentityRead.Failed -> {
-                applyFailureState(preserveOnError, requestSession.message)
+                applyFailureState(preserveOnError, requestSession.message, messageText = sessionIdentityReadFailedUiText())
                 return
             }
             SessionIdentityRead.LoggedOut -> {
                 clearInMemorySessionState()
                 activeSessionIdentity = null
-                applyFailureState(null, sessionChangedMessage())
+                applyFailureState(null, sessionChangedMessage(), messageText = sessionChangedUiText())
                 return
             }
             else -> Unit

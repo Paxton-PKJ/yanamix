@@ -65,9 +65,8 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.Tag
 import me.paxton.yanamix.domain.media.TagRef
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -105,6 +104,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppPluralString
 
 // 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
 // 命中本地缓存（SQLite，零网络），首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
@@ -919,51 +922,37 @@ private fun BrowserPosterCardSlot(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun libraryBrowserStrings(): LibraryBrowserStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> LibraryBrowserStrings(
-            loading = "正在加载媒体…",
-            all = "全部",
-            continueWatching = "继续播放",
-            favorites = "收藏",
-            genres = "类型",
-            tags = "标签",
-            boxSets = "合集",
-            folders = "文件夹",
-            emptyAll = "该媒体库暂无媒体",
-            emptyContinue = "暂无继续播放",
-            emptyFavorites = "该媒体库暂无收藏",
-            emptyGenres = "该媒体库暂无类型",
-            emptyTags = "该媒体库暂无标签",
-            emptyBoxSets = "该媒体库暂无合集",
-            emptyFolders = "暂无文件夹",
-            emptyMediaList = "暂无媒体",
-            filter = "筛选",
-            display = "样式",
-            resultCountTemplate = "%d 项",
-        )
-        else -> LibraryBrowserStrings(
-            loading = "Loading media...",
-            all = "All",
-            continueWatching = "Continue watching",
-            favorites = "Favorites",
-            genres = "Genres",
-            tags = "Tags",
-            boxSets = "Collections",
-            folders = "Folders",
-            emptyAll = "No media in this library",
-            emptyContinue = "Nothing to continue",
-            emptyFavorites = "No favorites in this library",
-            emptyGenres = "No genres in this library",
-            emptyTags = "No tags in this library",
-            emptyBoxSets = "No collections in this library",
-            emptyFolders = "No folders",
-            emptyMediaList = "No media",
-            filter = "Filter",
-            display = "Display",
-            resultCountTemplate = "%d items",
-        )
-    }
+private fun libraryBrowserStrings(): LibraryBrowserStrings {
+    val language = LocalAppDisplayLanguage.current
+    return LibraryBrowserStrings(
+        loading = appStringResource(AppStrings.library_browser_loading),
+        all = appStringResource(AppStrings.common_all),
+        continueWatching = appStringResource(AppStrings.library_browser_continue_watching),
+        favorites = appStringResource(AppStrings.library_browser_favorites),
+        genres = appStringResource(AppStrings.library_browser_genres),
+        tags = appStringResource(AppStrings.library_browser_tags),
+        boxSets = appStringResource(AppStrings.library_browser_box_sets),
+        folders = appStringResource(AppStrings.library_browser_folders),
+        emptyAll = appStringResource(AppStrings.library_browser_empty_all),
+        emptyContinue = appStringResource(AppStrings.library_browser_empty_continue),
+        emptyFavorites = appStringResource(AppStrings.library_browser_empty_favorites),
+        emptyGenres = appStringResource(AppStrings.library_browser_empty_genres),
+        emptyTags = appStringResource(AppStrings.library_browser_empty_tags),
+        emptyBoxSets = appStringResource(AppStrings.library_browser_empty_box_sets),
+        emptyFolders = appStringResource(AppStrings.library_browser_empty_folders),
+        emptyMediaList = appStringResource(AppStrings.library_browser_empty_media_list),
+        filter = appStringResource(AppStrings.common_filter),
+        display = appStringResource(AppStrings.common_display),
+        resultCountFormatter = { count ->
+            resolveAppPluralString(
+                language,
+                AppPlurals.library_browser_result_count,
+                count,
+                LocaleFormatters.formatInteger(count, language),
+            )
+        },
+    )
+}
 
 private data class LibraryBrowserStrings(
     val loading: String,
@@ -984,7 +973,7 @@ private data class LibraryBrowserStrings(
     val emptyMediaList: String,
     val filter: String,
     val display: String,
-    val resultCountTemplate: String,
+    val resultCountFormatter: (Int) -> String,
 ) {
     fun tabLabel(tab: LibraryBrowserTab): String = when (tab) {
         LibraryBrowserTab.All -> all
@@ -996,6 +985,5 @@ private data class LibraryBrowserStrings(
         LibraryBrowserTab.Folders -> folders
     }
 
-    fun resultCount(count: Int): String =
-        resultCountTemplate.replace("%d", LocaleFormatters.formatInteger(count))
+    fun resultCount(count: Int): String = resultCountFormatter(count)
 }

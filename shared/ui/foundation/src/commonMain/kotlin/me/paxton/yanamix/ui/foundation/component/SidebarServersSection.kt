@@ -45,12 +45,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 侧边栏显式钉选服务器区：列表成员与顺序由调用方控制，拖拽只在本地即时换位，结束时提交一次。
@@ -372,10 +373,11 @@ private data class SidebarServerStrings(
     val removeFromSidebar: String,
 )
 
+@Composable
 private fun sidebarServerStrings(): SidebarServerStrings = SidebarServerStrings(
-    loggedOut = localizedAppText("未登录", "Signed out"),
-    retry = localizedAppText("重试", "Retry"),
-    moveUp = localizedAppText("上移", "Move up"),
-    moveDown = localizedAppText("下移", "Move down"),
-    removeFromSidebar = localizedAppText("从侧边栏移除", "Remove from sidebar"),
+    loggedOut = appStringResource(AppStrings.common_signed_out),
+    retry = appStringResource(AppStrings.common_retry),
+    moveUp = appStringResource(AppStrings.common_move_up),
+    moveDown = appStringResource(AppStrings.common_move_down),
+    removeFromSidebar = appStringResource(AppStrings.sidebar_remove_from_sidebar),
 )

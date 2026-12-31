@@ -44,7 +44,6 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.file.FileRef
-import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
@@ -77,8 +76,7 @@ import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
  */
 @OptIn(ExperimentalTestApi::class)
 class PlayerRouteAutoNextTest {
-    private val unlockLabel =
-        localizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
+    private val unlockLabel = "解除锁定"
 
     // ---------------------------------------------------------------- 用例
 
@@ -311,7 +309,7 @@ class PlayerRouteAutoNextTest {
         setContent { f.Content() }
         waitForIdle()
 
-        onNodeWithText(localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")).performClick()
+        onNodeWithText("退出播放").performClick()
         waitForIdle()
 
         assertEquals(1, f.exitCount, "退出入口应调用 onExit 一次")

@@ -20,8 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 internal fun SplashContent() {
@@ -61,8 +61,5 @@ internal fun SplashContent() {
     }
 }
 
-private fun splashStartingLabel(): String =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> "正在启动…"
-        else -> "Starting…"
-    }
+@Composable
+private fun splashStartingLabel(): String = appStringResource(AppStrings.app_shell_splash_starting)

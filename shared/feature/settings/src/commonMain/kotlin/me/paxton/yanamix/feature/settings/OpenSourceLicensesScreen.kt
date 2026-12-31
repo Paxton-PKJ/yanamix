@@ -25,8 +25,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
@@ -34,6 +32,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 「开源许可」子页（从关于页 push 进入）。
@@ -47,7 +47,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXS
  */
 @Composable
 fun OpenSourceLicensesScreen() {
-    val strings = remember { openSourceLicensesStrings() }
+    val strings = openSourceLicensesStrings()
     val uriHandler = LocalUriHandler.current
     var linkError by remember { mutableStateOf<String?>(null) }
 
@@ -189,19 +189,10 @@ internal data class OpenSourceLicensesStrings(
     val openFailed: String,
 )
 
+@Composable
 internal fun openSourceLicensesStrings(): OpenSourceLicensesStrings =
-    when (AppLanguageSettings.lockedDisplayLanguage) {
-        AppDisplayLanguage.SimplifiedChinese -> OpenSourceLicensesStrings(
-            intro = "本应用界面字体采用 MiSans（小米公司版权所有），并使用了以下开源组件，谨此致谢。" +
-                "点击条目可打开对应项目主页。",
-            lgplNote = "libmpv、FFmpeg 与 libplacebo 以动态链接方式使用自构建 LGPL 产物，未修改其源码。",
-            openFailed = "无法打开链接：",
-        )
-        else -> OpenSourceLicensesStrings(
-            intro = "The UI font of this app is MiSans (© Xiaomi). This app also uses the following open " +
-                "source components. Thanks to their authors. Tap an entry to open its project page.",
-            lgplNote = "libmpv, FFmpeg, and libplacebo are used as dynamically linked, self-built LGPL artifacts, " +
-                "without source modifications.",
-            openFailed = "Failed to open link: ",
-        )
-    }
+    OpenSourceLicensesStrings(
+        intro = appStringResource(AppStrings.licenses_intro),
+        lgplNote = appStringResource(AppStrings.licenses_lgpl_note),
+        openFailed = appStringResource(AppStrings.licenses_open_failed),
+    )

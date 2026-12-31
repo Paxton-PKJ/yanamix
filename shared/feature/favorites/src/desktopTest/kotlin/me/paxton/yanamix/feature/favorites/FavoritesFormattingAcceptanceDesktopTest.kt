@@ -47,7 +47,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * Business-level acceptance tests for [favoritesStrings] 0/1/2 counts and [FavoritesRoute]'s
+ * Business-level acceptance tests for [resolveFavoritesStrings] 0/1/2 counts and [FavoritesRoute]'s
  * filter picker list separator (including labels containing `%`).
  */
 class FavoritesFormattingAcceptanceDesktopTest {
@@ -57,7 +57,7 @@ class FavoritesFormattingAcceptanceDesktopTest {
     @Test
     fun favoritesStringsCountsCoverZeroOneTwo() {
         assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
-        val strings = favoritesStrings()
+        val strings = resolveFavoritesStrings(AppLanguageSettings.lockedDisplayLanguage)
 
         assertEquals("0 项", strings.resultCount(0))
         assertEquals("1 项", strings.resultCount(1))
