@@ -52,6 +52,8 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.SessionIdentity
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
+import me.paxton.yanamix.ui.foundation.component.MediaPlaybackFilter
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SearchStateTest {
@@ -140,7 +142,7 @@ class SearchStateTest {
                 selectedTags = setOf("Crime"),
                 selectedYears = setOf(2008),
                 selectedRatings = setOf("TV-MA"),
-                playback = SearchPlaybackFilter.InProgress,
+                playback = MediaPlaybackFilter.InProgress,
                 favoriteOnly = true,
             ),
             sortOption = SearchSortOption.Relevance,
@@ -172,11 +174,124 @@ class SearchStateTest {
     }
 
     @Test
-    fun displayStyleStorageRoundTrips() {
-        SearchDisplayStyle.values().forEach { style ->
-            assertEquals(style, SearchDisplayStyle.fromStorageValue(style.storageValue))
+    fun playbackFilterPreservesUnwatchedVsNullParityAndPersonHandling() {
+        val noRecord = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("no-record")),
+                title = "No Record",
+                type = MediaType.Movie,
+                watchedState = null,
+                isFavorite = true,
+            ),
+        )
+        val explicitUnwatched = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("unwatched")),
+                title = "Explicit Unwatched",
+                type = MediaType.Movie,
+                watchedState = watched("unwatched", WatchStatus.Unwatched),
+                isFavorite = false,
+            ),
+        )
+        val inProgress = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("in-progress")),
+                title = "In Progress",
+                type = MediaType.Movie,
+                watchedState = watched("in-progress", WatchStatus.InProgress),
+            ),
+        )
+        val watchedItem = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("watched")),
+                title = "Watched",
+                type = MediaType.Movie,
+                watchedState = watched("watched", WatchStatus.Watched),
+            ),
+        )
+        val person = SearchResult.Person(
+            PersonSearchItem(
+                ref = PersonRef(serverId, PersonId("actor-1"), "Bryan Cranston"),
+                name = "Bryan Cranston",
+            ),
+        )
+        val all = listOf(noRecord, explicitUnwatched, inProgress, watchedItem, person)
+
+        assertEquals(
+            listOf("No Record", "Explicit Unwatched", "In Progress", "Watched", "Bryan Cranston"),
+            applySearchResultView(
+                results = all,
+                filter = SearchFilterState(playback = MediaPlaybackFilter.All),
+                sortOption = SearchSortOption.Relevance,
+                sortDirection = SearchSortDirection.Ascending,
+            ).mapTitle(),
+        )
+        assertEquals(
+            listOf("No Record", "Explicit Unwatched", "Bryan Cranston"),
+            applySearchResultView(
+                results = all,
+                filter = SearchFilterState(playback = MediaPlaybackFilter.Unwatched),
+                sortOption = SearchSortOption.Relevance,
+                sortDirection = SearchSortDirection.Ascending,
+            ).mapTitle(),
+        )
+        assertEquals(
+            listOf("No Record"),
+            applySearchResultView(
+                results = all,
+                filter = SearchFilterState(playback = MediaPlaybackFilter.Unwatched, favoriteOnly = true),
+                sortOption = SearchSortOption.Relevance,
+                sortDirection = SearchSortDirection.Ascending,
+            ).mapTitle(),
+        )
+        assertEquals(
+            listOf("In Progress"),
+            applySearchResultView(
+                results = all,
+                filter = SearchFilterState(playback = MediaPlaybackFilter.InProgress),
+                sortOption = SearchSortOption.Relevance,
+                sortDirection = SearchSortDirection.Ascending,
+            ).mapTitle(),
+        )
+        assertEquals(
+            listOf("Watched"),
+            applySearchResultView(
+                results = all,
+                filter = SearchFilterState(playback = MediaPlaybackFilter.Watched),
+                sortOption = SearchSortOption.Relevance,
+                sortDirection = SearchSortDirection.Ascending,
+            ).mapTitle(),
+        )
+    }
+
+    @Test
+    fun displayStyleStorageRoundTripsAndPersists() {
+        assertEquals(
+            listOf("list", "poster_grid", "backdrop_cards", "banner_cards"),
+            MediaCardDisplayStyle.entries.map { it.storageValue },
+        )
+        MediaCardDisplayStyle.entries.forEach { style ->
+            assertEquals(style, MediaCardDisplayStyle.fromStorageValue(style.storageValue))
         }
-        assertNull(SearchDisplayStyle.fromStorageValue("unknown"))
+        assertNull(MediaCardDisplayStyle.fromStorageValue("unknown"))
+
+        val stored = mutableMapOf("search.results.displayStyle" to "backdrop_cards")
+        val holder = SearchStateHolder(
+            mediaRepo = RecordingSearchRepository(suggestions = emptyList()),
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            readSetting = { key -> stored[key] },
+            writeSetting = { key, value ->
+                if (value == null) stored.remove(key) else stored[key] = value
+            },
+        )
+
+        assertEquals(MediaCardDisplayStyle.BackdropCards, holder.state.value.displayStyle)
+
+        holder.updateDisplayStyle(MediaCardDisplayStyle.BannerCards)
+        assertEquals("banner_cards", stored["search.results.displayStyle"])
+        assertEquals(MediaCardDisplayStyle.BannerCards, holder.state.value.displayStyle)
     }
 
     @Test
