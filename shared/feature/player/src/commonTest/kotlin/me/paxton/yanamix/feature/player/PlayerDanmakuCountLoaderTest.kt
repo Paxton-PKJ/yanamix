@@ -366,4 +366,137 @@ class PlayerDanmakuCountLoaderTest {
             "all 8 coalesced completions should trigger only 1 sort version increment",
         )
     }
+
+    @Test
+    fun tabSwitchAndDialogCloseBeforeBatchFlush_doNotLeaveCompletedEntryStuckLoading() = runTest {
+        val matchesA = makeMatches("provider-a", 2)
+        val matchesB = makeMatches("provider-b", 1)
+        val matchA = matchesA[0]
+        val matchB = matchesA[1]
+        val keyA = DanmakuPanelState.countKey(matchA.providerId, matchA.episodeId)
+        val keyB = DanmakuPanelState.countKey(matchB.providerId, matchB.episodeId)
+        val panelState = DanmakuPanelState()
+        panelState.manualSearchSuccess(
+            listOf(
+                DanmakuSourceSearchResult("provider-a", "A", matchesA, error = null),
+                DanmakuSourceSearchResult("provider-b", "B", matchesB, error = null),
+            ),
+        )
+
+        val gateA = CompletableDeferred<Unit>()
+        val gateBFirst = CompletableDeferred<Unit>()
+        var callsA = 0
+        var callsB = 0
+        val useCase = countUseCase { providerId, episodeId ->
+            when {
+                providerId == "provider-a" && episodeId == matchA.episodeId -> {
+                    callsA += 1
+                    gateA.await()
+                    DomainResult.Success(120)
+                }
+                providerId == "provider-a" && episodeId == matchB.episodeId -> {
+                    callsB += 1
+                    if (callsB == 1) {
+                        gateBFirst.await()
+                    }
+                    DomainResult.Success(240)
+                }
+                else -> DomainResult.Success(10)
+            }
+        }
+        val loader = PlayerDanmakuCountLoader(
+            scope = this,
+            useCase = useCase,
+            panelState = panelState,
+            batchFlushDelayMs = DEFAULT_COUNT_BATCH_FLUSH_DELAY_MS,
+        )
+
+        // Start A and B in the same search generation; A finishes while B is still in flight.
+        loader.requestCounts(ManualCountLoadRequest("provider-a", matchesA))
+        runCurrent()
+        assertEquals(DanmakuCountState.Loading, panelState.manualCounts[keyA])
+        assertEquals(DanmakuCountState.Loading, panelState.manualCounts[keyB])
+
+        gateA.complete(Unit)
+        runCurrent()
+        // Before the 50 ms batch flush fires, A is in pendingUpdates while panelState still shows Loading.
+        assertEquals(DanmakuCountState.Loading, panelState.manualCounts[keyA])
+
+        // Switch away to Tab B before the batch flush executes.
+        loader.onActiveTabChanged("provider-b")
+        runCurrent()
+
+        assertFalse(keyB in panelState.manualCounts, "in-flight B must have Loading cleared on tab switch")
+        assertEquals(
+            DanmakuCountState.Loaded(120),
+            panelState.manualCounts[keyA],
+            "completed A waiting in pendingUpdates must not stay stuck in Loading on same-generation tab switch",
+        )
+
+        // Switch back to Tab A: A keeps its completed count and B reloads cleanly.
+        loader.onActiveTabChanged("provider-a")
+        loader.requestCounts(ManualCountLoadRequest("provider-a", matchesA))
+        advanceUntilIdle()
+
+        assertEquals(DanmakuCountState.Loaded(120), panelState.manualCounts[keyA])
+        assertEquals(DanmakuCountState.Loaded(240), panelState.manualCounts[keyB])
+        assertEquals(1, callsA, "preserved completed A should not need re-fetch on return")
+        assertEquals(2, callsB, "cancelled in-flight B should reload on return")
+
+        // Also verify closing the dialog (providerId == null) before the 50 ms batch flush.
+        val matchesC = makeMatches("provider-c", 2)
+        val matchC1 = matchesC[0]
+        val matchC2 = matchesC[1]
+        val keyC1 = DanmakuPanelState.countKey(matchC1.providerId, matchC1.episodeId)
+        val keyC2 = DanmakuPanelState.countKey(matchC2.providerId, matchC2.episodeId)
+        panelState.manualSearchSuccess(
+            listOf(DanmakuSourceSearchResult("provider-c", "C", matchesC, error = null)),
+        )
+        loader.onSearchGenerationChanged(panelState.manualSearchGeneration)
+
+        val gateC1 = CompletableDeferred<Unit>()
+        val gateC2First = CompletableDeferred<Unit>()
+        var callsC2 = 0
+        val dialogLoader = PlayerDanmakuCountLoader(
+            scope = this,
+            useCase = countUseCase { _, episodeId ->
+                if (episodeId == matchC1.episodeId) {
+                    gateC1.await()
+                    DomainResult.Success(300)
+                } else {
+                    callsC2 += 1
+                    if (callsC2 == 1) {
+                        gateC2First.await()
+                    }
+                    DomainResult.Success(400)
+                }
+            },
+            panelState = panelState,
+            batchFlushDelayMs = DEFAULT_COUNT_BATCH_FLUSH_DELAY_MS,
+        )
+
+        dialogLoader.requestCounts(ManualCountLoadRequest("provider-c", matchesC))
+        runCurrent()
+        gateC1.complete(Unit)
+        runCurrent()
+
+        // Close dialog before the 50 ms flush executes.
+        dialogLoader.onActiveTabChanged(null)
+        runCurrent()
+
+        assertFalse(keyC2 in panelState.manualCounts, "in-flight C2 must have Loading cleared on dialog close")
+        assertEquals(
+            DanmakuCountState.Loaded(300),
+            panelState.manualCounts[keyC1],
+            "completed C1 waiting in pendingUpdates must not stay stuck in Loading on dialog close",
+        )
+
+        // Reopen dialog in the same search generation: C1 stays Loaded and C2 reloads.
+        dialogLoader.onActiveTabChanged("provider-c")
+        dialogLoader.requestCounts(ManualCountLoadRequest("provider-c", matchesC))
+        advanceUntilIdle()
+
+        assertEquals(DanmakuCountState.Loaded(300), panelState.manualCounts[keyC1])
+        assertEquals(DanmakuCountState.Loaded(400), panelState.manualCounts[keyC2])
+    }
 }

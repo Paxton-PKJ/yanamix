@@ -95,13 +95,13 @@ internal class PlayerDanmakuCountLoader(
     fun onActiveTabChanged(providerId: String?) {
         val currentGeneration = panelState.manualSearchGeneration
         if (providerId == null) {
-            cancelActiveTab(clearLoading = (activeGeneration == currentGeneration))
+            cancelActiveTab(isSameGeneration = (activeGeneration == currentGeneration))
             activeProviderId = null
             activeGeneration = currentGeneration
             return
         }
         if (providerId != activeProviderId || currentGeneration != activeGeneration) {
-            cancelActiveTab(clearLoading = (activeGeneration == currentGeneration))
+            cancelActiveTab(isSameGeneration = (activeGeneration == currentGeneration))
             activeProviderId = providerId
             activeGeneration = currentGeneration
         }
@@ -110,7 +110,7 @@ internal class PlayerDanmakuCountLoader(
     /** 搜索代数变化（`manualSearchSuccess` / `resetManualSearch`）时调用：取消旧代所有在途数量任务。 */
     fun onSearchGenerationChanged(generation: Long) {
         if (generation != activeGeneration) {
-            cancelActiveTab(clearLoading = false)
+            cancelActiveTab(isSameGeneration = false)
             activeGeneration = generation
             activeProviderId = null
         }
@@ -120,7 +120,7 @@ internal class PlayerDanmakuCountLoader(
     fun requestCounts(request: ManualCountLoadRequest) {
         val generation = panelState.manualSearchGeneration
         if (request.providerId != activeProviderId || generation != activeGeneration) {
-            cancelActiveTab(clearLoading = (activeGeneration == generation))
+            cancelActiveTab(isSameGeneration = (activeGeneration == generation))
             activeProviderId = request.providerId
             activeGeneration = generation
         }
@@ -190,7 +190,7 @@ internal class PlayerDanmakuCountLoader(
 
     /** 控制器或面板销毁时调用：取消所有在途数量查询并清理未完成的加载态。 */
     fun dispose() {
-        cancelActiveTab(clearLoading = (activeGeneration == panelState.manualSearchGeneration))
+        cancelActiveTab(isSameGeneration = (activeGeneration == panelState.manualSearchGeneration))
         activeProviderId = null
     }
 
@@ -230,9 +230,14 @@ internal class PlayerDanmakuCountLoader(
         panelState.applyCountUpdates(batch, expectedGeneration = generation)
     }
 
-    private fun cancelActiveTab(clearLoading: Boolean) {
+    private fun cancelActiveTab(isSameGeneration: Boolean) {
         val previousGeneration = activeGeneration
-        val keysToClear = if (clearLoading) activeTabLoadingKeys.toList() else emptyList()
+        val keysToClear = if (isSameGeneration) activeTabLoadingKeys.toList() else emptyList()
+        val updatesToCommit = if (isSameGeneration && pendingUpdates.isNotEmpty()) {
+            pendingUpdates.toMap()
+        } else {
+            emptyMap()
+        }
         activeTabEpoch += 1L
         flushJob?.cancel()
         flushJob = null
@@ -242,6 +247,9 @@ internal class PlayerDanmakuCountLoader(
         activeInFlightCount = 0
         activeTabLoadingKeys.clear()
         pendingUpdates.clear()
+        if (updatesToCommit.isNotEmpty()) {
+            panelState.applyCountUpdates(updatesToCommit, expectedGeneration = previousGeneration)
+        }
         if (keysToClear.isNotEmpty()) {
             panelState.clearLoadingCounts(keysToClear, expectedGeneration = previousGeneration)
         }
