@@ -131,6 +131,12 @@ UPDATE PendingOperation SET response_received_at_epoch_ms = NULL,
     last_error_kind = NULL, last_error_detail = NULL
 WHERE server_id = ? AND state = 'Pending' AND last_error_kind = 'Blocked';
 
+clearPendingRetryBackoff:
+UPDATE PendingOperation SET next_attempt_at_epoch_ms = NULL, updated_at_epoch_ms = ?
+WHERE state = 'Pending'
+  AND next_attempt_at_epoch_ms IS NOT NULL
+  AND (last_error_kind IS NULL OR last_error_kind != 'Blocked');
+
 deleteSuperseded:
 DELETE FROM PendingOperation WHERE id = ? AND state = 'InFlight';
 

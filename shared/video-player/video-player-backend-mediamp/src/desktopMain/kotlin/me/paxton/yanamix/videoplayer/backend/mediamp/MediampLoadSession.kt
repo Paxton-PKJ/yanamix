@@ -38,6 +38,64 @@ internal data class MediampLoadSession(
     fun mpvVideoId(datasourceId: String): String = videoOrdinals[datasourceId] ?: datasourceId
 }
 
+internal sealed interface DesktopMediampSourceTarget {
+    data class Http(val origin: MediampHttpOrigin) : DesktopMediampSourceTarget
+    data object LocalFile : DesktopMediampSourceTarget
+    data object LavfiSynthetic : DesktopMediampSourceTarget
+}
+
+internal fun parseDesktopMediampSourceTarget(rawUri: String): DesktopMediampSourceTarget? {
+    if (rawUri.isEmpty() || rawUri != rawUri.trim()) return null
+    for (i in rawUri.indices) {
+        val ch = rawUri[i]
+        if (ch < ' ' || ch == '\u007F') return null
+    }
+    parseMediampHttpOrigin(rawUri)?.let { origin ->
+        return DesktopMediampSourceTarget.Http(origin)
+    }
+    if (rawUri.startsWith("file:///", ignoreCase = true) && isSafeLocalFileUriPath(rawUri.substring("file:///".length))) {
+        return DesktopMediampSourceTarget.LocalFile
+    }
+    if (rawUri.startsWith("av://lavfi:", ignoreCase = true) && rawUri.length > "av://lavfi:".length) {
+        return DesktopMediampSourceTarget.LavfiSynthetic
+    }
+    return null
+}
+
+private fun isSafeLocalFileUriPath(pathAfterTripleSlash: String): Boolean {
+    if (pathAfterTripleSlash.isEmpty()) return false
+    // Reject UNC/SMB authority bypasses such as file:////host/share or file:///\host\share.
+    return pathAfterTripleSlash[0] != '/' && pathAfterTripleSlash[0] != '\\'
+}
+
+internal fun isAllowedDesktopExternalSubtitle(
+    url: String,
+    sourceTarget: DesktopMediampSourceTarget,
+): Boolean = when (sourceTarget) {
+    is DesktopMediampSourceTarget.Http -> parseMediampHttpOrigin(url) == sourceTarget.origin
+    DesktopMediampSourceTarget.LocalFile,
+    DesktopMediampSourceTarget.LavfiSynthetic,
+    -> isValidDesktopLocalSubtitlePath(url)
+}
+
+private fun isValidDesktopLocalSubtitlePath(rawPath: String): Boolean {
+    if (rawPath.isEmpty() || rawPath != rawPath.trim()) return false
+    for (i in rawPath.indices) {
+        val ch = rawPath[i]
+        if (ch < ' ' || ch == '\u007F') return false
+    }
+    if (rawPath.startsWith("file:///", ignoreCase = true)) {
+        return isSafeLocalFileUriPath(rawPath.substring("file:///".length))
+    }
+    if (rawPath.startsWith("//") || rawPath.startsWith("/\\") || rawPath.contains("://")) return false
+    val isWindowsDrivePath = rawPath.length >= 3 &&
+        (rawPath[0] in 'A'..'Z' || rawPath[0] in 'a'..'z') &&
+        rawPath[1] == ':' &&
+        (rawPath[2] == '\\' || rawPath[2] == '/')
+    val isPosixAbsolutePath = rawPath.startsWith("/")
+    return isWindowsDrivePath || isPosixAbsolutePath
+}
+
 internal fun validateDesktopMediampHttpHeaders(headers: Map<String, String>): Map<String, String> =
     when (val validation = validateHttpHeaders(headers, rejectCommasExceptUserAgentAndReferer = true)) {
         is HttpHeaderValidationResult.Valid -> validation.headers
@@ -48,19 +106,46 @@ internal fun buildMediampLoadSession(
     media: PlayerMedia,
     source: PlayerMediaSource,
     startPosition: PlayerPosition?,
-): MediampLoadSession = MediampLoadSession(
-    mediaId = media.id,
-    sourceId = source.id,
-    uri = source.uri,
-    httpHeaders = validateDesktopMediampHttpHeaders(source.requiredHttpHeaders),
-    tracks = source.tracks,
-    selectedTracks = source.selectedTracks.copy(sourceId = source.id),
-    externalSubtitles = source.tracks.subtitles.filter { it.isExternal && it.url != null },
-    videoOrdinals = source.tracks.video.map { it.id }.datasourceToMpvOrdinalMap(),
-    audioOrdinals = source.tracks.audio.map { it.id }.datasourceToMpvOrdinalMap(),
-    subtitleOrdinals = source.tracks.subtitles
-        .filterNot { it.isExternal }
-        .map { it.id }
-        .datasourceToMpvOrdinalMap(),
-    startPosition = startPosition,
-)
+): MediampLoadSession {
+    val sourceTarget = parseDesktopMediampSourceTarget(source.uri)
+        ?: throw IllegalArgumentException(
+            "Playback source URI must be a valid http/https URL without userinfo, a local file:/// URI, or an av://lavfi: source.",
+        )
+    val checkedHeaders = validateDesktopMediampHttpHeaders(source.requiredHttpHeaders)
+    val validatedSubtitles = source.tracks.subtitles.filter { subtitle ->
+        val rawUrl = subtitle.url
+        if (rawUrl == null) {
+            true
+        } else {
+            isAllowedDesktopExternalSubtitle(rawUrl, sourceTarget)
+        }
+    }
+    val validatedHeaders = when (sourceTarget) {
+        is DesktopMediampSourceTarget.Http -> checkedHeaders
+        DesktopMediampSourceTarget.LocalFile, DesktopMediampSourceTarget.LavfiSynthetic -> emptyMap()
+    }
+    val validatedTracks = source.tracks.copy(subtitles = validatedSubtitles)
+    val validatedExternalSubtitles = validatedSubtitles.filter { it.isExternal && it.url != null }
+    val selectedSubtitleId = source.selectedTracks.subtitleTrackId?.takeIf { selectedId ->
+        validatedSubtitles.any { it.id == selectedId }
+    }
+    return MediampLoadSession(
+        mediaId = media.id,
+        sourceId = source.id,
+        uri = source.uri,
+        httpHeaders = validatedHeaders,
+        tracks = validatedTracks,
+        selectedTracks = source.selectedTracks.copy(
+            sourceId = source.id,
+            subtitleTrackId = selectedSubtitleId,
+        ),
+        externalSubtitles = validatedExternalSubtitles,
+        videoOrdinals = validatedTracks.video.map { it.id }.datasourceToMpvOrdinalMap(),
+        audioOrdinals = validatedTracks.audio.map { it.id }.datasourceToMpvOrdinalMap(),
+        subtitleOrdinals = validatedSubtitles
+            .filterNot { it.isExternal }
+            .map { it.id }
+            .datasourceToMpvOrdinalMap(),
+        startPosition = startPosition,
+    )
+}

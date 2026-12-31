@@ -221,7 +221,23 @@ class PendingOperationSynchronizer(
                     }
                 }
                 launch {
-                    networkMonitor.state.collect { state -> if (state.isOnline) wakeups.send(Unit) }
+                    var previousOnline: Boolean? = null
+                    networkMonitor.state.collect { state ->
+                        val isOnline = state.isOnline
+                        if (previousOnline == false && isOnline) {
+                            try {
+                                store.clearPendingRetryBackoff()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                logDrainFailed(e)
+                            }
+                        }
+                        previousOnline = isOnline
+                        if (isOnline) {
+                            wakeups.send(Unit)
+                        }
+                    }
                 }
                 launch {
                     RealServerRepository.serverCleanupFinishedEvents.collect { wakeups.send(Unit) }

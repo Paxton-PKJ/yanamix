@@ -147,56 +147,178 @@ class AndroidSecureStorage(context: Context) : SecureStorage {
     }
 }
 
-class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
-    private val connectivityManager =
-        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    private val mutableState = MutableStateFlow(readCurrentState())
+internal data class AndroidNetworkCapabilitiesSnapshot(
+    val hasInternet: Boolean,
+    val type: NetworkType,
+)
 
-    override val state: StateFlow<NetworkState> = mutableState.asStateFlow()
+internal interface AndroidNetworkCallbackReceiver {
+    fun onAvailable(network: Any)
+    fun onCapabilitiesChanged(network: Any, capabilities: AndroidNetworkCapabilitiesSnapshot)
+    fun onLost(network: Any)
+}
 
-    private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            mutableState.value = readCurrentState()
+internal interface AndroidNetworkCallbackRegistrar {
+    fun readInitialNetwork(): Pair<Any, AndroidNetworkCapabilitiesSnapshot>?
+    fun register(receiver: AndroidNetworkCallbackReceiver): () -> Unit
+}
+
+private class AndroidConnectivityManagerRegistrar(
+    private val connectivityManager: ConnectivityManager,
+) : AndroidNetworkCallbackRegistrar {
+    override fun readInitialNetwork(): Pair<Any, AndroidNetworkCapabilitiesSnapshot>? {
+        val network = connectivityManager.activeNetwork ?: return null
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return null
+        return network to capabilities.toSnapshot()
+    }
+
+    override fun register(receiver: AndroidNetworkCallbackReceiver): () -> Unit {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                receiver.onAvailable(network)
+            }
+
+            override fun onLost(network: Network) {
+                receiver.onLost(network)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                receiver.onCapabilitiesChanged(network, networkCapabilities.toSnapshot())
+            }
+        }
+        connectivityManager.registerDefaultNetworkCallback(callback)
+        return { connectivityManager.unregisterNetworkCallback(callback) }
+    }
+}
+
+internal fun NetworkCapabilities.toSnapshot(): AndroidNetworkCapabilitiesSnapshot {
+    val type = when {
+        hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkType.Wifi
+        hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkType.Cellular
+        hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkType.Ethernet
+        hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> NetworkType.Other
+        else -> NetworkType.Other
+    }
+    return AndroidNetworkCapabilitiesSnapshot(
+        hasInternet = hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+        type = type,
+    )
+}
+
+class AndroidNetworkMonitor internal constructor(
+    registrar: AndroidNetworkCallbackRegistrar,
+) : NetworkMonitor {
+    constructor(context: Context) : this(
+        AndroidConnectivityManagerRegistrar(
+            context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager,
+        ),
+    )
+
+    private val lock = Any()
+    // registerDefaultNetworkCallback tracks only the single system default network: once a new
+    // default network becomes available, Android stops sending callbacks (including onLost) for
+    // the previous default network, and onLost only applies to the last default network.
+    private var currentNetwork: Any? = null
+    private var currentCapabilities: AndroidNetworkCapabilitiesSnapshot? = null
+    // Retained only across the brief onAvailable(new) -> onCapabilitiesChanged(new) window so a
+    // seamless default-network switch does not emit a spurious Online -> Offline -> Online edge.
+    // Evicted as soon as the new default network reports capabilities (online or offline) or is lost.
+    private var handoverNetwork: Any? = null
+    private var handoverCapabilities: AndroidNetworkCapabilitiesSnapshot? = null
+    private var closed = false
+    private val mutableState: MutableStateFlow<NetworkState>
+    private val unregister: () -> Unit
+
+    override val state: StateFlow<NetworkState>
+
+    private val receiver = object : AndroidNetworkCallbackReceiver {
+        override fun onAvailable(network: Any) {
+            synchronized(lock) {
+                if (closed) return
+                if (network != currentNetwork) {
+                    val previousCapabilities = currentCapabilities
+                    if (currentNetwork != null && previousCapabilities != null && previousCapabilities.hasInternet) {
+                        handoverNetwork = currentNetwork
+                        handoverCapabilities = previousCapabilities
+                    } else {
+                        handoverNetwork = null
+                        handoverCapabilities = null
+                    }
+                    currentNetwork = network
+                    currentCapabilities = null
+                }
+                mutableState.value = deriveStateLocked()
+            }
         }
 
-        override fun onLost(network: Network) {
-            mutableState.value = readCurrentState()
+        override fun onCapabilitiesChanged(network: Any, capabilities: AndroidNetworkCapabilitiesSnapshot) {
+            synchronized(lock) {
+                if (closed) return
+                if (network == handoverNetwork && network != currentNetwork) {
+                    handoverCapabilities = capabilities
+                } else {
+                    currentNetwork = network
+                    currentCapabilities = capabilities
+                    handoverNetwork = null
+                    handoverCapabilities = null
+                }
+                mutableState.value = deriveStateLocked()
+            }
         }
 
-        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            mutableState.value = readCurrentState()
+        override fun onLost(network: Any) {
+            synchronized(lock) {
+                if (closed) return
+                when (network) {
+                    currentNetwork -> {
+                        currentNetwork = null
+                        currentCapabilities = null
+                        handoverNetwork = null
+                        handoverCapabilities = null
+                    }
+                    handoverNetwork -> {
+                        handoverNetwork = null
+                        handoverCapabilities = null
+                    }
+                }
+                mutableState.value = deriveStateLocked()
+            }
         }
     }
 
     init {
-        connectivityManager.registerDefaultNetworkCallback(callback)
-    }
-
-    private var closed = false
-
-    @Synchronized
-    fun close() {
-        if (closed) return
-        closed = true
-        connectivityManager.unregisterNetworkCallback(callback)
-    }
-
-    private fun readCurrentState(): NetworkState {
-        val network = connectivityManager.activeNetwork
-            ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
-        val capabilities = connectivityManager.getNetworkCapabilities(network)
-            ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
-        val type = when {
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkType.Wifi
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkType.Cellular
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkType.Ethernet
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> NetworkType.Other
-            else -> NetworkType.Other
+        val initialState = synchronized(lock) {
+            registrar.readInitialNetwork()?.let { (network, capabilities) ->
+                currentNetwork = network
+                currentCapabilities = capabilities
+            }
+            deriveStateLocked()
         }
-        return NetworkState(
-            isOnline = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
-            type = type,
-        )
+        mutableState = MutableStateFlow(initialState)
+        state = mutableState.asStateFlow()
+        unregister = registrar.register(receiver)
+    }
+
+    fun close() {
+        val toUnregister = synchronized(lock) {
+            if (closed) return
+            closed = true
+            currentNetwork = null
+            currentCapabilities = null
+            handoverNetwork = null
+            handoverCapabilities = null
+            unregister
+        }
+        toUnregister()
+    }
+
+    private fun deriveStateLocked(): NetworkState {
+        val activeCapabilities = currentCapabilities ?: handoverCapabilities
+        return if (activeCapabilities != null && activeCapabilities.hasInternet) {
+            NetworkState(isOnline = true, type = activeCapabilities.type)
+        } else {
+            NetworkState(isOnline = false, type = NetworkType.Offline)
+        }
     }
 }
 
