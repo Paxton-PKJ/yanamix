@@ -1,6 +1,6 @@
 # SQL 缓存、成员候选与本地意图
 
-<!-- agent-docs {"kind":"guide","status":"accepted","scope":["data/storage","data/membership"],"sources":["docs/history/legacy/adr/0067-storage-foundation-persistent-migrations-gc-roots.md","docs/history/legacy/adr/0068-local-first-write-queue-and-overlay.md","docs/history/legacy/adr/0069-list-membership-local-derivation.md","docs/history/legacy/fix-reports/cache-commit-timing.md","docs/history/legacy/fix-reports/shared-scope-media-gc.md","shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/media/SharedScopeMediaGc.kt","shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/DataModule.kt","docs/fix-reports/stage-8-library-browser-cache-schema.md"]} -->
+<!-- agent-docs {"kind":"guide","status":"accepted","scope":["data/storage","data/membership"],"sources":["docs/history/legacy/adr/0067-storage-foundation-persistent-migrations-gc-roots.md","docs/history/legacy/adr/0068-local-first-write-queue-and-overlay.md","docs/history/legacy/adr/0069-list-membership-local-derivation.md","docs/history/legacy/fix-reports/cache-commit-timing.md","docs/history/legacy/fix-reports/shared-scope-media-gc.md","shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/media/SharedScopeMediaGc.kt","shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/DataModule.kt","docs/fix-reports/stage-8-library-browser-cache-schema.md","docs/adr/ba067df7-ee21-4dcd-ac41-b4949024a801-unified-playback-stop-reporting-and-persistence.md"]} -->
 
 ## 当前依据与历史边界
 
@@ -214,7 +214,13 @@ P5j标题“死锁”指旧准入条件互相依赖，不是已证明的线程�
 - 全 null 的三个 Progress 播放值不构成有效进度；损坏/缺失 payload 须显式失败，不能默认成零进度。Progress 不自行伪造 watched_status，排队成功也不代表服务器确认成功。
 - 保留 attempt_count 不等于冻结原 next-attempt 时间；当前合并建立新行，仅将 Blocked 原因/响应元数据按代码条件保留。不得据历史摘要额外承诺所有退避字段逐字继承。
 
-`SetProgress` 除播放值外保留可空 `playSessionId` / `mediaSourceId`，取自生产者的原始报告。合并仍整体采用较新 payload，位置与关联 ID 同步替换；较新报告缺 ID 时不从旧 Pending 借用。旧 JSON 未包含这些字段时可继续读取为 null，不迁写或清除旧操作，也不承诺旧无身份操作在真实服务端一定成功。实现与跨层回归见 [Genshin 修复记录（归档索引）](../../history/archive.md#source-0cac496f9ac1b2ed3a39cd5b3ef1edc6008fce61)。
+`SetProgress` 除播放值外保留可空 `playSessionId` / `mediaSourceId` 及本机 `clientPlaybackSessionId`，取自生产者的原始报告。合并仍整体采用较新 payload，位置与关联 ID 同步替换；较新报告缺 ID 时不从旧 Pending 借用。旧 JSON 未包含这些字段时可继续读取为 null，不迁写或清除旧操作，也不承诺旧无身份操作在真实服务端一定成功。实现与跨层回归见 [Genshin 修复记录（归档索引）](../../history/archive.md#source-0cac496f9ac1b2ed3a39cd5b3ef1edc6008fce61)。
+
+自 2026-12-30（[统一停止上报决定](../../adr/ba067df7-ee21-4dcd-ac41-b4949024a801-unified-playback-stop-reporting-and-persistence.md)）起，独立的 `PendingOperationKind.ReportStop`（`PendingStopPayload`）与 `SetProgress` 共同参与 `CachedMediaUserState.selectEffectiveByMediaIds` 有效进度投影与媒体 GC 保护，并遵循以下规则：
+
+- **同会话清理与迟到抑制**：入队 `ReportStop` 时在同一事务内删除同 `clientPlaybackSessionId` 的 `Pending` `SetProgress`（不动 `InFlight` 及其他会话行）；同会话已存在活动 `ReportStop` 时，迟到的 `SetProgress` 在事务内直接抑制。
+- **旧会话确认保护**：确认层按单调操作序号（`maxConfirmedPlaybackOrWatchedId`）及同桶是否存在更新的活动播放/已看意图拦截旧会话的迟到确认回写，支持主动回拉（seek-back）/重看/手动已看切换，不使用朴素 `max(position)`。
+- **停止后对账而不伪造已看态**：`ReportStop` 远端成功后更新确认播放位置并安全发射 `DataChangeEvent.PlaybackProgressChanged` 触发订阅方按需向服务端对账，但绝不在本地伪造 `watched_status` 或 `unplayed_item_count`。
 
 ## Failed 意图的显式重试与丢弃
 

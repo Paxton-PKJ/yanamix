@@ -33,11 +33,12 @@ class RealMediaUserDataUseCase(
         // 与 CachingMediaRepository.setFavorite 同口径：自建 trace，使入队留证日志与来源变更广播聚成
         // 一个操作节点，而不是散成素行。此前漏包，真机实测两处写入口合计贡献剩余 10 条素行中的 3 条。
         withNewTrace {
+            val deletionEpoch = pendingOperationStore.currentDeletionEpoch(ref.serverId.value)
             val session = readStoredSession(ref.serverId, settingsStore, tokenStore)
                 ?: return@withNewTrace unauthorized(ref.serverId)
             // The queue is the local commit point. The server reporter is deliberately not touched here;
             // the production synchronizer owns all network replay and may run later when the device is online.
-            pendingOperationStore.enqueue(
+            val enqueued = pendingOperationStore.enqueueIfCurrent(
                 PendingOperationInput(
                     serverId = session.serverId.value,
                     userId = session.user.id.value,
@@ -45,6 +46,7 @@ class RealMediaUserDataUseCase(
                     kind = PendingOperationKind.SetWatched,
                     payload = status.name,
                 ),
+                expectedDeletionEpoch = deletionEpoch,
             ) {
                 // Notify off-screen pages after the durable local intent is committed so they re-read the
                 // effective projection. Only the concrete ref/value is published; no server success is implied.
@@ -54,6 +56,7 @@ class RealMediaUserDataUseCase(
                     DataChangeEvent.WatchedChanged(ref = ref, watched = status == WatchStatus.Watched),
                 )
             }
+            if (enqueued == null) return@withNewTrace unauthorized(ref.serverId)
             DomainResult.Success(Unit)
         }
     }

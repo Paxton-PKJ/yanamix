@@ -9,7 +9,7 @@ kotlin {
         commonMain.dependencies {
             // 只经由 data 层暴露的状态与动作类型工作（SyncQueueSnapshot / SyncQueueActions 适配器），
             // 不直接依赖 SQLDelight 或缓存实现——依赖方向见 stage plan §3。
-            implementation(projects.shared.data)
+            implementation(projects.shared.dataApi)
             implementation(projects.shared.domain)
             implementation(projects.shared.ui.foundation)
             implementation(libs.compose.runtime)

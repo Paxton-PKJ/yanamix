@@ -91,7 +91,14 @@ import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
 import me.paxton.yanamix.data.sync.enqueueProgress
 import me.paxton.yanamix.data.fake.FakeLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.playback.PlaybackTracksCacheStore
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
+import me.paxton.yanamix.datasource.api.PlaybackDelivery
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
@@ -1175,9 +1182,11 @@ class CachingMediaRepositoryTest {
             ),
         )
         release.complete(Unit)
+        // Write-epoch fencing rejects any in-flight sync started before clearAll so pre-clear rows cannot resurrect.
         assertIs<DomainError.ExternalFailure>(assertFailure(syncing.await()))
         assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaSyncWatermark"))
         assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.favoritesOnce(query)))
 
         // A fresh post-clear sync commits cleanly and re-enables derived projection reads.
         blockSync = false
@@ -1193,6 +1202,269 @@ class CachingMediaRepositoryTest {
             fixture.repository.observeFavorites(query).first().value?.map { (it as SearchResult.Media).item.ref },
         )
         assertEquals(callsAfterSync, base.totalCacheableCalls)
+    }
+
+    @Test
+    fun inFlightWritesStartedBeforeClearAllOrInvalidateServerAreRejectedAndWriteZeroRows() = runTest {
+        suspend fun verifyFencedBy(invalidate: suspend (SqlCacheLifecycle) -> Unit) {
+            val mediaRef = MediaRef(serverId, MediaId("fenced-movie"))
+            val personRef = PersonRef(serverId, PersonId("fenced-person"), name = "Fenced Person")
+            val librariesEntered = CompletableDeferred<Unit>()
+            val detailsEntered = CompletableDeferred<Unit>()
+            val personEntered = CompletableDeferred<Unit>()
+            val attributionEntered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+
+            val base = CountingMediaDatasource(
+                detailResult = fullDetail().copy(ref = mediaRef),
+                personDetailResult = fullPersonDetail().copy(ref = personRef),
+            )
+            val datasource = object : MediaDatasource by base {
+                override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> {
+                    librariesEntered.complete(Unit)
+                    release.await()
+                    return base.libraries(session, query)
+                }
+
+                override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
+                    detailsEntered.complete(Unit)
+                    release.await()
+                    return base.details(session, ref)
+                }
+
+                override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> {
+                    personEntered.complete(Unit)
+                    release.await()
+                    return base.personDetails(session, ref)
+                }
+
+                override suspend fun resolveLibraryId(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<LibraryId?> {
+                    attributionEntered.complete(Unit)
+                    release.await()
+                    return DatasourceResult.Success(libraryId)
+                }
+            }
+            val fixture = fixture(datasource = datasource, withSession = true)
+
+            val librariesCall = async { fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)) }
+            val detailsCall = async { fixture.repository.details(mediaRef) }
+            val personCall = async { fixture.repository.personDetails(personRef) }
+            val attributionCall = async { fixture.repository.resolveItemLibraryId(mediaRef) }
+
+            librariesEntered.await()
+            detailsEntered.await()
+            personEntered.await()
+            attributionEntered.await()
+
+            invalidate(fixture.sqlCacheLifecycle)
+            release.complete(Unit)
+
+            assertIs<DomainError.ExternalFailure>(assertFailure(librariesCall.await()))
+            assertIs<DomainError.ExternalFailure>(assertFailure(detailsCall.await()))
+            assertIs<DomainError.ExternalFailure>(assertFailure(personCall.await()))
+            assertEquals(libraryId, assertSuccess(attributionCall.await()))
+
+            assertIs<DomainError.NotFound>(
+                assertFailure(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+            )
+            assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedDetail(mediaRef)))
+            assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedPersonDetail(personRef)))
+            assertNull(
+                fixture.cache.itemLibraryAttributionQueries
+                    .selectByServerAndItem(serverId.value, "user-1", mediaRef.mediaId.value)
+                    .executeAsOneOrNull(),
+            )
+            fixture.driver.close()
+        }
+
+        verifyFencedBy { it.clearAll() }
+        verifyFencedBy { it.invalidateServer(serverId) }
+    }
+
+    @Test
+    fun observeGenresPausesDuringClearAllAndAutomaticallyRefreshesAfterward() = runTest {
+        val v1 = listOf(genre("g-1", "Action"))
+        val v2 = listOf(genre("g-2", "Sci-Fi"))
+        val datasource = CountingMediaDatasource(genreItems = v1)
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = GenreQuery(serverId, libraryId)
+
+        assertEquals(v1, assertSuccess(fixture.repository.genres(query)))
+
+        val observed = MutableStateFlow<Resource<List<Genre>>?>(null)
+        val emitted = mutableListOf<Resource<List<Genre>>>()
+        val collector = backgroundScope.launch {
+            fixture.repository.observeGenres(query).collect { resource ->
+                emitted += resource
+                observed.value = resource
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(v1, observed.value?.value)
+
+        datasource.genreItems = v2
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.runCurrent()
+
+        val latest = assertNotNull(observed.value)
+        assertEquals(v2, latest.value)
+        assertNull(latest.lastFailure)
+        assertFalse(latest.isRevalidating)
+        assertTrue(
+            emitted.none { it.lastFailure is DomainError.NotFound },
+            "observeGenres must pause during clearAll instead of emitting DomainError.NotFound: $emitted",
+        )
+        collector.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun concurrentDeleteServerWithInFlightMediaAndPlaybackWritesLeavesZeroRows() = runTest {
+        val mediaRef = MediaRef(serverId, MediaId("delete-movie"))
+        val personRef = PersonRef(serverId, PersonId("delete-person"), name = "Delete Person")
+        val librariesEntered = CompletableDeferred<Unit>()
+        val detailsEntered = CompletableDeferred<Unit>()
+        val personEntered = CompletableDeferred<Unit>()
+        val attributionEntered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+
+        val base = CountingMediaDatasource(
+            detailResult = fullDetail().copy(ref = mediaRef),
+            personDetailResult = fullPersonDetail().copy(ref = personRef),
+        )
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> {
+                librariesEntered.complete(Unit)
+                release.await()
+                return base.libraries(session, query)
+            }
+
+            override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
+                detailsEntered.complete(Unit)
+                release.await()
+                return base.details(session, ref)
+            }
+
+            override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> {
+                personEntered.complete(Unit)
+                release.await()
+                return base.personDetails(session, ref)
+            }
+
+            override suspend fun resolveLibraryId(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<LibraryId?> {
+                attributionEntered.complete(Unit)
+                release.await()
+                return DatasourceResult.Success(libraryId)
+            }
+        }
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+        val playbackTracksCache = PlaybackTracksCacheStore(
+            cache = fixture.cache,
+            sqlCacheLifecycle = fixture.sqlCacheLifecycle,
+            storageContext = EmptyCoroutineContext,
+        )
+        val serverRepository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateServerCache = { fixture.sqlCacheLifecycle.invalidateServer(it) },
+            invalidateInFlightCache = { fixture.inFlightCoordinator.invalidateServer(it.value) },
+        )
+
+        val scope = CacheScope(serverId, UserId("user-1"))
+        val playbackSessionBefore = assertNotNull(readStoredSession(serverId, settingsStore, tokenStore))
+        val playbackEpochBefore = fixture.sqlCacheLifecycle.currentWriteEpoch(scope)
+
+        val librariesCall = async { fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)) }
+        val detailsCall = async { fixture.repository.details(mediaRef) }
+        val personCall = async { fixture.repository.personDetails(personRef) }
+        val attributionCall = async { fixture.repository.resolveItemLibraryId(mediaRef) }
+
+        librariesEntered.await()
+        detailsEntered.await()
+        personEntered.await()
+        attributionEntered.await()
+
+        assertSuccess(serverRepository.deleteServer(serverId))
+        release.complete(Unit)
+
+        librariesCall.await()
+        detailsCall.await()
+        personCall.await()
+        attributionCall.await()
+
+        val playbackWritten = playbackTracksCache.writeFenced(
+            ref = mediaRef,
+            userId = scope.userId,
+            playback = DatasourcePlayback(
+                serverId = serverId,
+                mediaId = mediaRef.mediaId,
+                playSessionId = "ps-1",
+                sources = listOf(
+                    DatasourcePlaybackSource(
+                        id = "file-1:direct",
+                        mediaSourceId = "file-1",
+                        uri = "https://stream.example.test/video.mkv",
+                        delivery = PlaybackDelivery.Direct,
+                        container = "mkv",
+                    ),
+                ),
+            ),
+            media = PlayerMedia(
+                id = mediaRef.mediaId.value,
+                title = "Delete Movie",
+                sources = listOf(
+                    PlayerMediaSource(
+                        id = "file-1:direct",
+                        uri = "https://stream.example.test/video.mkv",
+                        delivery = PlayerMediaDelivery.Direct,
+                        container = "mkv",
+                        tracks = PlayerTracks(),
+                    ),
+                ),
+            ),
+            expectedWriteEpoch = playbackEpochBefore,
+            validateSession = {
+                readStoredSession(serverId, settingsStore, tokenStore)?.fingerprint() == playbackSessionBefore.fingerprint()
+            },
+        )
+        assertFalse(playbackWritten)
+
+        listOf(
+            "CachedLibrary",
+            "CachedGenre",
+            "CachedMediaItem",
+            "CachedMediaItemContribution",
+            "CachedMediaImage",
+            "CachedMediaUserState",
+            "CachedQueryResult",
+            "CacheMetadata",
+            "ItemLibraryAttribution",
+            "CachedMediaDetail",
+            "CachedPlaybackTracks",
+            "CachedPersonDetail",
+            "CachedPersonList",
+        ).forEach { table ->
+            val count = fixture.driver.executeQuery(
+                identifier = null,
+                sql = "SELECT COUNT(*) FROM $table WHERE server_id = ?",
+                mapper = { cursor ->
+                    cursor.next().value
+                    QueryResult.Value(cursor.getLong(0) ?: 0L)
+                },
+                parameters = 1,
+                binders = { bindString(0, serverId.value) },
+            ).value
+            assertEquals(0L, count, "$table must have zero rows for deleted server ${serverId.value}")
+        }
+        fixture.driver.close()
     }
 
     @Test
@@ -1893,6 +2165,7 @@ class CachingMediaRepositoryTest {
             val beforePublishEntered = CompletableDeferred<Unit>()
             val releasePublish = CompletableDeferred<Unit>()
             val commits = MediaCacheCommitPipeline(
+                fixture.sqlCacheLifecycle,
                 fixture.inFlightCoordinator,
                 ::currentMonotonicNanos,
                 null,
@@ -1972,6 +2245,7 @@ class CachingMediaRepositoryTest {
             val beforePublishEntered = CompletableDeferred<Unit>()
             val releasePublish = CompletableDeferred<Unit>()
             val commits = MediaCacheCommitPipeline(
+                fixture.sqlCacheLifecycle,
                 fixture.inFlightCoordinator,
                 ::currentMonotonicNanos,
                 null,
@@ -2287,6 +2561,7 @@ class CachingMediaRepositoryTest {
             val releaseA = CompletableDeferred<Unit>()
             var beforePublishCalls = 0
             val commits = MediaCacheCommitPipeline(
+                fixture.sqlCacheLifecycle,
                 fixture.inFlightCoordinator,
                 ::currentMonotonicNanos,
                 logger,
@@ -15546,7 +15821,7 @@ class CachingMediaRepositoryTest {
         val cacheDriver = statementRecorder?.wrap(driver) ?: driver
         val cache = YanamixCache(cacheDriver)
         val sharedScopeMediaGc = SharedScopeMediaGc(cacheDriver)
-        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache, inFlightCoordinator = inFlightCoordinator)
         val pendingOperationStore = PendingOperationStore(
             cache,
             clock,

@@ -18,7 +18,6 @@ import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
-import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
@@ -180,7 +179,7 @@ class DanmakuSettingsStateHolder(
 
     fun deleteSource(index: Int) {
         val target = sourceRows[index].target
-        if (target.entry.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID) return
+        if (target.entry.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID) return
         editSources { rows -> rows.filterNot { it.target === target } }
         launchWrite("删除弹幕源") {
             var deletedOccurrence: Int? = null

@@ -45,6 +45,31 @@ class SyncQueueObserverTest {
     }
 
     @Test
+    fun offlineReportStopRowIsObservedCleanlyAsBacklog() = runTest {
+        val harness = harness(isOnline = false)
+        harness.store.enqueueStop(
+            me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                serverId = me.paxton.yanamix.domain.id.ServerId("server-1"),
+                userId = me.paxton.yanamix.domain.id.UserId("user-1"),
+                mediaId = me.paxton.yanamix.domain.id.MediaId("media-stop"),
+                position = kotlin.time.Duration.parse("45s"),
+                duration = kotlin.time.Duration.parse("10m"),
+                playSessionId = "ps-1",
+                mediaSourceId = "ms-1",
+            ),
+            lastPlayedEpochMs = 2_000L,
+        )
+
+        val snapshot = harness.snapshot()
+
+        assertEquals(SyncAttention.Backlog, snapshot.attention)
+        assertEquals(1, snapshot.attentionCount)
+        assertEquals(1, snapshot.pendingCount)
+        assertEquals(PendingOperationKind.ReportStop, snapshot.rows.single().kind)
+        assertEquals("media-stop", snapshot.rows.single().entityId)
+    }
+
+    @Test
     fun goingOfflineRaisesBacklogForAnAlreadyQueuedRow() = runTest {
         val harness = harness(isOnline = true)
         harness.store.enqueue(input(entityId = "media-1"))

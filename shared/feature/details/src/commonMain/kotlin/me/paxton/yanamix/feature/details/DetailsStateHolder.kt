@@ -19,7 +19,7 @@ import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCas
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
-import me.paxton.yanamix.data.sync.PendingOperationStore
+import me.paxton.yanamix.data.sync.FailedOperationsStore
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainError
@@ -83,7 +83,7 @@ class DetailsStateHolder(
     private val serverRepository: ServerRepository? = null,
     private val recommendationPreferences: StateFlow<CrossServerRecommendationPreferences>? = null,
     private val aggregationEnabledState: StateFlow<Boolean>? = null,
-    private val pendingOperationStore: PendingOperationStore? = null,
+    private val pendingOperationStore: FailedOperationsStore? = null,
 ) {
     private val _state = MutableStateFlow<DetailsUiState>(DetailsUiState.Loading)
     val state: StateFlow<DetailsUiState> = _state.asStateFlow()
@@ -146,7 +146,7 @@ class DetailsStateHolder(
         }
     }
 
-    private suspend fun refreshFailedOperations(store: PendingOperationStore) {
+    private suspend fun refreshFailedOperations(store: FailedOperationsStore) {
         if (_state.value !is DetailsUiState.Content) return
         val allFailed = store.failedOperations()
         // 读队列会挂起；挂起期间选集、已看、选轨都可能已变。按挂起后的最新状态过滤并只替换本字段，
@@ -163,12 +163,12 @@ class DetailsStateHolder(
 
     fun retryFailed(operationId: Long) {
         val store = pendingOperationStore ?: return
-        scope.launch { store.retryFailed(operationId) }
+        scope.launch { store.retryFailedOperation(operationId) }
     }
 
     fun discardFailed(operationId: Long) {
         val store = pendingOperationStore ?: return
-        scope.launch { store.discardFailed(operationId) }
+        scope.launch { store.discardFailedOperation(operationId) }
     }
 
     /**
