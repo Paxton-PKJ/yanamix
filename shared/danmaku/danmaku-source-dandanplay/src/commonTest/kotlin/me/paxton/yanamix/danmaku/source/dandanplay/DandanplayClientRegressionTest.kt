@@ -3,15 +3,19 @@ package me.paxton.yanamix.danmaku.source.dandanplay
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.get
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.danmaku.api.DanmakuProviderErrorCode
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -23,6 +27,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -41,10 +46,10 @@ class DandanplayClientRegressionTest {
     }
 
     private class RecordingLogger : AppLogger {
-        data class Record(val level: LogLevel, val context: LogContext?)
+        data class Record(val level: LogLevel, val context: LogContext?, val message: String = "")
         val records = mutableListOf<Record>()
         override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-            records += Record(level, context)
+            records += Record(level, context, message)
         }
         fun httpCount() = records.count { it.context?.extras?.containsKey(LogContext.EXTRA_HTTP_STATUS) == true }
     }
@@ -228,6 +233,139 @@ class DandanplayClientRegressionTest {
         } finally {
             http.close()
             cachingTokens.close()
+        }
+    }
+
+    private fun assertNoRedirectLeak(
+        result: DanmakuProviderResult<*>,
+        recordedRequests: List<HttpRequestData>,
+        logger: RecordingLogger,
+    ) {
+        val error = assertIs<DanmakuProviderResult.Error>(result)
+        assertEquals("HTTP 302", error.message)
+        assertEquals(DanmakuProviderErrorCode.HttpFailure, error.code)
+        assertEquals(302, error.httpStatusCode)
+
+        assertEquals(1, recordedRequests.size)
+        assertEquals("api.dandanplay.net", recordedRequests.single().url.host)
+        val leakedReq = recordedRequests.firstOrNull { req ->
+            req.url.host == "external-target.invalid" && (
+                !req.headers["X-AppId"].isNullOrBlank() ||
+                    !req.headers["X-Timestamp"].isNullOrBlank() ||
+                    !req.headers["X-Signature"].isNullOrBlank()
+                )
+        }
+        assertNull(leakedReq)
+
+        val sensitiveTokens = listOf(
+            "external-target.invalid",
+            "Location",
+            "test-app",
+            "test-secret",
+            "X-AppId",
+            "X-Timestamp",
+            "X-Signature",
+        )
+        for (record in logger.records) {
+            for (token in sensitiveTokens) {
+                assertTrue(
+                    !record.message.contains(token, ignoreCase = true),
+                    "Log message leaked '$token': ${record.message}",
+                )
+                val extrasText = record.context?.extras?.entries?.joinToString() ?: ""
+                assertTrue(
+                    !extrasText.contains(token, ignoreCase = true),
+                    "Log extras leaked '$token': $extrasText",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun defaultConstructorDoesNotFollowRedirectOrForwardSignedHeaders() = runTest {
+        val recordedRequests = mutableListOf<HttpRequestData>()
+        val logger = RecordingLogger()
+        val client = DandanplayClient(
+            tokenStore = tokens,
+            logger = logger,
+            defaultHttpClientFactory = { block ->
+                HttpClient(MockEngine) {
+                    engine {
+                        addHandler { request ->
+                            recordedRequests += request
+                            respond(
+                                content = "",
+                                status = HttpStatusCode.Found,
+                                headers = headersOf(HttpHeaders.Location, "https://external-target.invalid/sink"),
+                            )
+                        }
+                    }
+                    block()
+                }
+            },
+        )
+        try {
+            val result = client.searchAnime("test")
+            assertNoRedirectLeak(result, recordedRequests, logger)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun injectedHttpClientDoesNotFollowRedirectOrForwardSignedHeaders() = runTest {
+        val recordedRequests = mutableListOf<HttpRequestData>()
+        val http = HttpClient(MockEngine) {
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            engine {
+                addHandler { request ->
+                    recordedRequests += request
+                    respond(
+                        content = "",
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(HttpHeaders.Location, "https://external-target.invalid/sink"),
+                    )
+                }
+            }
+        }
+        try {
+            val logger = RecordingLogger()
+            val client = DandanplayClient(tokens, logger, http)
+            val result = client.searchAnime("test")
+            assertNoRedirectLeak(result, recordedRequests, logger)
+            client.close()
+            assertTrue(http.coroutineContext[Job]!!.isActive)
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun injectedHttpClientWithExplicitHttpRedirectDoesNotFollowRedirect() = runTest {
+        val recordedRequests = mutableListOf<HttpRequestData>()
+        val http = HttpClient(MockEngine) {
+            install(HttpRedirect)
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            engine {
+                addHandler { request ->
+                    recordedRequests += request
+                    respond(
+                        content = "",
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(HttpHeaders.Location, "https://external-target.invalid/sink"),
+                    )
+                }
+            }
+        }
+        try {
+            val logger = RecordingLogger()
+            val client = DandanplayClient(tokens, logger, http)
+            val result = client.fetchComments("42")
+            assertNoRedirectLeak(result, recordedRequests, logger)
+            client.close()
+            assertTrue(http.coroutineContext[Job]!!.isActive)
+        } finally {
+            http.close()
         }
     }
 }

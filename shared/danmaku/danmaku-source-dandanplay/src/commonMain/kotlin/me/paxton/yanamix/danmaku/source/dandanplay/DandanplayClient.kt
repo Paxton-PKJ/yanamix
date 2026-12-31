@@ -1,10 +1,13 @@
 package me.paxton.yanamix.danmaku.source.dandanplay
 
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.call.body
+import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.plugin
+import io.ktor.client.plugins.pluginOrNull
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
@@ -28,6 +31,7 @@ internal class DandanplayClient(
     private val tokenStore: TokenStore,
     @PublishedApi internal val logger: AppLogger? = null,
     httpClient: HttpClient? = null,
+    defaultHttpClientFactory: (HttpClientConfig<*>.() -> Unit) -> HttpClient = { block -> HttpClient(block) },
 ) {
     private val baseUrl = "https://api.dandanplay.net"
 
@@ -42,51 +46,78 @@ internal class DandanplayClient(
     // 单行「METHOD url → status」+ extras[EXTRA_HTTP_STATUS]，供日志查看器渲染状态码标签。logger 为空
     // 时不装拦截器（测试/无日志场景）。requestId 由 execute 的 withNewRequest 提供，聚成一个请求子节点。
     // 同一 HttpClient 只安装一次，logger 随请求传递，避免共享客户端时重复记录或串到其他实例。
-    private val ownsHttpClient = httpClient == null
-    private val ktorClient = (httpClient ?: HttpClient {
-        install(ContentNegotiation) { json(json) }
-        expectSuccess = false
-    }).also { client ->
-        if (logger != null) client.attributes.computeIfAbsent(HTTP_LOGGING_INSTALLED) {
-            client.plugin(HttpSend).intercept { requestBuilder ->
-                val appLogger = requestBuilder.attributes.getOrNull(REQUEST_LOGGER)
-                    ?: return@intercept execute(requestBuilder)
-                // 传输层失败（连接超时/被拒、DNS/TLS 失败、socket 超时等）会在 execute() 内即抛异常。
-                // 原实现把日志写在 execute() 之后，这类失败便完全不写 HTTP 日志，日志查看器里对应操作节点
-                // 看不到网络请求子节点（本次修复的根因）。这里在异常向上抛出前补记一条失败 HTTP 日志，使失败
-                // 请求也能挂到操作节点下、失败原因显式可见。不吞异常、不改超时逻辑；成功路径不变。
-                // 失败无状态码，故不写 extras[EXTRA_HTTP_STATUS]。
-                val call = try {
-                    execute(requestBuilder)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    appLogger.log(
-                        AppLogLevel.Warning,
-                        TAG,
-                        message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
-                        cause = error,
-                        context = LogContext(),
-                    )
-                    throw error
-                }
-                val status = call.response.status.value
-                appLogger.log(
-                    AppLogLevel.Verbose,
-                    TAG,
-                    message = "${call.request.method.value} ${call.request.url} → $status",
-                    context = LogContext(
-                        extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
-                    ),
-                )
-                call
+    // 禁用自动重定向（followRedirects = false）：请求携带 X-AppId / X-Timestamp / X-Signature，
+    // 禁止 Ktor 跟随 3xx 将签名头转发到第三方目标；外部传入的 HttpClient 也派生非重定向配置，
+    // 若调用方显式安装了 HttpRedirect，则退回复用同一 engine（manageEngine = false）的非重定向包装，
+    // 同时保持 close() 不关闭外部 HttpClient 及其底层 engine。
+    private val closesKtorClient: Boolean
+    private val ktorClient: HttpClient
+
+    init {
+        val (client, shouldClose) = if (httpClient == null) {
+            defaultHttpClientFactory {
+                install(ContentNegotiation) { json(json) }
+                followRedirects = false
+                expectSuccess = false
+            } to true
+        } else {
+            val derived = httpClient.config {
+                followRedirects = false
+                expectSuccess = false
             }
-            Unit
+            if (derived.pluginOrNull(HttpRedirect) != null) {
+                HttpClient(httpClient.engine) {
+                    install(ContentNegotiation) { json(json) }
+                    followRedirects = false
+                    expectSuccess = false
+                } to true
+            } else {
+                derived to false
+            }
+        }
+        closesKtorClient = shouldClose
+        ktorClient = client.also { configuredClient ->
+            if (logger != null) configuredClient.attributes.computeIfAbsent(HTTP_LOGGING_INSTALLED) {
+                configuredClient.plugin(HttpSend).intercept { requestBuilder ->
+                    val appLogger = requestBuilder.attributes.getOrNull(REQUEST_LOGGER)
+                        ?: return@intercept execute(requestBuilder)
+                    // 传输层失败（连接超时/被拒、DNS/TLS 失败、socket 超时等）会在 execute() 内即抛异常。
+                    // 原实现把日志写在 execute() 之后，这类失败便完全不写 HTTP 日志，日志查看器里对应操作节点
+                    // 看不到网络请求子节点（本次修复的根因）。这里在异常向上抛出前补记一条失败 HTTP 日志，使失败
+                    // 请求也能挂到操作节点下、失败原因显式可见。不吞异常、不改超时逻辑；成功路径不变。
+                    // 失败无状态码，故不写 extras[EXTRA_HTTP_STATUS]。
+                    val call = try {
+                        execute(requestBuilder)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        appLogger.log(
+                            AppLogLevel.Warning,
+                            TAG,
+                            message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
+                            cause = error,
+                            context = LogContext(),
+                        )
+                        throw error
+                    }
+                    val status = call.response.status.value
+                    appLogger.log(
+                        AppLogLevel.Verbose,
+                        TAG,
+                        message = "${call.request.method.value} ${call.request.url} → $status",
+                        context = LogContext(
+                            extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
+                        ),
+                    )
+                    call
+                }
+                Unit
+            }
         }
     }
 
     fun close() {
-        if (ownsHttpClient) ktorClient.close()
+        if (closesKtorClient) ktorClient.close()
     }
 
     suspend fun searchAnime(keyword: String): DanmakuProviderResult<DandanplaySearchResponse> {
