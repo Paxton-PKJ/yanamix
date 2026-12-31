@@ -176,7 +176,7 @@ class CacheQueryPlanTest {
             driver.execute(null, "PRAGMA user_version = 12", 0, null)
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             val existingIndexes = driver.executeQuery(
                 identifier = null,
                 sql = "SELECT name FROM sqlite_master WHERE type = 'index'",

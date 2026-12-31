@@ -23,7 +23,7 @@ class DesktopCacheMigrationTest {
 
         initializeDesktopCacheSchema(driver, databaseExisted = false)
 
-        assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+        assertEquals(15L, driver.singleLong("PRAGMA user_version"))
         assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
         assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
         assertEquals(cacheTableNames, driver.tableNames())
@@ -74,7 +74,7 @@ class DesktopCacheMigrationTest {
 
         initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-        assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+        assertEquals(15L, driver.singleLong("PRAGMA user_version"))
         assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
         assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
         assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState"))
@@ -101,7 +101,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(0L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM PendingOperation WHERE server_id='s' AND user_id='u' AND entity_id='m' AND payload='true'"))
@@ -136,7 +136,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='CachedMediaLibraryMembership_local_intent_idx'"))
             assertEquals(2L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id='local'"))
@@ -170,7 +170,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             // 跨库两行折叠为一行，local_intent 取最大；另一 media 单行保留。
             assertEquals(2L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(1L, driver.singleLong("SELECT local_intent FROM CachedMediaLibraryMembership WHERE media_id = 'shared'"))
@@ -249,7 +249,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             // (a) P7.6 补（.3 缺口）：既有快照点名的行迁移后仍可 JOIN——「搬结构列」不得把
             // 快照变成 Corrupt（快照在、行不在 ⇒ readCachedItems 判损坏、列表页回源一次）。
             // 放在结构断言之前：no-carry 变异（删 INSERT…SELECT）下红首先落在本断言。
@@ -316,7 +316,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             // (a) 旧双列消失、新单列在。
             val columns = driver.tableColumns("CachedMediaSyncWatermark")
             assertFalse(columns.contains("metadata_watermark_epoch_ms"), "metadata 列应随 P7.5 合并移除")
@@ -445,7 +445,7 @@ class DesktopCacheMigrationTest {
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
             // === 迁移保数：在新取号之前整组比较（不与取号后的重开期望混用）===
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertEquals(listOf(IndexedColumn(0, "commit_id")), driver.indexColumns(CONTRIBUTION_COMMIT_INDEX_NAME))
             driver.assertCommitIndexShape()
             // (a) 两个 scope 的 contribution、全部投影行、CacheMetadata、CachedQueryResult、队列行、
@@ -490,7 +490,7 @@ class DesktopCacheMigrationTest {
         try {
             initializeDesktopCacheSchema(reopened, databaseExisted = true)
 
-            assertEquals(14L, reopened.singleLong("PRAGMA user_version"))
+            assertEquals(15L, reopened.singleLong("PRAGMA user_version"))
             assertEquals(
                 1L,
                 reopened.singleLong(
@@ -563,7 +563,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertEquals(
                 listOf(
                     IndexedColumn(0, "server_id"),
@@ -614,6 +614,150 @@ class DesktopCacheMigrationTest {
     }
 
     /**
+     * 14→15 迁移：按行所属 `(server_id, user_id)` 精确删除历史非快照写入残留的
+     * `membership:<server_id>:<user_id>:user` 与 `detail-episodes:<server_id>:<user_id>:<seriesId>` 行
+     * （同时覆盖 `CachedQueryResult` 与 `CacheMetadata`），保留普通查询快照、无额外 `:user` 后缀的
+     * `membership:<server>:<user>`（包括 `user_id = 'user'` 时的 `membership:server-1:user`）
+     * 以及不匹配当前行 scope 前缀的键。
+     */
+    @Test
+    fun migrationFourteenPurgesLegacyNonSnapshotQueryResultsAndMetadata() {
+        val database = createTempDirectory("gc-root-unpin-migration-14").resolve("cache.db")
+        Files.copy(java.io.File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
+        try {
+            YanamixCache.Schema.migrate(driver, 1L, 14L)
+            driver.execute(null, "PRAGMA user_version = 14", 0, null)
+
+            driver.execute(
+                null,
+                """
+                INSERT INTO CachedQueryResult (cache_key, media_id, server_id, user_id, position)
+                VALUES ('membership:server-1:user-1:user', 'media-pinned-membership', 'server-1', 'user-1', 0),
+                       ('membership:server-1:user:user', 'media-pinned-literal-user', 'server-1', 'user', 0),
+                       ('membership:server-1:user', 'media-plain-literal-user', 'server-1', 'user', 0),
+                       ('detail-episodes:server-1:user-1:series-1', 'episode-pinned-detail', 'server-1', 'user-1', 0),
+                       ('detail-episodes:server-2:user-2:series-1', 'episode-other-scope-key', 'server-1', 'user-1', 0),
+                       ('browse:v8:server-1:user-1:lib-1', 'media-browse', 'server-1', 'user-1', 0),
+                       ('favorites:v2:server-1:user-1:', 'media-fav', 'server-1', 'user-1', 0)
+                """.trimIndent(),
+                0,
+                null,
+            )
+            driver.execute(
+                null,
+                """
+                INSERT INTO CacheMetadata (cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)
+                VALUES ('membership:server-1:user-1:user', 'server-1', 'user-1', 'membership:server-1:user-1:user', 100),
+                       ('membership:server-1:user:user', 'server-1', 'user', 'membership:server-1:user:user', 100),
+                       ('membership:server-1:user', 'server-1', 'user', 'membership', 100),
+                       ('detail-episodes:server-1:user-1:series-1', 'server-1', 'user-1', 'detail-episodes:server-1:user-1:series-1', 101),
+                       ('detail-episodes:server-2:user-2:series-1', 'server-1', 'user-1', 'detail-episodes:server-2:user-2:series-1', 101),
+                       ('membership:server-1:user-1', 'server-1', 'user-1', 'membership', 102),
+                       ('browse:v8:server-1:user-1:lib-1', 'server-1', 'user-1', 'browse', 103),
+                       ('favorites:v2:server-1:user-1:', 'server-1', 'user-1', 'favorites', 104)
+                """.trimIndent(),
+                0,
+                null,
+            )
+
+            initializeDesktopCacheSchema(driver, databaseExisted = true)
+
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'membership:server-1:user-1:user' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "升级后 membership:server-1:user-1:user 的 CachedQueryResult 行必须删除",
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'membership:server-1:user:user' AND server_id = 'server-1' AND user_id = 'user'",
+                ),
+                "升级后 user_id='user' 对应的伪快照键 membership:server-1:user:user 必须删除",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'membership:server-1:user' AND server_id = 'server-1' AND user_id = 'user'",
+                ),
+                "无额外 :user 后缀、实际 user_id 为 user 的普通键 membership:server-1:user 不得被误删",
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'detail-episodes:server-1:user-1:series-1' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "升级后匹配当前 scope 的 detail-episodes CachedQueryResult 行必须删除",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = 'detail-episodes:server-2:user-2:series-1' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "不匹配行所属 scope 前缀的 detail-episodes CachedQueryResult 键不得被误删",
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'membership:server-1:user-1:user' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "升级后 membership:server-1:user-1:user 的 CacheMetadata 行必须删除",
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'membership:server-1:user:user' AND server_id = 'server-1' AND user_id = 'user'",
+                ),
+                "升级后 user_id='user' 对应的伪快照 CacheMetadata 行必须删除",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'membership:server-1:user' AND server_id = 'server-1' AND user_id = 'user'",
+                ),
+                "无额外 :user 后缀、实际 user_id 为 user 的普通 CacheMetadata 键 membership:server-1:user 不得被误删",
+            )
+            assertEquals(
+                0L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'detail-episodes:server-1:user-1:series-1' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "升级后匹配当前 scope 的 detail-episodes CacheMetadata 行必须删除",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong(
+                    "SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'detail-episodes:server-2:user-2:series-1' AND server_id = 'server-1' AND user_id = 'user-1'",
+                ),
+                "不匹配行所属 scope 前缀的 detail-episodes CacheMetadata 键不得被误删",
+            )
+            assertEquals(
+                4L,
+                driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult"),
+                "普通 browse/favorites、非目标 scope 剧集键及普通 membership:server-1:user 必须保留",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'membership:server-1:user-1'"),
+                "无 :user 后缀的 membership 键不得被误删",
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'browse:v8:server-1:user-1:lib-1'"),
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'favorites:v2:server-1:user-1:'"),
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
      * T14a（DB.1）：新库走**生产工厂函数**建库。除 schema 结果外还钉住驱动类型——
      * 生产装配若退回 `JdbcSqliteDriver`，本断言先红。
      *
@@ -626,7 +770,7 @@ class DesktopCacheMigrationTest {
         try {
             assertIs<SerializedWriteSqliteDriver>(driver)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
             assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
             assertEquals(cacheTableNames, driver.tableNames())
@@ -651,7 +795,7 @@ class DesktopCacheMigrationTest {
         try {
             assertIs<SerializedWriteSqliteDriver>(driver)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertTrue(driver.tableColumns("CachedMediaUserState").contains("unplayed_item_count"))
             assertTrue(driver.tableColumns("PendingOperation").contains("response_received_at_epoch_ms"))
             assertEquals(cacheTableNames, driver.tableNames())
@@ -782,7 +926,7 @@ class DesktopCacheMigrationTest {
 
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertEquals(
                 listOf(
                     IndexedColumn(0, "server_id"),
@@ -978,7 +1122,7 @@ class DesktopCacheMigrationTest {
             // Step 2: 12 -> 13 (12.sqm via production initializer)
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertEquals("ok", driver.singleString("PRAGMA integrity_check"))
             assertEquals(cacheTableNames, driver.tableNames())
             assertEquals(
@@ -1069,7 +1213,7 @@ class DesktopCacheMigrationTest {
 
             // 12 -> 13
             initializeDesktopCacheSchema(rawDriver, databaseExisted = true)
-            assertEquals(14L, rawDriver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, rawDriver.singleLong("PRAGMA user_version"))
             assertEquals(0L, rawDriver.singleLong("SELECT COUNT(*) FROM CachedMediaDetailRef"))
 
             val recordedQueries = mutableListOf<Pair<String, Int>>()
@@ -1249,7 +1393,7 @@ class DesktopCacheMigrationTest {
             }
 
             initializeDesktopCacheSchema(rawDriver, databaseExisted = true)
-            assertEquals(14L, rawDriver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, rawDriver.singleLong("PRAGMA user_version"))
 
             val warnings = mutableListOf<String>()
             val logger = object : AppLogger {
@@ -1356,8 +1500,8 @@ class DesktopCacheMigrationTest {
             initializeDesktopCacheSchema(upgradedDriver, databaseExisted = true)
 
             // 1. Version & integrity
-            assertEquals(14L, freshDriver.singleLong("PRAGMA user_version"))
-            assertEquals(14L, upgradedDriver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, freshDriver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, upgradedDriver.singleLong("PRAGMA user_version"))
             assertEquals("ok", freshDriver.singleString("PRAGMA integrity_check"))
             assertEquals("ok", upgradedDriver.singleString("PRAGMA integrity_check"))
 
@@ -1503,9 +1647,9 @@ class DesktopCacheMigrationTest {
                 seedMediaRowsForGc(rawDriver, scope, mediaId)
             }
 
-            // Step 13 -> 14 via production initializer (runs 13.sqm)
+            // 生产入口连续执行 13.sqm（人物引用）及 14.sqm（清理伪快照）。
             initializeDesktopCacheSchema(rawDriver, databaseExisted = true)
-            assertEquals(14L, rawDriver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, rawDriver.singleLong("PRAGMA user_version"))
             assertEquals("ok", rawDriver.singleString("PRAGMA integrity_check"))
             assertEquals(
                 listOf(
