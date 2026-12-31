@@ -22,6 +22,12 @@ def require_equal(label, actual, expected):
 
 def check_dependencies(model):
     for name, module in model.items():
+        if name.startswith(":shared:feature:"):
+            for configuration, dependencies in module["dependencies"].items():
+                if ":shared:data" in dependencies:
+                    raise ValueError(
+                        f"{name} {configuration} must not depend on :shared:data; depend on :shared:data-api instead"
+                    )
         if name in TEST_MODULES:
             continue
         for configuration, dependencies in module["dependencies"].items():

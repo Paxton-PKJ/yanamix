@@ -126,7 +126,7 @@ class DesktopCacheWalTest {
             externalConnection(directory).use { external ->
                 assertEquals("wal", external.journalMode(), "既有回滚日志库必须被切到 WAL")
             }
-            assertEquals(13L, driver.singleLong("PRAGMA user_version"), "user_version 不得因切 WAL 或迁移变化")
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"), "user_version 不得因切 WAL 或迁移变化")
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'db2-w2a'"))
             assertEquals(1234L, driver.singleLong("SELECT last_refresh_epoch_ms FROM CacheMetadata"))
             assertEquals(1, logger.entries.count { it.level == LogLevel.Info }, "切到 WAL 必须记一条就绪 Info")
@@ -151,7 +151,7 @@ class DesktopCacheWalTest {
 
         val driver = createDesktopCacheDriver(directory.toAbsolutePath().toString(), WalRecordingLogger())
         try {
-            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertEquals(0L, driver.singleLong("SELECT COUNT(*) FROM CacheMetadata"), "新建库不得有数据行")
             externalConnection(directory).use { external ->
                 assertEquals("wal", external.journalMode(), "新建库必须直接落在 WAL 模式")
@@ -214,7 +214,7 @@ class DesktopCacheWalTest {
             externalConnection(directory).use { external ->
                 assertEquals("wal", external.journalMode(), "迁移后的 schema 13 库必须运行在 WAL 模式")
             }
-            assertEquals(13L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             assertEquals("ok", driver.singleString("PRAGMA integrity_check"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = 'db2-w2c'"))
             assertEquals(1L, driver.singleLong("SELECT COUNT(*) FROM CachedMediaDetail WHERE media_id = 'detail-1'"))
@@ -233,6 +233,18 @@ class DesktopCacheWalTest {
             assertEquals(
                 1L,
                 driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'CachedMediaDetailRef_scope_version_ref_idx'"),
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'CachedPersonDetailRef'"),
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'CachedPersonDetailRef_scope_version_kind_ref_idx'"),
+            )
+            assertEquals(
+                1L,
+                driver.singleLong("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'CachedPersonDetail_after_delete_cleanup_refs'"),
             )
             assertEquals(1, logger.entries.count { it.level == LogLevel.Info }, "切到 WAL 必须记一条就绪 Info")
         } finally {
@@ -556,7 +568,7 @@ class DesktopCacheWalTest {
 
             val restored = createDesktopCacheDriver(snapshot.toAbsolutePath().toString(), WalRecordingLogger())
             try {
-                assertEquals(13L, restored.singleLong("PRAGMA user_version"))
+                assertEquals(15L, restored.singleLong("PRAGMA user_version"))
                 assertEquals(
                     listOf("checkpointed-base", "wal-only-marker"),
                     probeValues(restored),
@@ -1014,7 +1026,7 @@ class DesktopCacheWalTest {
         val second = createDesktopCacheDriver(directory.toAbsolutePath().toString(), WalRecordingLogger())
         try {
             assertEquals(listOf("persisted"), probeValues(second))
-            assertEquals(13L, second.singleLong("PRAGMA user_version"))
+            assertEquals(15L, second.singleLong("PRAGMA user_version"))
             assertEquals(WAL_JOURNAL_SIZE_LIMIT, second.singleLong("PRAGMA journal_size_limit"))
             externalConnection(directory).use { external ->
                 assertEquals("wal", external.journalMode())

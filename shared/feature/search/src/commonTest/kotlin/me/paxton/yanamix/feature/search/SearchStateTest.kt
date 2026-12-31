@@ -12,9 +12,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
@@ -379,6 +382,296 @@ class SearchStateTest {
         assertEquals(
             listOf("Visible Movie", "Actor"),
             content.rawResults.mapTitle(),
+        )
+    }
+
+    @Test
+    fun searchEmitsContentBeforeFilterOptionsCompleteAndUpdatesWhenReady() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val filterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        repo.filterOptionsProvider = { filterGate.await() }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+
+        holder.updateQuery("Inception")
+        holder.search()
+        scope.advanceUntilIdle()
+
+        val initialContent = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(listOf("Inception"), initialContent.rawResults.mapTitle())
+        assertEquals(SearchFilterOptionsUiState.Loading, initialContent.filterOptions)
+
+        filterGate.complete(
+            DomainResult.Success(
+                SearchFilterOptions(
+                    genres = listOf("Sci-Fi"),
+                    tags = listOf("Dream"),
+                    years = listOf(2010),
+                    officialRatings = listOf("PG-13"),
+                ),
+            ),
+        )
+        scope.advanceUntilIdle()
+
+        val updatedContent = assertIs<SearchUiState.Content>(holder.state.value)
+        val filterOptions = assertIs<SearchFilterOptionsUiState.Content>(updatedContent.filterOptions)
+        assertEquals(listOf("Sci-Fi"), filterOptions.options.genres)
+        assertEquals(listOf("Dream"), filterOptions.options.tags)
+        assertEquals(listOf(2010), filterOptions.options.years)
+        assertEquals(listOf("PG-13"), filterOptions.options.ratings)
+    }
+
+    @Test
+    fun newSearchCancelsAndIgnoresDelayedFilterOptionsFromEarlierSearch() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val firstFilterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        val secondFilterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        var filterCallIndex = 0
+        repo.filterOptionsProvider = {
+            when (filterCallIndex++) {
+                0 -> firstFilterGate.await()
+                else -> secondFilterGate.await()
+            }
+        }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+
+        holder.updateQuery("First")
+        holder.search()
+        scope.advanceUntilIdle()
+        assertEquals("First", assertIs<SearchUiState.Content>(holder.state.value).query)
+
+        holder.updateQuery("Second")
+        holder.search()
+        scope.advanceUntilIdle()
+        val secondContent = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals("Second", secondContent.query)
+        assertEquals(SearchFilterOptionsUiState.Loading, secondContent.filterOptions)
+
+        // Complete the earlier search's filter gate first; it must be cancelled/ignored.
+        firstFilterGate.complete(DomainResult.Success(SearchFilterOptions(genres = listOf("StaleGenre"))))
+        scope.advanceUntilIdle()
+        assertEquals(SearchFilterOptionsUiState.Loading, assertIs<SearchUiState.Content>(holder.state.value).filterOptions)
+
+        secondFilterGate.complete(DomainResult.Success(SearchFilterOptions(genres = listOf("FreshGenre"))))
+        scope.advanceUntilIdle()
+        val finalContent = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals("Second", finalContent.query)
+        assertEquals(
+            listOf("FreshGenre"),
+            assertIs<SearchFilterOptionsUiState.Content>(finalContent.filterOptions).options.genres,
+        )
+    }
+
+    @Test
+    fun blankQueryCancelsDelayedFilterOptionsAndStaysIdle() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val filterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        repo.filterOptionsProvider = { filterGate.await() }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+
+        holder.updateQuery("Inception")
+        holder.search()
+        scope.advanceUntilIdle()
+        assertIs<SearchUiState.Content>(holder.state.value)
+
+        holder.updateQuery("")
+        scope.advanceUntilIdle()
+        assertIs<SearchUiState.Idle>(holder.state.value)
+
+        filterGate.complete(DomainResult.Success(SearchFilterOptions(genres = listOf("Sci-Fi"))))
+        scope.advanceUntilIdle()
+        assertIs<SearchUiState.Idle>(holder.state.value)
+    }
+
+    @Test
+    fun forceRefreshClearsRefreshingWithoutBlockingOnSlowFilterOptions() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        holder.selectSuggestion("Inception")
+        scope.advanceUntilIdle()
+        assertIs<SearchUiState.Content>(holder.state.value)
+
+        val slowFilterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        repo.filterOptionsProvider = { slowFilterGate.await() }
+
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val refreshed = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(refreshed.isRefreshing)
+        assertEquals(SearchFilterOptionsUiState.Loading, refreshed.filterOptions)
+
+        slowFilterGate.complete(DomainResult.Success(SearchFilterOptions(genres = listOf("Action"))))
+        scope.advanceUntilIdle()
+        val settled = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(settled.isRefreshing)
+        assertEquals(
+            listOf("Action"),
+            assertIs<SearchFilterOptionsUiState.Content>(settled.filterOptions).options.genres,
+        )
+    }
+
+    @Test
+    fun forceRefreshFailureWhileFilterOptionsLoadingDoesNotLeaveRestoredContentStuckInLoading() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val initialFilterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        repo.filterOptionsProvider = { initialFilterGate.await() }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+
+        holder.updateQuery("Inception")
+        holder.search()
+        scope.advanceUntilIdle()
+
+        val initial = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(SearchFilterOptionsUiState.Loading, initial.filterOptions)
+
+        // Trigger forceRefresh while initial filter options are still loading, and fail the refresh search.
+        repo.failNext = true
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val restored = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(restored.isRefreshing)
+        assertEquals("Inception", restored.query)
+        assertEquals(listOf("Inception"), restored.rawResults.mapTitle())
+        assertEquals(SearchFilterOptionsUiState.Loading, restored.filterOptions)
+
+        // Completing the in-flight filter options must update the restored content instead of leaving it stuck in Loading.
+        initialFilterGate.complete(
+            DomainResult.Success(
+                SearchFilterOptions(
+                    genres = listOf("Sci-Fi"),
+                    years = listOf(2010),
+                ),
+            ),
+        )
+        scope.advanceUntilIdle()
+
+        val recovered = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(recovered.isRefreshing)
+        val filterOptions = assertIs<SearchFilterOptionsUiState.Content>(recovered.filterOptions)
+        assertEquals(listOf("Sci-Fi"), filterOptions.options.genres)
+        assertEquals(listOf(2010), filterOptions.options.years)
+    }
+
+    @Test
+    fun forceRefreshFailurePreservesFilterOptionsThatCompletedDuringInFlightRefresh() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val initialFilterGate = CompletableDeferred<DomainResult<SearchFilterOptions>>()
+        repo.filterOptionsProvider = { initialFilterGate.await() }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+
+        holder.updateQuery("Inception")
+        holder.search()
+        scope.advanceUntilIdle()
+        assertEquals(SearchFilterOptionsUiState.Loading, assertIs<SearchUiState.Content>(holder.state.value).filterOptions)
+
+        val refreshSearchGate = CompletableDeferred<Unit>()
+        repo.gate = refreshSearchGate
+        repo.failNext = true
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val refreshing = assertIs<SearchUiState.Content>(holder.state.value)
+        assertTrue(refreshing.isRefreshing)
+        assertEquals(SearchFilterOptionsUiState.Loading, refreshing.filterOptions)
+
+        // Initial filter options resolve while forceRefresh search is still in flight.
+        initialFilterGate.complete(DomainResult.Success(SearchFilterOptions(genres = listOf("Thriller"))))
+        scope.advanceUntilIdle()
+
+        val refreshingWithFilters = assertIs<SearchUiState.Content>(holder.state.value)
+        assertTrue(refreshingWithFilters.isRefreshing)
+        assertEquals(
+            listOf("Thriller"),
+            assertIs<SearchFilterOptionsUiState.Content>(refreshingWithFilters.filterOptions).options.genres,
+        )
+
+        // Now forceRefresh search fails: restored Content must clear isRefreshing without reverting filterOptions to Loading.
+        refreshSearchGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val restored = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(restored.isRefreshing)
+        assertEquals(
+            listOf("Thriller"),
+            assertIs<SearchFilterOptionsUiState.Content>(restored.filterOptions).options.genres,
+        )
+    }
+
+    @Test
+    fun virtualTimeSearchRendersResultsInSingleRoundTripWithoutWaitingForFilterOptions() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        repo.searchDelayMs = 100L
+        repo.filterOptionsProvider = {
+            delay(400L)
+            DomainResult.Success(SearchFilterOptions(genres = listOf("Drama")))
+        }
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+
+        holder.updateQuery("Inception")
+        holder.search()
+        scope.advanceTimeBy(100L)
+        scope.runCurrent()
+
+        val rendered = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(listOf("Inception"), rendered.rawResults.mapTitle())
+        assertEquals(SearchFilterOptionsUiState.Loading, rendered.filterOptions)
+
+        scope.advanceUntilIdle()
+        val completed = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(
+            listOf("Drama"),
+            assertIs<SearchFilterOptionsUiState.Content>(completed.filterOptions).options.genres,
         )
     }
 
@@ -1692,7 +1985,11 @@ class SearchStateTest {
     private class MutableSearchRepository : MediaRepository {
         var failNext: Boolean = false
         var gate: CompletableDeferred<Unit>? = null
+        var searchDelayMs: Long = 0L
         var searchCount: Int = 0
+        var filterOptionsProvider: suspend () -> DomainResult<SearchFilterOptions> = {
+            DomainResult.Success(SearchFilterOptions())
+        }
 
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
             DomainResult.Success(emptyList())
@@ -1705,6 +2002,7 @@ class SearchStateTest {
 
         override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> {
             searchCount++
+            if (searchDelayMs > 0L) delay(searchDelayMs)
             gate?.await()
             return if (failNext) {
                 DomainResult.Failure(DomainError.ExternalFailure("refresh failed"))
@@ -1727,7 +2025,7 @@ class SearchStateTest {
             DomainResult.Success(listOf(SearchSuggestion(text = "Inception")))
 
         override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
-            DomainResult.Success(SearchFilterOptions())
+            filterOptionsProvider()
 
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
             DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))

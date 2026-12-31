@@ -15,20 +15,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.SerializationException
-import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
-import me.paxton.yanamix.danmaku.api.DanmakuProvider
-import me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities
-import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
+import me.paxton.yanamix.data.danmaku.DanmakuResolveOutcome
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.DanmakuSourceSearchResult
+import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.data.danmaku.FakeDanmakuSettingsRepository
-import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
-import me.paxton.yanamix.data.danmaku.RealDanmakuUseCase
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -36,7 +35,6 @@ import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogSink
 import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
-import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -87,25 +85,27 @@ class PlayerDanmakuObservationTest {
 
     @Test
     fun corruptStoredSettingsShowFailureWithPlaceholdersWithoutWritingBack() = runComposeUiTest {
-        val rawConfig = "{corrupt-config"
-        val rawFonts = "{corrupt-fonts"
-        val rawBlocklist = "{corrupt-blocklist"
-        val store = object : SettingsStore {
-            val values = mutableMapOf(
-                "danmaku.config" to rawConfig,
-                "danmaku.fonts" to rawFonts,
-                "danmaku.blocklist" to rawBlocklist,
-            )
-            val writes = mutableListOf<Pair<String, String?>>()
-            override suspend fun readString(key: String): String? = values[key]
-            override suspend fun writeString(key: String, value: String?) {
-                writes += key to value
-                if (value == null) values.remove(key) else values[key] = value
+        val delegate = FakeDanmakuSettingsRepository()
+        val writes = mutableListOf<String>()
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override fun observeConfig(): Flow<DanmakuConfig> = flow {
+                throw SerializationException("弹幕配置解码失败 (key=danmaku.config)")
             }
-            override suspend fun readBoolean(key: String): Boolean? = null
-            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+            override fun observeFonts(): Flow<List<DanmakuFontEntry>> = flow {
+                throw SerializationException("弹幕字体列表解码失败 (key=danmaku.fonts)")
+            }
+            override fun observeBlocklist(): Flow<List<BlocklistEntry>> = flow {
+                throw SerializationException("弹幕屏蔽词解码失败 (key=danmaku.blocklist)")
+            }
+            override suspend fun setConfig(config: DanmakuConfig) { writes += "setConfig" }
+            override suspend fun updateConfig(transform: (DanmakuConfig) -> DanmakuConfig): DanmakuConfig {
+                writes += "updateConfig"
+                return delegate.updateConfig(transform)
+            }
+            override suspend fun setSources(sources: List<me.paxton.yanamix.data.danmaku.DanmakuSourceEntry>) { writes += "setSources" }
+            override suspend fun setBlocklist(blocklist: List<BlocklistEntry>) { writes += "setBlocklist" }
+            override suspend fun setFonts(fonts: List<DanmakuFontEntry>) { writes += "setFonts" }
         }
-        val repository = RealDanmakuSettingsRepository(settingsStore = store)
         val player = FakeMediaPlayer()
         val useCase = FakeDanmakuUseCase()
         val reportedWriteFailures = mutableListOf<Pair<String, Throwable>>()
@@ -141,10 +141,7 @@ class PlayerDanmakuObservationTest {
             assertEquals(3, reportedReadFailures.size)
             assertTrue(reportedReadFailures.all { (_, error) -> error is SerializationException })
             assertTrue(loggedMessages.none { it.contains("设置写入失败") }, "读取失败日志不得标为设置写入失败")
-            assertTrue(store.writes.isEmpty(), "播放器 UI 占位不得写回存储")
-            assertEquals(rawConfig, store.values["danmaku.config"])
-            assertEquals(rawFonts, store.values["danmaku.fonts"])
-            assertEquals(rawBlocklist, store.values["danmaku.blocklist"])
+            assertTrue(writes.isEmpty(), "播放器 UI 占位不得写回存储")
         }
     }
 
@@ -351,21 +348,20 @@ class PlayerDanmakuObservationTest {
     @Test
     fun corruptSourcesOnly_manualSearchShowsLocalizedFailureWithoutOverwritingAndRecoversAfterRepair() = runComposeUiTest {
         val secretUrl = "https://private.danmaku.example/api?token=corrupt-source-secret"
-        val rawCorruptSources = """[{"providerId":"dandanplay-compatible","name":"私有源","address":"$secretUrl"""
         val compatibleEpisodeId = "$secretUrl|ep-77"
-        val repairedSourcesJson = """[{"providerId":"dandanplay-compatible","name":"自建源","enabled":true,"address":"$secretUrl"}]"""
-        val store = object : SettingsStore {
-            val values = mutableMapOf(
-                "danmaku.sources" to rawCorruptSources,
-            )
-            val writes = mutableListOf<Pair<String, String?>>()
-            override suspend fun readString(key: String): String? = values[key]
-            override suspend fun writeString(key: String, value: String?) {
-                writes += key to value
-                if (value == null) values.remove(key) else values[key] = value
+        var sourcesCorrupt = true
+        val writes = mutableListOf<String>()
+        val delegate = FakeDanmakuSettingsRepository()
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override suspend fun setSources(sources: List<me.paxton.yanamix.data.danmaku.DanmakuSourceEntry>) {
+                writes += "setSources"
             }
-            override suspend fun readBoolean(key: String): Boolean? = null
-            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+            override suspend fun updateSources(
+                transform: (List<me.paxton.yanamix.data.danmaku.DanmakuSourceEntry>) -> List<me.paxton.yanamix.data.danmaku.DanmakuSourceEntry>,
+            ): List<me.paxton.yanamix.data.danmaku.DanmakuSourceEntry> {
+                writes += "updateSources"
+                return delegate.updateSources(transform)
+            }
         }
         val entries = mutableListOf<LogEntry>()
         val sink = object : LogSink {
@@ -378,32 +374,49 @@ class PlayerDanmakuObservationTest {
         }
         val loggerScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
         val storageLogger = StorageBackedLogger(noopDelegate, sink, loggerScope)
-        val repository = RealDanmakuSettingsRepository(settingsStore = store, logger = storageLogger)
-        val provider = object : DanmakuProvider {
-            override val id: String = "dandanplay-compatible"
-            override val capabilities = DanmakuProviderCapabilities()
-            override suspend fun search(query: DanmakuSearchQuery, address: String?): DanmakuProviderResult<List<DanmakuMatch>> =
-                DanmakuProviderResult.Success(
-                    listOf(
-                        DanmakuMatch(
-                            episodeId = compatibleEpisodeId,
-                            title = "Frieren - 第1集",
-                            score = 0.95,
-                            providerId = id,
-                            animeTitle = "Frieren",
-                            episodeNumber = 1,
-                        ),
-                    ),
-                )
+        val useCase = object : DanmakuUseCase {
+            override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> =
+                if (sourcesCorrupt) {
+                    DomainResult.Failure(
+                        DomainError.StorageFailure("Failed to read danmaku settings (danmaku.sources: JsonDecodingException)"),
+                    )
+                } else {
+                    DomainResult.Success(DanmakuResolveOutcome.Empty)
+                }
 
-            override suspend fun fetch(episodeId: String): DanmakuProviderResult<List<Danmaku>> =
-                DanmakuProviderResult.Error("HTTP 503", cause = IllegalStateException("GET $secretUrl failed"))
+            override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> =
+                DomainResult.Success(DanmakuResolveOutcome.Empty)
+
+            override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> =
+                if (sourcesCorrupt) {
+                    DomainResult.Failure(
+                        DomainError.StorageFailure("Failed to read danmaku settings (danmaku.sources: JsonDecodingException)"),
+                    )
+                } else {
+                    DomainResult.Success(
+                        listOf(
+                            DanmakuSourceSearchResult(
+                                providerId = "dandanplay-compatible",
+                                sourceName = "自建源",
+                                matches = listOf(
+                                    DanmakuMatch(
+                                        episodeId = compatibleEpisodeId,
+                                        title = "Frieren - 第1集",
+                                        score = 0.95,
+                                        providerId = "dandanplay-compatible",
+                                        animeTitle = "Frieren",
+                                        episodeNumber = 1,
+                                    ),
+                                ),
+                                error = null,
+                            ),
+                        ),
+                    )
+                }
+
+            override suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int> =
+                DomainResult.Failure(DomainError.ExternalFailure("HTTP 503"))
         }
-        val useCase = RealDanmakuUseCase(
-            providers = listOf(provider),
-            settingsRepository = repository,
-            logger = storageLogger,
-        )
         val media = testMedia(id = "ep-1", title = "Frieren")
         lateinit var capturedPanelState: DanmakuPanelState
 
@@ -426,8 +439,7 @@ class PlayerDanmakuObservationTest {
         runOnIdle {
             assertNull(capturedPanelState.settingsLoadError)
             assertEquals("Frieren", capturedPanelState.suggestedSearchTitle)
-            assertTrue(store.writes.isEmpty(), "仅 sources 损坏时不得补写默认源")
-            assertEquals(rawCorruptSources, store.values["danmaku.sources"])
+            assertTrue(writes.isEmpty(), "仅 sources 损坏时不得补写默认源")
         }
 
         // 打开手动选择弹窗并首次搜索：应展示安全的本地化设置读取失败提示，而不是回到空占位。
@@ -438,13 +450,12 @@ class PlayerDanmakuObservationTest {
 
         onNodeWithText("弹幕源设置读取失败", substring = true).assertExists()
         runOnIdle {
-            assertTrue(store.writes.isEmpty(), "手动搜索失败后不得补写或覆盖原始 sources 配置")
-            assertEquals(rawCorruptSources, store.values["danmaku.sources"])
+            assertTrue(writes.isEmpty(), "手动搜索失败后不得补写或覆盖原始 sources 配置")
         }
 
         // 用户修复 sources 后重试：应清除旧错误并正常展示搜索结果（同时触发 onLoadCounts 失败以验证 episodeId 脱敏）。
         runOnIdle {
-            store.values["danmaku.sources"] = repairedSourcesJson
+            sourcesCorrupt = false
         }
         onNodeWithContentDescription("搜索").performClick()
         waitForIdle()
@@ -454,15 +465,12 @@ class PlayerDanmakuObservationTest {
 
         // 存在历史结果时再次损坏 sources 并搜索：仍须显式展示失败提示，不能只静默显示旧结果。
         runOnIdle {
-            store.values["danmaku.sources"] = rawCorruptSources
+            sourcesCorrupt = true
         }
         onNodeWithContentDescription("搜索").performClick()
         waitForIdle()
 
         onNodeWithText("弹幕源设置读取失败", substring = true).assertExists()
-        runOnIdle {
-            assertEquals(rawCorruptSources, store.values["danmaku.sources"])
-        }
 
         kotlinx.coroutines.runBlocking { storageLogger.close() }
         val snapshot = synchronized(entries) { entries.toList() }
@@ -642,20 +650,7 @@ class PlayerDanmakuObservationTest {
     fun sourceLevelSearchErrorWithPrivateAddress_panelDisplaysSanitizedStatusWithoutLeaking() = runComposeUiTest {
         val secretHost = "private.invalid"
         val secretQuery = "token=panel_marker_33"
-        val secretSignature = "X-Signature=panel_sig_33"
-        val rawBody = """{"secret":"raw-panel-body-33"}"""
         val privateAddress = "https://$secretHost/danmu?$secretQuery"
-        val provider = object : DanmakuProvider {
-            override val id: String = "dandanplay-compatible"
-            override val capabilities = DanmakuProviderCapabilities()
-            override suspend fun search(query: DanmakuSearchQuery, address: String?) =
-                DanmakuProviderResult.Error(
-                    message = "HTTP 502 while fetching $privateAddress $secretSignature body=$rawBody",
-                    cause = IllegalStateException("GET $privateAddress failed"),
-                )
-            override suspend fun fetch(episodeId: String) =
-                DanmakuProviderResult.Error("HTTP 502 while fetching $privateAddress")
-        }
         val repo = FakeDanmakuSettingsRepository(
             initialSources = listOf(
                 me.paxton.yanamix.data.danmaku.DanmakuSourceEntry(
@@ -677,11 +672,28 @@ class PlayerDanmakuObservationTest {
         }
         val loggerScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
         val storageLogger = StorageBackedLogger(noopDelegate, sink, loggerScope)
-        val useCase = RealDanmakuUseCase(
-            providers = listOf(provider),
-            settingsRepository = repo,
-            logger = storageLogger,
-        )
+        val useCase = object : DanmakuUseCase {
+            override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> =
+                DomainResult.Success(DanmakuResolveOutcome.Empty)
+
+            override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> =
+                DomainResult.Failure(DomainError.ExternalFailure("HTTP 502"))
+
+            override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> =
+                DomainResult.Success(
+                    listOf(
+                        DanmakuSourceSearchResult(
+                            providerId = "dandanplay-compatible",
+                            sourceName = "私有兼容源",
+                            matches = emptyList(),
+                            error = "HTTP 502",
+                        ),
+                    ),
+                )
+
+            override suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int> =
+                DomainResult.Failure(DomainError.ExternalFailure("HTTP 502"))
+        }
         val media = testMedia(id = "ep-panel-33", title = "Frieren")
         lateinit var capturedPanelState: DanmakuPanelState
 

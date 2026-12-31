@@ -1,6 +1,7 @@
-package me.paxton.yanamix.feature.synccenter
+package me.paxton.yanamix.appshell
 
 import me.paxton.yanamix.data.sync.PendingOperationStore
+import me.paxton.yanamix.feature.synccenter.SyncQueueActions
 
 /**
  * 生产实现：把 [SyncQueueActions] 原样委托给 `shared/data` 的 `PendingOperationStore`。
