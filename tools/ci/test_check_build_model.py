@@ -17,7 +17,7 @@ class CheckBuildModelTest(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         manifest = check_build_model.ET.Element("manifest", {
             "package": package,
-            check_build_model.ANDROID + "versionName": "1.0.0-nightly.42",
+            check_build_model.ANDROID + "versionName": "1.0.0-nightly.aaaaaaaaaaaa",
             check_build_model.ANDROID + "versionCode": "42",
         })
         app = check_build_model.ET.SubElement(manifest, "application", {
@@ -47,7 +47,7 @@ class CheckBuildModelTest(unittest.TestCase):
                     },
                     "variants": {"nightly": {
                         "applicationId": package + ".nightly",
-                        "outputs": [{"versionName": "1.0.0-nightly.42", "versionCode": 42}],
+                        "outputs": [{"versionName": "1.0.0-nightly.aaaaaaaaaaaa", "versionCode": 42}],
                     }},
                 },
             }
@@ -62,7 +62,14 @@ class CheckBuildModelTest(unittest.TestCase):
     def check_nightly(self, model):
         check_build_model.check_model(model, {
             "yanamix-app": "1.0.0", "yanamix-android-versionCode": "2",
-        }, root=self.root, nightly_version_code="42")
+        }, root=self.root, nightly_version_code="42", nightly_source_sha="a" * 40)
+
+    def test_nightly_requires_the_full_source_commit_matching_the_output(self):
+        for sha in (None, "a" * 12, "a" * 39, "z" * 40, "b" * 40):
+            with self.subTest(sha=sha), self.assertRaises(ValueError):
+                check_build_model.check_model(self.model(), {
+                    "yanamix-app": "1.0.0", "yanamix-android-versionCode": "2",
+                }, root=self.root, nightly_version_code="42", nightly_source_sha=sha)
 
     def test_nightly_version_code_rejects_noncanonical_or_out_of_range_values(self):
         for value in ("", "0", "01", "-1", "+1", " 1", "1 ", "1.0", "１", "2100000001"):
@@ -107,7 +114,7 @@ class CheckBuildModelTest(unittest.TestCase):
 
     def test_nightly_does_not_change_ordinary_variant_versions(self):
         model = self.model()
-        model[":app:android-mobile"]["android"]["variants"]["debug"]["outputs"][0]["versionName"] = "1.0.0-nightly.42"
+        model[":app:android-mobile"]["android"]["variants"]["debug"]["outputs"][0]["versionName"] = "1.0.0-nightly.aaaaaaaaaaaa"
         with self.assertRaisesRegex(ValueError, "debug versionName"):
             self.check_nightly(model)
 
@@ -144,13 +151,13 @@ class CheckBuildModelTest(unittest.TestCase):
 
     def test_missing_or_duplicate_nightly_manifest_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "one merged manifest"):
-            check_build_model.check_manifest("android-tv", "me.paxton.yanamix.tv.nightly", "1.0.0-nightly.42", "42", root=self.root, variant="nightly")
+            check_build_model.check_manifest("android-tv", "me.paxton.yanamix.tv.nightly", "1.0.0-nightly.aaaaaaaaaaaa", "42", root=self.root, variant="nightly")
         original = self.manifest("android-tv", "me.paxton.yanamix.tv.nightly")
         duplicate = self.root / "app/android-tv/build/intermediates/merged_manifest/nightly/processNightlyMainManifest/AndroidManifest.xml"
         duplicate.parent.mkdir(parents=True)
         duplicate.write_bytes(original.read_bytes())
         with self.assertRaisesRegex(ValueError, "one merged manifest"):
-            check_build_model.check_manifest("android-tv", "me.paxton.yanamix.tv.nightly", "1.0.0-nightly.42", "42", root=self.root, variant="nightly")
+            check_build_model.check_manifest("android-tv", "me.paxton.yanamix.tv.nightly", "1.0.0-nightly.aaaaaaaaaaaa", "42", root=self.root, variant="nightly")
 
     def test_feature_module_depending_on_shared_data_is_rejected(self):
         model = {

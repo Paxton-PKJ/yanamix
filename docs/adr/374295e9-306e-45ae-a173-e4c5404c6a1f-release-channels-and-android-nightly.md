@@ -17,10 +17,14 @@
 
 | 渠道 | 手机 / TV 应用 ID | 更新方式 |
 |---|---|---|
-| Nightly | `me.paxton.yanamix.nightly` / `me.paxton.yanamix.tv.nightly` | 独立的固定证书和全局递增 N，系统显示版本为 `<yanamix-app>-nightly.N`，启动器显示 Yanamix Nightly |
+| Nightly | `me.paxton.yanamix.nightly` / `me.paxton.yanamix.tv.nightly` | 独立的固定证书，系统显示版本为 `<yanamix-app>-nightly.<SHA前12位>`，启动器显示 Yanamix Nightly |
 | Preview、Stable | `me.paxton.yanamix` / `me.paxton.yanamix.tv` | 共用官方证书和目录中显式递增的 versionCode。Preview 更新同一安装，不承诺降级 |
 
-只有显式提供 `-Pyanamix.nightlyVersionCode=N` 才生成不可调试、未签名的 Nightly 变体。N 在 1 到 Android 上限 2,100,000,000 之间，取已保留标签和可见发行记录中最高序号加一。标签 `nightly-YYYYMMDD.N` 取北京时间，日期变化时序号延续。失败占用的序号保留，回退优先发布更高序号的修复版。证书遗失时暂停分发并按已验证的恢复流程处理。
+### 首版前修订
+
+2026-12-31，维护者要求以提交哈希取代公开序号。修订时仓库没有 Nightly 标签、草稿或发布记录。原先的 `nightly-YYYYMMDD.N` 仅用于早期设计和离线演练。自首次发布起，标签和下载文件名使用北京时间日期与提交 SHA 的前 12 位，例如 `nightly-20261231-91cec8861165`。缩写长度沿用开发包，校验仍绑定完整提交和 Git 树，重名标签拒绝覆盖。
+
+同时提供 `-Pyanamix.nightlyVersionCode=N` 和 `-Pyanamix.nightlySourceSha=<完整提交>` 才生成不可调试、未签名的 Nightly 变体。Android 需要正整数 versionCode 才能可靠覆盖升级。它仅用于安装和构建记录，独立于不可排序的哈希。每个受保护且禁止更新和删除的 Nightly 标签占用一个安装码，下一值为全部保留标签数加一，包含草稿和中断上传，最高 2,100,000,000。发布前按完整分页重新核对，缺失标签或标签与源码不符即中止。按 GitHub 公开时间选取上一版，禁止按哈希字符串排序。证书遗失时暂停分发并按已验证的恢复流程处理。
 
 ## Windows 和启用条件
 

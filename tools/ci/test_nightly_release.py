@@ -32,7 +32,7 @@ class NightlyReleaseTests(unittest.TestCase):
             "schema_version": 1, "repository": REPOSITORY, "channel": "nightly",
             "event": "workflow_dispatch", "ref": ENV["GITHUB_REF"], "workflowRef": ENV["GITHUB_WORKFLOW_REF"],
             "runId": "30", "runAttempt": "1", "sha": COMMIT, "tree": TREE,
-            "tag": "nightly-20261231.5", "code": 5, "androidCertificateSha256": CERT,
+            "tag": "nightly-20261231-aaaaaaaaaaaa", "code": 5, "androidCertificateSha256": CERT,
             "decision": "build", "base_sha": "", "targets": list(nightly.TARGETS),
             "verification": {"status": "available", "sha": COMMIT, "tree": TREE,
                              "run_id": "11", "run_attempt": "1"},
@@ -44,7 +44,7 @@ class NightlyReleaseTests(unittest.TestCase):
             payload.write_bytes(b"fixture")
             packages.write_sidecars(folder, payload, {
                 "schema_version": 1, "target": target, "channel": "nightly", "variant": "nightly",
-                "official": False, "version": "1.0.0-nightly.5", "git_sha": COMMIT, "run_id": "30",
+                "official": False, "version": "1.0.0-nightly.aaaaaaaaaaaa", "git_sha": COMMIT, "run_id": "30",
                 "run_attempt": "1", "artifact_name": folder.name, "signature": {"status": "unsigned"},
                 "application_id": packages.APPLICATION_IDS[target] + ".nightly", "version_code": 5,
                 "debuggable": False,
@@ -71,7 +71,8 @@ class NightlyReleaseTests(unittest.TestCase):
 
     def test_source_integrity_is_required_before_signing(self):
         for key, value in [("sha", "b" * 40), ("tree", "c" * 40), ("runId", "31"), ("runAttempt", "2"),
-                           ("targets", ["android-tv"]), ("decision", "wait"), ("code", 6),
+                           ("targets", ["android-tv"]), ("decision", "wait"), ("code", 0),
+                           ("tag", "nightly-20261231-bbbbbbbbbbbb"),
                            ("tag", "v1.0.0"), ("repository", "other/project")]:
             with self.subTest(key=key), patch.dict(self.plan, {key: value}), self.assertRaises(ValueError):
                 self.prepare()
@@ -136,7 +137,8 @@ class NightlyReleaseTests(unittest.TestCase):
                 if path.endswith("/branches/dev"):
                     return {"commit": {"sha": COMMIT}}, {}
                 if "/tags?" in path:
-                    return ([{"name": "nightly-20261230.4"}] if path.endswith("&page=1") else []), {}
+                    return ([{"name": "nightly-20261230-" + c*12, "commit": {"sha": c*40}}
+                             for c in "bcde"] if path.endswith("&page=1") else []), {}
                 return {"default_branch": "dev"}, {}
             if path.endswith("/generate-notes"):
                 return {"body": "notes"}, {}
@@ -149,7 +151,7 @@ class NightlyReleaseTests(unittest.TestCase):
 
     def test_stale_number_or_existing_draft_never_writes(self):
         self.signed()
-        for tag in ("nightly-20261231.5", "nightly-20261231.4"):
+        for tag in ("nightly-20261231-aaaaaaaaaaaa", "nightly-20261230-bbbbbbbbbbbb"):
             client, changes = self.publisher()
             client.releases.return_value = [{"draft": True, "tag_name": tag}]
             with self.assertRaises(ValueError):
@@ -157,11 +159,11 @@ class NightlyReleaseTests(unittest.TestCase):
             self.assertEqual(changes, [])
 
     def test_upload_interruption_cannot_publish_and_new_release_is_never_latest(self):
-        self.plan.update(base_sha="b" * 40, previousRelease={"tag": "nightly-20261230.4"})
+        self.plan.update(base_sha="b" * 40, previousRelease={"tag": "nightly-20261230-bbbbbbbbbbbb"})
         self.signed()
         for mode, broken in (("draft", False), ("publish", False), ("publish", True)):
             client, changes = self.publisher()
-            previous = (4, {"tag_name": "nightly-20261230.4"}, {"sourceSha": self.plan["base_sha"]})
+            previous = (4, {"tag_name": "nightly-20261230-bbbbbbbbbbbb"}, {"sourceSha": self.plan["base_sha"]})
             with patch.object(nightly, "history", side_effect=[(4, previous), (5, previous)]), \
                     patch.dict(os.environ, NIGHTLY_MODE=mode), patch.object(release, "upload_assets") as send, \
                     patch.object(release, "verify_uploaded_assets") as verify:
@@ -182,10 +184,10 @@ class NightlyReleaseTests(unittest.TestCase):
                     self.assertEqual(body["make_latest"], "false")
 
     def test_new_reservation_during_upload_stops_publication(self):
-        self.plan.update(base_sha="b" * 40, previousRelease={"tag": "nightly-20261230.4"})
+        self.plan.update(base_sha="b" * 40, previousRelease={"tag": "nightly-20261230-bbbbbbbbbbbb"})
         self.signed()
         client, changes = self.publisher()
-        previous = (4, {"tag_name": "nightly-20261230.4"}, {"sourceSha": self.plan["base_sha"]})
+        previous = (4, {"tag_name": "nightly-20261230-bbbbbbbbbbbb"}, {"sourceSha": self.plan["base_sha"]})
         with patch.dict(os.environ, NIGHTLY_MODE="publish"), patch.object(release, "upload_assets"), \
                 patch.object(nightly, "history", side_effect=[(4, previous), (6, previous)]), self.assertRaises(ValueError):
             publish.publish(self.plan, self.output, client)
@@ -197,6 +199,7 @@ class NightlyReleaseTests(unittest.TestCase):
         self.assertEqual(info["sourceSha"], COMMIT)
         self.assertEqual(info["sourceTree"], TREE)
         self.assertEqual(info["versionCode"], 5)
+        self.assertEqual(info["version"], "1.0.0-nightly.aaaaaaaaaaaa")
         self.assertEqual(info["channel"], "nightly")
         self.assertIs(info["official"], False)
         self.assertEqual({p["target"] for p in info["packages"]}, set(nightly.TARGETS))

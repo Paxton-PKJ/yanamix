@@ -70,42 +70,46 @@ def retained_tags(client):
 
 
 def history(client, releases=None):
-    highest = 0
+    # Every immutable Nightly tag reserves exactly one Android install code,
+    # including orphaned tags and drafts. The first public release uses this format.
     reserved = {}
     published = []
-
-    def remember(tag):
-        nonlocal highest
-        number = release_tools.nightly_number(tag)
-        if number is not None:
-            require(number not in reserved or reserved[number] == tag, "Nightly sequence reused by different tags")
-            reserved[number] = tag
-            highest = max(highest, number)
-        return number
-
     for item in retained_tags(client):
-        remember(item["name"])
+        tag = item["name"]
+        prefix = release_tools.nightly_commit(tag)
+        if prefix is None:
+            continue
+        sha = baseline.full_sha(item["commit"]["sha"])
+        require(sha.startswith(prefix), "Nightly tag does not match its commit")
+        require(tag not in reserved, "Duplicate tag in paginated Nightly history")
+        reserved[tag] = sha
+    seen = set()
     for release in client.releases() if releases is None else releases:
         tag = release["tag_name"]
-        number = remember(tag)
-        if number is None:
+        if release_tools.nightly_commit(tag) is None:
             require(release_tools.TAG.fullmatch(tag) is not None, "Unknown release channel in history")
             continue
+        require(tag in reserved, "Nightly release is missing its protected tag")
+        require(tag not in seen, "Duplicate Nightly release")
+        seen.add(tag)
         require(type(release["draft"]) is bool, "Invalid historical draft status")
         if release["draft"]:
             continue
         require(release.get("published_at") and release.get("prerelease") is True,
                 "Historical Nightly is not an actual published prerelease")
-        published.append((number, release))
+        published.append(release)
+    highest = len(reserved)
     if not published:
         return highest, None
     # Scan all reservations but only fetch the assets for the comparison base.
-    number, release = max(published, key=lambda item: item[0])
+    release = max(published, key=lambda item: (item["published_at"], item["id"]))
     info = release_tools.validate_nightly_release(client, release)
     require(info["channel"] == "nightly" and info["repository"] == client.repository,
             "Historical Nightly repository/channel mismatch")
-    require(info["versionCode"] == number and info["tag"] == release["tag_name"], "Historical Nightly version mismatch")
-    baseline.full_sha(info["sourceSha"])
+    number = info["versionCode"]
+    require(type(number) is int and 1 <= number <= highest and info["tag"] == release["tag_name"],
+            "Historical Nightly version mismatch")
+    require(baseline.full_sha(info["sourceSha"]) == reserved[release["tag_name"]], "Historical source mismatch")
     return highest, (number, release, info)
 
 
@@ -133,7 +137,7 @@ def make_plan(history_client, verification_client, event, now=None):
     require(now.tzinfo is not None, "Nightly date requires an aware timestamp")
     code = highest + 1
     date = now.astimezone(timezone(timedelta(hours=8))).strftime("%Y%m%d")
-    plan.update(tag=f"nightly-{date}.{code}", code=code)
+    plan.update(tag=f"nightly-{date}-{plan['sha'][:12]}", code=code)
     if previous is not None:
         _, release, info = previous
         plan.update(base_sha=info["sourceSha"], previousRelease={

@@ -165,6 +165,12 @@ Gradle 按受影响模块使用 Windows Java 和 `gradlew.bat`，保留本轮真
 
 编辑前副本由本次实施会话保全。[恢复清单](evidence/edit-recovery.json)登记 23 个来源与去重后的 17 个成员。按其中路径在本机工作树内的 Git 忽略归档读取，核对整档和成员 SHA-256 后恢复到另一个空目录。工作树内的 `docs/.private-archives/f9855e1d-c284-4e50-8671-cc56715ce157/implementation/` 另存基于上述提交的实现补丁。归档与补丁不随克隆提供。
 
-### 尚待上线验收
+### 初次实施时尚待上线验收
 
 尚未创建任何远端标签、草稿或 Release，未配置仓库开关、环境、审批和密钥。按[操作顺序](../../../tools/ci/README.md#启用顺序)先做线上只读演练。设备共存和升级、真实 Windows 凭据与维护窗口、跨用户登录、真实播放回收、生产证书、MSI 内启动器与版本升级、第三方分发材料、草稿写入权限、下载及 Latest 均需专项验收。历史运行过期或 API 额度不足将中止核验，不能按空历史继续。
+
+## 9. 首次发布前的命名修订
+
+[PR #138](https://github.com/Paxton-PKJ/yanamix/pull/138) 的[完整验证](https://github.com/Paxton-PKJ/yanamix/actions/runs/52982518327)通过后已合入 dev。已配置独立 Nightly 签名环境和标签保护。首版公开前，维护者将公开序号改为提交哈希。第 1 至 8 节中的数字标签和版本名仅保留为当时的设计与测试记录，当前以[渠道决定修订](../../adr/374295e9-306e-45ae-a173-e4c5404c6a1f-release-channels-and-android-nightly.md#首版前修订)为准。
+
+合并提交 `91cec886` 的[首轮桌面回归](https://github.com/Paxton-PKJ/yanamix/actions/runs/52984271040/attempts/1)中，缓存基准热读 37.50 ms，未缓存 35.55 ms。热读新增凭据读取及 JSON 解码均为零，耗时断言失败。[第二轮](https://github.com/Paxton-PKJ/yanamix/actions/runs/52984271040/attempts/2)中该项通过，唯一失败为 `DataModuleTest.stopEnqueueLogOpensATrace` 遍历异步日志时发生并发修改。仅调整测试记录器的并发写入与快照读取，保留生产实现和全部断言。两轮原始报告位于本机公开仓库工作树的 Git 忽略路径 `build/releases/review-138/`，不随克隆提供。

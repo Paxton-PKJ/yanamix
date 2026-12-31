@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import tomllib
 import xml.etree.ElementTree as ET
+from package_artifacts import artifact_version
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,12 +87,14 @@ def check_manifest(name, package, version, code, *, root=ROOT, variant="debug"):
     print(f"{name}: {package} {version} ({code}), entry points verified")
 
 
-def check_model(model, versions, *, root=ROOT, nightly_version_code=None):
+def check_model(model, versions, *, root=ROOT, nightly_version_code=None, nightly_source_sha=None):
     check_dependencies(model)
     version = versions["yanamix-app"]
     code = versions["yanamix-android-versionCode"]
     require_equal("Desktop package", model[":app:desktop"]["packageVersion"], version)
     nightly_code = None if nightly_version_code is None else parse_nightly_version_code(nightly_version_code)
+    if (nightly_code is None) != (nightly_source_sha is None):
+        raise ValueError("Nightly checks require an install code and full source SHA together")
     for name, package in APPLICATIONS:
         if f":app:{name}" not in model:
             raise ValueError(f"Missing target :app:{name}")
@@ -125,7 +128,7 @@ def check_model(model, versions, *, root=ROOT, nightly_version_code=None):
         require_equal(f"{name} nightly R8", nightly["minifyEnabled"], False)
         require_equal(f"{name} nightly signing", nightly["signingConfig"], None)
         variant = app["variants"]["nightly"]
-        expected_version = f"{version}-nightly.{nightly_code}"
+        expected_version = artifact_version(versions, "nightly", nightly_source_sha)
         require_equal(f"{name} nightly applicationId", variant["applicationId"], package + ".nightly")
         if not variant["outputs"]:
             raise ValueError(f"{name} Nightly has no variant outputs")
@@ -139,10 +142,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--nightly-version-code", help="Check Nightly merged manifests for this reserved install sequence")
+    parser.add_argument("--nightly-source-sha", help="Full source commit used for the Nightly version name")
     args = parser.parse_args()
     versions = tomllib.loads((args.root / "gradle/libs.versions.toml").read_text(encoding="utf-8"))["versions"]
     model = json.loads((args.root / "build/reports/build-model.json").read_text(encoding="utf-8"))
-    check_model(model, versions, root=args.root, nightly_version_code=args.nightly_version_code)
+    check_model(model, versions, root=args.root, nightly_version_code=args.nightly_version_code,
+                nightly_source_sha=args.nightly_source_sha)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ import zipfile
 
 TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|rc)\.(0|[1-9][0-9]*))?\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
-NIGHTLY = re.compile(r"nightly-([0-9]{8})\.([1-9][0-9]*)\Z")
+NIGHTLY = re.compile(r"nightly-([0-9]{8})-([0-9a-f]{12})\Z")
 TARGETS = {
     "windows-portable": ".zip",
     "windows-msi": ".msi",
@@ -47,7 +47,7 @@ def check_android_signers(channel: str, releases: list[dict]) -> None:
     nightly = os.environ.get("NIGHTLY_ANDROID_CERT_SHA256", "").lower()
     if official or channel == "official" or any(TAG.fullmatch(r["tag_name"]) for r in releases):
         require(re.fullmatch(r"[0-9a-f]{64}", official), "Expected ANDROID_CERT_SHA256 for the official channel")
-    if nightly or channel == "nightly" or any(nightly_number(r["tag_name"]) is not None for r in releases):
+    if nightly or channel == "nightly" or any(nightly_commit(r["tag_name"]) is not None for r in releases):
         require(re.fullmatch(r"[0-9a-f]{64}", nightly), "Expected NIGHTLY_ANDROID_CERT_SHA256 for Nightly")
     require(official != nightly, "Nightly and official Android signers must be different")
 
@@ -192,8 +192,8 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def nightly_number(tag: str) -> int | None:
-    """Return a canonical Nightly sequence; malformed Nightly names fail closed."""
+def nightly_commit(tag: str) -> str | None:
+    """Return the display prefix. Always verify the full source separately."""
     require(isinstance(tag, str), "release tag must be a string")
     if not tag.startswith("nightly-"):
         return None
@@ -203,9 +203,7 @@ def nightly_number(tag: str) -> int | None:
         datetime.strptime(match.group(1), "%Y%m%d")
     except ValueError:
         raise ValueError(f"invalid Nightly calendar date: {tag!r}") from None
-    number = int(match.group(2))
-    require(number <= 2100000000, "Nightly number exceeds Android's supported maximum")
-    return number
+    return match.group(2)
 
 
 def source_commit(tag: str) -> str:
@@ -233,11 +231,12 @@ def validate_nightly_release(client: GitHub, release: dict) -> dict:
     Downloads are streamed into a private temporary directory, never executed.
     """
     tag = release.get("tag_name")
-    number = nightly_number(tag)
-    require(number is not None, "historical release is not Nightly")
+    prefix = nightly_commit(tag)
+    require(prefix is not None, "historical release is not Nightly")
     require(release.get("prerelease") is True, f"Nightly release must be a prerelease: {tag}")
     source = source_commit(tag)
     require(client.tag_commit(tag) == source, f"Nightly tag changed or does not match fetched history: {tag}")
+    require(source.startswith(prefix), f"Nightly tag does not match its commit: {tag}")
     require_dev_source(source)
     assets = client.release_assets(release)
     by_name = {}
@@ -257,11 +256,15 @@ def validate_nightly_release(client: GitHub, release: dict) -> dict:
         require(isinstance(manifest, dict), f"Nightly build-info.json must be an object: {tag}")
         expected = {"schema_version": 1, "channel": "nightly", "official": False, "tag": tag,
                     "sourceTree": git("rev-parse", f"{source}^{{tree}}"), "prerelease": True,
-                    "versionCode": number, "sourceSha": source, "repository": client.repository,
+                    "sourceSha": source, "repository": client.repository,
                     "workflowRef": f"{client.repository}/.github/workflows/nightly.yml@refs/heads/dev"}
         for key, value in expected.items():
             require(type(manifest.get(key)) is type(value) and manifest[key] == value,
                     f"Nightly history manifest mismatch: {tag} {key}")
+        code = manifest.get("versionCode")
+        require(type(code) is int and 1 <= code <= 2100000000, f"Invalid Android versionCode: {tag}")
+        require(isinstance(manifest.get("version"), str) and manifest["version"].endswith("-nightly." + prefix),
+                f"Nightly version does not match tag: {tag}")
         for key in ("runId", "runAttempt"):
             require(isinstance(manifest.get(key), str) and re.fullmatch(r"[1-9][0-9]*", manifest[key]) is not None,
                     f"invalid Nightly {key}: {tag}")
@@ -330,11 +333,10 @@ def official_history(client: GitHub, releases: list[dict]) -> list[tuple[str, by
         seen.add(tag)
     for release in releases:
         tag = release["tag_name"]
-        number = nightly_number(tag)
-        if number is not None:
-            require(number not in nightly_numbers, f"duplicate Nightly sequence number: {number}")
+        if nightly_commit(tag) is not None:
+            number = validate_nightly_release(client, release)["versionCode"]
+            require(number not in nightly_numbers, f"duplicate Nightly Android versionCode: {number}")
             nightly_numbers.add(number)
-            validate_nightly_release(client, release)
             continue
         require(TAG.fullmatch(tag) is not None,
                 f"an existing release has an unsupported tag; migrate its version evidence first: {tag}")
