@@ -11,6 +11,10 @@ on:
         description: Trial Ubuntu for non-Gradle jobs only
         type: boolean
         default: false
+      android_trial:
+        description: Run Android on Ubuntu alongside a separate Windows control
+        type: boolean
+        default: false
     outputs:
       mode:
         description: Verification scope selected for this event (full, docs or draft)
@@ -69,18 +73,18 @@ jobs:
     name: Regression (${{ matrix.target }})
     needs: plan
     if: needs.plan.outputs.mode == 'full'
-    runs-on: windows-2025
+    runs-on: ${{ inputs.android_trial && matrix.target == 'android' && 'ubuntu-latest' || 'windows-2025' }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        target: [desktop, android]
+        target: ${{ fromJSON(inputs.android_trial && '["desktop","android","android-windows"]' || '["desktop","android"]') }}
     defaults:
       run:
         shell: pwsh
     env:
-      VERIFY_TARGET: ${{ matrix.target }}
+      VERIFY_TARGET: ${{ matrix.target == 'android-windows' && 'android' || matrix.target }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -101,18 +105,27 @@ jobs:
             ':app:android-mobile:assembleDebug', ':app:android-tv:assembleDebug'
           }
           Write-Output "Commit $env:GITHUB_SHA, Gradle tasks $tasks"
-          $env:PSModulePath = $env:YANAMIX_PS5_MODULE_PATH
+          if ($IsWindows) {
+            $env:PSModulePath = $env:YANAMIX_PS5_MODULE_PATH
+            $launcher = '.\gradlew.bat'
+          } elseif ($IsLinux -and $env:VERIFY_TARGET -eq 'android') {
+            # The checked-in wrapper is LF, mode 100644. Invoke it without changing the checkout.
+            $launcher = 'sh'
+            $tasks = @('gradlew') + $tasks
+          } else {
+            throw 'Unsupported host or regression target'
+          }
           $PSNativeCommandUseErrorActionPreference = $false
-          .\gradlew.bat @tasks --rerun-tasks --no-build-cache --continue --console=plain --stacktrace 2>&1 |
+          & $launcher @tasks --rerun-tasks --no-build-cache --continue --console=plain --stacktrace 2>&1 |
             Tee-Object -FilePath gradle.log
           $result = $LASTEXITCODE
           "GRADLE_EXIT=$result" | Tee-Object -FilePath gradle.log -Append
           exit $result
       - name: Check production dependencies and merged Android manifests
-        if: matrix.target == 'android'
+        if: env.VERIFY_TARGET == 'android'
         run: python tools/ci/check_build_model.py
       - name: Check MediaMP native libraries in both APKs
-        if: matrix.target == 'android'
+        if: env.VERIFY_TARGET == 'android'
         run: |
           foreach ($app in 'android-mobile', 'android-tv') {
             $apks = @(Get-ChildItem -Path "app/$app/build/outputs/apk/debug/*.apk")
@@ -128,6 +141,9 @@ jobs:
               }
             } finally { $apk.Dispose() }
           }
+      - name: Record Android manifest and APK content fingerprints
+        if: inputs.android_trial && env.VERIFY_TARGET == 'android'
+        run: python tools/ci/android_trial.py
       - name: Collect actual task and testcase evidence
         if: always() && steps.gradle.outcome != 'skipped'
         run: |
@@ -142,17 +158,19 @@ jobs:
         if: always() && steps.gradle.outcome != 'skipped'
         uses: actions/upload-artifact@v6
         with:
-          name: verify-report-${{ matrix.target }}-${{ github.run_attempt }}
+          # Keep control reports out of the verify-report-* download.
+          name: ${{ matrix.target == 'android-windows' && 'control' || 'verify' }}-report-${{ env.VERIFY_TARGET }}-${{ github.run_attempt }}
           path: ci-reports/${{ matrix.target }}/*
           if-no-files-found: error
       - name: Preserve raw failure and test evidence
         if: always() && steps.gradle.outcome != 'skipped'
         uses: actions/upload-artifact@v6
         with:
-          name: verify-evidence-${{ matrix.target }}-${{ github.run_attempt }}
+          name: ${{ matrix.target == 'android-windows' && 'control' || 'verify' }}-evidence-${{ env.VERIFY_TARGET }}-${{ github.run_attempt }}
           path: |
             gradle.log
             build/reports/build-model.json
+            build/reports/android-trial.json
             app/**/build/test-results/**/TEST-*.xml
             shared/**/build/test-results/**/TEST-*.xml
             datasource/**/build/test-results/**/TEST-*.xml

@@ -52,14 +52,19 @@ class VerificationSmokeTest(unittest.TestCase):
         self.assertEqual(caller["jobs"]["checks"]["with"]["allow_pr_shortcuts"], "true")
         self.assertEqual(shared["on"]["workflow_call"]["inputs"]["allow_pr_shortcuts"]["default"], "false")
         jobs = shared["jobs"]
-        self.assertEqual(jobs["regression"]["runs-on"], "windows-2025")
-        self.assertEqual(jobs["regression"]["strategy"]["matrix"]["target"], ["desktop", "android"])
+        self.assertEqual(caller["jobs"]["checks"]["with"]["android_trial"],
+                         "${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci/verify-ab-20261231' }}")
+        self.assertEqual(shared["on"]["workflow_call"]["inputs"]["android_trial"]["default"], "false")
+        self.assertEqual(jobs["regression"]["runs-on"],
+                         "${{ inputs.android_trial && matrix.target == 'android' && 'ubuntu-latest' || 'windows-2025' }}")
+        self.assertEqual(jobs["regression"]["strategy"]["matrix"]["target"],
+                         """${{ fromJSON(inputs.android_trial && '["desktop","android","android-windows"]' || '["desktop","android"]') }}""")
         self.assertEqual(jobs["regression"]["if"], "needs.plan.outputs.mode == 'full'")
         self.assertEqual(jobs["comparison"]["if"],
                          "always() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'full'")
         self.assertEqual(shared["on"]["workflow_call"]["inputs"]["ubuntu_helpers"]["default"], "false")
         self.assertEqual(caller["jobs"]["checks"]["with"]["ubuntu_helpers"],
-                         "${{ github.event_name == 'pull_request' && vars.CI_UBUNTU_HELPERS_PR == format('{0}', github.event.pull_request.number) }}")
+                         "${{ github.event_name == 'workflow_dispatch' }}")
         for name in ("plan", "comparison", "complete"):
             self.assertEqual(jobs[name]["runs-on"], "${{ inputs.ubuntu_helpers && 'ubuntu-latest' || 'windows-2025' }}")
 

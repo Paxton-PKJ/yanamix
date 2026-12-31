@@ -1,4 +1,4 @@
-name: Set up the Windows build environment
+name: Set up the build environment
 description: Corretto 21, Python 3.11, catalog-selected Android SDK and read-only-by-default Gradle dependency caches
 
 runs:
@@ -28,9 +28,10 @@ runs:
         if ($api -notmatch '^\d+$') { throw 'Invalid android-compileSdk in the version catalog' }
         # API 37 is published as platforms;android-37.0.
         $platform = if ([int]$api -eq 37) { 'android-37.0' } else { "android-$api" }
-        if (-not $env:ANDROID_HOME) { throw 'Windows runner did not provide ANDROID_HOME' }
+        if (-not $env:ANDROID_HOME) { throw 'Runner did not provide ANDROID_HOME' }
         if (-not (Test-Path -LiteralPath "$env:ANDROID_HOME/platforms/$platform/android.jar")) {
-          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" "platforms;$platform"
+          $manager = if ($IsWindows) { 'sdkmanager.bat' } else { 'sdkmanager' }
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/$manager" "platforms;$platform"
           $sdkExit = $LASTEXITCODE
           "SDKMANAGER_EXIT=$sdkExit"
           if ($sdkExit -ne 0) { exit $sdkExit }
@@ -41,6 +42,7 @@ runs:
         "YANAMIX_ANDROID_PLATFORM=$platform" >> $env:GITHUB_ENV
         "Android platform: $platform; SDK: $env:ANDROID_HOME"
     - name: Preserve Windows PowerShell modules and record display capabilities
+      if: runner.os == 'Windows'
       shell: pwsh
       run: |
         $originalModulePath = $env:PSModulePath

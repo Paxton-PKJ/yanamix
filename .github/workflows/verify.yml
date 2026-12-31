@@ -20,8 +20,9 @@ jobs:
     uses: ./.github/workflows/_verify.yml
     with:
       allow_pr_shortcuts: true
-      # Opt one PR into the helper-runner trial without scheduling duplicate jobs.
+      # Paired Android jobs are confined to manual runs on this experiment branch.
       ubuntu_helpers: ${{ github.event_name == 'workflow_dispatch' }}
+      android_trial: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci/verify-ab-20261231' }}
 
   # A skipped job named verify could satisfy a required check. Give drafts
   # their own name based on the event, independent of the classifier output.
