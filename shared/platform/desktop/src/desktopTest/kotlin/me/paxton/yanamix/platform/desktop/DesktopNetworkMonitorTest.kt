@@ -109,10 +109,13 @@ class DesktopNetworkMonitorTest {
     fun skipsInterfaceThrowingSocketExceptionAndReportsOnlineForHealthySibling() = runTest {
         val logger = RecordingLogger()
         val failingInterface = object : NetworkInterfaceSnapshot {
+            override val name: String = "eth0"
+            override val displayName: String = "Ethernet"
             override val isUp: Boolean
                 get() = throw SocketException("interface vanished")
             override val isLoopback: Boolean = false
             override val isVirtual: Boolean = false
+            override val isPointToPoint: Boolean = false
             override val inetAddresses: Sequence<InetAddress> = emptySequence()
         }
         val healthyInterface = FakeNetworkInterface(
@@ -230,11 +233,228 @@ class DesktopNetworkMonitorTest {
         }
     }
 
+    @Test
+    fun excludesDockerWslVmHostOnlyAndVirtualTunnelAdaptersWhenNoPhysicalAdapterIsUp() = runTest {
+        val monitor = DesktopNetworkMonitor(
+            logger = RecordingLogger(),
+            pollIntervalMs = 1_000L,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            interfaceProvider = {
+                sequenceOf(
+                    FakeNetworkInterface(
+                        name = "docker0",
+                        displayName = "docker0",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        addresses = listOf(InetAddress.getByName("172.17.0.1")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "br-9f8e7d6c5b4a",
+                        displayName = "br-9f8e7d6c5b4a",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        addresses = listOf(InetAddress.getByName("172.18.0.1")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "veth1a2b3c4",
+                        displayName = "veth1a2b3c4",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        addresses = listOf(InetAddress.getByName("172.18.0.2")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "eth3",
+                        displayName = "vEthernet (WSL (Hyper-V firewall))",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        addresses = listOf(InetAddress.getByName("172.24.16.1")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "vboxnet0",
+                        displayName = "VirtualBox Host-Only Ethernet Adapter",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        addresses = listOf(InetAddress.getByName("192.168.56.1")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "vmnet8",
+                        displayName = "VMware Virtual Ethernet Adapter for VMnet8",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        addresses = listOf(InetAddress.getByName("192.168.184.1")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "virbr0",
+                        displayName = "virbr0",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        addresses = listOf(InetAddress.getByName("192.168.122.1")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "utun0",
+                        displayName = "utun0",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        isPointToPoint = true,
+                        addresses = listOf(InetAddress.getByName("10.8.0.2")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "wg0",
+                        displayName = "WireGuard Tunnel",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        isPointToPoint = true,
+                        addresses = listOf(InetAddress.getByName("10.66.66.2")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "tun0",
+                        displayName = "tun0",
+                        isUp = false,
+                        isLoopback = false,
+                        isVirtual = false,
+                        isPointToPoint = true,
+                        addresses = listOf(InetAddress.getByName("10.9.0.2")),
+                    ),
+                    FakeNetworkInterface(
+                        name = "net4",
+                        displayName = "Teredo Tunneling Pseudo-Interface",
+                        isUp = true,
+                        isLoopback = false,
+                        isVirtual = false,
+                        isPointToPoint = true,
+                        addresses = listOf(InetAddress.getByName("2001:0:9d38:6abd:1::1")),
+                    ),
+                )
+            },
+        )
+        try {
+            assertEquals(NetworkState(isOnline = false, type = NetworkType.Offline), monitor.state.value)
+        } finally {
+            monitor.close()
+        }
+    }
+
+    @Test
+    fun emitsOfflineToOnlineTransitionWhenPhysicalAdapterDropsAndReturnsAlongsideVirtualAdapters() = runTest {
+        val dockerAdapter = FakeNetworkInterface(
+            name = "docker0",
+            displayName = "docker0",
+            isUp = true,
+            isLoopback = false,
+            isVirtual = false,
+            addresses = listOf(InetAddress.getByName("172.17.0.1")),
+        )
+        val wslAdapter = FakeNetworkInterface(
+            name = "eth2",
+            displayName = "Hyper-V Virtual Ethernet Adapter",
+            isUp = true,
+            isLoopback = false,
+            isVirtual = false,
+            addresses = listOf(InetAddress.getByName("172.25.0.1")),
+        )
+        val physicalWifi = FakeNetworkInterface(
+            name = "wlan0",
+            displayName = "Intel(R) Wi-Fi 6E AX211 160MHz",
+            isUp = true,
+            isLoopback = false,
+            isVirtual = false,
+            addresses = listOf(InetAddress.getByName("192.168.1.50")),
+        )
+        var physicalConnected = true
+        val monitor = DesktopNetworkMonitor(
+            logger = RecordingLogger(),
+            pollIntervalMs = 1_000L,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            interfaceProvider = {
+                if (physicalConnected) {
+                    sequenceOf(dockerAdapter, wslAdapter, physicalWifi)
+                } else {
+                    sequenceOf(dockerAdapter, wslAdapter)
+                }
+            },
+        )
+        try {
+            assertEquals(NetworkState(isOnline = true, type = NetworkType.Other), monitor.state.value)
+
+            physicalConnected = false
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(NetworkState(isOnline = false, type = NetworkType.Offline), monitor.state.value)
+
+            physicalConnected = true
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(NetworkState(isOnline = true, type = NetworkType.Other), monitor.state.value)
+        } finally {
+            monitor.close()
+        }
+    }
+
+    @Test
+    fun keepsRealEthernetWifiAndActiveRoutedPointToPointInterfacesOnline() = runTest {
+        val candidates = listOf(
+            FakeNetworkInterface(
+                name = "enp3s0",
+                displayName = "Intel(R) Ethernet Connection (14) I219-V",
+                isUp = true,
+                isLoopback = false,
+                isVirtual = false,
+                addresses = listOf(InetAddress.getByName("192.168.10.25")),
+            ),
+            FakeNetworkInterface(
+                name = "wlo1",
+                displayName = "Wi-Fi",
+                isUp = true,
+                isLoopback = false,
+                isVirtual = false,
+                addresses = listOf(InetAddress.getByName("10.0.1.12")),
+            ),
+            FakeNetworkInterface(
+                name = "ppp0",
+                displayName = "PPPoE Uplink",
+                isUp = true,
+                isLoopback = false,
+                isVirtual = false,
+                isPointToPoint = true,
+                addresses = listOf(InetAddress.getByName("203.0.113.10")),
+            ),
+        )
+        candidates.forEach { adapter ->
+            val monitor = DesktopNetworkMonitor(
+                logger = RecordingLogger(),
+                pollIntervalMs = 1_000L,
+                dispatcher = StandardTestDispatcher(testScheduler),
+                interfaceProvider = { sequenceOf(adapter) },
+            )
+            try {
+                assertEquals(
+                    NetworkState(isOnline = true, type = NetworkType.Other),
+                    monitor.state.value,
+                    "Expected real adapter ${adapter.name} (${adapter.displayName}) to report online.",
+                )
+            } finally {
+                monitor.close()
+            }
+        }
+    }
+
     private class FakeNetworkInterface(
         override val isUp: Boolean,
         override val isLoopback: Boolean,
         override val isVirtual: Boolean,
         addresses: List<InetAddress>,
+        override val name: String? = "eth0",
+        override val displayName: String? = "Ethernet",
+        override val isPointToPoint: Boolean = false,
     ) : NetworkInterfaceSnapshot {
         override val inetAddresses: Sequence<InetAddress> = addresses.asSequence()
     }

@@ -99,6 +99,9 @@ import me.paxton.yanamix.platform.api.logging.currentPageScope
 import me.paxton.yanamix.platform.api.logging.currentTraceId
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
+import me.paxton.yanamix.platform.api.network.NetworkType
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.flow.first
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -5258,12 +5261,166 @@ class PendingOperationSynchronizerTest {
         override fun playbackReporter(session: DatasourceAuthSession): me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter? = null
     }
 
+    @Test
+    fun offlineToOnlineReconnectClearsPendingRetryBackoffAndDrainsImmediatelyWithoutBacklogFlicker() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val cache = YanamixCache(database)
+        var now = 1_000L
+        val store = PendingOperationStore(cache, clock = { now })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+
+        val requestEntered = CompletableDeferred<Unit>()
+        val requestRelease = CompletableDeferred<Unit>()
+        var blockSecondAttempt = false
+        val datasource = object : MultiServerDatasource() {
+            override suspend fun setFavorite(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+                favorite: Boolean,
+            ): DatasourceResult<Unit> {
+                if (blockSecondAttempt) {
+                    requestEntered.complete(Unit)
+                    requestRelease.await()
+                }
+                return super.setFavorite(session, ref, favorite)
+            }
+        }
+        datasource.favoriteFailures["server-1"] = DatasourceError.NetworkFailure("transient disconnect")
+
+        val monitor = ControlledNetworkMonitor(online = true)
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val observerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val backoffGate = CompletableDeferred<Unit>()
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = monitor,
+            scope = syncScope,
+            clock = { now },
+            backoffDelay = { _ -> backoffGate.await() },
+        )
+        val observer = SyncQueueObserver(
+            cache = cache,
+            blockedServers = synchronizer.blockedServers,
+            networkState = monitor.state,
+            scope = observerScope,
+            context = EmptyCoroutineContext,
+        )
+        val observedAttentions = mutableListOf<SyncAttention>()
+        val collectJob = observerScope.launch {
+            observer.state.collect { observedAttentions += it.attention }
+        }
+        try {
+            synchronizer.start()
+            testScheduler.advanceUntilIdle()
+
+            // Enqueue while online; first attempt fails transiently and enters retry backoff.
+            store.enqueue(
+                PendingOperationInput("server-1", "user-1", "media-reconnect-backoff", PendingOperationKind.SetFavorite, "true"),
+            )
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(1, datasource.favoriteCalls["server-1"])
+            val backedOff = store.pendingOperations().single()
+            assertEquals(1L, backedOff.attemptCount)
+            val backedOffNextAttempt = assertNotNull(backedOff.nextAttemptAtEpochMs)
+            assertTrue(backedOffNextAttempt > now)
+            assertEquals("NetworkFailure", backedOff.lastErrorKind)
+
+            // Online-to-online network type change must NOT clear retry backoff.
+            monitor.setOnline(true, NetworkType.Cellular)
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, datasource.favoriteCalls["server-1"])
+            assertEquals(backedOff.nextAttemptAtEpochMs, store.pendingOperations().single().nextAttemptAtEpochMs)
+
+            // Network drops offline, then reconnects before backoff expires.
+            monitor.setOnline(false, NetworkType.Offline)
+            testScheduler.advanceUntilIdle()
+
+            // Pause the retry request in-flight so we can verify SyncQueueObserver stays Backlog (no None flicker)
+            // and attemptCount / lastErrorKind were preserved across clearPendingRetryBackoff().
+            datasource.favoriteFailures.remove("server-1")
+            blockSecondAttempt = true
+            observedAttentions.clear()
+
+            monitor.setOnline(true, NetworkType.Wifi)
+            testScheduler.advanceUntilIdle()
+
+            assertTrue(requestEntered.isCompleted, "Reconnect must clear retry backoff and send immediately.")
+            val inFlightSnapshot = observer.state.first()
+            assertEquals(SyncAttention.Backlog, inFlightSnapshot.attention)
+            assertEquals(1, inFlightSnapshot.inFlightCount)
+            assertEquals("NetworkFailure", inFlightSnapshot.rows.single().lastErrorKind)
+            assertEquals(2L, inFlightSnapshot.rows.single().attemptCount)
+            assertFalse(
+                SyncAttention.None in observedAttentions,
+                "SyncQueueObserver must not flicker to None while backoff is cleared and operation retries.",
+            )
+
+            // Complete the retry and confirm the queue drains cleanly.
+            requestRelease.complete(Unit)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(2, datasource.favoriteCalls["server-1"])
+            assertTrue(store.pendingOperations().isEmpty())
+            assertEquals(SyncAttention.None, observer.state.first().attention)
+        } finally {
+            collectJob.cancel()
+            observer.close()
+            observerScope.cancel()
+            backoffGate.cancel()
+            synchronizer.stop()
+            syncScope.cancel()
+        }
+    }
+
+    @Test
+    fun reconnectClearPendingRetryBackoffPreservesBlockedRowsAndMetadata() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        var now = 1_000L
+        val store = PendingOperationStore(YanamixCache(database), clock = { now })
+
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-retry", PendingOperationKind.SetFavorite, "true"))
+        store.enqueue(PendingOperationInput("server-2", "user-2", "media-blocked", PendingOperationKind.SetFavorite, "true"))
+        val rows = store.pendingOperations()
+        val retryId = rows.first { it.entityId == "media-retry" }.id
+        val blockedId = rows.first { it.entityId == "media-blocked" }.id
+
+        store.markInFlight(retryId)
+        store.markRetry(retryId, nextAttemptAtEpochMs = 60_000L, errorKind = "NetworkFailure", errorDetail = "timeout")
+        store.markInFlight(blockedId)
+        store.markBlocked(blockedId, errorKind = "Blocked", errorDetail = "401 Unauthorized")
+
+        now = 2_000L
+        val cleared = store.clearPendingRetryBackoff()
+        assertEquals(1, cleared)
+
+        val updatedRetry = store.operationById(retryId)
+        assertNotNull(updatedRetry)
+        assertNull(updatedRetry.nextAttemptAtEpochMs)
+        assertEquals(1L, updatedRetry.attemptCount)
+        assertEquals("NetworkFailure", updatedRetry.lastErrorKind)
+        assertEquals("timeout", updatedRetry.lastErrorDetail)
+
+        val updatedBlocked = store.operationById(blockedId)
+        assertNotNull(updatedBlocked)
+        assertEquals("Blocked", updatedBlocked.lastErrorKind)
+        assertEquals("401 Unauthorized", updatedBlocked.lastErrorDetail)
+        assertEquals(1L, updatedBlocked.attemptCount)
+    }
+
     private class ControlledNetworkMonitor(online: Boolean) : NetworkMonitor {
         private val mutableState = MutableStateFlow(NetworkState(isOnline = online))
         override val state: StateFlow<NetworkState> = mutableState.asStateFlow()
 
-        fun setOnline(online: Boolean) {
-            mutableState.value = NetworkState(isOnline = online)
+        fun setOnline(online: Boolean, type: NetworkType = if (online) NetworkType.Unknown else NetworkType.Offline) {
+            mutableState.value = NetworkState(isOnline = online, type = type)
         }
     }
 

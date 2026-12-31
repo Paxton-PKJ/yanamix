@@ -133,21 +133,30 @@ class DesktopSystemSecureStorage : SecureStorage {
 }
 
 internal interface NetworkInterfaceSnapshot {
+	val name: String?
+	val displayName: String?
 	val isUp: Boolean
 	val isLoopback: Boolean
 	val isVirtual: Boolean
+	val isPointToPoint: Boolean
 	val inetAddresses: Sequence<InetAddress>
 }
 
 private fun readSystemNetworkInterfaces(): Sequence<NetworkInterfaceSnapshot>? =
 	NetworkInterface.getNetworkInterfaces()?.asSequence()?.map { networkInterface ->
 		object : NetworkInterfaceSnapshot {
+			override val name: String?
+				get() = networkInterface.name
+			override val displayName: String?
+				get() = networkInterface.displayName
 			override val isUp: Boolean
 				get() = networkInterface.isUp
 			override val isLoopback: Boolean
 				get() = networkInterface.isLoopback
 			override val isVirtual: Boolean
 				get() = networkInterface.isVirtual
+			override val isPointToPoint: Boolean
+				get() = networkInterface.isPointToPoint
 			override val inetAddresses: Sequence<InetAddress>
 				get() = networkInterface.inetAddresses?.asSequence().orEmpty()
 		}
@@ -155,6 +164,65 @@ private fun readSystemNetworkInterfaces(): Sequence<NetworkInterfaceSnapshot>? =
 
 private fun InetAddress.isUsableNetworkAddress(): Boolean =
 	!isLoopbackAddress && !isAnyLocalAddress && !isLinkLocalAddress && !isMulticastAddress
+
+private val EXCLUDED_INTERFACE_NAME_PATTERN = Regex(
+	"^(?:lo\\d*|docker\\d*|br-[0-9a-f]+|veth[0-9a-z_-]*|virbr\\d*|vmnet\\d*|vboxnet\\d*|" +
+		"vnet\\d*|vnic\\d*|cni\\d*|flannel[0-9a-z._-]*|podman\\d*|cali[0-9a-f]+|weave|" +
+		"kube-[0-9a-z._-]*|wsl\\d*|tun\\d*|tap\\d*|utun\\d*|wg\\d*|tailscale\\d*|zt[0-9a-z]*|" +
+		"teredo[0-9a-z._-]*|isatap[0-9a-z._-]*|sit\\d*|gif\\d*|stf\\d*|ip6tnl\\d*|" +
+		"dummy\\d*|awdl\\d*|llw\\d*)$",
+)
+
+private val EXCLUDED_DISPLAY_NAME_KEYWORDS = listOf(
+	"docker",
+	"vethernet",
+	"hyper-v",
+	"wsl",
+	"virtualbox",
+	"vbox",
+	"vmware",
+	"vmnet",
+	"virtual ethernet",
+	"host-only",
+	"parallels",
+	"qemu",
+	"tap-windows",
+	"wintun",
+	"wireguard",
+	"tailscale",
+	"zerotier",
+	"teredo",
+	"isatap",
+	"6to4",
+	"loopback",
+	"kernel debug",
+	"wan miniport",
+	"wi-fi direct virtual",
+	"pseudo-interface",
+	"vpn",
+)
+
+private fun isExcludedVirtualAdapter(
+	name: String?,
+	displayName: String?,
+	isPointToPoint: Boolean,
+): Boolean {
+	val normalizedName = name?.trim()?.lowercase(Locale.ROOT).orEmpty()
+	val normalizedDisplayName = displayName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+	if (normalizedName.isNotEmpty() && EXCLUDED_INTERFACE_NAME_PATTERN.matches(normalizedName)) {
+		return true
+	}
+	if (normalizedDisplayName.isNotEmpty() &&
+		EXCLUDED_DISPLAY_NAME_KEYWORDS.any { keyword -> normalizedDisplayName.contains(keyword) }
+	) {
+		return true
+	}
+	// Exclude unnamed point-to-point tunnel adapters while allowing named active routed uplinks (e.g. ppp0).
+	if (isPointToPoint && normalizedName.isEmpty() && normalizedDisplayName.isEmpty()) {
+		return true
+	}
+	return false
+}
 
 class DesktopNetworkMonitor internal constructor(
 	private val logger: AppLogger? = null,
@@ -223,6 +291,11 @@ class DesktopNetworkMonitor internal constructor(
 			networkInterface.isUp &&
 				!networkInterface.isLoopback &&
 				!networkInterface.isVirtual &&
+				!isExcludedVirtualAdapter(
+					name = networkInterface.name,
+					displayName = networkInterface.displayName,
+					isPointToPoint = networkInterface.isPointToPoint,
+				) &&
 				networkInterface.inetAddresses.any(InetAddress::isUsableNetworkAddress)
 		} catch (e: SocketException) {
 			logInterfaceQueryFailure("Failed to inspect network interface; skipping interface.", e)
