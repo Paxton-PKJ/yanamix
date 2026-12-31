@@ -1,0 +1,124 @@
+package me.paxton.yanamix.platform.desktop
+
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DesktopSystemAppearanceProviderTest {
+    @Test
+    fun pollsDarkThemeAndAccentColorChangesOnConfiguredInterval() = runTest {
+        var darkTheme = false
+        var accentColor: Long? = 0xFF112233L
+        val provider = DesktopSystemAppearanceProvider(
+            logger = RecordingLogger(),
+            pollIntervalMs = 1_000L,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            darkThemeReader = { darkTheme },
+            accentColorReader = { accentColor },
+        )
+        try {
+            assertFalse(provider.isSystemInDarkTheme.value)
+            assertEquals(0xFF112233L, provider.systemAccentColorArgb.value)
+
+            runCurrent()
+            darkTheme = true
+            accentColor = 0xFF445566L
+
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertTrue(provider.isSystemInDarkTheme.value)
+            assertEquals(0xFF445566L, provider.systemAccentColorArgb.value)
+        } finally {
+            provider.close()
+        }
+    }
+
+    @Test
+    fun monitorScopeLogsUncaughtFailureAndClosesCleanlyOnCancellation() = runTest {
+        val logger = RecordingLogger()
+        val provider = DesktopSystemAppearanceProvider(
+            logger = logger,
+            pollIntervalMs = 1_000L,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            darkThemeReader = { false },
+            accentColorReader = { null },
+        )
+        val siblingStarted = CompletableDeferred<Unit>()
+        val siblingCancelled = CompletableDeferred<Unit>()
+        try {
+            provider.monitorScope.launch {
+                siblingStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    siblingCancelled.complete(Unit)
+                }
+            }
+            provider.monitorScope.launch {
+                throw IllegalStateException("boom in DesktopSystemAppearanceProvider monitorScope")
+            }
+            runCurrent()
+
+            assertTrue(siblingStarted.isCompleted)
+            assertFalse(siblingCancelled.isCompleted, "Sibling coroutine must stay active on SupervisorJob scope.")
+            assertTrue(
+                logger.entries.any {
+                    it.level == LogLevel.Error &&
+                        it.tag == "DesktopSystemAppearanceProvider" &&
+                        it.cause is IllegalStateException
+                },
+                "Uncaught failure on monitorScope must be logged via AppLogger at Error level.",
+            )
+
+            val errorsBeforeClose = logger.entries.count { it.level == LogLevel.Error }
+            provider.close()
+            runCurrent()
+            assertTrue(siblingCancelled.isCompleted, "close() must cancel active coroutines cleanly.")
+            assertEquals(
+                errorsBeforeClose,
+                logger.entries.count { it.level == LogLevel.Error },
+                "CancellationException from close() must not be logged as an error.",
+            )
+            assertFalse(logger.entries.any { it.cause is CancellationException })
+        } finally {
+            provider.close()
+        }
+    }
+
+    private data class RecordedLog(
+        val level: LogLevel,
+        val tag: String,
+        val message: String,
+        val cause: Throwable?,
+        val context: LogContext?,
+    )
+
+    private class RecordingLogger : AppLogger {
+        val entries = CopyOnWriteArrayList<RecordedLog>()
+
+        override fun log(
+            level: LogLevel,
+            tag: String,
+            message: String,
+            cause: Throwable?,
+            context: LogContext?,
+        ) {
+            entries += RecordedLog(level, tag, message, cause, context)
+        }
+    }
+}

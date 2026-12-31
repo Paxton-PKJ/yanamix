@@ -10,6 +10,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -62,7 +64,15 @@ class PendingOperationSynchronizer(
     private val backoffDelay: suspend (Duration) -> Unit = { duration -> delay(duration) },
     private val logger: AppLogger? = null,
     private val dataChangeBus: DataChangeBus? = null,
+    private val maxConcurrentBucketDrains: Int = DEFAULT_MAX_CONCURRENT_BUCKET_DRAINS,
 ) {
+    init {
+        require(maxConcurrentBucketDrains > 0) {
+            "maxConcurrentBucketDrains must be positive, was $maxConcurrentBucketDrains"
+        }
+    }
+
+    private val bucketDrainSemaphore = Semaphore(maxConcurrentBucketDrains)
     constructor(
         store: PendingOperationStore,
         datasource: MediaDatasource,
@@ -143,6 +153,15 @@ class PendingOperationSynchronizer(
      * currently logged-in user's actions, badge, or sync-center group.
      */
     val blockedServers: StateFlow<Set<String>> = authBlocks.blockedServers
+
+    companion object {
+        /**
+         * Default concurrent bucket drain limit, matching OkHttp's standard
+         * `Dispatcher.maxRequestsPerHost` baseline while keeping UI/image HTTP
+         * dispatcher concurrency unbounded.
+         */
+        const val DEFAULT_MAX_CONCURRENT_BUCKET_DRAINS: Int = 5
+    }
 
     fun close() {
         scope.cancel()
@@ -377,34 +396,36 @@ class PendingOperationSynchronizer(
         coroutineScope {
             buckets.forEach { bucket ->
                 launch {
-                    try {
-                        store.drainBucketClaimed(bucket.serverId, bucket.userId, bucket.entityId, executor::process)
-                    } catch (e: PendingOperationCommitException) {
-                        // P5p.5a（ADR-0068 v1.13）：单条操作落库失败——异常已中断该桶的循环
-                        // （停桶，与 Retry 停桶同形态，不改 FIFO）；其它桶继续。行保持 InFlight，
-                        // 下一次唤醒经 recoverInFlight 重置后重发（HTTP 幂等）。
-                        val commitError = DomainError.StorageFailure(
-                            e.cause?.message ?: e.message ?: "Queued operation commit failed.",
-                        )
-                        if (e.operation.kind == PendingOperationKind.ReportStop) {
-                            stopConfirmations.publishStopOutcome(
-                                e.operation,
-                                StopConfirmationOutcome.NotConfirmed(commitError),
+                    bucketDrainSemaphore.withPermit {
+                        try {
+                            store.drainBucketClaimed(bucket.serverId, bucket.userId, bucket.entityId, executor::process)
+                        } catch (e: PendingOperationCommitException) {
+                            // P5p.5a（ADR-0068 v1.13）：单条操作落库失败——异常已中断该桶的循环
+                            // （停桶，与 Retry 停桶同形态，不改 FIFO）；其它桶继续。行保持 InFlight，
+                            // 下一次唤醒经 recoverInFlight 重置后重发（HTTP 幂等）。
+                            val commitError = DomainError.StorageFailure(
+                                e.cause?.message ?: e.message ?: "Queued operation commit failed.",
                             )
-                        }
-                        // An earlier operation's commit failure also stops this bucket; fail any
-                        // queued ReportStop in the same bucket so natural completion does not hang.
-                        store.pendingByBucket(bucket.serverId, bucket.userId, bucket.entityId)
-                            .filter { it.kind == PendingOperationKind.ReportStop }
-                            .forEach { stopOp ->
+                            if (e.operation.kind == PendingOperationKind.ReportStop) {
                                 stopConfirmations.publishStopOutcome(
-                                    stopOp,
+                                    e.operation,
                                     StopConfirmationOutcome.NotConfirmed(commitError),
                                 )
                             }
-                        executor.logCommitFailed(e.operation, e.cause ?: e)
-                    } finally {
-                        bucketDrainSignals.tryEmit(Unit)
+                            // An earlier operation's commit failure also stops this bucket; fail any
+                            // queued ReportStop in the same bucket so natural completion does not hang.
+                            store.pendingByBucket(bucket.serverId, bucket.userId, bucket.entityId)
+                                .filter { it.kind == PendingOperationKind.ReportStop }
+                                .forEach { stopOp ->
+                                    stopConfirmations.publishStopOutcome(
+                                        stopOp,
+                                        StopConfirmationOutcome.NotConfirmed(commitError),
+                                    )
+                                }
+                            executor.logCommitFailed(e.operation, e.cause ?: e)
+                        } finally {
+                            bucketDrainSignals.tryEmit(Unit)
+                        }
                     }
                 }
             }

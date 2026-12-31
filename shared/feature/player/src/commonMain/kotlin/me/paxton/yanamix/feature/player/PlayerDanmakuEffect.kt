@@ -3,13 +3,18 @@ package me.paxton.yanamix.feature.player
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -139,8 +144,8 @@ internal fun rememberPlayerDanmakuController(
     // 为什么要在此单独绑定：播放器是覆盖层、不入标签栈，其协程来自 rememberCoroutineScope() 而非
     // 壳层 entryHolder 作用域，拿不到那条自动注入路径。
     val playerPageScope = rememberCoroutineScope()
-    val coroutineScope = remember(playerPageScope) {
-        CoroutineScope(playerPageScope.coroutineContext + pageScopeContextElement(PlayerPageScope))
+    val coroutineScope = remember(playerPageScope, logger) {
+        PlayerDanmakuScope(playerPageScope, logger)
     }
 
     // 弹幕装载归属协调器：把自动匹配 / 手动绑定 / 重新匹配 / 手动选集统一成单一「当前有效请求」，用媒体身份
@@ -148,7 +153,16 @@ internal fun rememberPlayerDanmakuController(
     // 均为结构化相等，故相同媒体的普通重组不改变 key、不触发重载。
     val mediaIdentity = media?.let { DanmakuMediaIdentity(it, mediaRef) }
     val playbackClock = remember(player, danmakuState) { PlayerDanmakuPlaybackClock(danmakuState) }
-    val danmakuLoader = remember(coroutineScope, danmakuState, panelState, danmakuUseCase, settingsRepository, playbackClock, reportWriteFailure) {
+    val danmakuLoader = remember(
+        coroutineScope,
+        danmakuState,
+        panelState,
+        danmakuUseCase,
+        settingsRepository,
+        playbackClock,
+        reportWriteFailure,
+        reportReadFailure,
+    ) {
         PlayerDanmakuLoader(
             scope = coroutineScope,
             useCase = danmakuUseCase,
@@ -158,6 +172,7 @@ internal fun rememberPlayerDanmakuController(
             logger = logger,
             currentPlaybackPositionMs = { playbackClock.latestPositionMs },
             onSettingsWriteFailure = reportWriteFailure,
+            onSettingsReadFailure = reportReadFailure,
         )
     }
     // 媒体身份进入/变化、或弹幕总开关 enabled 变化时触发装载。key 含 enabled：false→true 会为**当前媒体**
@@ -233,46 +248,14 @@ internal fun rememberPlayerDanmakuController(
     val onRematch: () -> Unit = { danmakuLoader.rematch() }
 
     val onManualSearch: (String) -> Unit = { keyword ->
-        if (keyword.isNotBlank()) {
-            panelState.beginManualSearch()
-            coroutineScope.launch {
-                // 带上当前播放媒体的季/集，让手动搜索结果打分能区分「哪一集更贴近当前播放集」，
-                // 而非仅按番名相似度（同一番剧每集恒为满分）。仅关键词由用户输入替换。
-                val episode = media?.episodeContext?.current
-                val query = DanmakuSearchQuery(
-                    title = keyword,
-                    season = episode?.seasonNumber,
-                    episode = episode?.episodeNumber,
-                    // 父剧首播年份（ADR-0033 §13），让手动搜索结果也能用年份维度区分同名不同年。
-                    year = media?.episodeContext?.seriesYear,
-                    duration = media?.duration,
-                )
-                // 包一层 trace：使用例层的「手动搜索弹幕」日志、各源的 HTTP 请求子节点与下面的 UI 层
-                // 失败日志聚成一个操作节点（此前 UI 侧失败只更新面板状态、完全不记日志）。
-                try {
-                    withNewTrace {
-                        when (val result = danmakuUseCase.search(query)) {
-                            is DomainResult.Success -> {
-                                // search 已返回按源分组的 DanmakuSourceSearchResult（ADR-0032），直接填充面板。
-                                panelState.manualSearchSuccess(result.value)
-                            }
-                            is DomainResult.Failure -> {
-                                panelState.manualSearchFailure(presentManualSearchFailure(result.error))
-                                logger?.log(
-                                    LogLevel.Warning,
-                                    TAG,
-                                    "手动搜索弹幕失败: keyword='$keyword', ${result.error.message}",
-                                    context = danmakuUiLogContext(),
-                                )
-                            }
-                        }
-                    }
-                } catch (cancellation: CancellationException) {
-                    panelState.cancelManualSearch()
-                    throw cancellation
-                }
-            }
-        }
+        launchPlayerDanmakuManualSearch(
+            scope = coroutineScope,
+            media = media,
+            keyword = keyword,
+            danmakuUseCase = danmakuUseCase,
+            panelState = panelState,
+            logger = logger,
+        )
     }
 
     // 手动选集数量加载协调器：按当前搜索代数与激活源 Tab 作用域管理在途协程，使用有界并发信号量（默认 4）
@@ -437,6 +420,115 @@ internal suspend fun collectPlayerDanmakuEvents(
 }
 
 internal fun danmakuUiLogContext(): LogContext = LogContext(domain = LogDomain.Danmaku)
+
+/**
+ * 播放器弹幕编排的受监督子作用域：以 `SupervisorJob` 隔离单条装载/搜索/计数/设置写入异常，
+ * 避免单个子协程异常取消整个播放器会话的弹幕能力；同时实现 [RememberObserver]，在退出组合或
+ * 组合被放弃时主动取消子作用域与全部在途弹幕协程（与 `OwnedAppScope` 生命周期契约一致）。
+ */
+internal class PlayerDanmakuScope(
+    parent: CoroutineScope,
+    private val logger: AppLogger? = null,
+) : CoroutineScope, RememberObserver {
+    private val job = SupervisorJob(parent.coroutineContext[Job])
+    private val exceptionHandler = CoroutineExceptionHandler { _, failure ->
+        if (failure !is CancellationException) {
+            logSanitizedDanmakuUnhandledException(logger, failure)
+        }
+    }
+
+    override val coroutineContext: CoroutineContext = parent.coroutineContext + job +
+        pageScopeContextElement(PlayerPageScope) + exceptionHandler
+
+    fun close() {
+        job.cancel()
+    }
+
+    override fun onRemembered() = Unit
+    override fun onForgotten() = close()
+    override fun onAbandoned() = close()
+}
+
+internal fun logSanitizedDanmakuUnhandledException(
+    logger: AppLogger?,
+    error: Throwable,
+) {
+    if (logger == null) return
+    val detail = formatSanitizedDanmakuThrowableDetail(error)
+    logger.log(
+        level = LogLevel.Error,
+        tag = TAG,
+        message = "弹幕协程未捕获异常 ($detail)",
+        cause = null,
+        context = danmakuUiLogContext(),
+    )
+}
+
+internal fun launchPlayerDanmakuManualSearch(
+    scope: CoroutineScope,
+    media: PlayerMedia?,
+    keyword: String,
+    danmakuUseCase: DanmakuUseCase,
+    panelState: DanmakuPanelState,
+    logger: AppLogger?,
+) {
+    if (keyword.isBlank()) return
+    panelState.beginManualSearch()
+    scope.launch {
+        // 带上当前播放媒体的季/集，让手动搜索结果打分能区分「哪一集更贴近当前播放集」，
+        // 而非仅按番名相似度（同一番剧每集恒为满分）。仅关键词由用户输入替换。
+        val episode = media?.episodeContext?.current
+        val query = DanmakuSearchQuery(
+            title = keyword,
+            season = episode?.seasonNumber,
+            episode = episode?.episodeNumber,
+            // 父剧首播年份（ADR-0033 §13），让手动搜索结果也能用年份维度区分同名不同年。
+            year = media?.episodeContext?.seriesYear,
+            duration = media?.duration,
+        )
+        // 包一层 trace：使用例层的「手动搜索弹幕」日志、各源的 HTTP 请求子节点与下面的 UI 层
+        // 失败日志聚成一个操作节点（此前 UI 侧失败只更新面板状态、完全不记日志）。
+        try {
+            withNewTrace {
+                when (val result = danmakuUseCase.search(query)) {
+                    is DomainResult.Success -> {
+                        // search 已返回按源分组的 DanmakuSourceSearchResult（ADR-0032），直接填充面板。
+                        panelState.manualSearchSuccess(result.value)
+                    }
+                    is DomainResult.Failure -> {
+                        panelState.manualSearchFailure(presentManualSearchFailure(result.error))
+                        logger?.log(
+                            LogLevel.Warning,
+                            TAG,
+                            "手动搜索弹幕失败: keyword='$keyword', ${result.error.message}",
+                            context = danmakuUiLogContext(),
+                        )
+                    }
+                }
+            }
+        } catch (cancellation: CancellationException) {
+            panelState.cancelManualSearch()
+            throw cancellation
+        } catch (error: Throwable) {
+            val detail = formatSanitizedDanmakuThrowableDetail(error)
+            panelState.manualSearchFailure(
+                presentManualSearchFailure(
+                    DomainError.ExternalFailure(
+                        message = detail,
+                        cause = error::class.simpleName,
+                    ),
+                ),
+            )
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "手动搜索弹幕异常 ($detail)",
+                cause = null,
+                context = danmakuUiLogContext(),
+            )
+        }
+    }
+}
 
 /**
  * 将手动搜索的 [DomainError] 映射为安全本地化的用户可见文案，不透传原始异常/地址文本，

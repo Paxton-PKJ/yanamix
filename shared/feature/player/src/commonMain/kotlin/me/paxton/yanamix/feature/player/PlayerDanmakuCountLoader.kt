@@ -178,6 +178,18 @@ internal class PlayerDanmakuCountLoader(
                         }
                     }
                     throw cancellation
+                } catch (error: Throwable) {
+                    if (isCurrentTab(generation, tabEpoch)) {
+                        val detail = formatSanitizedDanmakuThrowableDetail(error)
+                        logger?.log(
+                            LogLevel.Warning,
+                            TAG,
+                            "弹幕数量拉取异常: providerId=${match.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(match.episodeId)} ($detail)",
+                            cause = null,
+                            context = danmakuUiLogContext(),
+                        )
+                        enqueueResult(generation, tabEpoch, key, DanmakuCountState.Failed)
+                    }
                 } finally {
                     activeJobs.remove(job)
                 }

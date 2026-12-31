@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Shared JVM file operations; each platform retains ownership of its directories and initialization. */
-abstract class JvmAppFileSystem : AppFileSystem {
+abstract class JvmAppFileSystem(
+    private val atomicFileWriter: AtomicFileWriter = AtomicFileWriter.Default,
+) : AppFileSystem {
     override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {
         file.toFile().exists()
     }
@@ -17,7 +19,7 @@ abstract class JvmAppFileSystem : AppFileSystem {
     override suspend fun writeBytes(file: FileRef, bytes: ByteArray) = withContext(Dispatchers.IO) {
         val target = file.toFile()
         target.parentFile?.ensureDirectory()
-        target.writeBytes(bytes)
+        atomicFileWriter.writeBytes(target, bytes)
     }
 
     override suspend fun delete(file: FileRef) = withContext(Dispatchers.IO) {

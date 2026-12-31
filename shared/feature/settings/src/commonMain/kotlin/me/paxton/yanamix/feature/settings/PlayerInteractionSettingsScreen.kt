@@ -42,7 +42,7 @@ import me.paxton.yanamix.ui.strings.appStringResource
 @Composable
 fun PlayerInteractionSettingsScreen(
     config: PlayerInteractionConfig,
-    onConfigChange: (PlayerInteractionConfig) -> Unit,
+    onConfigChange: ((PlayerInteractionConfig) -> PlayerInteractionConfig) -> Unit,
 ) {
     val isTouch = LocalInputProfile.current == InputProfile.Touch
 
@@ -68,7 +68,7 @@ fun PlayerInteractionSettingsScreen(
                             title = appStringResource(AppStrings.interaction_brightness_gesture_title),
                             summary = appStringResource(AppStrings.interaction_brightness_gesture_summary),
                             checked = config.brightnessGestureEnabled,
-                            onCheckedChange = { onConfigChange(config.copy(brightnessGestureEnabled = it)) },
+                            onCheckedChange = { enabled -> onConfigChange { it.copy(brightnessGestureEnabled = enabled) } },
                             contentPadding = pad,
                         )
                     }
@@ -77,7 +77,7 @@ fun PlayerInteractionSettingsScreen(
                             title = appStringResource(AppStrings.interaction_volume_gesture_title),
                             summary = appStringResource(AppStrings.interaction_volume_gesture_summary),
                             checked = config.volumeGestureEnabled,
-                            onCheckedChange = { onConfigChange(config.copy(volumeGestureEnabled = it)) },
+                            onCheckedChange = { enabled -> onConfigChange { it.copy(volumeGestureEnabled = enabled) } },
                             contentPadding = pad,
                         )
                     }
@@ -86,7 +86,7 @@ fun PlayerInteractionSettingsScreen(
                             title = appStringResource(AppStrings.interaction_seek_gesture_title),
                             summary = appStringResource(AppStrings.interaction_seek_gesture_summary),
                             checked = config.seekGestureEnabled,
-                            onCheckedChange = { onConfigChange(config.copy(seekGestureEnabled = it)) },
+                            onCheckedChange = { enabled -> onConfigChange { it.copy(seekGestureEnabled = enabled) } },
                             contentPadding = pad,
                         )
                     }
@@ -103,7 +103,7 @@ fun PlayerInteractionSettingsScreen(
                         title = appStringResource(AppStrings.interaction_buffer_speed_title),
                         summary = appStringResource(AppStrings.interaction_buffer_speed_summary),
                         checked = config.showBufferSpeed,
-                        onCheckedChange = { onConfigChange(config.copy(showBufferSpeed = it)) },
+                        onCheckedChange = { enabled -> onConfigChange { it.copy(showBufferSpeed = enabled) } },
                         contentPadding = pad,
                     )
                 }
@@ -112,7 +112,7 @@ fun PlayerInteractionSettingsScreen(
                         title = appStringResource(AppStrings.interaction_system_time_title),
                         summary = appStringResource(AppStrings.interaction_system_time_summary),
                         checked = config.showSystemTime,
-                        onCheckedChange = { onConfigChange(config.copy(showSystemTime = it)) },
+                        onCheckedChange = { enabled -> onConfigChange { it.copy(showSystemTime = enabled) } },
                         contentPadding = pad,
                     )
                 }
@@ -123,7 +123,7 @@ fun PlayerInteractionSettingsScreen(
                             title = appStringResource(AppStrings.interaction_battery_title),
                             summary = appStringResource(AppStrings.interaction_battery_summary),
                             checked = config.showBattery,
-                            onCheckedChange = { onConfigChange(config.copy(showBattery = it)) },
+                            onCheckedChange = { enabled -> onConfigChange { it.copy(showBattery = enabled) } },
                             contentPadding = pad,
                         )
                     }
@@ -133,7 +133,7 @@ fun PlayerInteractionSettingsScreen(
                         title = appStringResource(AppStrings.interaction_title_logo_title),
                         summary = appStringResource(AppStrings.interaction_title_logo_summary),
                         checked = config.showLogo,
-                        onCheckedChange = { onConfigChange(config.copy(showLogo = it)) },
+                        onCheckedChange = { enabled -> onConfigChange { it.copy(showLogo = enabled) } },
                         contentPadding = pad,
                     )
                 }
@@ -145,7 +145,7 @@ fun PlayerInteractionSettingsScreen(
                             title = appStringResource(AppStrings.interaction_seek_preview_title),
                             summary = appStringResource(AppStrings.interaction_seek_preview_summary),
                             checked = config.showSeekPreviewThumbnails,
-                            onCheckedChange = { onConfigChange(config.copy(showSeekPreviewThumbnails = it)) },
+                            onCheckedChange = { enabled -> onConfigChange { it.copy(showSeekPreviewThumbnails = enabled) } },
                             contentPadding = pad,
                         )
                     }
@@ -163,7 +163,7 @@ fun PlayerInteractionSettingsScreen(
                             title = appStringResource(AppStrings.interaction_long_press_title),
                             summary = appStringResource(AppStrings.interaction_long_press_summary),
                             checked = config.longPressSpeedEnabled,
-                            onCheckedChange = { onConfigChange(config.copy(longPressSpeedEnabled = it)) },
+                            onCheckedChange = { enabled -> onConfigChange { it.copy(longPressSpeedEnabled = enabled) } },
                             contentPadding = pad,
                         )
                     }
@@ -171,7 +171,7 @@ fun PlayerInteractionSettingsScreen(
                         InteractionMultiplierRow(
                             multiplier = config.longPressSpeedMultiplier,
                             enabled = config.longPressSpeedEnabled,
-                            onMultiplierChange = { onConfigChange(config.copy(longPressSpeedMultiplier = it)) },
+                            onMultiplierChange = { value -> onConfigChange { it.copy(longPressSpeedMultiplier = value) } },
                             contentPadding = pad,
                         )
                     }
@@ -180,7 +180,7 @@ fun PlayerInteractionSettingsScreen(
                             title = appStringResource(AppStrings.interaction_long_press_slide_title),
                             summary = appStringResource(AppStrings.interaction_long_press_slide_summary),
                             checked = config.longPressSlideAdjustEnabled,
-                            onCheckedChange = { onConfigChange(config.copy(longPressSlideAdjustEnabled = it)) },
+                            onCheckedChange = { enabled -> onConfigChange { it.copy(longPressSlideAdjustEnabled = enabled) } },
                             enabled = config.longPressSpeedEnabled,
                             contentPadding = pad,
                         )

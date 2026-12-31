@@ -22,6 +22,7 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.retry.RetryBackoffSpec
+import me.paxton.yanamix.domain.retry.isTransientHttpStatus
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -927,7 +928,7 @@ private fun PendingOperationDisposition.logLevel(): LogLevel = when (this) {
 
 private fun DomainError.isTransientSyncFailure(): Boolean = when (this) {
     is DomainError.NetworkFailure -> true
-    is DomainError.ResponseFailure -> statusCode != null && statusCode in 500..599
+    is DomainError.ResponseFailure -> statusCode?.isTransientHttpStatus() == true
     else -> false
 }
 

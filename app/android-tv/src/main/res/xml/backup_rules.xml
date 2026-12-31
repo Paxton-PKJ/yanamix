@@ -2,4 +2,7 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="yanamix_tokens_encrypted.xml" />
     <exclude domain="sharedpref" path="yanamix_secure_storage_encrypted.xml" />
+    <exclude domain="sharedpref" path="yanamix_settings.xml" />
+    <exclude domain="file" path="logs" />
+    <exclude domain="file" path="database" />
 </full-backup-content>
