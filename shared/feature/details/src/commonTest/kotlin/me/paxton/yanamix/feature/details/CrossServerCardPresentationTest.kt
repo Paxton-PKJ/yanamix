@@ -213,6 +213,68 @@ class CrossServerCardPresentationTest {
         assertEquals(CrossServerCardStatusKind.Unavailable, presentation.statusKind)
     }
 
+    @Test
+    fun partialCheckingStateKeepsCompletedCardsReadyWhileSiblingIsChecking() = runTest {
+        val checkingSibling = match("checking-sibling")
+        val missingSibling = match("missing-sibling")
+        val quality = EpisodeQualitySummary(
+            sourceId = "source",
+            delivery = EpisodeMediaDelivery.Direct,
+            width = 1920,
+            height = 1080,
+            videoCodec = "hevc",
+        )
+        val evaluationState = CrossServerEpisodeEvaluationState.Checking(
+            sourceEpisodeRef = sourceRef,
+            seasonNumber = 2,
+            episodeNumber = 5,
+            checkingMatchRefs = setOf(checkingSibling.ref),
+            evaluation = CrossServerEpisodeEvaluation(
+                sourceEpisodeRef = sourceRef,
+                candidates = listOf(
+                    CrossServerEpisodeCandidate(
+                        match = other,
+                        episodeRef = otherEpisodeRef,
+                        seasonNumber = 2,
+                        episodeNumber = 5,
+                        availability = CrossServerEpisodeAvailability.Available(quality),
+                    ),
+                    CrossServerEpisodeCandidate(
+                        match = missingSibling,
+                        episodeRef = null,
+                        seasonNumber = 2,
+                        episodeNumber = 5,
+                        availability = CrossServerEpisodeAvailability.Unavailable(
+                            CrossServerEpisodeUnavailableReason.MissingEpisode,
+                        ),
+                    ),
+                ),
+                recommendedServerId = other.server.id,
+                recommendedEpisodeRef = otherEpisodeRef,
+                recommendationReason = EpisodeRecommendationReason.OnlyAvailable,
+            ),
+        )
+
+        val lang = AppDisplayLanguage.SimplifiedChinese
+        val readyPresentation = crossServerCardPresentation(other, evaluationState)
+        assertEquals("S02E05", readyPresentation.episodeLabel)
+        assertEquals("可用", readyPresentation.status?.resolve(lang))
+        assertNull(readyPresentation.statusKind)
+        assertEquals("可直放", readyPresentation.deliveryLabel?.resolve(lang))
+        assertTrue(readyPresentation.isRecommended)
+        assertEquals(2, readyPresentation.mediaInfoRows.size)
+
+        val checkingPresentation = crossServerCardPresentation(checkingSibling, evaluationState)
+        assertEquals("S02E05", checkingPresentation.episodeLabel)
+        assertEquals("正在检测", checkingPresentation.status?.resolve(lang))
+        assertEquals(CrossServerCardStatusKind.Checking, checkingPresentation.statusKind)
+        assertFalse(checkingPresentation.isRecommended)
+
+        val missingPresentation = crossServerCardPresentation(missingSibling, evaluationState)
+        assertEquals("缺少该集", missingPresentation.status?.resolve(lang))
+        assertEquals(CrossServerCardStatusKind.Unavailable, missingPresentation.statusKind)
+    }
+
     private fun readyState(
         availability: CrossServerEpisodeAvailability,
         recommended: Boolean = false,
