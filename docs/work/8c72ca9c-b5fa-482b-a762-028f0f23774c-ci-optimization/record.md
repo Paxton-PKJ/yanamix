@@ -107,3 +107,35 @@
 上节 #64 的兄弟请求取消断言与 #68 的 JFR/QPC 断言在本次所有运行中均执行并通过。未修改断言，也未证明先前失败已经解决。草稿与转正式事件、取消过期版本、实际 PR 编号选择 Ubuntu、合并后的行为仍未在线验收。
 
 核对每次运行的提交、检出树和 5 份产物的 GitHub SHA-256。35 份 ZIP、作业及摘要共涵盖 3,369 份 XML。本机保留在工作树内忽略目录 `docs/.private-archives/ci/8c72ca9c-b5fa-482b-a762-028f0f23774c/20261231/<run_id>/`，其中 `artifact-identities.json` 列出产物编号和校验值，`jobs.json` 与 `metrics.json` 保留分步时间和复核结果。原件不随克隆交付，GitHub 上的可用性受保留期限限制。
+
+## 2026-12-31 Android 在 Windows 和 Ubuntu 上的同提交对照
+
+**建议保留当前默认运行器。** Ubuntu 能完成本次 Android 验证，三组的任务、测试和 APK 内容比对结果一致，但现有缓存条件下未显示出稳定的耗时收益。本轮只验证独立实验分支，不变更项目的日常 Gradle 约定。
+
+### 试验范围与首轮反证
+
+维护者同意继续验证 Android 在 Ubuntu 上的表现。仅在 `ci/verify-ab-20261231` 的手动事件启用[实验矩阵](https://github.com/Paxton-PKJ/yanamix/blob/daf985b70b8c8ab7cceac3e2c8a0c902ff949438/.github/workflows/_verify.yml)。每份 PR 的业务与测试输入保持前表合并树的版本，同次运行并行执行 Windows 桌面、Ubuntu Android 和 Windows Android 对照。两端 Android 都使用 Corretto 21、Android SDK 37.0、同版 wrapper 和相同 Gradle 任务参数。对照产物单独命名，双端比较只读取 Windows 桌面和 Ubuntu Android 报告。没有发布或上传 APK。
+
+[首次 #63 运行 52912940997](https://github.com/Paxton-PKJ/yanamix/actions/runs/52912940997) 的两端 Android Gradle 均退出 0，各 846 个任务和 72 个用例的原始结果一致。Windows 对照实际写入 `ci-reports/android/`，上传却读取 `ci-reports/android-windows/`，导致缺少摘要，最终检查如实失败。保留该次原始证据，未补造摘要。[修订 daf985b7](https://github.com/Paxton-PKJ/yanamix/commit/daf985b70b8c8ab7cceac3e2c8a0c902ff949438) 统一读写路径并增加检查，另加 DEX 逐类核对。修订前未执行同等探测，因而不并入下表。
+
+### 修订后实测
+
+以下各列均为 Windows → Ubuntu，单位为秒。作业总时间从作业开始到结束，包含环境、Gradle、实验专用摘要生成、报告和上传。Gradle 列只计 `Run full Gradle regression` 步骤。三次运行均为首次尝试，双端回归与最终检查均成功。
+
+| 样本及运行 | 实验提交 | 环境准备 | Gradle | 摘要生成 | Android 作业总时间 | 桌面作业 |
+|---|---|---:|---:|---:|---:|---:|
+| [#63 · 52914591722](https://github.com/Paxton-PKJ/yanamix/actions/runs/52914591722) | `daf985b7` | 30 → 10 | 379 → 403 | 68 → 50 | 505 → 479 | 523 |
+| [#64 · 52915967532](https://github.com/Paxton-PKJ/yanamix/actions/runs/52915967532) | `f9072355` | 30 → 11 | 297 → 441 | 45 → 50 | 399 → 519 | 541 |
+| [#68 · 52916050344](https://github.com/Paxton-PKJ/yanamix/actions/runs/52916050344) | `ef990157` | 35 → 10 | 370 → 418 | 67 → 50 | 502 → 494 | 501 |
+| 合计 | | 95 → 31 | 1046 → 1262 | 180 → 150 | 1406 → 1492 | 1565 |
+
+- Ubuntu 的 Android 作业累计多 86 秒（+6.1%），Gradle 三组均更慢，累计多 216 秒（+20.7%）。实验专用摘要生成也有成本，不能把作业总时间直接外推到常规 CI。
+- Windows 三次均从已有 Gradle 用户目录恢复依赖，Ubuntu 三次均显示 `Gradle User Home cache not found`。手动验证保持缓存只读，两端均强制重新执行任务并禁用构建结果缓存。此结果反映当前仓库实际条件，无法单独归因于操作系统。后续比较需控制依赖缓存冷热状态。
+- #63 和 #64 的桌面回归均晚于两个 Android 作业完成。#68 的 Windows Android 作业只比桌面晚 2 秒结束。按本轮完成顺序，替换 Android 运行器对等待全部回归结束的影响有限。未实测移除对照作业后的完整流水线用时。
+
+### 结果与可复查范围
+
+- 每组 Android 两端 846 个 Gradle 任务和状态相同，8 份 XML 中 72 个测试身份、次数及结果相同，无失败或跳过。Gradle 退出码、日志、XML 和报告一致。43 个模块的配置模型中有 42 处依赖差异，逐项核对均为桌面配置按宿主选择的 Compose 库，Android 配置及直接依赖未见差异。
+- 两端手机与 TV 的规范化合并清单均匹配。手机 APK 各含 421 个文件，TV 各含 422 个文件，每个 APK 的 8 个原生库均按路径及 SHA-256 匹配。在 21 个 DEX 中，仅 `classes2.dex` 至 `classes8.dex` 的文件编号发生循环移位。Windows 中的 2–7 依次对应 Ubuntu 的 3–8，8 对应 2，按此映射全部文件内容摘要一致。
+- [逐类核对工具](https://github.com/Paxton-PKJ/yanamix/blob/daf985b70b8c8ab7cceac3e2c8a0c902ff949438/tools/ci/AndroidDexProbe.java)使用各端 SDK 自带的 baksmali。每个 APK 中 #63 和 #68 各有 46,497 个类，#64 有 46,501 个类。每对有 3,010 个类的 DEX 编号不同，没有类增删，保留和剔除调试信息后按类比较均无内容摘要差异。没有证明 APK 整包逐字节相同，也未验证真机、发行签名或安装升级。
+- 四次运行的 27 份 ZIP 均按 GitHub SHA-256 核对。本机原始数据和逐作业时间存于工作树中忽略目录 `docs/.private-archives/ci/8c72ca9c-b5fa-482b-a762-028f0f23774c/20261231-android/<run_id>/`。修订后的各次还保留 `android-comparison.json`、`dex-summary.json` 和 `cache-conditions.json`。这些文件不随克隆交付。实验分支只作证据，不合入开发分支。
