@@ -40,27 +40,14 @@ enum class AppDisplayLanguage(
         ): AppDisplayLanguage {
             if (tag.isNullOrBlank()) return fallback
             val normalized = tag.trim().replace('_', '-')
-            fromTag(normalized)?.let { return it }
+            val primary = normalized.substringBefore('-')
+            if (!primary.equals("zh", ignoreCase = true)) return fromTag(primary) ?: fallback
 
-            val subtags = normalized.split('-').filter { it.isNotBlank() }
-            val primary = subtags.firstOrNull()?.lowercase() ?: return fallback
-            val secondarySubtags = subtags.drop(1).map { it.lowercase() }
-
-            return when (primary) {
-                "zh" -> when {
-                    secondarySubtags.any { it == "hant" || it == "tw" || it == "hk" || it == "mo" } -> TraditionalChinese
-                    else -> SimplifiedChinese
-                }
-                "en" -> English
-                "ja" -> Japanese
-                "ko" -> Korean
-                "fr" -> French
-                "de" -> German
-                "es" -> Spanish
-                "pt" -> Portuguese
-                "ru" -> Russian
-                "it" -> Italian
-                else -> fallback
+            // 显式书写系统优先。仅在没有 Hans/Hant 时用紧随语言的地区推断简繁。
+            return when (normalized.substringAfter('-', "").substringBefore('-').lowercase()) {
+                "hans" -> SimplifiedChinese
+                "hant", "tw", "hk", "mo" -> TraditionalChinese
+                else -> SimplifiedChinese
             }
         }
     }

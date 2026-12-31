@@ -6,10 +6,9 @@ import java.nio.file.StandardCopyOption
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
-import org.openani.mediamp.mpv.MPVHandle
 
 internal class MpvVideoEnhancementController(
-    private val handle: MPVHandle,
+    private val handle: DesktopMpvHandle,
     private val diagnostic: (String) -> Unit = {},
 ) {
     private var requestedMode = VideoEnhancementMode.Off

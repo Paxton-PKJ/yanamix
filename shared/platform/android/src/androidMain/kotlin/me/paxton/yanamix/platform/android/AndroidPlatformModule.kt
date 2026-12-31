@@ -2,7 +2,6 @@ package me.paxton.yanamix.platform.android
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.content.res.Resources
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -202,19 +201,7 @@ class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
 }
 
 object AndroidSystemLanguageProvider : SystemLanguageProvider {
-    override fun currentLanguageTag(): String {
-        val systemLocales = try {
-            Resources.getSystem()?.configuration?.locales
-        } catch (_: Throwable) {
-            null
-        }
-        val locale = if (systemLocales != null && !systemLocales.isEmpty) {
-            systemLocales[0]
-        } else {
-            Locale.getDefault()
-        }
-        return locale.toLanguageTag()
-    }
+    override fun currentLanguageTag(): String = Locale.getDefault().toLanguageTag()
 }
 
 class AndroidAppFileSystem(context: Context) : JvmAppFileSystem() {

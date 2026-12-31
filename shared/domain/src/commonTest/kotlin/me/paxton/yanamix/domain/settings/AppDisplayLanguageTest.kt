@@ -22,6 +22,12 @@ class AppDisplayLanguageTest {
     }
 
     @Test
+    fun explicitChineseScriptTakesPriorityOverRegion() {
+        assertEquals(AppDisplayLanguage.SimplifiedChinese, AppDisplayLanguage.resolveFromLanguageTag("zh-Hans-HK"))
+        assertEquals(AppDisplayLanguage.TraditionalChinese, AppDisplayLanguage.resolveFromLanguageTag("zh-Hant-CN"))
+    }
+
+    @Test
     fun resolveFromLanguageTagMapsBcp47VariantsDeterministically() {
         assertEquals(AppDisplayLanguage.SimplifiedChinese, AppDisplayLanguage.resolveFromLanguageTag("zh-CN"))
         assertEquals(AppDisplayLanguage.SimplifiedChinese, AppDisplayLanguage.resolveFromLanguageTag("zh-Hans-CN"))
