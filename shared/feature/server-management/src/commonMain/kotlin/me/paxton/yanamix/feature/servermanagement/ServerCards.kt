@@ -20,9 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
@@ -80,6 +84,12 @@ internal fun ServerCardItem(
     onManageCategories: () -> Unit,
     onEditTags: () -> Unit,
     onRefresh: () -> Unit,
+    canMoveBackward: Boolean,
+    canMoveForward: Boolean,
+    moveBackwardLabel: String,
+    moveForwardLabel: String,
+    onMoveBackward: () -> Unit,
+    onMoveForward: () -> Unit,
     pinnedToSidebar: Boolean,
     pinUpdateInProgress: Boolean,
     onPinnedToSidebarChanged: (Boolean) -> Unit,
@@ -150,6 +160,7 @@ internal fun ServerCardItem(
                             modifier = Modifier.weight(1f),
                         )
                         ServerCardOptionsButton(
+                            displayMode = displayMode,
                             onEdit = onEdit,
                             onDeleteRequested = onDeleteRequested,
                             onPickServerIcon = onPickServerIcon,
@@ -157,6 +168,12 @@ internal fun ServerCardItem(
                             onEditTags = onEditTags,
                             onRefresh = onRefresh,
                             isRefreshing = details.isRefreshing,
+                            canMoveBackward = canMoveBackward,
+                            canMoveForward = canMoveForward,
+                            moveBackwardLabel = moveBackwardLabel,
+                            moveForwardLabel = moveForwardLabel,
+                            onMoveBackward = onMoveBackward,
+                            onMoveForward = onMoveForward,
                             pinnedToSidebar = pinnedToSidebar,
                             pinUpdateInProgress = pinUpdateInProgress,
                             onPinnedToSidebarChanged = onPinnedToSidebarChanged,
@@ -255,6 +272,7 @@ internal fun ServerCardItem(
                         },
                     )
                     ServerCardOptionsButton(
+                        displayMode = displayMode,
                         onEdit = onEdit,
                         onDeleteRequested = onDeleteRequested,
                         onPickServerIcon = onPickServerIcon,
@@ -262,6 +280,12 @@ internal fun ServerCardItem(
                         onEditTags = onEditTags,
                         onRefresh = onRefresh,
                         isRefreshing = details.isRefreshing,
+                        canMoveBackward = canMoveBackward,
+                        canMoveForward = canMoveForward,
+                        moveBackwardLabel = moveBackwardLabel,
+                        moveForwardLabel = moveForwardLabel,
+                        onMoveBackward = onMoveBackward,
+                        onMoveForward = onMoveForward,
                         pinnedToSidebar = pinnedToSidebar,
                         pinUpdateInProgress = pinUpdateInProgress,
                         onPinnedToSidebarChanged = onPinnedToSidebarChanged,
@@ -350,6 +374,7 @@ private fun BoxScope.ServerCardBackgroundIcon(icon: ServerCardIconSource) {
 
 @Composable
 private fun ServerCardOptionsButton(
+    displayMode: ServerDisplayMode,
     onEdit: () -> Unit,
     onDeleteRequested: () -> Unit,
     onPickServerIcon: () -> Unit,
@@ -357,6 +382,12 @@ private fun ServerCardOptionsButton(
     onEditTags: () -> Unit,
     onRefresh: () -> Unit,
     isRefreshing: Boolean,
+    canMoveBackward: Boolean,
+    canMoveForward: Boolean,
+    moveBackwardLabel: String,
+    moveForwardLabel: String,
+    onMoveBackward: () -> Unit,
+    onMoveForward: () -> Unit,
     pinnedToSidebar: Boolean,
     pinUpdateInProgress: Boolean,
     onPinnedToSidebarChanged: (Boolean) -> Unit,
@@ -510,6 +541,36 @@ private fun ServerCardOptionsButton(
                         onCheckedChange = null,
                         enabled = lastPlayedVisibilityEnabled,
                         modifier = Modifier.scale(0.85f),
+                    )
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = moveBackwardLabel,
+                onClick = onMoveBackward,
+                enabled = canMoveBackward,
+                leadingIcon = {
+                    Icon(
+                        imageVector = when (displayMode) {
+                            ServerDisplayMode.List -> Icons.Filled.KeyboardArrowUp
+                            ServerDisplayMode.Grid -> Icons.AutoMirrored.Filled.KeyboardArrowLeft
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = moveForwardLabel,
+                onClick = onMoveForward,
+                enabled = canMoveForward,
+                leadingIcon = {
+                    Icon(
+                        imageVector = when (displayMode) {
+                            ServerDisplayMode.List -> Icons.Filled.KeyboardArrowDown
+                            ServerDisplayMode.Grid -> Icons.AutoMirrored.Filled.KeyboardArrowRight
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
                     )
                 },
             )
