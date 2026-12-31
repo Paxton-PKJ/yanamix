@@ -25,8 +25,9 @@ internal class AndroidMediampTracks(private val delegate: ExoPlayerMediampPlayer
     @MainThread
     fun mediaData(source: PlayerMediaSource, tracks: PlayerTracks): UriMediaData {
         val next = AndroidMediampTrackMapping(source, tracks)
+        val data = next.mediaData()
         mapping = next
-        return next.mediaData()
+        return data
     }
 
     /** Apply only after MediaMP's open has reached Ready (its first non-empty onTracksChanged). */
