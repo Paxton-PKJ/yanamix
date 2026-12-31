@@ -817,41 +817,45 @@ class RealIconPackRepositoryTest {
         val thirdIconUrl = "https://cdn.example.test/third.png"
         val fourthIconUrl = "https://cdn.example.test/fourth.png"
         val siblingStarted = CompletableDeferred<Unit>()
+        val siblingCancelled = CompletableDeferred<Unit>()
         val allowFailure = CompletableDeferred<Unit>()
-        var siblingCancelled = false
+        val testDispatcher = StandardTestDispatcher(testScheduler)
 
-        val httpClient = HttpClient(
-            MockEngine { request ->
-                when (val url = request.url.toString()) {
-                    rawPackUrl -> respond(
-                        content = packJson(
-                            "first" to firstIconUrl,
-                            "second" to secondIconUrl,
-                            "third" to thirdIconUrl,
-                            "fourth" to fourthIconUrl,
-                        ),
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                    firstIconUrl -> respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
-                    secondIconUrl -> respond(byteArrayOf(2), headers = headersOf(HttpHeaders.ContentType, "image/png"))
-                    thirdIconUrl -> {
-                        siblingStarted.complete(Unit)
-                        try {
-                            CompletableDeferred<Unit>().await()
-                            error("unreachable")
-                        } catch (cancelled: CancellationException) {
-                            siblingCancelled = true
-                            throw cancelled
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler { request ->
+                    when (val url = request.url.toString()) {
+                        rawPackUrl -> respond(
+                            content = packJson(
+                                "first" to firstIconUrl,
+                                "second" to secondIconUrl,
+                                "third" to thirdIconUrl,
+                                "fourth" to fourthIconUrl,
+                            ),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        secondIconUrl -> respond(byteArrayOf(2), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        thirdIconUrl -> {
+                            siblingStarted.complete(Unit)
+                            try {
+                                CompletableDeferred<Unit>().await()
+                                error("unreachable")
+                            } catch (cancelled: CancellationException) {
+                                siblingCancelled.complete(Unit)
+                                throw cancelled
+                            }
                         }
+                        fourthIconUrl -> {
+                            allowFailure.await()
+                            respondError(HttpStatusCode.InternalServerError)
+                        }
+                        else -> error("unexpected request: $url")
                     }
-                    fourthIconUrl -> {
-                        allowFailure.await()
-                        respondError(HttpStatusCode.InternalServerError)
-                    }
-                    else -> error("unexpected request: $url")
                 }
-            },
-        )
+            }
+        }
         try {
             val secondStaged = CompletableDeferred<Unit>()
             val fileSystem = MemoryFileSystem()
@@ -877,8 +881,9 @@ class RealIconPackRepositoryTest {
 
             allowFailure.complete(Unit)
             assertIs<DomainResult.Failure>(failingBatch.await())
+            runCurrent()
 
-            assertTrue(siblingCancelled, "Sibling download should be cancelled when another icon fails")
+            assertTrue(siblingCancelled.isCompleted, "Sibling download should be cancelled when another icon fails")
             assertEquals(setOf(ownedFirstPath), fileSystem.filePaths())
             assertTrue(fileSystem.recursiveDeletes.isEmpty())
             val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).single()
