@@ -476,7 +476,10 @@ class RealIconPackRepositoryTest {
         assertSuccess<Unit>(result)
         assertTrue(assertSuccess<List<IconPack>>(repository.iconPacks()).isEmpty())
         assertTrue(fileSystem.filePaths().none { it == packDirectory || it.startsWith("$packDirectory/") })
-        assertEquals(listOf(packDirectory to "/cache/icon-packs"), fileSystem.recursiveDeletes)
+        assertTrue(fileSystem.filePaths().isEmpty())
+        val retiredMove = fileSystem.moves.single { it.first == packDirectory }
+        assertTrue(retiredMove.second.startsWith("/cache/icon-packs/.retiring-"))
+        assertEquals(listOf(retiredMove.second to "/cache/icon-packs"), fileSystem.recursiveDeletes)
     }
 
     @Test
@@ -501,7 +504,9 @@ class RealIconPackRepositoryTest {
 
         assertEquals(listOf("replacement"), updated.icons.map { it.name })
         assertFalse(fileSystem.exists(FileRef(oldPath)))
-        assertEquals(listOf(oldGeneration to "/cache/icon-packs"), fileSystem.recursiveDeletes)
+        val retiredMove = fileSystem.moves.single { it.first == oldGeneration }
+        assertTrue(retiredMove.second.startsWith("/cache/icon-packs/.retiring-"))
+        assertEquals(listOf(retiredMove.second to "/cache/icon-packs"), fileSystem.recursiveDeletes)
     }
 
     @Test
@@ -1291,14 +1296,18 @@ class RealIconPackRepositoryTest {
                 .substringBeforeLast('/')
                 .substringBeforeLast('/')
 
-            // 1. Delete A and suspend right before actual recursive deletion of the old directory.
+            // 1. Delete A and suspend right before actual recursive deletion of the retired directory.
             fileSystem.onBeforeDeleteRecursively = { target ->
-                if (target == oldPackDir && deleteEntered.complete(target)) {
+                if ((target == oldPackDir || target.startsWith("/cache/icon-packs/.retiring-")) && deleteEntered.complete(target)) {
                     allowDelete.await()
                 }
             }
             val deleteJob = async { repository.delete(initialPack.id, clearServerIcons = false) }
-            assertEquals(oldPackDir, deleteEntered.await())
+            val deletingTarget = deleteEntered.await()
+            assertTrue(
+                deletingTarget == oldPackDir || deletingTarget.startsWith("/cache/icon-packs/.retiring-"),
+                "Expected recursive delete target to be old pack dir or retiring dir, got: $deletingTarget",
+            )
 
             // 2. Concurrently re-import the same URL and cache icons, then resume the old cleanup.
             // Do not assume whether the implementation serializes conflicting operations or isolates directories.
@@ -1376,15 +1385,19 @@ class RealIconPackRepositoryTest {
             )
             val gen1Dir = initialCached.icons.single().localFilePath.substringBeforeLast('/')
 
-            // 1. Update pack from Gen1 to Gen2 and suspend right before actual deletion of stale Gen1 directory.
+            // 1. Update pack from Gen1 to Gen2 and suspend right before actual deletion of retired Gen1 directory.
             currentPackJson = packJson("replacement" to replacementIconUrl)
             fileSystem.onBeforeDeleteRecursively = { target ->
-                if (target == gen1Dir && staleDeleteEntered.complete(target)) {
+                if ((target == gen1Dir || target.startsWith("/cache/icon-packs/.retiring-")) && staleDeleteEntered.complete(target)) {
                     allowStaleDelete.await()
                 }
             }
             val updateToGen2Job = async { repository.update(initialPack.id) }
-            assertEquals(gen1Dir, staleDeleteEntered.await())
+            val deletingTarget = staleDeleteEntered.await()
+            assertTrue(
+                deletingTarget == gen1Dir || deletingTarget.startsWith("/cache/icon-packs/.retiring-"),
+                "Expected recursive delete target to be gen1 dir or retiring dir, got: $deletingTarget",
+            )
 
             // 2. Concurrently revert/re-import back to Gen1 and cache its icon, then resume the stale Gen1 cleanup.
             currentPackJson = packJson("first" to firstIconUrl)
@@ -3063,6 +3076,286 @@ class RealIconPackRepositoryTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun reorderAndSetServerIconCompleteWithoutBlockingDuringMoveStagingCleanupAndRetiredDelete() = runTest {
+        val packCUrl = "https://raw.githubusercontent.com/owner/repo/main/icons/c.json"
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = schedulerDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        packAUrl -> respond(
+                            content = packJson("first" to firstIconUrl),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        packBUrl -> respond(
+                            content = packJson("second" to secondIconUrl),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        packCUrl -> respond(
+                            content = packJson("third" to replacementIconUrl),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        secondIconUrl -> respond(byteArrayOf(4, 5, 6), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        replacementIconUrl -> respond(byteArrayOf(7, 8, 9), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val serverRepository = FakeServerRepository()
+            val targetServerId = assertSuccess(serverRepository.servers()).first().id
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                serverRepository = serverRepository,
+            )
+            val packA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+            val packB = assertSuccess<IconPack>(repository.importOrUpdate(packBUrl))
+            val packC = assertSuccess<IconPack>(repository.importOrUpdate(packCUrl))
+            val cachedBIcon = assertSuccess<IconPack>(repository.cacheIcons(packB.id, listOf(secondIconUrl))).icons.single()
+
+            // 1. Suspend inside moveAtomically during icon promotion: reorder & setServerIcon must complete immediately.
+            val moveBlocked = CompletableDeferred<Unit>()
+            val releaseMove = CompletableDeferred<Unit>()
+            fileSystem.onBeforeMoveAtomically = { source, _ ->
+                if (source.contains("/staging-") && moveBlocked.complete(Unit)) {
+                    releaseMove.await()
+                }
+            }
+            val moveBatchJob = async(schedulerDispatcher) { repository.cacheIcons(packA.id, listOf(firstIconUrl)) }
+            runCurrent()
+            moveBlocked.await()
+
+            val reorderedDuringMove = assertSuccess<List<IconPack>>(repository.reorder(listOf(packB.id, packA.id, packC.id)))
+            assertEquals(listOf(packB.id, packA.id, packC.id), reorderedDuringMove.map { it.id })
+            assertSuccess<Unit>(repository.setServerIcon(targetServerId, cachedBIcon))
+            assertFalse(moveBatchJob.isCompleted)
+
+            releaseMove.complete(Unit)
+            fileSystem.onBeforeMoveAtomically = null
+            assertSuccess<IconPack>(moveBatchJob.await())
+
+            // 2. Suspend inside cleanupBatchStaging (fileSystem.delete on staging dir): reorder & setServerIcon must not block.
+            val cleanupBlocked = CompletableDeferred<Unit>()
+            val releaseCleanup = CompletableDeferred<Unit>()
+            fileSystem.onBeforeDelete = { path ->
+                if (path.contains("/staging-") && cleanupBlocked.complete(Unit)) {
+                    releaseCleanup.await()
+                }
+            }
+            val cleanupBatchJob = async(schedulerDispatcher) { repository.cacheIcons(packC.id, listOf(replacementIconUrl)) }
+            runCurrent()
+            cleanupBlocked.await()
+
+            val reorderedDuringCleanup = assertSuccess<List<IconPack>>(repository.reorder(listOf(packC.id, packB.id, packA.id)))
+            assertEquals(listOf(packC.id, packB.id, packA.id), reorderedDuringCleanup.map { it.id })
+            assertSuccess<Unit>(repository.setServerIcon(targetServerId, cachedBIcon))
+            assertFalse(cleanupBatchJob.isCompleted)
+
+            releaseCleanup.complete(Unit)
+            fileSystem.onBeforeDelete = null
+            assertSuccess<IconPack>(cleanupBatchJob.await())
+
+            // 3. Suspend inside deleteRecursively of retired pack directory: reorder & setServerIcon must not block.
+            val retiredDeleteBlocked = CompletableDeferred<Unit>()
+            val releaseRetiredDelete = CompletableDeferred<Unit>()
+            fileSystem.onBeforeDeleteRecursively = { target ->
+                if (target.startsWith("/cache/icon-packs/.retiring-") && retiredDeleteBlocked.complete(Unit)) {
+                    releaseRetiredDelete.await()
+                }
+            }
+            val deleteJob = async(schedulerDispatcher) { repository.delete(packA.id, clearServerIcons = false) }
+            runCurrent()
+            retiredDeleteBlocked.await()
+
+            val reorderedDuringDelete = assertSuccess<List<IconPack>>(repository.reorder(listOf(packB.id, packC.id)))
+            assertEquals(listOf(packB.id, packC.id), reorderedDuringDelete.map { it.id })
+            assertSuccess<Unit>(repository.setServerIcon(targetServerId, cachedBIcon))
+            assertFalse(deleteJob.isCompleted)
+
+            releaseRetiredDelete.complete(Unit)
+            fileSystem.onBeforeDeleteRecursively = null
+            assertSuccess<Unit>(deleteJob.await())
+            assertTrue(fileSystem.filePaths().none { it.contains(".retiring-") })
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun overlappingBatchPromotionRollbackDoesNotDeleteFileInFlightForOtherBatch() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val firstBytes = byteArrayOf(10, 20, 30)
+        val secondBytes = byteArrayOf(40, 50, 60)
+        val httpClient = HttpClient(MockEngine) {
+            engine {
+                dispatcher = schedulerDispatcher
+                addHandler { request ->
+                    when (request.url.toString()) {
+                        rawPackUrl -> respond(
+                            content = packJson("first" to firstIconUrl, "second" to secondIconUrl),
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        firstIconUrl -> respond(firstBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        secondIconUrl -> respond(secondBytes, headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                        else -> respondError(HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        try {
+            val fileSystem = MemoryFileSystem()
+            val repository = repository(
+                settingsStore = MemorySettingsStore(),
+                fileSystem = fileSystem,
+                httpClient = httpClient,
+                maxConcurrentDownloads = 4,
+            )
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val batchBInPromotion = CompletableDeferred<Unit>()
+            val releaseBatchB = CompletableDeferred<Unit>()
+            val batchAFailSecondMove = CompletableDeferred<Unit>()
+            var firstMoveCount = 0
+            var moveCallsForSecond = 0
+            fileSystem.onBeforeMoveAtomically = { source, _ ->
+                if (source.contains("/staging-1/")) {
+                    // Batch B is batch #1: suspend while holding in-flight claim on firstIconUrl.
+                    if (batchBInPromotion.complete(Unit)) {
+                        releaseBatchB.await()
+                    }
+                } else if (source.contains("/staging-2/")) {
+                    // Batch A is batch #2: allow its first icon move, then fail its second icon move.
+                    firstMoveCount += 1
+                    if (firstMoveCount == 2) {
+                        moveCallsForSecond += 1
+                        batchAFailSecondMove.complete(Unit)
+                        error("injected move failure on second icon")
+                    }
+                }
+            }
+
+            // Batch B caches firstIconUrl and suspends inside promotion after registering in-flight path.
+            val batchB = async(schedulerDispatcher) { repository.cacheIcons(pack.id, listOf(firstIconUrl)) }
+            runCurrent()
+            batchBInPromotion.await()
+
+            // Batch A overlaps on firstIconUrl, promotes it, then fails while promoting secondIconUrl.
+            val batchA = async(schedulerDispatcher) { repository.cacheIcons(pack.id, listOf(firstIconUrl, secondIconUrl)) }
+            runCurrent()
+            batchAFailSecondMove.await()
+            val batchAResult = batchA.await()
+            assertIs<DomainResult.Failure>(batchAResult)
+            assertEquals(1, moveCallsForSecond)
+
+            // Batch A's rollback MUST NOT delete firstIconUrl because Batch B still has it in-flight.
+            assertTrue(
+                fileSystem.filePaths().any { !it.contains("/staging-") },
+                "Expected overlapping in-flight final file to survive Batch A rollback",
+            )
+
+            // Release Batch B and verify it commits cleanly with intact bytes.
+            releaseBatchB.complete(Unit)
+            val committed = assertSuccess<IconPack>(batchB.await())
+            val firstPath = committed.icons.single { it.name == "first" }.localFilePath
+            assertTrue(firstPath.isNotBlank())
+            assertTrue(fileSystem.exists(FileRef(firstPath)))
+            assertContentEquals(firstBytes, fileSystem.readBytesSync(firstPath))
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cacheIconsPromotionPerformsZeroReadOrExtraWriteAndKeepsMutexWaitConstantAcrossBatchSizes() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+
+        suspend fun measureMutexWaitAndIo(iconCount: Int): Triple<Long, Int, Int> {
+            val iconEntries = (1..iconCount).map { idx ->
+                "icon-$idx" to "https://cdn.example.test/perf-$idx.png"
+            }
+            val iconUrls = iconEntries.map { it.second }
+            val httpClient = HttpClient(MockEngine) {
+                engine {
+                    dispatcher = schedulerDispatcher
+                    addHandler { request ->
+                        val url = request.url.toString()
+                        when (url) {
+                            packAUrl -> respond(
+                                content = packJson(*iconEntries.toTypedArray()),
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                            packBUrl -> respond(
+                                content = packJson(),
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                            else -> respond(
+                                content = byteArrayOf(url.length.toByte()),
+                                headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                            )
+                        }
+                    }
+                }
+            }
+            try {
+                val fileSystem = MemoryFileSystem()
+                val repository = repository(
+                    settingsStore = MemorySettingsStore(),
+                    fileSystem = fileSystem,
+                    httpClient = httpClient,
+                    maxConcurrentDownloads = 4,
+                )
+                val packA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+                val packB = assertSuccess<IconPack>(repository.importOrUpdate(packBUrl))
+
+                val firstPromotionEntered = CompletableDeferred<Unit>()
+                fileSystem.onBeforeMoveAtomically = { _, _ ->
+                    firstPromotionEntered.complete(Unit)
+                    delay(15L)
+                }
+                fileSystem.onBeforeDelete = { _ ->
+                    delay(5L)
+                }
+
+                val batchJob = async(schedulerDispatcher) { repository.cacheIcons(packA.id, iconUrls) }
+                runCurrent()
+                firstPromotionEntered.await()
+
+                val reorderStart = currentTime
+                val reordered = assertSuccess<List<IconPack>>(repository.reorder(listOf(packB.id, packA.id)))
+                val reorderWaitMs = currentTime - reorderStart
+                assertEquals(listOf(packB.id, packA.id), reordered.map { it.id })
+
+                val cached = assertSuccess<IconPack>(batchJob.await())
+                assertEquals(iconCount, cached.icons.count { it.localFilePath.isNotBlank() })
+                return Triple(reorderWaitMs, fileSystem.readCount, fileSystem.writeCount)
+            } finally {
+                httpClient.close()
+            }
+        }
+
+        val (smallWaitMs, smallReads, smallWrites) = measureMutexWaitAndIo(iconCount = 4)
+        val (largeWaitMs, largeReads, largeWrites) = measureMutexWaitAndIo(iconCount = 40)
+
+        // Promotion must never read back or rewrite staged files (only 1 write per icon in Phase 2 staging).
+        assertEquals(0, smallReads)
+        assertEquals(4, smallWrites)
+        assertEquals(0, largeReads)
+        assertEquals(40, largeWrites)
+        // Concurrent reorder must not wait behind per-icon promotion moves or staging cleanup.
+        assertEquals(0L, smallWaitMs)
+        assertEquals(0L, largeWaitMs)
+    }
+
     private fun repository(
         settingsStore: MemorySettingsStore,
         fileSystem: MemoryFileSystem,
@@ -3206,8 +3499,15 @@ class RealIconPackRepositoryTest {
         private val files = mutableMapOf<String, ByteArray>()
         private val createdDirectories = mutableSetOf<String>()
         val recursiveDeletes = mutableListOf<Pair<String, String>>()
+        val moves = mutableListOf<Pair<String, String>>()
+        var readCount: Int = 0
+            private set
+        var writeCount: Int = 0
+            private set
         var onWrite: ((String) -> Unit)? = null
+        var onBeforeDelete: (suspend (String) -> Unit)? = null
         var onBeforeDeleteRecursively: (suspend (String) -> Unit)? = null
+        var onBeforeMoveAtomically: (suspend (String, String) -> Unit)? = null
         var onCreateDirectoriesCheck: (suspend (String, Boolean) -> Unit)? = null
         var failOnConcurrentCreateDirectories: Boolean = false
         override val directories: AppDirectories = AppDirectories(
@@ -3221,13 +3521,19 @@ class RealIconPackRepositoryTest {
 
         override suspend fun exists(file: FileRef): Boolean {
             val path = normalizePath(file.value)
-            return path in files || path in createdDirectories
+            return path in files ||
+                path in createdDirectories ||
+                files.keys.any { it.startsWith("$path/") } ||
+                createdDirectories.any { it.startsWith("$path/") }
         }
 
-        override suspend fun readBytes(file: FileRef): ByteArray =
-            files[normalizePath(file.value)] ?: error("file not found: ${file.value}")
+        override suspend fun readBytes(file: FileRef): ByteArray {
+            readCount += 1
+            return files[normalizePath(file.value)] ?: error("file not found: ${file.value}")
+        }
 
         override suspend fun writeBytes(file: FileRef, bytes: ByteArray) {
+            writeCount += 1
             val path = normalizePath(file.value)
             files[path] = bytes
             onWrite?.invoke(path)
@@ -3235,6 +3541,7 @@ class RealIconPackRepositoryTest {
 
         override suspend fun delete(file: FileRef) {
             val path = normalizePath(file.value)
+            onBeforeDelete?.invoke(path)
             files.remove(path)
             createdDirectories.remove(path)
         }
@@ -3260,6 +3567,30 @@ class RealIconPackRepositoryTest {
                 error("Failed to create directory: $path")
             }
             createdDirectories += path
+        }
+
+        override suspend fun moveAtomically(source: FileRef, target: FileRef) {
+            val sourcePath = normalizePath(source.value)
+            val targetPath = normalizePath(target.value)
+            onBeforeMoveAtomically?.invoke(sourcePath, targetPath)
+            moves += sourcePath to targetPath
+            if (sourcePath in files) {
+                files[targetPath] = files.remove(sourcePath)!!
+                return
+            }
+            val matchingFiles = files.keys.filter { it.startsWith("$sourcePath/") }
+            val matchingDirs = createdDirectories.filter { it == sourcePath || it.startsWith("$sourcePath/") }
+            check(matchingFiles.isNotEmpty() || matchingDirs.isNotEmpty()) {
+                "Source path not found: ${source.value}"
+            }
+            matchingFiles.forEach { oldPath ->
+                val bytes = files.remove(oldPath)!!
+                files[targetPath + oldPath.removePrefix(sourcePath)] = bytes
+            }
+            matchingDirs.forEach { oldDir ->
+                createdDirectories.remove(oldDir)
+                createdDirectories += targetPath + oldDir.removePrefix(sourcePath)
+            }
         }
 
         fun filePaths(): Set<String> = files.keys.toSet()

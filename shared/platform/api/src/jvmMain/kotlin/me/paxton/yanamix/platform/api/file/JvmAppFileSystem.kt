@@ -43,6 +43,12 @@ abstract class JvmAppFileSystem(
     override suspend fun createDirectories(directory: FileRef) = withContext(Dispatchers.IO) {
         directory.toFile().ensureDirectory()
     }
+
+    override suspend fun moveAtomically(source: FileRef, target: FileRef) = withContext(Dispatchers.IO) {
+        val targetFile = target.toFile()
+        targetFile.parentFile?.ensureDirectory()
+        atomicFileWriter.move(source.toFile(), targetFile)
+    }
 }
 
 private fun FileRef.toFile(): File = File(value)
