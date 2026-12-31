@@ -164,7 +164,10 @@ class PlayerDanmakuSupervisedScopeTest {
         assertEquals(0.5f, delegate.getConfig().opacity)
         assertEquals(1, panel.manualSearchResults.size)
 
-        launchPlayerDanmakuLoadCounts(scope, "provider-a", useCase, panel, logger)
+        val countLoader = PlayerDanmakuCountLoader(scope, useCase, panel, logger)
+        countLoader.requestCounts(
+            ManualCountLoadRequest("provider-a", panel.manualSearchResults.single().matches),
+        )
         loader.rematch()
         advanceUntilIdle()
         assertEquals(
@@ -316,7 +319,10 @@ class PlayerDanmakuSupervisedScopeTest {
             ),
         )
 
-        launchPlayerDanmakuLoadCounts(scope, "provider-a", useCase, panel, logger)
+        val countLoader = PlayerDanmakuCountLoader(scope, useCase, panel, logger)
+        countLoader.requestCounts(
+            ManualCountLoadRequest("provider-a", panel.manualSearchResults.single().matches),
+        )
         advanceUntilIdle()
 
         val badKey = DanmakuPanelState.countKey("provider-a", "ep-bad")
@@ -448,9 +454,12 @@ class PlayerDanmakuSupervisedScopeTest {
                 ),
             ),
         )
-        launchPlayerDanmakuLoadCounts(scope, "p", useCase, panel, logger)
+        val countLoader = PlayerDanmakuCountLoader(scope, useCase, panel, logger)
+        countLoader.requestCounts(
+            ManualCountLoadRequest("p", panel.manualSearchResults.single().matches),
+        )
         advanceUntilIdle()
-        assertEquals(DanmakuCountState.Loading, panel.manualCounts[DanmakuPanelState.countKey("p", "ep1")])
+        assertNull(panel.manualCounts[DanmakuPanelState.countKey("p", "ep1")])
 
         assertTrue(logger.entries.isEmpty(), "CancellationException must not emit warning/error logs: ${logger.entries}")
         assertTrue(scope.isActive)

@@ -2,8 +2,16 @@ package me.paxton.yanamix.data.danmaku
 
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
@@ -28,7 +36,32 @@ class RealDanmakuUseCase(
     private val providers: List<DanmakuProvider>,
     private val settingsRepository: DanmakuSettingsRepository,
     private val logger: AppLogger? = null,
+    private val maxCachedEpisodes: Int = DEFAULT_MAX_CACHED_EPISODES,
 ) : DanmakuUseCase {
+
+    init {
+        require(maxCachedEpisodes >= 0) {
+            "maxCachedEpisodes must be non-negative, was $maxCachedEpisodes"
+        }
+    }
+
+    private data class FetchCacheKey(
+        val providerId: String,
+        val episodeId: String,
+    )
+
+    private class InFlightFetch(
+        val result: CompletableDeferred<DanmakuProviderResult<List<Danmaku>>> = CompletableDeferred(),
+        var waiters: Int = 0,
+        var cacheOnSuccess: Boolean = false,
+        var runnerJob: Job? = null,
+        var completed: Boolean = false,
+    )
+
+    // 仅保护内存中的原始载荷 LRU 缓存与在途去重表，绝不跨任何挂起点持有。
+    private val fetchLock = Any()
+    private val rawPayloadCache = LinkedHashMap<FetchCacheKey, List<Danmaku>>()
+    private val inFlightFetches = mutableMapOf<FetchCacheKey, InFlightFetch>()
 
     /**
      * 自动匹配（重构，见 docs/stages/changes/danmaku-overlay-and-match-rework.md）：
@@ -323,7 +356,7 @@ class RealDanmakuUseCase(
         }
         val sourceName = sources.find { it.providerId == providerId }?.name ?: providerId
 
-        return when (val result = safeProviderCall { provider.fetch(episodeId) }) {
+        return when (val result = fetchRawDanmaku(provider, episodeId, cacheOnSuccess = false)) {
             is DanmakuProviderResult.Success -> {
                 val filtered = when (val filteredResult = applyFilters(result.data, OPERATION_LOAD)) {
                     is DomainResult.Success -> filteredResult.value
@@ -384,7 +417,7 @@ class RealDanmakuUseCase(
                     ),
                 )
             }
-        return when (val result = safeProviderCall { provider.fetch(episodeId) }) {
+        return when (val result = fetchRawDanmaku(provider, episodeId, cacheOnSuccess = true)) {
             is DanmakuProviderResult.Success -> {
                 val count = when (val filteredResult = applyFilters(result.data, OPERATION_COUNT)) {
                     is DomainResult.Success -> filteredResult.value.size
@@ -445,6 +478,7 @@ class RealDanmakuUseCase(
                 )
             }
             is DanmakuProviderResult.Error -> {
+                evictCachedPayload(FetchCacheKey(provider.id, match.episodeId))
                 logger?.log(
                     LogLevel.Warning,
                     TAG,
@@ -457,6 +491,126 @@ class RealDanmakuUseCase(
                 )
                 DomainResult.Failure(result.toDomainError())
             }
+        }
+    }
+
+    /**
+     * 按 `(providerId, episodeId)` 复用的原始弹幕载荷获取入口：
+     * - 命中会话级 LRU 原始载荷缓存时零网络请求直接返回（不缓存错误结果，也不缓存过滤后结果，调用方始终按最新 [DanmakuConfig] 过滤）。
+     * - 同一 key 并发调用（如 `countDanmaku` 与 `manualFetch`）合并到同一个在途 [InFlightFetch]；
+     *   采用引用计数管理取消：仅取消单个等待者（如切 Tab 取消 `countDanmaku`）不会打断或卡死仍在等待的 `manualFetch`，
+     *   仅当所有等待者都取消时才取消底层 `provider.fetch`。
+     */
+    private suspend fun fetchRawDanmaku(
+        provider: DanmakuProvider,
+        episodeId: String,
+        cacheOnSuccess: Boolean,
+    ): DanmakuProviderResult<List<Danmaku>> {
+        currentCoroutineContext().ensureActive()
+        val key = FetchCacheKey(provider.id, episodeId)
+        val runnerContext = currentCoroutineContext().minusKey(Job)
+
+        val entry: InFlightFetch
+        var shouldStart = false
+        synchronized(fetchLock) {
+            val cached = getCachedPayloadLocked(key)
+            if (cached != null) {
+                return DanmakuProviderResult.Success(cached)
+            }
+            val existing = inFlightFetches[key]
+            if (existing != null) {
+                existing.waiters += 1
+                if (cacheOnSuccess) {
+                    existing.cacheOnSuccess = true
+                }
+                entry = existing
+            } else {
+                val created = InFlightFetch(
+                    waiters = 1,
+                    cacheOnSuccess = cacheOnSuccess,
+                )
+                created.runnerJob = CoroutineScope(runnerContext + SupervisorJob()).launch(start = CoroutineStart.LAZY) {
+                    try {
+                        val fetchResult = safeProviderCall { provider.fetch(episodeId) }
+                        synchronized(fetchLock) {
+                            if (!created.completed && created.cacheOnSuccess &&
+                                fetchResult is DanmakuProviderResult.Success && maxCachedEpisodes > 0
+                            ) {
+                                putCachedPayloadLocked(key, fetchResult.data)
+                            }
+                            if (inFlightFetches[key] === created) {
+                                inFlightFetches.remove(key)
+                            }
+                            created.completed = true
+                        }
+                        created.result.complete(fetchResult)
+                    } catch (cancellation: CancellationException) {
+                        synchronized(fetchLock) {
+                            if (inFlightFetches[key] === created) {
+                                inFlightFetches.remove(key)
+                            }
+                            created.completed = true
+                        }
+                        created.result.cancel(cancellation)
+                        throw cancellation
+                    } catch (error: Throwable) {
+                        synchronized(fetchLock) {
+                            if (inFlightFetches[key] === created) {
+                                inFlightFetches.remove(key)
+                            }
+                            created.completed = true
+                        }
+                        created.result.completeExceptionally(error)
+                        throw error
+                    }
+                }
+                inFlightFetches[key] = created
+                entry = created
+                shouldStart = true
+            }
+        }
+
+        if (shouldStart) {
+            entry.runnerJob?.start()
+        }
+
+        return try {
+            entry.result.await()
+        } catch (cancellation: CancellationException) {
+            var jobToCancel: Job? = null
+            synchronized(fetchLock) {
+                entry.waiters -= 1
+                if (entry.waiters <= 0 && !entry.completed) {
+                    if (inFlightFetches[key] === entry) {
+                        inFlightFetches.remove(key)
+                    }
+                    entry.completed = true
+                    jobToCancel = entry.runnerJob
+                }
+            }
+            jobToCancel?.cancel(cancellation)
+            throw cancellation
+        }
+    }
+
+    private fun getCachedPayloadLocked(key: FetchCacheKey): List<Danmaku>? {
+        val cached = rawPayloadCache.remove(key) ?: return null
+        rawPayloadCache[key] = cached
+        return cached
+    }
+
+    private fun putCachedPayloadLocked(key: FetchCacheKey, payload: List<Danmaku>) {
+        rawPayloadCache.remove(key)
+        rawPayloadCache[key] = payload
+        while (rawPayloadCache.size > maxCachedEpisodes) {
+            val eldestKey = rawPayloadCache.entries.iterator().next().key
+            rawPayloadCache.remove(eldestKey)
+        }
+    }
+
+    private fun evictCachedPayload(key: FetchCacheKey) {
+        synchronized(fetchLock) {
+            rawPayloadCache.remove(key)
         }
     }
 
@@ -658,6 +812,11 @@ class RealDanmakuUseCase(
         const val OPERATION_MANUAL_SEARCH = "手动搜索弹幕"
         const val OPERATION_LOAD = "加载弹幕"
         const val OPERATION_COUNT = "查询弹幕数量"
+
+        // 会话级原始弹幕载荷 LRU 缓存上限：单集典型弹幕约 1,000–3,000 条（JVM/ART 堆约 0.3–0.6 MiB），
+        // 上限 24 集可将最坏内存占用控制在约 7–14 MiB 内，足以覆盖手动选集 2–3 屏浏览窗口与 1–2 季常见番剧，
+        // 同时避免低内存 Android TV / 移动端 OOM。
+        internal const val DEFAULT_MAX_CACHED_EPISODES = 24
 
         // 自动匹配接受阈值：综合分（标题0.45 + 季0.2 + 集0.2 + 年份0.15，见 ADR-0033 §13）需达到此值
         // 才认为该源命中。依据：标题完全相同但季/集/年份均未知时综合分 = 0.45+0.2*0.5+0.2*0.5+0.15*0.5
