@@ -681,6 +681,51 @@ internal class MediaCacheSnapshots(
         }
     }
 
+    /**
+     * 批量按主键读取整份详情快照，语义与逐条 [readCachedDetail] 完全一致：
+     * 详情行按 [me.paxton.yanamix.data.cache.MediaSummaryBatchSize] 分批执行 `selectByIds`，
+     * 再对全部已解码命中的媒体 id 并集执行一次分批 [readEffectiveUserStates]，
+     * 把 N+1 次 SQLite 查询收敛为 `ceil(N / 900)` + `ceil(M / 900)` 次。
+     */
+    internal fun readCachedDetails(
+        scope: CacheScope,
+        refs: Collection<MediaRef>,
+    ): Map<MediaRef, CacheRead<MediaDetail>> {
+        val distinctRefs = refs.distinct()
+        if (distinctRefs.isEmpty()) return emptyMap()
+        val rowsById = distinctRefs
+            .map { it.mediaId.value }
+            .selectInBatches { batch ->
+                cache.cachedMediaDetailQueries
+                    .selectByIds(scope.serverId.value, scope.userId.value, batch)
+                    .executeAsList()
+            }
+            .associateBy { it.media_id }
+        val decodedByRef = LinkedHashMap<MediaRef, CacheRead<DecodedMediaDetail>>(distinctRefs.size)
+        val allMediaIds = LinkedHashSet<String>()
+        distinctRefs.forEach { ref ->
+            val decoded = decodeCachedDetail(rowsById[ref.mediaId.value], ref)
+            decodedByRef[ref] = decoded
+            if (decoded is CacheRead.Hit) {
+                allMediaIds.addAll(decoded.value.mediaIds)
+            }
+        }
+        val userStates = if (allMediaIds.isEmpty()) {
+            emptyMap()
+        } else {
+            cache.readEffectiveUserStates(scope, allMediaIds.toList())
+        }
+        val results = LinkedHashMap<MediaRef, CacheRead<MediaDetail>>(distinctRefs.size)
+        decodedByRef.forEach { (ref, decoded) ->
+            results[ref] = when (decoded) {
+                is CacheRead.Hit -> decoded.value.toCacheRead(scope, ref, userStates, decoded.lastLoadedAtEpochMs)
+                CacheRead.Miss -> CacheRead.Miss
+                is CacheRead.Corrupt -> decoded
+            }
+        }
+        return results
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     internal fun observeCachedDetail(scope: CacheScope, ref: MediaRef): Flow<CacheRead<MediaDetail>> =
         cache.cachedMediaDetailQueries

@@ -50,8 +50,17 @@ internal class DanmakuPanelState {
         private set
 
     // 手动选集列表每条目的弹幕数量状态，key = "providerId::episodeId"（跨源唯一）。
-    // 只在用户切到某源 Tab 时按需并发拉取（search/bangumi 不返回逐集弹幕数），故与 matches 分开存。
+    // 只在用户切到某源 Tab 时按视口可见窗口有界并发拉取（search/bangumi 不返回逐集弹幕数），故与 matches 分开存。
     var manualCounts: Map<String, DanmakuCountState> by mutableStateOf(emptyMap())
+        private set
+
+    // 手动搜索结果代数：每次 manualSearchSuccess / resetManualSearch 单调递增，用于取消旧代数量协程并拒绝过期写入。
+    var manualSearchGeneration: Long by mutableStateOf(0L)
+        private set
+
+    // 仅在 manualCounts 中 DanmakuCountState.Loaded 值发生变化（或整批重置）时递增，驱动列表二次排序而不因
+    // Loading/Failed 状态变化触发无效 sortedWith。
+    var manualCountsSortVersion: Long by mutableStateOf(0L)
         private set
 
     var manualFetchLoading: Boolean by mutableStateOf(false)
@@ -128,8 +137,10 @@ internal class DanmakuPanelState {
         manualSearchLoading = false
         manualSearchError = null
         manualSearchResults = results
-        // 新一批结果对应新的条目集合，重置数量缓存，切到某源 Tab 时按需重新拉取。
+        // 新一批结果对应新的条目集合，递增代数并重置数量缓存，由视口可见窗口按需拉取。
+        manualSearchGeneration += 1L
         manualCounts = emptyMap()
+        manualCountsSortVersion += 1L
     }
 
     fun manualSearchFailure(message: String) {
@@ -141,18 +152,78 @@ internal class DanmakuPanelState {
         manualSearchLoading = false
     }
 
-    // 把一组条目标记为「弹幕数量加载中」（切到某源 Tab 时批量触发，跳过已有状态的条目）。
-    fun beginCounts(keys: Collection<String>) {
+    // 把一组条目标记为「弹幕数量加载中」（按视口窗口批量触发，跳过已有状态的条目；不触发列表重排）。
+    fun beginCounts(
+        keys: Collection<String>,
+        expectedGeneration: Long? = null,
+    ): Boolean {
+        if (keys.isEmpty()) return false
+        return applyCountUpdates(
+            updates = keys.associateWith { DanmakuCountState.Loading },
+            expectedGeneration = expectedGeneration,
+        )
+    }
+
+    /**
+     * 批量提交弹幕数量状态迁移。
+     * - 当指定 [expectedGeneration] 且与当前 [manualSearchGeneration] 不一致时直接拒绝（防过期代污染）。
+     * - 仅当本批变更实际引入或修改了 [DanmakuCountState.Loaded] 数值时递增 [manualCountsSortVersion]，
+     *   避免 `Loading` / `Failed` 迁移触发无意义的 UI 线程 `sortedWith`。
+     */
+    fun applyCountUpdates(
+        updates: Map<String, DanmakuCountState>,
+        expectedGeneration: Long? = null,
+    ): Boolean {
+        if (expectedGeneration != null && expectedGeneration != manualSearchGeneration) {
+            return false
+        }
+        if (updates.isEmpty()) return false
+
+        val current = manualCounts
+        var mapChanged = false
+        var loadedChanged = false
+        for ((key, nextState) in updates) {
+            val previousState = current[key]
+            if (previousState != nextState) {
+                mapChanged = true
+            }
+            val previousLoaded = (previousState as? DanmakuCountState.Loaded)?.count
+            val nextLoaded = (nextState as? DanmakuCountState.Loaded)?.count
+            if (previousLoaded != nextLoaded) {
+                loadedChanged = true
+            }
+        }
+        if (!mapChanged) return false
+
+        manualCounts = current + updates
+        if (loadedChanged) {
+            manualCountsSortVersion += 1L
+        }
+        return true
+    }
+
+    /**
+     * 切 Tab 或面板销毁取消在途数量请求时，清除仍处于 [DanmakuCountState.Loading] 的条目，
+     * 使切回该 Tab 后这些条目可重新按视口按需加载（已 [DanmakuCountState.Loaded]/[DanmakuCountState.Failed] 不受影响）。
+     */
+    fun clearLoadingCounts(
+        keys: Collection<String>,
+        expectedGeneration: Long? = null,
+    ) {
+        if (expectedGeneration != null && expectedGeneration != manualSearchGeneration) return
         if (keys.isEmpty()) return
-        manualCounts = manualCounts + keys.associateWith { DanmakuCountState.Loading }
+        val current = manualCounts
+        val toRemove = keys.filter { current[it] == DanmakuCountState.Loading }
+        if (toRemove.isEmpty()) return
+        manualCounts = current - toRemove.toSet()
     }
 
     fun countSuccess(key: String, count: Int) {
-        manualCounts = manualCounts + (key to DanmakuCountState.Loaded(count))
+        applyCountUpdates(mapOf(key to DanmakuCountState.Loaded(count)))
     }
 
     fun countFailure(key: String) {
-        manualCounts = manualCounts + (key to DanmakuCountState.Failed)
+        applyCountUpdates(mapOf(key to DanmakuCountState.Failed))
     }
 
     fun beginManualFetch() {
@@ -186,7 +257,9 @@ internal class DanmakuPanelState {
     fun resetManualSearch() {
         manualSearchQuery = ""
         manualSearchResults = emptyList()
+        manualSearchGeneration += 1L
         manualCounts = emptyMap()
+        manualCountsSortVersion += 1L
         manualSearchLoading = false
         manualSearchError = null
     }
