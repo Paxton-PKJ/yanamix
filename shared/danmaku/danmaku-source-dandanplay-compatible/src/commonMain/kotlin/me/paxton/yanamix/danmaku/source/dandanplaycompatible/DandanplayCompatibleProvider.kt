@@ -137,9 +137,10 @@ internal class DandanplayCompatibleProvider(
         return when (val result = client.fetchComments(address, realId)) {
             is DanmakuProviderResult.Error -> result
             is DanmakuProviderResult.Success -> {
-                val danmakuList = result.data.comments.mapNotNull { comment ->
-                    DandanplayCompatibleCommentMapper.toDanmaku(comment, address)
-                }
+                val danmakuList = DandanplayCompatibleCommentMapper.toDanmakuList(
+                    comments = result.data.comments,
+                    sourceAddress = address,
+                )
                 DanmakuProviderResult.Success(danmakuList)
             }
         }
