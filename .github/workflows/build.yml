@@ -1,13 +1,7 @@
 name: Build packages
 
 on:
-  # Exercise the actual Windows and Android distribution tasks when packaging
-  # logic changes. PR jobs inspect the payloads in place and never upload them.
-  pull_request:
-    paths:
-      - '.github/workflows/build.yml'
-      - '.github/workflows/_package.yml'
-      - 'tools/ci/package_*'
+  # The ci:full PR run selects packaging paths and calls _package.yml itself.
   workflow_dispatch:
     # GitHub's native branch/tag selector supplies the ref. No second ref input.
     inputs:
@@ -32,14 +26,10 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('package-pr-{0}', github.event.pull_request.number) || format('package-run-{0}-{1}', github.run_id, github.run_attempt) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   package:
     uses: ./.github/workflows/_package.yml
     with:
-      target: ${{ github.event_name == 'pull_request' && 'all' || inputs.target }}
-      variant: ${{ github.event_name == 'pull_request' && 'release' || inputs.variant }}
+      target: ${{ inputs.target }}
+      variant: ${{ inputs.variant }}
       official: false

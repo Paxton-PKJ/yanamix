@@ -27,6 +27,7 @@ import zipfile
 
 
 TARGETS = ("windows-portable", "windows-msi", "android-mobile", "android-tv")
+CHANNELS = ("development", "nightly", "preview", "stable")
 APPLICATION_IDS = {"android-mobile": "me.paxton.yanamix", "android-tv": "me.paxton.yanamix.tv"}
 ELF_ABIS = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183), "x86": (1, 3), "x86_64": (2, 62)}
 LEGACY_NATIVE = re.compile(
@@ -50,6 +51,37 @@ def read_versions(root: Path) -> dict:
     require(bool(re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]*", versions["yanamix-app"])), "Unsafe app version")
     require(int(versions["yanamix-android-versionCode"]) > 0, "Invalid Android versionCode")
     return versions
+
+
+def nightly_version_code(value: str) -> int:
+    require(bool(re.fullmatch(r"[1-9][0-9]*", value)), "Nightly requires a positive canonical versionCode")
+    # Android's documented maximum versionCode; shared with the reserved release sequence.
+    require(len(value) <= 10 and int(value) <= 2_100_000_000, "Nightly versionCode exceeds the Android maximum")
+    return int(value)
+
+
+def validate_channel(target: str, variant: str, official: bool, channel: str, nightly_code: str) -> None:
+    require(target in TARGETS and variant in ("debug", "release", "nightly"), "Unsupported target or variant")
+    require(channel in CHANNELS, "Unsupported channel")
+    require(not official or variant == "release", "Official packaging requires release")
+    require((variant == "nightly") == (channel == "nightly"), "Nightly channel requires the nightly variant")
+    if channel == "nightly":
+        require(not official and target != "windows-msi", "Nightly must be non-official and cannot produce MSI")
+        nightly_version_code(nightly_code)
+    else:
+        require(not nightly_code, "Nightly versionCode is only valid in the nightly channel")
+        require(channel not in ("preview", "stable") or official, "Preview and Stable require official release packaging")
+
+
+def release_channel(version: str) -> str:
+    return "preview" if re.search(r"-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*)$", version) else "stable"
+
+
+def artifact_version(versions: dict, variant: str, commit: str) -> str:
+    if variant != "nightly":
+        return versions["yanamix-app"]
+    require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), "Nightly requires the full source SHA")
+    return f'{versions["yanamix-app"]}-nightly.{commit[:12]}'
 
 
 def pe_machine(source: BinaryIO) -> int:
@@ -76,10 +108,13 @@ def safe_members(archive: zipfile.ZipFile) -> list[str]:
     for name in names:
         parts = name.replace("\\", "/").split("/")
         require(not name.startswith(("/", "\\")) and ".." not in parts and ":" not in name, f"Unsafe archive entry: {name}")
+        require(Path(name).suffix.lower() not in (".pfx", ".p12", ".jks", ".keystore"), f"Signing material in archive: {name}")
     return names
 
 
 def inspect_windows_payload(image: Path, versions: dict) -> dict:
+    require(not any(p.name.lower() in ("data", "portable.json") for p in image.iterdir()),
+            "Windows source image contains user data or a portable marker; the ZIP owns portable.json")
     exe = image / "me.paxton.yanamix.exe"
     require(exe.is_file(), f"Missing application launcher: {exe}")
     with exe.open("rb") as source:
@@ -93,6 +128,7 @@ def inspect_windows_payload(image: Path, versions: dict) -> dict:
     files = [path for path in image.rglob("*") if path.is_file()]
     for path in files:
         require(not path.is_symlink(), f"Unexpected package symlink: {path}")
+        require(path.suffix.lower() not in (".pfx", ".p12", ".jks", ".keystore"), f"Signing material in package: {path}")
         require(not LEGACY_NATIVE.fullmatch(path.name), f"Standalone legacy player runtime: {path}")
         require(not path.name.lower().endswith((".so", ".dylib")), f"Unexpected non-Windows native file: {path}")
         require("video-player-backend-mpv" not in path.name.lower(), f"Classic backend is still packaged: {path}")
@@ -189,14 +225,16 @@ def sdk_build_tools() -> Path:
     return max(candidates, key=lambda p: tuple(map(int, p.name.split("."))))
 
 
-def inspect_android(path: Path, target: str, variant: str, versions: dict) -> dict:
+def inspect_android(path: Path, target: str, variant: str, versions: dict, nightly_code: str = "", *, commit: str = "") -> dict:
     facts = inspect_apk_contents(path, variant)
     tools = sdk_build_tools()
     result = subprocess.run([str(tools / "aapt2.exe"), "dump", "badging", str(path)], check=True, capture_output=True, text=True, encoding="utf-8")
     identity = parse_badging(result.stdout)
-    require(identity["application_id"] == APPLICATION_IDS[target], f"APK application ID mismatch: {identity}")
-    require(identity["version"] == versions["yanamix-app"], "APK versionName mismatch")
-    require(identity["version_code"] == int(versions["yanamix-android-versionCode"]), "APK versionCode mismatch")
+    application_id = APPLICATION_IDS[target] + (".nightly" if variant == "nightly" else "")
+    version_code = nightly_version_code(nightly_code) if variant == "nightly" else int(versions["yanamix-android-versionCode"])
+    require(identity["application_id"] == application_id, f"APK application ID mismatch: {identity}")
+    require(identity["version"] == artifact_version(versions, variant, commit), "APK versionName mismatch")
+    require(identity["version_code"] == version_code, "APK versionCode mismatch")
     require(identity["debuggable"] == (variant == "debug"), "APK debuggable flag mismatch")
     if variant == "debug":
         # A signature marker alone is not proof that the debug APK is valid.
@@ -221,16 +259,21 @@ def write_sidecars(output: Path, payload: Path, metadata: dict) -> None:
     (output / "SHA256SUMS.txt").write_text("".join(f"{sha256(path)}  {path.name}\n" for path in (payload, info)), encoding="utf-8")
 
 
-def package(root: Path, target: str, variant: str, commit: str, official: bool, run_id: str, run_attempt: str) -> Path:
-    require(target in TARGETS and variant in ("debug", "release"), "Unsupported target or variant")
-    require(not official or variant == "release", "Official packaging requires release")
+def package(root: Path, target: str, variant: str, commit: str, official: bool, run_id: str, run_attempt: str,
+            channel: str = "development", nightly_code: str = "") -> Path:
+    validate_channel(target, variant, official, channel, nightly_code)
     require(bool(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)), "Expected full Git commit SHA")
     versions = read_versions(root)
-    version = versions["yanamix-app"]
+    if official and channel == "development":
+        # Legacy official callers supplied no channel. Preview tags intentionally
+        # share the numeric catalog version and application identity with Stable.
+        ref = os.environ.get("GITHUB_REF", "")
+        channel = release_channel(ref.removeprefix("refs/tags/v") if ref.startswith("refs/tags/v") else versions["yanamix-app"])
+    version = artifact_version(versions, variant, commit)
     if target.startswith("android-"):
         apk_dir = root / f"app/{target}/build/outputs/apk/{variant}"
         source = exactly_one(sorted(apk_dir.glob("*.apk")), f"{target} {variant} APK")
-        facts = inspect_android(source, target, variant, versions)
+        facts = inspect_android(source, target, variant, versions, nightly_code, commit=commit)
         image = None
         extension = ".apk"
         task = f":app:{target}:assemble{variant.title()}"
@@ -252,12 +295,13 @@ def package(root: Path, target: str, variant: str, commit: str, official: bool, 
             extension = ".zip"
             task = ":app:desktop:createDistributable"
         facts = inspect_windows_payload(image, versions)
-        facts["signature"] = inspect_windows_identity(image / "me.paxton.yanamix.exe", version)
+        facts["signature"] = inspect_windows_identity(image / "me.paxton.yanamix.exe", versions["yanamix-app"])
         if target == "windows-msi":
             facts["signature"]["scope"] = "msi-and-application-launcher"
             facts["msi_product_code"] = properties["ProductCode"]
     signature = facts["signature"]["status"]
-    name = f"Yanamix-{version}-{target}-{variant}-{commit[:12]}-{signature}{extension}"
+    name = (f"Yanamix-{version}-{target}-{signature}{extension}" if variant == "nightly" else
+            f"Yanamix-{version}-{target}-{variant}-{commit[:12]}-{signature}{extension}")
     output = root / "build/ci-packages" / target
     require(not output.exists(), f"Preserve previous staged package: {output}")
     output.mkdir(parents=True)
@@ -267,9 +311,12 @@ def package(root: Path, target: str, variant: str, commit: str, official: bool, 
             for path in sorted(image.rglob("*")):
                 if path.is_file():
                     archive.write(path, (Path("Yanamix") / path.relative_to(image)).as_posix())
+            marker_channel = "stable" if channel == "development" else channel
+            archive.writestr("Yanamix/portable.json", json.dumps(
+                {"schema_version": 1, "channel": marker_channel}, separators=(",", ":")).encode("utf-8"))
     else:
         shutil.copyfile(source, payload)
-    metadata = {"schema_version": 1, "target": target, "variant": variant, "official": official,
+    metadata = {"schema_version": 1, "target": target, "variant": variant, "official": official, "channel": channel,
                 "version": version, "git_sha": commit, "run_id": run_id, "run_attempt": run_attempt,
                 "artifact_name": f"package-{target}-{run_attempt}", "gradle_task": task,
                 "version_source": "gradle/libs.versions.toml", "validation": "package-content-and-identity; not playback or device testing",
@@ -285,13 +332,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--target", choices=TARGETS, required=True)
-    parser.add_argument("--variant", choices=("debug", "release"), required=True)
+    parser.add_argument("--variant", choices=("debug", "release", "nightly"), required=True)
+    parser.add_argument("--channel", choices=CHANNELS, default="development")
+    parser.add_argument("--nightly-code", default="")
     parser.add_argument("--sha", required=True)
     parser.add_argument("--official", action="store_true")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--run-attempt", required=True)
     arguments = parser.parse_args()
-    output = package(arguments.root.resolve(), arguments.target, arguments.variant, arguments.sha, arguments.official, arguments.run_id, arguments.run_attempt)
+    output = package(arguments.root.resolve(), arguments.target, arguments.variant, arguments.sha, arguments.official,
+                     arguments.run_id, arguments.run_attempt, arguments.channel, arguments.nightly_code)
     print(f"Validated package staged in {output}")
 
 
