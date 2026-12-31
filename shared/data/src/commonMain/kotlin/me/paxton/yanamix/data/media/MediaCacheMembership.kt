@@ -3,12 +3,19 @@ package me.paxton.yanamix.data.media
 import me.paxton.yanamix.data.cache.ItemCacheSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.seconds
@@ -63,7 +70,20 @@ internal class MediaCacheMembership(
     private val commits: MediaCacheCommitPipeline,
     private val readSession: suspend (ServerId) -> DatasourceAuthSession?,
     private val beforePublishMembershipReady: suspend (CacheScope) -> Unit = {},
+    /**
+     * 成员同步补齐未命中或不完整剧集详情（`datasource.details(session, seriesRef)`）时的并发上限。
+     * 依据：Emby `loadDetails` 每部剧集在主请求之后会并行发起季+集 2 条 HTTP 请求，取 4 路剧集并发时
+     * 峰值并发 HTTP 请求数为 8，与仓储既有的 `DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY = 8` 扇出预算一致，
+     * 避免冷登录多剧集同时扇出压垮媒体服务端或连接池；作为显式构造参数可由调用方与测试注入。
+     */
+    private val seriesHydrationConcurrency: Int = DEFAULT_SERIES_HYDRATION_CONCURRENCY,
 ) {
+    init {
+        require(seriesHydrationConcurrency > 0) {
+            "seriesHydrationConcurrency must be positive, got $seriesHydrationConcurrency"
+        }
+    }
+
     private val cache = sqlCacheLifecycle.sqlCache
     private val json = cachedMediaJson
 
@@ -201,23 +221,35 @@ internal class MediaCacheMembership(
     private suspend fun pullActivityLists(session: DatasourceAuthSession): DomainResult<ActivityLists> {
         val watchHistoryTypes = setOf(MediaType.Movie, MediaType.Series, MediaType.Episode)
         val favoriteTypes = setOf(MediaType.Movie, MediaType.Series, MediaType.Season, MediaType.Episode)
-        val resume = when (val result = fetchMembershipItems(session, watchHistoryTypes, request = { datasource.watchHistory(session, it) })) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return result
-        }
-        val favorites = when (val result = fetchMembershipItems(session, favoriteTypes, request = { query ->
-            when (val result = datasource.favorites(session, query)) {
-                is DatasourceResult.Failure -> result
-                is DatasourceResult.Success -> if (result.value.items.any { it !is SearchResult.Media }) {
-                    DatasourceResult.Failure(DatasourceError.ResponseFailure(membershipFailureText(MembershipFailure.ActivityType)))
-                } else {
-                    DatasourceResult.Success(PagedResult(result.value.items.map { (it as SearchResult.Media).item },
-                        totalRecordCount = result.value.totalRecordCount), serverDate = result.serverDate)
+        val (resume, favorites) = try {
+            coroutineScope {
+                val resumeDeferred = async {
+                    when (val result = fetchMembershipItems(session, watchHistoryTypes, request = { datasource.watchHistory(session, it) })) {
+                        is DomainResult.Success -> result.value
+                        is DomainResult.Failure -> throw MembershipAbortException(result)
+                    }
                 }
+                val favoritesDeferred = async {
+                    when (val result = fetchMembershipItems(session, favoriteTypes, request = { query ->
+                        when (val result = datasource.favorites(session, query)) {
+                            is DatasourceResult.Failure -> result
+                            is DatasourceResult.Success -> if (result.value.items.any { it !is SearchResult.Media }) {
+                                DatasourceResult.Failure(DatasourceError.ResponseFailure(membershipFailureText(MembershipFailure.ActivityType)))
+                            } else {
+                                DatasourceResult.Success(PagedResult(result.value.items.map { (it as SearchResult.Media).item },
+                                    totalRecordCount = result.value.totalRecordCount), serverDate = result.serverDate)
+                            }
+                        }
+                    })) {
+                        is DomainResult.Success -> result.value
+                        is DomainResult.Failure -> throw MembershipAbortException(result)
+                    }
+                }
+                resumeDeferred.await() to favoritesDeferred.await()
             }
-        })) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return result
+        } catch (abort: MembershipAbortException) {
+            currentCoroutineContext().ensureActive()
+            return abort.failure
         }
         // 两份都是完整清单：serverDate 取最早（任一清单拉取期间发生的变更必须落在下次同步内），
         // receivedAt 取最晚（对账守卫的「响应到达时刻」不得早于任一清单的实际到达）。
@@ -239,7 +271,7 @@ internal class MediaCacheMembership(
         val scope = snapshot.scope
         if (items.any { it.ref.serverId != scope.serverId }) return membershipProtocolFailure(MembershipFailure.ForeignRef)
         val episodes = items.filter { it.type == MediaType.Episode }
-        val existing = episodes.associate { it.ref to snapshots.readCachedDetail(scope, it.ref) }
+        val existing = snapshots.readCachedDetails(scope, episodes.map { it.ref })
         val missing = episodes.filter { existing[it.ref] !is CacheRead.Hit }.map { it.ref }.distinct()
         val detailWrites = mutableListOf<MembershipDetailWrite>()
         val episodeDetails = mutableMapOf<MediaRef, MediaDetail>()
@@ -269,19 +301,42 @@ internal class MediaCacheMembership(
                 item.copy(seriesRef = series)
             } else item
         }
-        normalized.filter { it.type == MediaType.Episode }.groupBy { requireNotNull(it.seriesRef) }.forEach { (seriesRef, changed) ->
+        val episodesBySeries = normalized.filter { it.type == MediaType.Episode }.groupBy { requireNotNull(it.seriesRef) }
+        val cachedSeries = snapshots.readCachedDetails(scope, episodesBySeries.keys)
+        val missingSeries = episodesBySeries.entries.mapNotNull { (seriesRef, changed) ->
             val requiredIds = changed.map { it.ref.mediaId }.toSet()
-            val cached = snapshots.readCachedDetail(scope, seriesRef)
+            val cached = cachedSeries[seriesRef]
             if (cached !is CacheRead.Hit || !cached.value.coversMembershipEpisodes(requiredIds)) {
-                val detail = when (val result = datasource.details(snapshot.session, seriesRef)) {
-                    is DatasourceResult.Success -> result.value
-                    is DatasourceResult.Failure -> return DomainResult.Failure(result.error.toDomainError())
-                }
-                if (detail.ref != seriesRef || !detail.coversMembershipEpisodes(requiredIds)) {
-                    return membershipProtocolFailure(MembershipFailure.Series)
-                }
-                detailWrites += MembershipDetailWrite(detail, json.encodeToString(detail.toPayload()), clock())
+                seriesRef to requiredIds
+            } else {
+                null
             }
+        }
+        if (missingSeries.isNotEmpty()) {
+            val semaphore = Semaphore(seriesHydrationConcurrency)
+            val seriesWrites = try {
+                coroutineScope {
+                    missingSeries.map { (seriesRef, requiredIds) ->
+                        async {
+                            semaphore.withPermit {
+                                val detail = when (val result = datasource.details(snapshot.session, seriesRef)) {
+                                    is DatasourceResult.Success -> result.value
+                                    is DatasourceResult.Failure ->
+                                        throw MembershipAbortException(DomainResult.Failure(result.error.toDomainError()))
+                                }
+                                if (detail.ref != seriesRef || !detail.coversMembershipEpisodes(requiredIds)) {
+                                    throw MembershipAbortException(membershipProtocolFailure(MembershipFailure.Series))
+                                }
+                                MembershipDetailWrite(detail, json.encodeToString(detail.toPayload()), clock())
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } catch (abort: MembershipAbortException) {
+                currentCoroutineContext().ensureActive()
+                return abort.failure
+            }
+            detailWrites += seriesWrites
         }
         return DomainResult.Success(MembershipHydration(normalized, detailWrites))
     }
@@ -525,6 +580,17 @@ internal class MediaCacheMembership(
         val serverDate: Instant,
         val receivedAtEpochMs: Long,
     )
+
+    private class MembershipAbortException(val failure: DomainResult.Failure) : RuntimeException()
+
+    companion object {
+        /**
+         * 成员同步剧集详情补齐的默认并发上限。
+         * Emby `loadDetails` 每部剧集在首跳后并行发起季+集 2 条 HTTP 请求，4 路并发对应峰值 8 条并发请求，
+         * 与 [CachingMediaRepository.DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY] 保持同一连接池扇出预算。
+         */
+        internal const val DEFAULT_SERIES_HYDRATION_CONCURRENCY: Int = 4
+    }
 
 }
 

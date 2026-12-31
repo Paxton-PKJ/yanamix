@@ -4,6 +4,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.utils.io.errors.IOException
 import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.domain.retry.isTransientHttpStatus
 
 internal object EmbyErrorMapper {
     internal enum class Classification {
@@ -14,7 +15,7 @@ internal object EmbyErrorMapper {
     }
 
     internal fun classify(statusCode: Int): Classification = when {
-        statusCode in 500..599 -> Classification.Transient
+        statusCode.isTransientHttpStatus() -> Classification.Transient
         statusCode == HttpStatusCode.BadRequest.value || statusCode == HttpStatusCode.NotFound.value -> Classification.Permanent
         statusCode == HttpStatusCode.Unauthorized.value || statusCode == HttpStatusCode.Forbidden.value -> Classification.Authentication
         else -> Classification.Unknown

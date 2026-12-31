@@ -4,6 +4,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
@@ -198,5 +205,81 @@ class PlayerCacheSettingsRepositoryTest {
             listOf(64L, 128L, 256L, 512L).map { it * 1024 * 1024 },
             BackwardCacheCapacity.entries.map { it.bytes },
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun concurrentUpdateConfigCallsPreserveUntouchedFields() = runTest {
+        val backing = mutableMapOf<String, String>()
+        val firstReadEntered = CompletableDeferred<Unit>()
+        val releaseFirstRead = CompletableDeferred<Unit>()
+        var readCalls = 0
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                val n = ++readCalls
+                if (n == 1) {
+                    firstReadEntered.complete(Unit)
+                    releaseFirstRead.await()
+                }
+                return backing[key]
+            }
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
+
+        val first = async { repo.updateConfig { it.copy(forwardDuration = ForwardCacheDuration.Min8) } }
+        firstReadEntered.await()
+        val second = async { repo.updateConfig { it.copy(storage = PlayerCacheStorageChoice.TempFile) } }
+        releaseFirstRead.complete(Unit)
+
+        first.await()
+        second.await()
+
+        val finalConfig = repo.getConfig()
+        assertEquals(ForwardCacheDuration.Min8, finalConfig.forwardDuration)
+        assertEquals(PlayerCacheStorageChoice.TempFile, finalConfig.storage)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun observeConfigSerializesReadsSoSlowInitialReadNeverEmitsAfterNewerWrite() = runTest {
+        val backing = mutableMapOf<String, String>()
+        val firstReadEntered = CompletableDeferred<Unit>()
+        val releaseFirstRead = CompletableDeferred<Unit>()
+        var readCalls = 0
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                val n = ++readCalls
+                val snapshot = backing[key]
+                if (n == 1) {
+                    firstReadEntered.complete(Unit)
+                    releaseFirstRead.await()
+                }
+                return snapshot
+            }
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val repo = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
+        val emissions = mutableListOf<PlayerCacheConfig>()
+        val collector = launch {
+            repo.observeConfig().take(2).toList(emissions)
+        }
+        firstReadEntered.await()
+        repo.setConfig(PlayerCacheOptions.Desktop.defaults.copy(forwardDuration = ForwardCacheDuration.Min4))
+        releaseFirstRead.complete(Unit)
+        collector.join()
+        advanceUntilIdle()
+
+        assertEquals(2, emissions.size)
+        assertEquals(PlayerCacheOptions.Desktop.defaults.forwardDuration, emissions[0].forwardDuration)
+        assertEquals(ForwardCacheDuration.Min4, emissions[1].forwardDuration)
     }
 }

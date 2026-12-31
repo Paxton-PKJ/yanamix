@@ -141,5 +141,8 @@ interface PlayerCacheSettingsRepository {
 
     suspend fun setConfig(config: PlayerCacheConfig)
 
+    /** 在同一写入锁内读取最新值、变换并持久化；读取失败必须传播，不得用默认值覆盖原件。 */
+    suspend fun updateConfig(transform: (PlayerCacheConfig) -> PlayerCacheConfig): PlayerCacheConfig
+
     fun observeConfig(): Flow<PlayerCacheConfig>
 }

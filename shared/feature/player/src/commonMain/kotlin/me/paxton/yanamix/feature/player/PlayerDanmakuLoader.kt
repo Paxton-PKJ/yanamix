@@ -96,6 +96,7 @@ internal class PlayerDanmakuLoader(
     private val logger: AppLogger?,
     private val currentPlaybackPositionMs: () -> Long = { host.currentPositionMs },
     private val onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
+    private val onSettingsReadFailure: ((String, Throwable) -> Unit)? = null,
 ) {
     // 单调递增的请求令牌：每次 beginRequest 递增。装载结果提交前比对，过期即丢弃。
     private var requestToken = 0L
@@ -277,6 +278,22 @@ internal class PlayerDanmakuLoader(
                     panelState.manualFetchCancelled()
                 }
                 throw cancellation
+            } catch (error: Throwable) {
+                if (isCurrent(token)) {
+                    val detail = formatSanitizedDanmakuThrowableDetail(error)
+                    val domainError = DomainError.ExternalFailure(
+                        message = detail,
+                        cause = error::class.simpleName,
+                    )
+                    panelState.manualFetchFailure(domainError, presentDomainError(domainError))
+                    logger?.log(
+                        LogLevel.Warning,
+                        TAG,
+                        "手动选集弹幕加载异常: providerId=${item.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(item.episodeId)} ($detail)",
+                        cause = null,
+                        context = danmakuUiLogContext(),
+                    )
+                }
             }
         }
     }
@@ -323,34 +340,66 @@ internal class PlayerDanmakuLoader(
         val mediaRef = identity.mediaRef
         // 优先使用手动绑定（用户已手动选过的集）。绑定编码 "providerId|episodeId"，解析后按 providerId 路由 fetch。
         if (mediaRef != null) {
-            val bound = settingsRepository.getBinding(mediaRef.serverId.value, mediaRef.mediaId.value)
+            val bound = try {
+                settingsRepository.getBinding(mediaRef.serverId.value, mediaRef.mediaId.value)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                if (isCurrent(token)) {
+                    val detail = formatSanitizedDanmakuThrowableDetail(error)
+                    panelState.recordLoadFailure("danmaku binding read failed ($detail)")
+                    reportDanmakuSettingsReadFailure(
+                        logger = logger,
+                        onFailure = onSettingsReadFailure,
+                        operation = DanmakuBindingReadOperation,
+                        error = error,
+                    )
+                }
+                return
+            }
             if (!isCurrent(token)) return
             if (bound != null) {
                 val sepIdx = bound.indexOf('|')
                 val boundProviderId = if (sepIdx > 0) bound.substring(0, sepIdx) else "dandanplay"
                 val boundEpisodeId = if (sepIdx > 0) bound.substring(sepIdx + 1) else bound
                 // 同 loadDanmaku：一个 trace 覆盖「取数 + 注入」，聚成一个「加载弹幕」操作节点。
-                withNewTrace {
-                    when (val result = useCase.manualFetch(boundProviderId, boundEpisodeId)) {
-                        is DomainResult.Success -> commitOutcome(
-                            token = token,
-                            outcome = result.value,
-                            sourceName = result.value.sourceName,
-                            animeTitle = result.value.animeTitle,
-                            logMessage = "弹幕已按手动绑定加载: providerId=$boundProviderId, count=${result.value.danmaku.size}",
-                        )
-                        is DomainResult.Failure -> {
-                            if (!isCurrent(token)) return@withNewTrace
-                            logger?.log(
-                                LogLevel.Warning,
-                                TAG,
-                                "手动绑定弹幕加载失败，回退自动匹配: ${result.error.message}",
-                                context = danmakuUiLogContext(),
+                try {
+                    withNewTrace {
+                        when (val result = useCase.manualFetch(boundProviderId, boundEpisodeId)) {
+                            is DomainResult.Success -> commitOutcome(
+                                token = token,
+                                outcome = result.value,
+                                sourceName = result.value.sourceName,
+                                animeTitle = result.value.animeTitle,
+                                logMessage = "弹幕已按手动绑定加载: providerId=$boundProviderId, count=${result.value.danmaku.size}",
                             )
-                            val query = buildSearchQuery(media) ?: return@withNewTrace
-                            // 回退自动匹配留在**同一有效请求**（同一 token）：不另起无保护 job，其结果仍受同一门禁约束。
-                            runAutoMatch(token, identity, query)
+                            is DomainResult.Failure -> {
+                                if (!isCurrent(token)) return@withNewTrace
+                                logger?.log(
+                                    LogLevel.Warning,
+                                    TAG,
+                                    "手动绑定弹幕加载失败，回退自动匹配: ${result.error.message}",
+                                    context = danmakuUiLogContext(),
+                                )
+                                val query = buildSearchQuery(media) ?: return@withNewTrace
+                                // 回退自动匹配留在**同一有效请求**（同一 token）：不另起无保护 job，其结果仍受同一门禁约束。
+                                runAutoMatch(token, identity, query)
+                            }
                         }
+                    }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    if (isCurrent(token)) {
+                        val detail = formatSanitizedDanmakuThrowableDetail(error)
+                        panelState.recordLoadFailure("danmaku bound fetch failed ($detail)")
+                        logger?.log(
+                            LogLevel.Warning,
+                            TAG,
+                            "手动绑定弹幕加载异常: providerId=$boundProviderId, episodeId=${redactDanmakuEpisodeIdForLog(boundEpisodeId)} ($detail)",
+                            cause = null,
+                            context = danmakuUiLogContext(),
+                        )
                     }
                 }
                 return
@@ -371,25 +420,41 @@ internal class PlayerDanmakuLoader(
     }
 
     private suspend fun runAutoMatch(token: Long, identity: DanmakuMediaIdentity, query: DanmakuSearchQuery) {
-        withNewTrace {
-            when (val result = useCase.resolve(query)) {
-                is DomainResult.Success -> commitOutcome(
-                    token = token,
-                    outcome = result.value,
-                    sourceName = result.value.sourceName,
-                    animeTitle = result.value.animeTitle,
-                    logMessage = "弹幕已注入渲染层: count=${result.value.danmaku.size}, source=${result.value.sourceName}, anime=${result.value.animeTitle}",
-                )
-                is DomainResult.Failure -> {
-                    if (!isCurrent(token)) return@withNewTrace
-                    panelState.recordLoadFailure(result.error.message)
-                    logger?.log(
-                        LogLevel.Warning,
-                        TAG,
-                        "弹幕加载失败: ${result.error.message}",
-                        context = danmakuUiLogContext(),
+        try {
+            withNewTrace {
+                when (val result = useCase.resolve(query)) {
+                    is DomainResult.Success -> commitOutcome(
+                        token = token,
+                        outcome = result.value,
+                        sourceName = result.value.sourceName,
+                        animeTitle = result.value.animeTitle,
+                        logMessage = "弹幕已注入渲染层: count=${result.value.danmaku.size}, source=${result.value.sourceName}, anime=${result.value.animeTitle}",
                     )
+                    is DomainResult.Failure -> {
+                        if (!isCurrent(token)) return@withNewTrace
+                        panelState.recordLoadFailure(result.error.message)
+                        logger?.log(
+                            LogLevel.Warning,
+                            TAG,
+                            "弹幕加载失败: ${result.error.message}",
+                            context = danmakuUiLogContext(),
+                        )
+                    }
                 }
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            if (isCurrent(token)) {
+                val detail = formatSanitizedDanmakuThrowableDetail(error)
+                panelState.recordLoadFailure("danmaku resolve failed ($detail)")
+                logger?.log(
+                    LogLevel.Warning,
+                    TAG,
+                    "弹幕加载异常 ($detail)",
+                    cause = null,
+                    context = danmakuUiLogContext(),
+                )
             }
         }
     }

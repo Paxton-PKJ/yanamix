@@ -8,10 +8,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -25,20 +21,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -56,7 +48,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,56 +56,31 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import me.paxton.yanamix.domain.error.DomainError
-import me.paxton.yanamix.domain.error.DomainResult
-import me.paxton.yanamix.domain.error.isSuperseded
-import me.paxton.yanamix.domain.id.LibraryId
-import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
-import me.paxton.yanamix.domain.id.ServerId
-import me.paxton.yanamix.domain.media.LibraryQuery
-import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
-import me.paxton.yanamix.domain.media.SearchFilterOptions
-import me.paxton.yanamix.domain.media.SearchQuery
-import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
-import me.paxton.yanamix.domain.media.SearchSuggestion
-import me.paxton.yanamix.domain.media.SearchSuggestionQuery
-import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
-import me.paxton.yanamix.domain.repository.MediaRepository
-import me.paxton.yanamix.domain.repository.SessionIdentity
-import me.paxton.yanamix.ui.strings.UiText
-import me.paxton.yanamix.ui.strings.asString
-import me.paxton.yanamix.domain.settings.reconcile
-import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
+import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyleSheet
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterOptions
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterSheet
 import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
 import me.paxton.yanamix.ui.foundation.component.MediaPosterImage
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
-import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
-import me.paxton.yanamix.ui.foundation.component.YanamixButton
-import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
-import me.paxton.yanamix.ui.foundation.component.YanamixDialog
-import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixList
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
 import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
-import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeries
@@ -126,21 +92,18 @@ import me.paxton.yanamix.ui.foundation.media.title
 import me.paxton.yanamix.ui.foundation.media.yearRangeLabel
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
-import me.paxton.yanamix.ui.adaptive.WindowSizeClass
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.strings.AppPlurals
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.asString
 import me.paxton.yanamix.ui.strings.resolveAppPluralString
 import me.paxton.yanamix.ui.strings.resolveAppString
 
@@ -168,978 +131,6 @@ fun SearchRoute(
     )
 }
 
-class SearchStateHolder(
-    private val mediaRepo: MediaRepository,
-    private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
-    private val serverId: ServerId,
-    private val scope: CoroutineScope,
-    private val readSetting: suspend (String) -> String? = { null },
-    private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
-) {
-    private val _state = MutableStateFlow<SearchUiState>(SearchUiState.Idle())
-    val state: StateFlow<SearchUiState> = _state.asStateFlow()
-    private var activeSearchJob: Job? = null
-    private var activeFilterOptionsJob: Job? = null
-    private var activeSearchRequestId: Long = 0L
-    private var activeFilterOptionsRequestId: Long = 0L
-    private var activeSuggestionsJob: Job? = null
-    private var activeSuggestionsRequestId: Long = 0L
-    private var activeSessionIdentity: String? = null
-    private var activeSuggestionsSessionIdentity: String? = null
-
-    init {
-        scope.launch {
-            val displayStyle = readSetting(searchDisplayStyleKey)
-                ?.let(SearchDisplayStyle::fromStorageValue)
-                ?: SearchDisplayStyle.List
-            _state.value = _state.value.withDisplayStyle(displayStyle)
-        }
-        startLoadSuggestions()
-    }
-
-    fun updateQuery(query: String) {
-        val current = _state.value
-        if (query.isBlank()) {
-            cancelActiveSearch()
-        }
-        _state.value = if (query.isBlank()) {
-            SearchUiState.Idle(
-                query = query,
-                options = current.options,
-                displayStyle = current.displayStyle,
-                suggestions = current.suggestions,
-            )
-        } else {
-            current.withQuery(query)
-        }
-        if (query.isBlank() && current.query.isNotBlank()) {
-            startLoadSuggestions()
-        }
-    }
-
-    fun updateOption(option: SearchScopeOption, checked: Boolean) {
-        val current = _state.value
-        val nextOptions = current.options.withOption(option, checked) ?: return
-        _state.value = current.withOptions(nextOptions)
-        if (current.query.isNotBlank()) {
-            startSearch(current.query, nextOptions)
-        }
-    }
-
-    fun search() {
-        val current = _state.value
-        if (current.query.isBlank()) {
-            cancelActiveSearch()
-            _state.value = SearchUiState.Idle(
-                query = current.query,
-                options = current.options,
-                displayStyle = current.displayStyle,
-                suggestions = current.suggestions,
-            )
-            startLoadSuggestions()
-            return
-        }
-        startSearch(current.query, current.options)
-    }
-
-    fun retry() {
-        if (_state.value.query.isBlank()) {
-            startLoadSuggestions()
-        } else {
-            search()
-        }
-    }
-
-    /**
-     * 手动刷新（ADR-0043）。搜索为实时端点：
-     * - Content 态（已有结果）无条件重跑当前关键词，置 [SearchUiState.Content.isRefreshing]，
-     *   重读期间保留当前结果不闪 Loading；失败保留旧结果仅清 isRefreshing（沿用 ADR-0041 §4.5，
-     *   不覆盖 Error、不伪造成功）。
-     * - 其它态（Idle/Loading/Empty/Error）退化为 [retry]：有关键词则重跑，无关键词则重取建议。
-     */
-    fun forceRefresh() {
-        val current = _state.value
-        if (current is SearchUiState.Content) {
-            _state.value = current.copy(isRefreshing = true)
-            startSearch(current.query, current.options, preserveOnError = current)
-        } else {
-            retry()
-        }
-    }
-
-    fun selectSuggestion(suggestion: String) {
-        val options = _state.value.options
-        _state.value = _state.value.withQuery(suggestion)
-        startSearch(suggestion, options)
-    }
-
-    fun updateFilter(filter: SearchFilterState) {
-        _state.value = when (val current = _state.value) {
-            is SearchUiState.Content -> current.copy(filter = filter)
-            else -> current
-        }
-    }
-
-    fun updateSort(option: SearchSortOption, direction: SearchSortDirection) {
-        _state.value = when (val current = _state.value) {
-            is SearchUiState.Content -> current.copy(sortOption = option, sortDirection = direction)
-            else -> current
-        }
-    }
-
-    fun updateDisplayStyle(displayStyle: SearchDisplayStyle) {
-        _state.value = _state.value.withDisplayStyle(displayStyle)
-        scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
-    }
-
-    fun resetResultPreferences() {
-        val displayStyle = SearchDisplayStyle.List
-        _state.value = when (val current = _state.value) {
-            is SearchUiState.Content -> current.copy(
-                filter = SearchFilterState(),
-                sortOption = SearchSortOption.Relevance,
-                sortDirection = SearchSortDirection.Ascending,
-                displayStyle = displayStyle,
-            )
-            else -> current.withDisplayStyle(displayStyle)
-        }
-        scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
-    }
-
-    private fun cancelActiveFilterOptions() {
-        activeFilterOptionsRequestId += 1L
-        activeFilterOptionsJob?.cancel()
-        activeFilterOptionsJob = null
-    }
-
-    private fun cancelActiveSearch(cancelFilterOptions: Boolean = true) {
-        activeSearchRequestId += 1L
-        activeSearchJob?.cancel()
-        activeSearchJob = null
-        if (cancelFilterOptions) {
-            cancelActiveFilterOptions()
-        }
-    }
-
-    private fun launchFilterOptionsLoad(
-        suggestionsRequestIdAtStart: Long,
-        query: String,
-        options: SearchOptions,
-        originSession: SessionIdentityRead,
-        preserveOnError: SearchUiState.Content?,
-    ) {
-        cancelActiveFilterOptions()
-        val filterRequestId = activeFilterOptionsRequestId
-        activeFilterOptionsJob = scope.launch {
-            val resolution = loadFilterOptions(options, originSession)
-            if (activeFilterOptionsRequestId != filterRequestId) return@launch
-            when (resolution) {
-                FilterOptionsResolution.Superseded -> {
-                    handleSupersededSearch(activeSearchRequestId, suggestionsRequestIdAtStart)
-                }
-                is FilterOptionsResolution.SessionReadFailed -> {
-                    handleSearchSessionReadFailure(
-                        requestId = activeSearchRequestId,
-                        query = query,
-                        options = options,
-                        preserveOnError = preserveOnError,
-                        message = resolution.message,
-                    )
-                }
-                is FilterOptionsResolution.Loaded -> {
-                    when (val check = checkSession(originSession)) {
-                        SessionCheckResult.Valid -> Unit
-                        SessionCheckResult.Superseded -> {
-                            handleSupersededSearch(activeSearchRequestId, suggestionsRequestIdAtStart)
-                            return@launch
-                        }
-                        is SessionCheckResult.Failed -> {
-                            handleSearchSessionReadFailure(
-                                requestId = activeSearchRequestId,
-                                query = query,
-                                options = options,
-                                preserveOnError = preserveOnError,
-                                message = check.message,
-                            )
-                            return@launch
-                        }
-                    }
-                    if (activeFilterOptionsRequestId != filterRequestId) return@launch
-                    val current = _state.value
-                    if (current is SearchUiState.Content) {
-                        _state.value = current.copy(filterOptions = resolution.state)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startSearch(
-        query: String,
-        options: SearchOptions,
-        preserveOnError: SearchUiState.Content? = null,
-    ) {
-        // forceRefresh 保留正在加载的筛选选项任务，直到新结果就绪后再替换，
-        // 避免刷新失败恢复旧 Content 时筛选选项永久卡在 Loading。
-        cancelActiveSearch(cancelFilterOptions = preserveOnError == null)
-        val requestId = activeSearchRequestId
-        activeSearchJob = scope.launch {
-            load(
-                requestId = requestId,
-                query = query,
-                options = options,
-                preserveOnError = preserveOnError,
-            )
-        }
-    }
-
-    private fun startLoadSuggestions() {
-        activeSuggestionsRequestId += 1L
-        activeSuggestionsJob?.cancel()
-        val requestId = activeSuggestionsRequestId
-        activeSuggestionsJob = scope.launch {
-            loadSuggestions(requestId)
-        }
-    }
-
-    private sealed interface SessionIdentityRead {
-        data class Active(val value: String) : SessionIdentityRead
-        data object LoggedOut : SessionIdentityRead
-        data object Unsupported : SessionIdentityRead
-        data class Failed(val message: String) : SessionIdentityRead
-    }
-
-    private sealed interface SessionCheckResult {
-        data object Valid : SessionCheckResult
-        data object Superseded : SessionCheckResult
-        data class Failed(val message: String) : SessionCheckResult
-    }
-
-    private suspend fun readSessionIdentity(): SessionIdentityRead = try {
-        when (val result = mediaRepo.currentSessionIdentity(serverId)) {
-            is DomainResult.Success -> when (val identity = result.value) {
-                is SessionIdentity.Active -> SessionIdentityRead.Active(identity.value)
-                SessionIdentity.LoggedOut -> SessionIdentityRead.LoggedOut
-            }
-            is DomainResult.Failure -> when (result.error) {
-                is DomainError.Unsupported -> SessionIdentityRead.Unsupported
-                else -> SessionIdentityRead.Failed(sessionIdentityReadFailedMessage())
-            }
-        }
-    } catch (error: CancellationException) {
-        throw error
-    } catch (_: Throwable) {
-        SessionIdentityRead.Failed(sessionIdentityReadFailedMessage())
-    }
-
-    private suspend fun checkSession(originSession: SessionIdentityRead): SessionCheckResult {
-        if (originSession is SessionIdentityRead.Unsupported) return SessionCheckResult.Valid
-        return when (val current = readSessionIdentity()) {
-            is SessionIdentityRead.Failed -> SessionCheckResult.Failed(current.message)
-            is SessionIdentityRead.Unsupported -> SessionCheckResult.Valid
-            else -> if (current == originSession) SessionCheckResult.Valid else SessionCheckResult.Superseded
-        }
-    }
-
-    private fun handleSupersededSearch(requestId: Long, suggestionsRequestIdAtStart: Long) {
-        if (activeSearchRequestId != requestId) return
-        cancelActiveFilterOptions()
-        activeSessionIdentity = null
-        val current = _state.value
-        val nextSuggestions = if (activeSuggestionsRequestId == suggestionsRequestIdAtStart) {
-            activeSuggestionsSessionIdentity = null
-            SearchSuggestionUiState.Error(sessionChangedMessage(), sessionChangedUiText())
-        } else {
-            current.suggestions
-        }
-        _state.value = SearchUiState.Error(
-            query = current.query,
-            options = current.options,
-            displayStyle = current.displayStyle,
-            suggestions = nextSuggestions,
-            message = sessionChangedMessage(),
-            messageText = sessionChangedUiText(),
-        )
-    }
-
-    private fun handleSearchSessionReadFailure(
-        requestId: Long,
-        query: String,
-        options: SearchOptions,
-        preserveOnError: SearchUiState.Content?,
-        message: String,
-    ) {
-        if (activeSearchRequestId != requestId) return
-        val current = _state.value
-        _state.value = when {
-            preserveOnError != null && current is SearchUiState.Content ->
-                current.copy(isRefreshing = false)
-            preserveOnError != null ->
-                preserveOnError.copy(isRefreshing = false)
-            else -> SearchUiState.Error(
-                query = query,
-                options = options,
-                displayStyle = current.displayStyle,
-                suggestions = current.suggestions,
-                message = message,
-                messageText = sessionIdentityReadFailedUiText(),
-            )
-        }
-    }
-
-    private fun handleSupersededSuggestions(requestId: Long) {
-        if (activeSuggestionsRequestId != requestId) return
-        activeSuggestionsSessionIdentity = null
-        _state.value = _state.value.withSuggestions(
-            SearchSuggestionUiState.Error(sessionChangedMessage(), sessionChangedUiText()),
-        )
-    }
-
-    private fun sessionChangedMessage(): String = "Session changed. Please refresh to retry."
-
-    private fun sessionChangedUiText(): UiText = UiText.Resource(AppStrings.error_session_changed_refresh)
-
-    private fun sessionIdentityReadFailedMessage(): String = "Failed to read current session. Please try again."
-
-    private fun sessionIdentityReadFailedUiText(): UiText = UiText.Resource(AppStrings.error_session_identity_read_failed)
-
-    /**
-     * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重跑期间不闪 Loading（由 isRefreshing
-     *   覆盖层表达），失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。
-     */
-    private suspend fun load(
-        requestId: Long,
-        query: String,
-        options: SearchOptions,
-        preserveOnError: SearchUiState.Content? = null,
-    ) {
-        val suggestionsRequestIdAtStart = activeSuggestionsRequestId
-        val originSession = readSessionIdentity()
-        if (activeSearchRequestId != requestId) return
-        when (originSession) {
-            is SessionIdentityRead.Failed -> {
-                handleSearchSessionReadFailure(
-                    requestId = requestId,
-                    query = query,
-                    options = options,
-                    preserveOnError = preserveOnError,
-                    message = originSession.message,
-                )
-                return
-            }
-            SessionIdentityRead.LoggedOut -> {
-                handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
-                return
-            }
-            is SessionIdentityRead.Active,
-            SessionIdentityRead.Unsupported,
-            -> Unit
-        }
-        val originId = (originSession as? SessionIdentityRead.Active)?.value
-        val sessionChangedFromPrevious =
-            activeSessionIdentity != null && originId != activeSessionIdentity
-        val suggestionsSessionChanged =
-            activeSuggestionsSessionIdentity != null && originId != activeSuggestionsSessionIdentity
-        val effectivePreserveOnError = if (sessionChangedFromPrevious) null else preserveOnError
-        if (sessionChangedFromPrevious) {
-            cancelActiveFilterOptions()
-            activeSessionIdentity = null
-        }
-        if (suggestionsSessionChanged) {
-            activeSuggestionsSessionIdentity = null
-            activeSuggestionsRequestId += 1L
-            activeSuggestionsJob?.cancel()
-            activeSuggestionsJob = null
-        }
-        val sanitizedSuggestions = when {
-            suggestionsSessionChanged -> SearchSuggestionUiState.Loading
-            sessionChangedFromPrevious && activeSuggestionsRequestId == suggestionsRequestIdAtStart -> {
-                activeSuggestionsSessionIdentity = null
-                SearchSuggestionUiState.Error(sessionChangedMessage())
-            }
-            else -> _state.value.suggestions
-        }
-        if (effectivePreserveOnError == null) {
-            _state.value = SearchUiState.Loading(
-                query = query,
-                options = options,
-                displayStyle = _state.value.displayStyle,
-                suggestions = sanitizedSuggestions,
-            )
-        } else if (suggestionsSessionChanged) {
-            _state.value = _state.value.withSuggestions(sanitizedSuggestions)
-        }
-        val mediaTypes = buildSet {
-            if (options.includeMovies) add(MediaType.Movie)
-            if (options.includeSeries) add(MediaType.Series)
-        }
-        when (
-            val result = mediaRepo.searchResults(
-                SearchQuery(
-                    serverId = serverId,
-                    keyword = query,
-                    mediaTypes = mediaTypes,
-                    includePeople = options.includeActors,
-                ),
-            )
-        ) {
-            is DomainResult.Success -> {
-                if (activeSearchRequestId != requestId) return
-                when (val check = checkSession(originSession)) {
-                    SessionCheckResult.Valid -> Unit
-                    SessionCheckResult.Superseded -> {
-                        handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
-                        return
-                    }
-                    is SessionCheckResult.Failed -> {
-                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.message)
-                        return
-                    }
-                }
-                val visibleResults = when (val filtered = filterByVisibleCategories(result.value, originSession)) {
-                    VisibleFilterResult.Superseded -> {
-                        handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
-                        return
-                    }
-                    is VisibleFilterResult.SessionReadFailed -> {
-                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, filtered.message)
-                        return
-                    }
-                    is VisibleFilterResult.Filtered -> filtered.items
-                }
-                if (activeSearchRequestId != requestId) return
-                when (val check = checkSession(originSession)) {
-                    SessionCheckResult.Valid -> Unit
-                    SessionCheckResult.Superseded -> {
-                        handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
-                        return
-                    }
-                    is SessionCheckResult.Failed -> {
-                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.message)
-                        return
-                    }
-                }
-                if (visibleResults.isEmpty()) {
-                    cancelActiveFilterOptions()
-                    activeSessionIdentity = originId
-                    _state.value = SearchUiState.Empty(
-                        query = query,
-                        options = options,
-                        displayStyle = _state.value.displayStyle,
-                        suggestions = _state.value.suggestions,
-                    )
-                } else {
-                    cancelActiveFilterOptions()
-                    activeSessionIdentity = originId
-                    _state.value = SearchUiState.Content(
-                        query = query,
-                        options = options,
-                        rawResults = visibleResults,
-                        filterOptions = SearchFilterOptionsUiState.Loading,
-                        displayStyle = _state.value.displayStyle,
-                        suggestions = _state.value.suggestions,
-                    )
-                    launchFilterOptionsLoad(
-                        suggestionsRequestIdAtStart = suggestionsRequestIdAtStart,
-                        query = query,
-                        options = options,
-                        originSession = originSession,
-                        preserveOnError = effectivePreserveOnError,
-                    )
-                }
-            }
-            // 失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），首次搜索 / retry 则进整页 Error。
-            // 会话失效（isSuperseded）在仍为当前请求时安全结束旧加载并清旧账号内容，有新请求接管时静默退出。
-            is DomainResult.Failure -> {
-                if (activeSearchRequestId != requestId) return
-                if (result.error.isSuperseded) {
-                    handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
-                    return
-                }
-                when (val check = checkSession(originSession)) {
-                    SessionCheckResult.Valid -> Unit
-                    SessionCheckResult.Superseded -> {
-                        handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
-                        return
-                    }
-                    is SessionCheckResult.Failed -> {
-                        handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.message)
-                        return
-                    }
-                }
-                val current = _state.value
-                _state.value = when {
-                    effectivePreserveOnError != null && current is SearchUiState.Content ->
-                        current.copy(isRefreshing = false)
-                    effectivePreserveOnError != null ->
-                        effectivePreserveOnError.copy(isRefreshing = false)
-                    else -> SearchUiState.Error(
-                        query = query,
-                        options = options,
-                        displayStyle = current.displayStyle,
-                        suggestions = current.suggestions,
-                        message = result.error.message,
-                    )
-                }
-            }
-        }
-    }
-
-    private sealed interface FilterOptionsResolution {
-        data object Superseded : FilterOptionsResolution
-        data class SessionReadFailed(val message: String) : FilterOptionsResolution
-        data class Loaded(val state: SearchFilterOptionsUiState) : FilterOptionsResolution
-    }
-
-    private suspend fun loadFilterOptions(
-        options: SearchOptions,
-        originSession: SessionIdentityRead,
-    ): FilterOptionsResolution {
-        val result = mediaRepo.searchFilterOptions(SearchFilterOptionsQuery(serverId))
-        when (val check = checkSession(originSession)) {
-            SessionCheckResult.Valid -> Unit
-            SessionCheckResult.Superseded -> return FilterOptionsResolution.Superseded
-            is SessionCheckResult.Failed -> return FilterOptionsResolution.SessionReadFailed(check.message)
-        }
-        return when (result) {
-            is DomainResult.Success -> FilterOptionsResolution.Loaded(
-                SearchFilterOptionsUiState.Content(result.value.toAvailableSearchFilters(options)),
-            )
-            is DomainResult.Failure -> if (result.error.isSuperseded) {
-                FilterOptionsResolution.Superseded
-            } else {
-                FilterOptionsResolution.Loaded(SearchFilterOptionsUiState.Error(result.error.message))
-            }
-        }
-    }
-
-    /**
-     * 按本服务器「可见分类」偏好过滤搜索结果（ADR-0034 + ADR-0035 顶层库归属）。
-     *
-     * 规则：
-     * - 人物结果永不因分类隐藏而被过滤。
-     * - 媒体结果按**顶层库**归属判定：自身 libraryId 若在已知顶层库集合内则直接采信，
-     *   否则走 [MediaRepository.resolveItemLibraryId]（缓存 + 祖先链）；解析到已隐藏库则剔除。
-     * - 仍无法解析归属者保留（不误伤）。
-     * - 偏好读取失败、库列表失败、或无任何隐藏分类时，不做过滤。
-     */
-    private suspend fun filterByVisibleCategories(
-        results: List<SearchResult>,
-        originSession: SessionIdentityRead,
-    ): VisibleFilterResult<SearchResult> {
-        val hiddenContext = when (val context = loadHiddenLibraryContext()) {
-            HiddenLibraryContextResolution.SkipFiltering -> {
-                return when (val check = checkSession(originSession)) {
-                    SessionCheckResult.Valid -> VisibleFilterResult.Filtered(results)
-                    SessionCheckResult.Superseded -> VisibleFilterResult.Superseded
-                    is SessionCheckResult.Failed -> VisibleFilterResult.SessionReadFailed(check.message)
-                }
-            }
-            HiddenLibraryContextResolution.Superseded -> return VisibleFilterResult.Superseded
-            is HiddenLibraryContextResolution.Ready -> context
-        }
-        when (val check = checkSession(originSession)) {
-            SessionCheckResult.Valid -> Unit
-            SessionCheckResult.Superseded -> return VisibleFilterResult.Superseded
-            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.message)
-        }
-        if (hiddenContext.hiddenIds.isEmpty()) return VisibleFilterResult.Filtered(results)
-        val unresolvedIds = linkedSetOf<MediaId>()
-        for (result in results) {
-            val media = (result as? SearchResult.Media)?.item ?: continue
-            unresolvedMediaId(media, hiddenContext.knownLibraryIds)?.let { unresolvedIds += it }
-        }
-        val resolvedById = when (val batch = resolveBatch(unresolvedIds)) {
-            BatchAttributionResolution.Superseded -> return VisibleFilterResult.Superseded
-            is BatchAttributionResolution.Resolved -> batch.entries
-        }
-        when (val check = checkSession(originSession)) {
-            SessionCheckResult.Valid -> Unit
-            SessionCheckResult.Superseded -> return VisibleFilterResult.Superseded
-            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.message)
-        }
-        return VisibleFilterResult.Filtered(
-            results.filter { result ->
-                val media = (result as? SearchResult.Media)?.item ?: return@filter true
-                val resolved = resolvedTopLevelLibraryId(media, hiddenContext.knownLibraryIds, resolvedById)
-                resolved == null || resolved !in hiddenContext.hiddenIds
-            },
-        )
-    }
-
-    private suspend fun loadSuggestions(requestId: Long) {
-        val originSession = readSessionIdentity()
-        if (activeSuggestionsRequestId != requestId) return
-        when (originSession) {
-            is SessionIdentityRead.Failed -> {
-                _state.value = _state.value.withSuggestions(
-                    SearchSuggestionUiState.Error(originSession.message),
-                )
-                return
-            }
-            SessionIdentityRead.LoggedOut -> {
-                handleSupersededSuggestions(requestId)
-                return
-            }
-            is SessionIdentityRead.Active,
-            SessionIdentityRead.Unsupported,
-            -> Unit
-        }
-        val originId = (originSession as? SessionIdentityRead.Active)?.value
-        if (activeSuggestionsSessionIdentity != null && originId != activeSuggestionsSessionIdentity) {
-            activeSuggestionsSessionIdentity = null
-        }
-        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Loading)
-        when (val result = mediaRepo.searchSuggestions(SearchSuggestionQuery(serverId))) {
-            is DomainResult.Success -> {
-                if (activeSuggestionsRequestId != requestId) return
-                when (val check = checkSession(originSession)) {
-                    SessionCheckResult.Valid -> Unit
-                    SessionCheckResult.Superseded -> {
-                        handleSupersededSuggestions(requestId)
-                        return
-                    }
-                    is SessionCheckResult.Failed -> {
-                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(check.message))
-                        return
-                    }
-                }
-                val visibleSuggestions = when (val filtered = filterSuggestionsByVisibleCategories(result.value, originSession)) {
-                    VisibleFilterResult.Superseded -> {
-                        handleSupersededSuggestions(requestId)
-                        return
-                    }
-                    is VisibleFilterResult.SessionReadFailed -> {
-                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(filtered.message))
-                        return
-                    }
-                    is VisibleFilterResult.Filtered -> filtered.items
-                }
-                if (activeSuggestionsRequestId != requestId) return
-                when (val check = checkSession(originSession)) {
-                    SessionCheckResult.Valid -> Unit
-                    SessionCheckResult.Superseded -> {
-                        handleSupersededSuggestions(requestId)
-                        return
-                    }
-                    is SessionCheckResult.Failed -> {
-                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(check.message))
-                        return
-                    }
-                }
-                activeSuggestionsSessionIdentity = originId
-                val texts = visibleSuggestions
-                    .map { it.text }
-                    .distinct()
-                _state.value = _state.value.withSuggestions(
-                    SearchSuggestionUiState.Content(texts),
-                )
-            }
-            is DomainResult.Failure -> {
-                if (activeSuggestionsRequestId != requestId) return
-                if (result.error.isSuperseded) {
-                    handleSupersededSuggestions(requestId)
-                    return
-                }
-                when (val check = checkSession(originSession)) {
-                    SessionCheckResult.Valid -> Unit
-                    SessionCheckResult.Superseded -> {
-                        handleSupersededSuggestions(requestId)
-                        return
-                    }
-                    is SessionCheckResult.Failed -> {
-                        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Error(check.message))
-                        return
-                    }
-                }
-                _state.value = _state.value.withSuggestions(
-                    SearchSuggestionUiState.Error(result.error.message),
-                )
-            }
-        }
-    }
-
-    /**
-     * 搜索建议同样套用可见分类过滤（ADR-0034）。
-     * 有顶层库 id 直接判；否则按 mediaId 批量走 resolveItemLibraryIds；仍无归属则保留。
-     */
-    private suspend fun filterSuggestionsByVisibleCategories(
-        suggestions: List<SearchSuggestion>,
-        originSession: SessionIdentityRead,
-    ): VisibleFilterResult<SearchSuggestion> {
-        val hiddenContext = when (val context = loadHiddenLibraryContext()) {
-            HiddenLibraryContextResolution.SkipFiltering -> {
-                return when (val check = checkSession(originSession)) {
-                    SessionCheckResult.Valid -> VisibleFilterResult.Filtered(suggestions)
-                    SessionCheckResult.Superseded -> VisibleFilterResult.Superseded
-                    is SessionCheckResult.Failed -> VisibleFilterResult.SessionReadFailed(check.message)
-                }
-            }
-            HiddenLibraryContextResolution.Superseded -> return VisibleFilterResult.Superseded
-            is HiddenLibraryContextResolution.Ready -> context
-        }
-        when (val check = checkSession(originSession)) {
-            SessionCheckResult.Valid -> Unit
-            SessionCheckResult.Superseded -> return VisibleFilterResult.Superseded
-            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.message)
-        }
-        if (hiddenContext.hiddenIds.isEmpty()) return VisibleFilterResult.Filtered(suggestions)
-        val unresolvedIds = linkedSetOf<MediaId>()
-        for (suggestion in suggestions) {
-            unresolvedSuggestionMediaId(suggestion, hiddenContext.knownLibraryIds)?.let { unresolvedIds += it }
-        }
-        val resolvedById = when (val batch = resolveBatch(unresolvedIds)) {
-            BatchAttributionResolution.Superseded -> return VisibleFilterResult.Superseded
-            is BatchAttributionResolution.Resolved -> batch.entries
-        }
-        when (val check = checkSession(originSession)) {
-            SessionCheckResult.Valid -> Unit
-            SessionCheckResult.Superseded -> return VisibleFilterResult.Superseded
-            is SessionCheckResult.Failed -> return VisibleFilterResult.SessionReadFailed(check.message)
-        }
-        return VisibleFilterResult.Filtered(
-            suggestions.filter { suggestion ->
-                val resolved = resolvedSuggestionLibraryId(suggestion, hiddenContext.knownLibraryIds, resolvedById)
-                resolved == null || resolved !in hiddenContext.hiddenIds
-            },
-        )
-    }
-
-    private sealed interface HiddenLibraryContextResolution {
-        data object SkipFiltering : HiddenLibraryContextResolution
-        data object Superseded : HiddenLibraryContextResolution
-        data class Ready(
-            val hiddenIds: Set<LibraryId>,
-            val knownLibraryIds: Set<LibraryId>,
-        ) : HiddenLibraryContextResolution
-    }
-
-    private sealed interface BatchAttributionResolution {
-        data object Superseded : BatchAttributionResolution
-        data class Resolved(val entries: Map<MediaId, DomainResult<LibraryId?>>) : BatchAttributionResolution
-    }
-
-    private sealed interface VisibleFilterResult<out T> {
-        data object Superseded : VisibleFilterResult<Nothing>
-        data class SessionReadFailed(val message: String) : VisibleFilterResult<Nothing>
-        data class Filtered<T>(val items: List<T>) : VisibleFilterResult<T>
-    }
-
-    private suspend fun loadHiddenLibraryContext(): HiddenLibraryContextResolution {
-        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return if (result.error.isSuperseded) {
-                HiddenLibraryContextResolution.Superseded
-            } else {
-                HiddenLibraryContextResolution.SkipFiltering
-            }
-        }
-        val libraries = when (val result = mediaRepo.libraries(LibraryQuery(serverId))) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return if (result.error.isSuperseded) {
-                HiddenLibraryContextResolution.Superseded
-            } else {
-                HiddenLibraryContextResolution.SkipFiltering
-            }
-        }
-        val reconciled = preference.reconcile(libraries)
-        val hiddenIds = reconciled.preference.entries
-            .filterNot { it.visible }
-            .mapTo(mutableSetOf()) { it.libraryId }
-        val knownLibraryIds = libraries.mapTo(mutableSetOf()) { it.id }
-        return HiddenLibraryContextResolution.Ready(
-            hiddenIds = hiddenIds,
-            knownLibraryIds = knownLibraryIds,
-        )
-    }
-
-    private suspend fun resolveBatch(
-        unresolvedIds: Set<MediaId>,
-    ): BatchAttributionResolution {
-        if (unresolvedIds.isEmpty()) return BatchAttributionResolution.Resolved(emptyMap())
-        val batch = when (val result = mediaRepo.resolveItemLibraryIds(serverId, unresolvedIds)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return if (result.error.isSuperseded) {
-                BatchAttributionResolution.Superseded
-            } else {
-                BatchAttributionResolution.Resolved(emptyMap())
-            }
-        }
-        if (batch.values.any { it is DomainResult.Failure && it.error.isSuperseded }) {
-            return BatchAttributionResolution.Superseded
-        }
-        return BatchAttributionResolution.Resolved(batch)
-    }
-
-    private fun unresolvedMediaId(
-        item: MediaItem,
-        knownLibraryIds: Set<LibraryId>,
-    ): MediaId? {
-        val own = item.libraryId
-        if (own != null && own in knownLibraryIds) return null
-        return when (item.type) {
-            MediaType.Episode -> item.seriesRef?.mediaId
-            else -> item.ref.mediaId
-        }
-    }
-
-    private fun resolvedTopLevelLibraryId(
-        item: MediaItem,
-        knownLibraryIds: Set<LibraryId>,
-        resolvedById: Map<MediaId, DomainResult<LibraryId?>>,
-    ): LibraryId? {
-        val own = item.libraryId
-        if (own != null && own in knownLibraryIds) return own
-        val idToResolve = when (item.type) {
-            MediaType.Episode -> item.seriesRef?.mediaId ?: return null
-            else -> item.ref.mediaId
-        }
-        return when (val result = resolvedById[idToResolve]) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure, null -> null
-        }
-    }
-
-    private fun unresolvedSuggestionMediaId(
-        suggestion: SearchSuggestion,
-        knownLibraryIds: Set<LibraryId>,
-    ): MediaId? {
-        val own = suggestion.libraryId
-        if (own != null && own in knownLibraryIds) return null
-        return suggestion.mediaId
-    }
-
-    private fun resolvedSuggestionLibraryId(
-        suggestion: SearchSuggestion,
-        knownLibraryIds: Set<LibraryId>,
-        resolvedById: Map<MediaId, DomainResult<LibraryId?>>,
-    ): LibraryId? {
-        val own = suggestion.libraryId
-        if (own != null && own in knownLibraryIds) return own
-        val mediaId = suggestion.mediaId ?: return null
-        return when (val result = resolvedById[mediaId]) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure, null -> null
-        }
-    }
-
-    private companion object {
-        const val searchDisplayStyleKey = "search.results.displayStyle"
-    }
-}
-
-sealed interface SearchUiState {
-    val query: String
-    val options: SearchOptions
-    val displayStyle: SearchDisplayStyle
-    val suggestions: SearchSuggestionUiState
-
-    data class Idle(
-        override val query: String = "",
-        override val options: SearchOptions = SearchOptions(),
-        override val displayStyle: SearchDisplayStyle = SearchDisplayStyle.List,
-        override val suggestions: SearchSuggestionUiState = SearchSuggestionUiState.Loading,
-    ) : SearchUiState
-
-    data class Loading(
-        override val query: String,
-        override val options: SearchOptions,
-        override val displayStyle: SearchDisplayStyle,
-        override val suggestions: SearchSuggestionUiState,
-    ) : SearchUiState
-
-    data class Content(
-        override val query: String,
-        override val options: SearchOptions,
-        val rawResults: List<SearchResult>,
-        val filterOptions: SearchFilterOptionsUiState = SearchFilterOptionsUiState.Loading,
-        val filter: SearchFilterState = SearchFilterState(),
-        val sortOption: SearchSortOption = SearchSortOption.Relevance,
-        val sortDirection: SearchSortDirection = SearchSortDirection.Ascending,
-        override val displayStyle: SearchDisplayStyle = SearchDisplayStyle.List,
-        override val suggestions: SearchSuggestionUiState = SearchSuggestionUiState.Loading,
-        val isRefreshing: Boolean = false,
-    ) : SearchUiState
-
-    data class Empty(
-        override val query: String,
-        override val options: SearchOptions,
-        override val displayStyle: SearchDisplayStyle,
-        override val suggestions: SearchSuggestionUiState,
-    ) : SearchUiState
-
-    data class Error(
-        override val query: String,
-        override val options: SearchOptions,
-        override val displayStyle: SearchDisplayStyle,
-        override val suggestions: SearchSuggestionUiState,
-        val message: String,
-        val messageText: UiText? = null,
-    ) : SearchUiState
-}
-
-sealed interface SearchSuggestionUiState {
-    data object Loading : SearchSuggestionUiState
-    data class Content(val suggestions: List<String>) : SearchSuggestionUiState
-    data class Error(
-        val message: String,
-        val messageText: UiText? = null,
-    ) : SearchSuggestionUiState
-}
-
-sealed interface SearchFilterOptionsUiState {
-    data object Loading : SearchFilterOptionsUiState
-    data class Content(val options: AvailableSearchFilters) : SearchFilterOptionsUiState
-    data class Error(val message: String) : SearchFilterOptionsUiState
-}
-
-data class SearchOptions(
-    val includeMovies: Boolean = true,
-    val includeSeries: Boolean = true,
-    val includeActors: Boolean = false,
-) {
-    fun withOption(option: SearchScopeOption, checked: Boolean): SearchOptions? {
-        val next = when (option) {
-            SearchScopeOption.Movies -> copy(includeMovies = checked)
-            SearchScopeOption.Series -> copy(includeSeries = checked)
-            SearchScopeOption.Actors -> copy(includeActors = checked)
-        }
-        return next.takeIf { it.includeMovies || it.includeSeries || it.includeActors }
-    }
-}
-
-enum class SearchScopeOption { Movies, Series, Actors }
-
-data class SearchFilterState(
-    val selectedTypes: Set<SearchResultType> = SearchResultType.values().toSet(),
-    val selectedGenres: Set<String> = emptySet(),
-    val selectedTags: Set<String> = emptySet(),
-    val selectedYears: Set<Int> = emptySet(),
-    val selectedYearDecades: Set<Int> = emptySet(),
-    val selectedRatings: Set<String> = emptySet(),
-    val playback: SearchPlaybackFilter = SearchPlaybackFilter.All,
-    val favoriteOnly: Boolean = false,
-)
-
-enum class SearchResultType { Movie, Series, Actor }
-
-enum class SearchPlaybackFilter { All, Unwatched, InProgress, Watched }
-
-enum class SearchSortOption { Relevance, Title, Year, Playback }
-
-enum class SearchSortDirection { Ascending, Descending }
-
-enum class SearchDisplayStyle(val storageValue: String) {
-    List("list"),
-    PosterGrid("poster_grid"),
-    BackdropCards("backdrop_cards"),
-    BannerCards("banner_cards");
-
-    companion object {
-        fun fromStorageValue(value: String): SearchDisplayStyle? = values().firstOrNull { it.storageValue == value }
-    }
-}
-
 @Composable
 private fun SearchScreen(
     state: SearchUiState,
@@ -1150,7 +141,7 @@ private fun SearchScreen(
     onOptionChange: (SearchScopeOption, Boolean) -> Unit,
     onFilterChange: (SearchFilterState) -> Unit,
     onSortChange: (SearchSortOption, SearchSortDirection) -> Unit,
-    onDisplayStyleChange: (SearchDisplayStyle) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit,
     onResetResultPreferences: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
@@ -1529,7 +520,7 @@ private fun SearchResults(
     strings: SearchStrings,
     onFilterChange: (SearchFilterState) -> Unit,
     onSortChange: (SearchSortOption, SearchSortDirection) -> Unit,
-    onDisplayStyleChange: (SearchDisplayStyle) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit,
     onResetResultPreferences: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
@@ -1570,12 +561,40 @@ private fun SearchResults(
 
     when (openSheet) {
         SearchSheet.Filter -> YanamixModalSheet(onDismissRequest = { openSheet = null }) {
-            FilterSheet(
-                filter = state.filter,
-                options = state.filterOptions,
-                strings = strings,
-                onApply = onFilterChange,
+            var draftFavoriteOnly by remember(state.filter) { mutableStateOf(state.filter.favoriteOnly) }
+            var draftSelectedTypes by remember(state.filter) { mutableStateOf(state.filter.selectedTypes) }
+            MediaItemFilterSheet(
+                filter = state.filter.toMediaItemFilterState(),
+                options = (state.filterOptions as? SearchFilterOptionsUiState.Content)
+                    ?.options
+                    ?.toMediaItemFilterOptions()
+                    ?: MediaItemFilterOptions(),
+                onApply = { mediaFilter ->
+                    onFilterChange(
+                        SearchFilterState(
+                            selectedTypes = draftSelectedTypes,
+                            favoriteOnly = draftFavoriteOnly,
+                        ).withMediaItemFilter(mediaFilter),
+                    )
+                },
                 onConfirm = { openSheet = null },
+                onReset = {
+                    draftFavoriteOnly = false
+                    draftSelectedTypes = SearchResultType.entries.toSet()
+                },
+                extraControls = {
+                    FavoriteOnlyRow(
+                        checked = draftFavoriteOnly,
+                        strings = strings,
+                        onCheckedChange = { draftFavoriteOnly = it },
+                    )
+                },
+                optionsLoadingMessage = if (state.filterOptions is SearchFilterOptionsUiState.Loading) {
+                    strings.loadingFilterOptions
+                } else {
+                    null
+                },
+                optionsErrorMessage = (state.filterOptions as? SearchFilterOptionsUiState.Error)?.message,
             )
         }
         SearchSheet.Sort -> YanamixModalSheet(onDismissRequest = { openSheet = null }) {
@@ -1587,10 +606,9 @@ private fun SearchResults(
             )
         }
         SearchSheet.Display -> YanamixModalSheet(onDismissRequest = { openSheet = null }) {
-            DisplaySheet(
-                displayStyle = state.displayStyle,
-                strings = strings,
-                onDisplayStyleChange = onDisplayStyleChange,
+            MediaCardDisplayStyleSheet(
+                selected = state.displayStyle,
+                onSelect = onDisplayStyleChange,
             )
         }
         null -> Unit
@@ -1632,19 +650,19 @@ private fun SearchResultToolbar(
 @Composable
 private fun SearchResultList(
     results: List<SearchResult>,
-    displayStyle: SearchDisplayStyle,
+    displayStyle: MediaCardDisplayStyle,
     strings: SearchStrings,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
     when (displayStyle) {
-        SearchDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(spacingS)) {
+        MediaCardDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(spacingS)) {
             items(results.size, key = { results[it].stableKey() }) { index ->
                 SearchResultRow(result = results[index], strings = strings, onMediaClick = onMediaClick, onPersonClick = onPersonClick)
             }
         }
         // 海报网格：直接复用媒体库 [LibraryMediaPosterCard]。
-        SearchDisplayStyle.PosterGrid -> YanamixMediaGrid(
+        MediaCardDisplayStyle.PosterGrid -> YanamixMediaGrid(
             minCellWidth = LibraryMediaPosterCardMinCellWidth,
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -1662,7 +680,7 @@ private fun SearchResultList(
                 }
             }
         }
-        SearchDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
+        MediaCardDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
             items(results, key = { it.stableKey() }) { result ->
                 SearchLandscapeCard(
                     result = result,
@@ -1673,7 +691,7 @@ private fun SearchResultList(
                 )
             }
         }
-        SearchDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = 360.dp, modifier = Modifier.fillMaxSize()) {
+        MediaCardDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = 360.dp, modifier = Modifier.fillMaxSize()) {
             items(results, key = { it.stableKey() }) { result ->
                 SearchLandscapeCard(
                     result = result,
@@ -1765,14 +783,14 @@ private fun SearchLibraryPosterCard(
 @Composable
 private fun SearchLandscapeCard(
     result: SearchResult,
-    displayStyle: SearchDisplayStyle,
+    displayStyle: MediaCardDisplayStyle,
     strings: SearchStrings,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
-    val aspectRatio = if (displayStyle == SearchDisplayStyle.BannerCards) 4f else 16f / 9f
+    val aspectRatio = if (displayStyle == MediaCardDisplayStyle.BannerCards) 4f else 16f / 9f
     val imageUrl = when (displayStyle) {
-        SearchDisplayStyle.BannerCards -> result.imageUrl(MediaImageKind.Banner)
+        MediaCardDisplayStyle.BannerCards -> result.imageUrl(MediaImageKind.Banner)
         else -> result.imageUrl(MediaImageKind.Backdrop)
             ?: result.imageUrl(MediaImageKind.Thumbnail)
             ?: result.imageUrl(MediaImageKind.Primary)
@@ -1859,201 +877,6 @@ private fun SearchResultCaption(
 }
 
 @Composable
-private fun FilterSheet(
-    filter: SearchFilterState,
-    options: SearchFilterOptionsUiState,
-    strings: SearchStrings,
-    onApply: (SearchFilterState) -> Unit,
-    onConfirm: () -> Unit,
-) {
-    var draftFilter by remember(filter) { mutableStateOf(filter) }
-    var activePicker by remember { mutableStateOf<SearchFilterPicker?>(null) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = spacingL),
-        verticalArrangement = Arrangement.spacedBy(spacingS),
-    ) {
-        FilterSheetHeader(
-            strings = strings,
-            onReset = { draftFilter = SearchFilterState() },
-            onConfirm = {
-                onApply(draftFilter)
-                onConfirm()
-            },
-        )
-        PlaybackStatusField(
-            playback = draftFilter.playback,
-            strings = strings,
-            onPlaybackChange = { playback -> draftFilter = draftFilter.copy(playback = playback) },
-        )
-        FavoriteOnlyRow(
-            checked = draftFilter.favoriteOnly,
-            strings = strings,
-            onCheckedChange = { checked -> draftFilter = draftFilter.copy(favoriteOnly = checked) },
-        )
-        when (options) {
-            SearchFilterOptionsUiState.Loading -> Text(
-                text = strings.loadingFilterOptions,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
-            )
-            is SearchFilterOptionsUiState.Error -> Text(
-                text = options.message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
-            )
-            is SearchFilterOptionsUiState.Content -> {
-                val available = options.options
-                FilterPickerRow(
-                    title = strings.type,
-                    selectedLabels = available.genres.filter { it in draftFilter.selectedGenres },
-                    onClick = { activePicker = SearchFilterPicker.Type },
-                )
-                FilterPickerRow(
-                    title = strings.tags,
-                    selectedLabels = available.tags.filter { it in draftFilter.selectedTags },
-                    onClick = { activePicker = SearchFilterPicker.Tags },
-                )
-                FilterPickerRow(
-                    title = strings.years,
-                    selectedLabels = available.yearDecades
-                        .filter { it in draftFilter.selectedYearDecades }
-                        .map { strings.decadeLabel(it) } +
-                        available.years
-                            .filter { it in draftFilter.selectedYears }
-                            .map { it.toString() },
-                    onClick = { activePicker = SearchFilterPicker.Years },
-                )
-                FilterPickerRow(
-                    title = strings.officialRating,
-                    selectedLabels = available.ratings.filter { it in draftFilter.selectedRatings },
-                    onClick = { activePicker = SearchFilterPicker.Ratings },
-                )
-                when (activePicker) {
-                    SearchFilterPicker.Type -> FilterMultiSelectDialog(
-                        title = strings.type,
-                        items = available.genres,
-                        selectedItems = draftFilter.selectedGenres,
-                        itemLabel = { it },
-                        strings = strings,
-                        onSelectionChange = { selected -> draftFilter = draftFilter.copy(selectedGenres = selected) },
-                        onDismiss = { activePicker = null },
-                    )
-                    SearchFilterPicker.Tags -> FilterMultiSelectDialog(
-                        title = strings.tags,
-                        items = available.tags,
-                        selectedItems = draftFilter.selectedTags,
-                        itemLabel = { it },
-                        strings = strings,
-                        onSelectionChange = { selected -> draftFilter = draftFilter.copy(selectedTags = selected) },
-                        onDismiss = { activePicker = null },
-                    )
-                    SearchFilterPicker.Years -> YearFilterMultiSelectDialog(
-                        title = strings.years,
-                        decades = available.yearDecades,
-                        years = available.years,
-                        selectedDecades = draftFilter.selectedYearDecades,
-                        selectedYears = draftFilter.selectedYears,
-                        strings = strings,
-                        onDecadeSelectionChange = { selected ->
-                            draftFilter = draftFilter.copy(selectedYearDecades = selected)
-                        },
-                        onYearSelectionChange = { selected ->
-                            draftFilter = draftFilter.copy(selectedYears = selected)
-                        },
-                        onDismiss = { activePicker = null },
-                    )
-                    SearchFilterPicker.Ratings -> FilterMultiSelectDialog(
-                        title = strings.officialRating,
-                        items = available.ratings,
-                        selectedItems = draftFilter.selectedRatings,
-                        itemLabel = { it },
-                        strings = strings,
-                        onSelectionChange = { selected -> draftFilter = draftFilter.copy(selectedRatings = selected) },
-                        onDismiss = { activePicker = null },
-                    )
-                    null -> Unit
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilterSheetHeader(
-    strings: SearchStrings,
-    onReset: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = strings.filter,
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.weight(1f),
-        )
-        YanamixTextButton(text = strings.resetDefaults, onClick = onReset)
-        YanamixButton(text = strings.confirm, onClick = onConfirm)
-    }
-}
-
-@Composable
-private fun PlaybackStatusField(
-    playback: SearchPlaybackFilter,
-    strings: SearchStrings,
-    onPlaybackChange: (SearchPlaybackFilter) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL)) {
-        Column(verticalArrangement = Arrangement.spacedBy(spacingXS)) {
-            Text(
-                text = strings.playbackStatus,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            YanamixActionSurface(
-                onClick = { expanded = true },
-                modifier = Modifier.fillMaxWidth(),
-                contentDescription = strings.playbackStatus,
-                shape = RoundedCornerShape(cornerRadiusM),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                color = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingM),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = strings.playbackFieldValue(playback),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(imageVector = Icons.Filled.ArrowDropDown, contentDescription = null)
-                }
-            }
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            SearchPlaybackFilter.values().forEach { item ->
-                DropdownMenuItem(
-                    text = { Text(strings.playbackFieldValue(item)) },
-                    onClick = {
-                        onPlaybackChange(item)
-                        expanded = false
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun FavoriteOnlyRow(
     checked: Boolean,
     strings: SearchStrings,
@@ -2072,146 +895,6 @@ private fun FavoriteOnlyRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FilterPickerRow(
-    title: String,
-    selectedLabels: List<String>,
-    onClick: () -> Unit,
-) {
-    YanamixActionSurface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        contentDescription = title,
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(spacingS)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = null,
-                )
-            }
-            if (selectedLabels.isNotEmpty()) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(spacingS),
-                    verticalArrangement = Arrangement.spacedBy(spacingS),
-                ) {
-                    selectedLabels.forEach { label ->
-                        SelectedFilterChip(label)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SelectedFilterChip(label: String) {
-    Box(
-        modifier = Modifier
-            .background(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(100.dp),
-            )
-            .padding(horizontal = spacingM, vertical = spacingXS),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun YearFilterMultiSelectDialog(
-    title: String,
-    decades: List<Int>,
-    years: List<Int>,
-    selectedDecades: Set<Int>,
-    selectedYears: Set<Int>,
-    strings: SearchStrings,
-    onDecadeSelectionChange: (Set<Int>) -> Unit,
-    onYearSelectionChange: (Set<Int>) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    YanamixDialog(
-        title = title,
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            YanamixDialogActions(primaryText = strings.confirm, onPrimaryClick = onDismiss)
-        },
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(spacingXS),
-        ) {
-            SheetSectionTitle(strings.decades)
-            decades.forEach { decade ->
-                YanamixCheckboxRow(
-                    title = strings.decadeLabel(decade),
-                    checked = decade in selectedDecades,
-                    onCheckedChange = { checked -> onDecadeSelectionChange(selectedDecades.toggle(decade, checked)) },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-            }
-            SheetSectionTitle(strings.years)
-            years.forEach { year ->
-                YanamixCheckboxRow(
-                    title = year.toString(),
-                    checked = year in selectedYears,
-                    onCheckedChange = { checked -> onYearSelectionChange(selectedYears.toggle(year, checked)) },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun <T> FilterMultiSelectDialog(
-    title: String,
-    items: List<T>,
-    selectedItems: Set<T>,
-    itemLabel: (T) -> String,
-    strings: SearchStrings,
-    onSelectionChange: (Set<T>) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    YanamixDialog(
-        title = title,
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            YanamixDialogActions(primaryText = strings.confirm, onPrimaryClick = onDismiss)
-        },
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(spacingXS),
-        ) {
-            items.forEach { item ->
-                YanamixCheckboxRow(
-                    title = itemLabel(item),
-                    checked = item in selectedItems,
-                    onCheckedChange = { checked -> onSelectionChange(selectedItems.toggle(item, checked)) },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun SortSheet(
     sortOption: SearchSortOption,
@@ -2220,7 +903,7 @@ private fun SortSheet(
     onSortChange: (SearchSortOption, SearchSortDirection) -> Unit,
 ) {
     SheetContent(title = strings.sort) {
-        SearchSortOption.values().forEach { option ->
+        SearchSortOption.entries.forEach { option ->
             YanamixSelectionRow(
                 title = strings.sortLabel(option),
                 selected = option == sortOption,
@@ -2228,30 +911,12 @@ private fun SortSheet(
             )
         }
         SheetSectionTitle(strings.sortDirection)
-        SearchSortDirection.values().forEach { direction ->
+        SearchSortDirection.entries.forEach { direction ->
             YanamixSelectionRow(
                 title = strings.directionLabel(direction),
                 selected = direction == sortDirection,
                 enabled = sortOption != SearchSortOption.Relevance && sortOption != SearchSortOption.Playback,
                 onClick = { onSortChange(sortOption, direction) },
-            )
-        }
-        Spacer(modifier = Modifier.height(spacingL))
-    }
-}
-
-@Composable
-private fun DisplaySheet(
-    displayStyle: SearchDisplayStyle,
-    strings: SearchStrings,
-    onDisplayStyleChange: (SearchDisplayStyle) -> Unit,
-) {
-    SheetContent(title = strings.display) {
-        SearchDisplayStyle.values().forEach { style ->
-            YanamixSelectionRow(
-                title = strings.displayStyleLabel(style),
-                selected = style == displayStyle,
-                onClick = { onDisplayStyleChange(style) },
             )
         }
         Spacer(modifier = Modifier.height(spacingL))
@@ -2284,132 +949,6 @@ private fun SheetSectionTitle(title: String) {
 
 private enum class SearchSheet { Filter, Sort, Display }
 
-private enum class SearchFilterPicker { Type, Tags, Years, Ratings }
-
-data class AvailableSearchFilters(
-    val types: List<SearchResultType>,
-    val genres: List<String>,
-    val tags: List<String>,
-    val years: List<Int>,
-    val yearDecades: List<Int>,
-    val ratings: List<String>,
-)
-
-internal fun List<SearchResult>.availableFilters(): AvailableSearchFilters {
-    val years = mapNotNull { (it as? SearchResult.Media)?.item?.productionYear }
-        .distinct()
-        .sortedDescending()
-    return AvailableSearchFilters(
-        types = map { it.resultType() }.distinct(),
-        genres = mapNotNull { (it as? SearchResult.Media)?.item }
-            .flatMap { it.genres }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted(),
-        tags = mapNotNull { (it as? SearchResult.Media)?.item }
-            .flatMap { it.tags }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted(),
-        years = years,
-        yearDecades = years.toYearDecades(),
-        ratings = mapNotNull { (it as? SearchResult.Media)?.item?.contentRating?.takeIf { rating -> rating.isNotBlank() } }
-            .distinct()
-            .sorted(),
-    )
-}
-
-internal fun SearchFilterOptions.toAvailableSearchFilters(options: SearchOptions): AvailableSearchFilters {
-    val years = years.distinct().sortedDescending()
-    return AvailableSearchFilters(
-        types = mediaTypes.mapNotNull { type ->
-            when (type) {
-                MediaType.Movie -> SearchResultType.Movie
-                MediaType.Series -> SearchResultType.Series
-                else -> null
-            }
-        }.let { types -> if (options.includeActors) types + SearchResultType.Actor else types }.distinct(),
-        genres = genres.filter { it.isNotBlank() }.distinct().sorted(),
-        tags = tags.filter { it.isNotBlank() }.distinct().sorted(),
-        years = years,
-        yearDecades = years.toYearDecades(),
-        ratings = officialRatings.filter { it.isNotBlank() }.distinct().sorted(),
-    )
-}
-
-internal fun applySearchResultView(
-    results: List<SearchResult>,
-    filter: SearchFilterState,
-    sortOption: SearchSortOption,
-    sortDirection: SearchSortDirection,
-): List<SearchResult> {
-    val filtered = results.filter { result ->
-        val media = (result as? SearchResult.Media)?.item
-        result.resultType() in filter.selectedTypes &&
-            (filter.selectedGenres.isEmpty() || media?.genres.orEmpty().any { it in filter.selectedGenres }) &&
-            (filter.selectedTags.isEmpty() || media?.tags.orEmpty().any { it in filter.selectedTags }) &&
-            media.matchesYearFilter(filter) &&
-            (filter.selectedRatings.isEmpty() || media?.contentRating in filter.selectedRatings) &&
-            (!filter.favoriteOnly || media?.isFavorite == true) &&
-            result.matchesPlayback(filter.playback)
-    }
-    return when (sortOption) {
-        SearchSortOption.Relevance -> filtered
-        SearchSortOption.Title -> filtered.sortedWith(directionComparator(sortDirection) { it.title().lowercase() })
-        SearchSortOption.Year -> filtered.sortedWith(directionComparator(sortDirection) { (it as? SearchResult.Media)?.item?.productionYear ?: 0 })
-        SearchSortOption.Playback -> filtered.sortedBy { result ->
-            when ((result as? SearchResult.Media)?.item?.watchedState?.status) {
-                WatchStatus.InProgress -> 0
-                WatchStatus.Unwatched, null -> 1
-                WatchStatus.Watched -> 2
-            }
-        }
-    }
-}
-
-private fun <T : Comparable<T>> directionComparator(
-    direction: SearchSortDirection,
-    selector: (SearchResult) -> T,
-): Comparator<SearchResult> = Comparator { left, right ->
-    val result = selector(left).compareTo(selector(right))
-    if (direction == SearchSortDirection.Ascending) result else -result
-}
-
-private fun SearchResult.matchesPlayback(filter: SearchPlaybackFilter): Boolean {
-    if (filter == SearchPlaybackFilter.All) return true
-    val status = (this as? SearchResult.Media)?.item?.watchedState?.status ?: WatchStatus.Unwatched
-    return when (filter) {
-        SearchPlaybackFilter.All -> true
-        SearchPlaybackFilter.Unwatched -> status == WatchStatus.Unwatched
-        SearchPlaybackFilter.InProgress -> status == WatchStatus.InProgress
-        SearchPlaybackFilter.Watched -> status == WatchStatus.Watched
-    }
-}
-
-private fun MediaItem?.matchesYearFilter(filter: SearchFilterState): Boolean {
-    if (filter.selectedYears.isEmpty() && filter.selectedYearDecades.isEmpty()) return true
-    val year = this?.productionYear ?: return false
-    return year in filter.selectedYears || year.toYearDecade() in filter.selectedYearDecades
-}
-
-private fun Iterable<Int>.toYearDecades(): List<Int> = map { it.toYearDecade() }
-    .distinct()
-    .sortedDescending()
-
-private fun Int.toYearDecade(): Int = (this / 10) * 10
-
-private fun <T> Set<T>.toggle(value: T, checked: Boolean): Set<T> =
-    if (checked) this + value else this - value
-
-private fun SearchResult.resultType(): SearchResultType = when (this) {
-    is SearchResult.Media -> when (item.type) {
-        MediaType.Movie -> SearchResultType.Movie
-        MediaType.Series -> SearchResultType.Series
-        else -> SearchResultType.Movie
-    }
-    is SearchResult.Person -> SearchResultType.Actor
-}
-
 private fun SearchResult.subtitle(strings: SearchStrings): String = when (this) {
     is SearchResult.Media -> {
         val typeName = strings.mediaTypeLabel(item.type)
@@ -2432,38 +971,6 @@ private fun BoxScope.posterBadges(result: SearchResult) {
     )
 }
 
-private fun SearchUiState.withQuery(query: String): SearchUiState = when (this) {
-    is SearchUiState.Content -> copy(query = query)
-    is SearchUiState.Empty -> copy(query = query)
-    is SearchUiState.Error -> copy(query = query)
-    is SearchUiState.Loading -> copy(query = query)
-    is SearchUiState.Idle -> copy(query = query)
-}
-
-private fun SearchUiState.withOptions(options: SearchOptions): SearchUiState = when (this) {
-    is SearchUiState.Content -> copy(options = options)
-    is SearchUiState.Empty -> copy(options = options)
-    is SearchUiState.Error -> copy(options = options)
-    is SearchUiState.Loading -> copy(options = options)
-    is SearchUiState.Idle -> copy(options = options)
-}
-
-private fun SearchUiState.withDisplayStyle(displayStyle: SearchDisplayStyle): SearchUiState = when (this) {
-    is SearchUiState.Content -> copy(displayStyle = displayStyle)
-    is SearchUiState.Empty -> copy(displayStyle = displayStyle)
-    is SearchUiState.Error -> copy(displayStyle = displayStyle)
-    is SearchUiState.Loading -> copy(displayStyle = displayStyle)
-    is SearchUiState.Idle -> copy(displayStyle = displayStyle)
-}
-
-private fun SearchUiState.withSuggestions(suggestions: SearchSuggestionUiState): SearchUiState = when (this) {
-    is SearchUiState.Content -> copy(suggestions = suggestions)
-    is SearchUiState.Empty -> copy(suggestions = suggestions)
-    is SearchUiState.Error -> copy(suggestions = suggestions)
-    is SearchUiState.Loading -> copy(suggestions = suggestions)
-    is SearchUiState.Idle -> copy(suggestions = suggestions)
-}
-
 @Composable
 internal fun searchStrings(): SearchStrings = resolveSearchStrings(LocalAppDisplayLanguage.current)
 
@@ -2477,18 +984,10 @@ internal fun resolveSearchStrings(language: AppDisplayLanguage): SearchStrings {
         filter = resolveAppString(language, AppStrings.common_filter),
         sort = resolveAppString(language, AppStrings.common_sort),
         display = resolveAppString(language, AppStrings.common_display_style),
-        confirm = resolveAppString(language, AppStrings.filter_confirm),
         movies = resolveAppString(language, AppStrings.common_media_movies),
         series = resolveAppString(language, AppStrings.common_media_series),
         actors = resolveAppString(language, AppStrings.common_media_actors),
-        type = resolveAppString(language, AppStrings.common_filter_type),
-        tags = resolveAppString(language, AppStrings.common_filter_tags),
-        years = resolveAppString(language, AppStrings.common_filter_years),
-        decades = resolveAppString(language, AppStrings.common_filter_decades),
-        officialRating = resolveAppString(language, AppStrings.common_filter_official_rating),
-        playbackStatus = resolveAppString(language, AppStrings.common_filter_playback_status),
         favoriteOnly = resolveAppString(language, AppStrings.search_favorite_only),
-        resetDefaults = resolveAppString(language, AppStrings.common_reset_defaults),
         sortDirection = resolveAppString(language, AppStrings.common_sort_direction),
         filteredEmpty = resolveAppString(language, AppStrings.search_filtered_empty),
         loadingFilterOptions = resolveAppString(language, AppStrings.search_loading_filter_options),
@@ -2497,21 +996,12 @@ internal fun resolveSearchStrings(language: AppDisplayLanguage): SearchStrings {
         empty = { query -> resolveAppString(language, AppStrings.search_empty_for_query, query) },
         resultCount = { count -> resolveAppPluralString(language, AppPlurals.search_result_count, count, count) },
         episodeCount = { count -> resolveAppPluralString(language, AppPlurals.common_episode_count, count, count) },
-        playbackAll = resolveAppString(language, AppStrings.common_all),
-        playbackUnwatched = resolveAppString(language, AppStrings.common_unwatched),
-        playbackInProgress = resolveAppString(language, AppStrings.common_in_progress),
-        playbackWatched = resolveAppString(language, AppStrings.common_watched),
-        playbackAny = resolveAppString(language, AppStrings.common_any),
         sortRelevance = resolveAppString(language, AppStrings.search_sort_relevance),
         sortTitle = resolveAppString(language, AppStrings.search_sort_title),
         sortYear = resolveAppString(language, AppStrings.common_filter_years),
         sortPlayback = resolveAppString(language, AppStrings.common_filter_playback_status),
         sortAscending = resolveAppString(language, AppStrings.common_sort_ascending),
         sortDescending = resolveAppString(language, AppStrings.common_sort_descending),
-        styleList = resolveAppString(language, AppStrings.common_style_list),
-        stylePosterGrid = resolveAppString(language, AppStrings.common_style_poster_grid),
-        styleBackdropCards = resolveAppString(language, AppStrings.common_style_backdrop_cards),
-        styleBannerCards = resolveAppString(language, AppStrings.common_style_banner_cards),
     )
 }
 
@@ -2524,18 +1014,10 @@ internal data class SearchStrings(
     val filter: String,
     val sort: String,
     val display: String,
-    val confirm: String,
     val movies: String,
     val series: String,
     val actors: String,
-    val type: String,
-    val tags: String,
-    val years: String,
-    val decades: String,
-    val officialRating: String,
-    val playbackStatus: String,
     val favoriteOnly: String,
-    val resetDefaults: String,
     val sortDirection: String,
     val filteredEmpty: String,
     val loadingFilterOptions: String,
@@ -2544,44 +1026,17 @@ internal data class SearchStrings(
     val empty: (String) -> String,
     val resultCount: (Int) -> String,
     val episodeCount: (Int) -> String,
-    val playbackAll: String,
-    val playbackUnwatched: String,
-    val playbackInProgress: String,
-    val playbackWatched: String,
-    val playbackAny: String,
     val sortRelevance: String,
     val sortTitle: String,
     val sortYear: String,
     val sortPlayback: String,
     val sortAscending: String,
     val sortDescending: String,
-    val styleList: String,
-    val stylePosterGrid: String,
-    val styleBackdropCards: String,
-    val styleBannerCards: String,
 ) {
-    fun resultTypeLabel(type: SearchResultType): String = when (type) {
-        SearchResultType.Movie -> movies
-        SearchResultType.Series -> series
-        SearchResultType.Actor -> actors
-    }
-
     fun mediaTypeLabel(type: MediaType): String = when (type) {
         MediaType.Movie -> movies
         MediaType.Series -> series
         else -> type.name
-    }
-
-    fun playbackLabel(filter: SearchPlaybackFilter): String = when (filter) {
-        SearchPlaybackFilter.All -> playbackAll
-        SearchPlaybackFilter.Unwatched -> playbackUnwatched
-        SearchPlaybackFilter.InProgress -> playbackInProgress
-        SearchPlaybackFilter.Watched -> playbackWatched
-    }
-
-    fun playbackFieldValue(filter: SearchPlaybackFilter): String = when (filter) {
-        SearchPlaybackFilter.All -> playbackAny
-        else -> playbackLabel(filter)
     }
 
     fun sortLabel(option: SearchSortOption): String = when (option) {
@@ -2595,13 +1050,4 @@ internal data class SearchStrings(
         SearchSortDirection.Ascending -> sortAscending
         SearchSortDirection.Descending -> sortDescending
     }
-
-    fun displayStyleLabel(style: SearchDisplayStyle): String = when (style) {
-        SearchDisplayStyle.List -> styleList
-        SearchDisplayStyle.PosterGrid -> stylePosterGrid
-        SearchDisplayStyle.BackdropCards -> styleBackdropCards
-        SearchDisplayStyle.BannerCards -> styleBannerCards
-    }
-
-    fun decadeLabel(decade: Int): String = "${decade}s"
 }

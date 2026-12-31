@@ -2,6 +2,8 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import me.paxton.yanamix.videoplayer.api.PlayerAudioCodec
@@ -108,5 +110,59 @@ class MediampLoadSessionTest {
     fun statsOverlayFontSizeStaysWithinBounds() {
         assertEquals(18, mediampStatsOverlayFontSize(0))
         assertTrue(mediampStatsOverlayOsdFontSize() in 8..18)
+    }
+
+    @Test
+    fun buildMediampLoadSessionAcceptsValidRfc9110HeadersAndUserAgentRefererCommas() {
+        val headers = mapOf(
+            "User-Agent" to "Yanamix/1.0 (Windows NT 10.0), Desktop",
+            "Referer" to "https://example.test/watch?tags=a,b",
+            "X-Emby-Token" to "clean-token-123",
+            "X-Custom-Header" to "safe-value",
+        )
+        val source = PlayerMediaSource(
+            id = "s1",
+            uri = "https://example.test/v.mkv",
+            requiredHttpHeaders = headers,
+        )
+        val media = PlayerMedia(id = "m1", sources = listOf(source))
+
+        val session = buildMediampLoadSession(media, source, startPosition = null)
+
+        assertEquals(headers, session.httpHeaders)
+    }
+
+    @Test
+    fun buildMediampLoadSessionRejectsCrLfNulColonNamesAndCommasInMpvHeadersWithoutLeakingValues() {
+        val secret = "desktop-secret-token"
+        val malformedCases = listOf(
+            mapOf("X-Test" to "$secret\r\nX-Injected: marker"),
+            mapOf("X-Test" to "$secret\rX-Injected: marker"),
+            mapOf("X-Test" to "$secret\nX-Injected: marker"),
+            mapOf("X-Null" to "$secret\u0000after"),
+            mapOf("Bad:Name" to secret),
+            mapOf("Bad:Name\r\nX-Name-Injected" to secret),
+            mapOf("X-Comma" to "$secret,X-Comma-Injected: marker"),
+            mapOf("Authorization" to "MediaBrowser Token=$secret, Client=Yanamix"),
+            mapOf("user-agent" to "$secret,X-Comma-Injected: marker"),
+            mapOf("referer" to "https://example.test/$secret,X-Comma-Injected: marker"),
+        )
+
+        for (headers in malformedCases) {
+            val source = PlayerMediaSource(
+                id = "s1",
+                uri = "https://example.test/v.mkv",
+                requiredHttpHeaders = headers,
+            )
+            val media = PlayerMedia(id = "m1", sources = listOf(source))
+            val error = assertFailsWith<IllegalArgumentException> {
+                buildMediampLoadSession(media, source, startPosition = null)
+            }
+            val message = error.message.orEmpty()
+            assertFalse(message.contains(secret), "Raw header value must not appear in exception message")
+            assertFalse(message.contains("X-Injected"))
+            assertFalse(message.contains("X-Comma-Injected"))
+            assertFalse(message.contains("X-Name-Injected"))
+        }
     }
 }

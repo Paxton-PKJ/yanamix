@@ -19,6 +19,6 @@ fun PlayerInteractionSettingsRoute(
     val config by holder.config.collectAsState()
     PlayerInteractionSettingsScreen(
         config = config,
-        onConfigChange = holder::set,
+        onConfigChange = holder::update,
     )
 }

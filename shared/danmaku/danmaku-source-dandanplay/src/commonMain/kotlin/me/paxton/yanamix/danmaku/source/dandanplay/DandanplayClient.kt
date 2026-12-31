@@ -5,6 +5,7 @@ import io.ktor.client.HttpClientConfig
 import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpSend
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.plugin
 import io.ktor.client.plugins.pluginOrNull
@@ -56,9 +57,7 @@ internal class DandanplayClient(
     init {
         val (client, shouldClose) = if (httpClient == null) {
             defaultHttpClientFactory {
-                install(ContentNegotiation) { json(json) }
-                followRedirects = false
-                expectSuccess = false
+                configureDefaultHttpClient(json)
             } to true
         } else {
             val derived = httpClient.config {
@@ -67,9 +66,7 @@ internal class DandanplayClient(
             }
             if (derived.pluginOrNull(HttpRedirect) != null) {
                 HttpClient(httpClient.engine) {
-                    install(ContentNegotiation) { json(json) }
-                    followRedirects = false
-                    expectSuccess = false
+                    configureDefaultHttpClient(json)
                 } to true
             } else {
                 derived to false
@@ -249,5 +246,19 @@ internal class DandanplayClient(
         internal const val TAG = "DandanplayClient"
         const val TOKEN_KEY_APP_ID = "dandanplay.appId"
         const val TOKEN_KEY_APP_SECRET = "dandanplay.appSecret"
+        // 官方弹弹play API 默认 HTTP 超时（毫秒），与 DandanplayCompatibleClient 保持一致，避免回退到
+        // OkHttp 隐式 10s 默认值；不设 requestTimeoutMillis，避免活跃响应因总耗时较长被误杀。
+        internal const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000L
+        internal const val DEFAULT_SOCKET_TIMEOUT_MS = 30_000L
+
+        internal fun HttpClientConfig<*>.configureDefaultHttpClient(json: Json) {
+            install(ContentNegotiation) { json(json) }
+            install(HttpTimeout) {
+                connectTimeoutMillis = DEFAULT_CONNECT_TIMEOUT_MS
+                socketTimeoutMillis = DEFAULT_SOCKET_TIMEOUT_MS
+            }
+            followRedirects = false
+            expectSuccess = false
+        }
     }
 }

@@ -1,17 +1,25 @@
 package me.paxton.yanamix.appshell.image
 
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.plugin
+import io.ktor.http.HttpHeaders
+import io.ktor.http.Url
+import io.ktor.util.AttributeKey
 import kotlin.coroutines.cancellation.CancellationException
+import me.paxton.yanamix.data.image.ServerImageRequestResolution
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.image.ImageRequestPolicy
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.network.HttpOrigin
 
 /**
  * 图片下载专用 Ktor 客户端（供 Coil 的 KtorNetworkFetcher 使用），与媒体 API 客户端为两个独立实例。
@@ -33,30 +41,126 @@ fun createImageHttpClient(
     requestPolicy: ImageRequestPolicy,
     logger: AppLogger? = null,
 ): HttpClient = HttpClient {
+    configureImageHttpClient(requestPolicy)
+}.also { client ->
+    client.installImageHttpInterceptor(tokenResolver, requestPolicy, logger)
+}
+
+internal fun createImageHttpClient(
+    tokenResolver: ServerTokenResolver,
+    requestPolicy: ImageRequestPolicy,
+    logger: AppLogger? = null,
+    engine: HttpClientEngine,
+): HttpClient = HttpClient(engine) {
+    configureImageHttpClient(requestPolicy)
+}.also { client ->
+    client.installImageHttpInterceptor(tokenResolver, requestPolicy, logger)
+}
+
+private fun HttpClientConfig<*>.configureImageHttpClient(requestPolicy: ImageRequestPolicy) {
     expectSuccess = false
     // 与 API 传输读取同一份注入设置，保留连接建立与 socket 读空闲上限。
     // 不设 requestTimeoutMillis：大图下载耗时长本身不构成失败。
     install(HttpTimeout) {
         applyImageRequestPolicy(requestPolicy)
     }
-    // 显式装 HttpRedirect。
-    //
-    // 图片请求都是 GET，Ktor 默认本就跟随重定向，故本次不改变任何实际行为；显式写出是为消除
-    // 对引擎/插件默认值的隐式依赖——此前引擎的 10s 超时正是「依赖隐式默认值」造成的缺陷，
-    // 同一客户端里不该再留第二处同类隐式依赖。checkHttpMethod 保持默认 true：
-    // 图片无 POST，保留图片客户端自身的方法校验默认值。
-    install(HttpRedirect)
-}.also { client ->
-    client.plugin(HttpSend).intercept { request ->
-        val url = request.url.toString()
-        resolveImageHeadersToAppend(
-            existingHeader = { request.headers[it] },
-            url = url,
-            requestPolicy = requestPolicy,
-            resolveToken = tokenResolver::tokenForUrl,
-        ).forEach { (name, value) ->
-            request.headers.append(name, value)
+    // 显式装 HttpRedirect，禁止 HTTPS 降级到明文 HTTP。
+    // checkHttpMethod 保持默认 true：图片无 POST，保留图片客户端自身的方法校验默认值。
+    install(HttpRedirect) {
+        allowHttpsDowngrade = false
+    }
+}
+
+private fun HttpClient.installImageHttpInterceptor(
+    tokenResolver: ServerTokenResolver,
+    requestPolicy: ImageRequestPolicy,
+    logger: AppLogger?,
+) {
+    plugin(HttpSend).intercept { request ->
+        val hopUrl = request.url.build()
+        val url = hopUrl.toString()
+        val hopOrigin = hopUrl.toHttpOrigin()
+        val initialHop = request.attributes.getOrNull(ImageInitialHopKey)
+
+        if (initialHop == null) {
+            val trackedAuthHeaders = defaultImageAuthHeaderNames(requestPolicy)
+            val existingToken = request.headers[requestPolicy.accessTokenHeaderName]
+            if (existingToken != null) {
+                // Hop 1 already carries a snapshot token supplied by Coil. Defer initialServerId
+                // lookup until a redirect hop actually occurs so non-redirected loads pay no extra I/O.
+                request.attributes.put(
+                    ImageInitialHopKey,
+                    ImageInitialHop(
+                        initialUrl = url,
+                        origin = hopOrigin,
+                        resolvedInitialServerId = false,
+                        initialServerId = null,
+                        authHeaderNames = trackedAuthHeaders,
+                    ),
+                )
+            } else {
+                val resolution = tokenResolver.resolveRequest(url)
+                val initialServerId = when (resolution) {
+                    is ServerImageRequestResolution.Authenticated -> resolution.auth.serverId
+                    is ServerImageRequestResolution.Unavailable -> resolution.serverId
+                    ServerImageRequestResolution.Public -> null
+                }
+                if (resolution is ServerImageRequestResolution.Authenticated) {
+                    val headersToAppend = requestPolicy.authenticationHeaders(resolution.auth.token)
+                    trackedAuthHeaders.addAll(headersToAppend.keys)
+                    headersToAppend.forEach { (name, value) ->
+                        if (request.headers[name] == null) {
+                            request.headers.append(name, value)
+                        }
+                    }
+                } else {
+                    trackedAuthHeaders.forEach { headerName -> request.headers.remove(headerName) }
+                }
+                request.attributes.put(
+                    ImageInitialHopKey,
+                    ImageInitialHop(
+                        initialUrl = url,
+                        origin = hopOrigin,
+                        resolvedInitialServerId = true,
+                        initialServerId = initialServerId,
+                        authHeaderNames = trackedAuthHeaders,
+                    ),
+                )
+            }
+        } else {
+            // Redirect hop: re-evaluate server ownership and origin against hop 1 before sending.
+            if (!initialHop.resolvedInitialServerId) {
+                initialHop.initialServerId = tokenResolver.serverIdForUrl(initialHop.initialUrl)
+                initialHop.resolvedInitialServerId = true
+            }
+            val hopResolution = tokenResolver.resolveRequest(url)
+            val originCompatible = initialHop.origin != null &&
+                hopOrigin != null &&
+                initialHop.origin.isSameOriginOrHttpsUpgrade(hopOrigin)
+            val sameServerAuthenticated = hopResolution is ServerImageRequestResolution.Authenticated &&
+                originCompatible &&
+                (initialHop.initialServerId == null || hopResolution.auth.serverId == initialHop.initialServerId)
+            val ownedHttpsUpgrade = hopResolution is ServerImageRequestResolution.Public &&
+                initialHop.initialServerId != null &&
+                initialHop.origin != null &&
+                hopOrigin != null &&
+                initialHop.origin.isHttpsUpgradeTo(hopOrigin)
+
+            if (sameServerAuthenticated) {
+                if (request.headers[requestPolicy.accessTokenHeaderName] == null) {
+                    val headersToAppend = requestPolicy.authenticationHeaders(hopResolution.auth.token)
+                    initialHop.authHeaderNames.addAll(headersToAppend.keys)
+                    headersToAppend.forEach { (name, value) ->
+                        if (request.headers[name] == null) {
+                            request.headers.append(name, value)
+                        }
+                    }
+                }
+            } else if (!ownedHttpsUpgrade) {
+                initialHop.authHeaderNames.forEach { headerName -> request.headers.remove(headerName) }
+            }
         }
+
         if (logger == null) return@intercept execute(request)
         // 传输层不写 domain / operation（ADR-0048）：域由所在图片操作节点（ImageLoadLoggingInterceptor
         // 开的 trace，domain = Image）冒泡得出，层次由 requestId 非空派生为「传输」。
@@ -97,6 +201,32 @@ fun createImageHttpClient(
         )
         call
     }
+}
+
+private class ImageInitialHop(
+    val initialUrl: String,
+    val origin: HttpOrigin?,
+    var resolvedInitialServerId: Boolean,
+    var initialServerId: ServerId?,
+    val authHeaderNames: MutableSet<String>,
+)
+
+private val ImageInitialHopKey = AttributeKey<ImageInitialHop>("ImageInitialHop")
+
+private fun defaultImageAuthHeaderNames(requestPolicy: ImageRequestPolicy): MutableSet<String> = mutableSetOf(
+    requestPolicy.accessTokenHeaderName,
+    "X-Emby-Token",
+    "X-Emby-Authorization",
+    HttpHeaders.Authorization,
+)
+
+private fun Url.toHttpOrigin(): HttpOrigin? = protocolOrNull?.let { protocol ->
+    HttpOrigin.from(
+        scheme = protocol.name,
+        host = host,
+        port = port,
+        defaultPort = protocol.defaultPort,
+    )
 }
 
 private const val imageHttpLogTag = "ImageHttpClient"

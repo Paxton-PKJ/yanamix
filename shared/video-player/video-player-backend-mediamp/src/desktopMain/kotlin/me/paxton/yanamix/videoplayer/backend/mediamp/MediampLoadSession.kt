@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import me.paxton.yanamix.domain.http.HttpHeaderValidationResult
+import me.paxton.yanamix.domain.http.validateHttpHeaders
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
@@ -36,6 +38,12 @@ internal data class MediampLoadSession(
     fun mpvVideoId(datasourceId: String): String = videoOrdinals[datasourceId] ?: datasourceId
 }
 
+internal fun validateDesktopMediampHttpHeaders(headers: Map<String, String>): Map<String, String> =
+    when (val validation = validateHttpHeaders(headers, rejectCommasExceptUserAgentAndReferer = true)) {
+        is HttpHeaderValidationResult.Valid -> validation.headers
+        is HttpHeaderValidationResult.Invalid -> throw IllegalArgumentException(validation.failure.safeReason)
+    }
+
 internal fun buildMediampLoadSession(
     media: PlayerMedia,
     source: PlayerMediaSource,
@@ -44,7 +52,7 @@ internal fun buildMediampLoadSession(
     mediaId = media.id,
     sourceId = source.id,
     uri = source.uri,
-    httpHeaders = source.requiredHttpHeaders,
+    httpHeaders = validateDesktopMediampHttpHeaders(source.requiredHttpHeaders),
     tracks = source.tracks,
     selectedTracks = source.selectedTracks.copy(sourceId = source.id),
     externalSubtitles = source.tracks.subtitles.filter { it.isExternal && it.url != null },

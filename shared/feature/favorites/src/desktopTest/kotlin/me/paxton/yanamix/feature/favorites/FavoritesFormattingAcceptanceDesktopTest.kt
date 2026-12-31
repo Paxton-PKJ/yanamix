@@ -43,6 +43,7 @@ import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
 import org.junit.Rule
 import org.junit.Test
 
@@ -96,7 +97,7 @@ class FavoritesFormattingAcceptanceDesktopTest {
                 dataChangeBus = NoopDataChangeBus(),
                 categoryPreferenceRepo = PassthroughCategoryPreferenceRepo(),
             )
-            holder.updateFilter(FavoritesFilterState(selectedGenres = setOf(genreA, genreB)))
+            holder.updateFilter(MediaItemFilterState(selectedGenres = setOf(genreA, genreB)))
 
             composeRule.setContent {
                 MaterialTheme {
