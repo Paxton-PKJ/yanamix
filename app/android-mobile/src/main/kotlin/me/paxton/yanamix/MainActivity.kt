@@ -24,10 +24,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             YanamixApp(
                 application = app.container,
-                platformModule = app.platformModule,
-                dataModule = app.dataModule,
-                datasourceModule = app.datasourceModule,
-                playerBackendModule = app.playerBackendModule,
+                hasRealDataSource = true,
                 playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.mediampAndroid(),
                 playerVideoSurface = { player, modifier -> MediampVideoSurface(player, modifier) },
                 platformDiagnosticsConfig = PlatformDiagnosticsConfig.android(),

@@ -249,13 +249,13 @@ class AppLifetimeTest {
 
     @Test
     fun sharedModuleDefinitionsDoNotShareInstancesOrCloseAnotherApplication() {
-        val included = module {
+        fun included() = module {
             single(createdAtStart = true) { EagerResource() }
                 .onClose { it?.let { resource -> resource.closed++ } } binds arrayOf(ResourceAlias::class)
         }
-        val definition = module { includes(included) }
-        val first = createTestYanamixApplication(playerBackendModule = definition)
-        val second = createTestYanamixApplication(playerBackendModule = definition)
+        fun definition() = module { includes(included()) }
+        val first = createTestYanamixApplication(playerBackendModule = definition())
+        val second = createTestYanamixApplication(playerBackendModule = definition())
         val firstResource = first.koin.get<EagerResource>()
         val secondResource = second.koin.get<EagerResource>()
         try {
@@ -271,6 +271,108 @@ class AppLifetimeTest {
             second.close()
         }
         assertEquals(1, secondResource.closed)
+    }
+
+    @Test
+    fun factoryGetterModulesReturnDistinctInstancesOnEachAccess() {
+        assertNotSame(me.paxton.yanamix.data.danmaku.danmakuModule, me.paxton.yanamix.data.danmaku.danmakuModule)
+        assertNotSame(
+            me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule,
+            me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule,
+        )
+        assertNotSame(
+            me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule,
+            me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule,
+        )
+        assertNotSame(platformFakeModule, platformFakeModule)
+    }
+
+    @Test
+    fun prebuiltYanamixAppOverloadReusesContainerWithoutClosingOnDispose() = runDesktopComposeUiTest {
+        val directory = Files.createTempDirectory("app-prebuilt-overload-")
+        val fileSystem = object : AppFileSystem by FakeAppFileSystem() {
+            override val directories = AppDirectories(
+                cache = FileRef(directory.resolve("cache").toString()),
+                database = FileRef(directory.resolve("database").toString()),
+                settings = FileRef(directory.resolve("settings").toString()),
+                downloads = FileRef(directory.resolve("downloads").toString()),
+                fonts = FileRef(directory.resolve("fonts").toString()),
+                logs = FileRef(directory.resolve("logs").toString()),
+            )
+        }
+        val platform = module {
+            single<PlatformServices>(createdAtStart = true) {
+                FakePlatformServices(
+                    tokenStore = FakeTokenStore(),
+                    secureStorage = FakeSecureStorage(),
+                    settingsStore = FakeSettingsStore(),
+                    systemLanguageProvider = FakeSystemLanguageProvider(),
+                    systemAppearanceProvider = FixedSystemAppearanceProvider(),
+                    networkMonitor = FakeNetworkMonitor(),
+                    fileSystem = fileSystem,
+                    logger = FakeAppLogger(),
+                    crashReporter = NoopCrashReporter,
+                )
+            }
+            single<TokenStore> { get<PlatformServices>().tokenStore }
+            single<SecureStorage> { get<PlatformServices>().secureStorage }
+            single<SettingsStore> { get<PlatformServices>().settingsStore }
+            single<SystemLanguageProvider> { get<PlatformServices>().systemLanguageProvider }
+            single<SystemAppearanceProvider> { get<PlatformServices>().systemAppearanceProvider }
+            single<NetworkMonitor> { get<PlatformServices>().networkMonitor }
+            single<AppFileSystem> { get<PlatformServices>().fileSystem }
+            single<AppLogger> { get<PlatformServices>().logger }
+            single<CrashReporter> { get<PlatformServices>().crashReporter }
+            single { me.paxton.yanamix.data.image.ServerTokenResolver(get(), get()) }
+            single<me.paxton.yanamix.domain.image.ImageRequestPolicy> {
+                me.paxton.yanamix.appshell.image.TestImageRequestPolicy
+            }
+            single<SqlDriver> {
+                app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver(
+                    app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver.IN_MEMORY,
+                )
+            }
+            single {
+                me.paxton.yanamix.data.cache.SqlCacheLifecycle(
+                    me.paxton.yanamix.data.cache.YanamixCache(get<SqlDriver>()),
+                )
+            }
+        }
+        val application = createTestYanamixApplication(
+            platformModule = platform,
+            playerBackendModule = module {
+                includes(fakePlayerBackendModule)
+                single(createdAtStart = true) { EagerResource() } onClose { it?.let { resource -> resource.closed++ } }
+            },
+        )
+        val resource = application.koin.get<EagerResource>()
+        var observedKoin: Koin? = null
+        try {
+            setContent {
+                YanamixApp(
+                    application = application,
+                    hasRealDataSource = false,
+                    playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
+                    platformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
+                    windowOverlay = {
+                        val koin = getKoin()
+                        SideEffect { observedKoin = koin }
+                    },
+                )
+            }
+            waitForIdle()
+            mainClock.advanceTimeBy(1_100)
+            waitUntil { observedKoin != null }
+            assertSame(application.koin, observedKoin)
+            runOnUiThread { scene.setContent {} }
+            waitForIdle()
+            assertEquals(0, resource.closed)
+            assertSame(resource, application.koin.get<EagerResource>())
+        } finally {
+            application.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+        }
+        assertEquals(1, resource.closed)
     }
 
     @Test
