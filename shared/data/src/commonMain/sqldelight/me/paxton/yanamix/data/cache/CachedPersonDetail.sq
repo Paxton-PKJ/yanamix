@@ -29,9 +29,6 @@ CREATE TABLE CachedPersonDetail (
 selectById:
 SELECT * FROM CachedPersonDetail WHERE server_id = ? AND user_id = ? AND person_id = ?;
 
-selectByScope:
-SELECT * FROM CachedPersonDetail WHERE server_id = ? AND user_id = ?;
-
 insertOrReplace:
 INSERT OR REPLACE INTO CachedPersonDetail (
     server_id, user_id, person_id, payload, payload_version, cached_at_epoch_ms

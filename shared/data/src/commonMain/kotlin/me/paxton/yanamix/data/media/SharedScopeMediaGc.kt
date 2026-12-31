@@ -4,6 +4,7 @@ import app.cash.sqldelight.TransacterImpl
 import app.cash.sqldelight.db.SqlDriver
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.MediaSummaryBatchSize
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -28,10 +29,15 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
         val serverId = scope.serverId.value
         val userId = scope.userId.value
         execute(CREATE_ROOTS)
-        executeFillDatabaseRoots(serverId, userId, CachedMediaDetailPayload.VERSION)
+        executeFillDatabaseRoots(
+            serverId = serverId,
+            userId = userId,
+            detailPayloadVersion = CachedMediaDetailPayload.VERSION,
+            personDetailPayloadVersion = CachedPersonDetailPayload.VERSION,
+        )
         if (detailProtectedMediaIds.isNotEmpty()) {
             // 仅保留给单元测试显式传入额外保护根时的按批兜底（每批不超过 MediaSummaryBatchSize = 900），
-            // 生产路径已通过 FILL_DATABASE_ROOTS 直接在 SQLite 内 UNION CachedMediaDetailRef。
+            // 生产路径已通过 FILL_DATABASE_ROOTS 直接在 SQLite 内 UNION CachedMediaDetailRef 与 CachedPersonDetailRef。
             // 只对已存在的相同 media_id 不插入；不使用通用 OR IGNORE 吞其他约束错误。
             detailProtectedMediaIds.distinct().chunked(MediaSummaryBatchSize).forEach { batch ->
                 val placeholders = batch.joinToString(", ") { "(?)" }
@@ -63,8 +69,13 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
         }
     }
 
-    private fun executeFillDatabaseRoots(serverId: String, userId: String, detailPayloadVersion: Long) {
-        driver.execute(identifier = null, sql = FILL_DATABASE_ROOTS, parameters = 9) {
+    private fun executeFillDatabaseRoots(
+        serverId: String,
+        userId: String,
+        detailPayloadVersion: Long,
+        personDetailPayloadVersion: Long,
+    ) {
+        driver.execute(identifier = null, sql = FILL_DATABASE_ROOTS, parameters = 12) {
             bindString(0, serverId)
             bindString(1, userId)
             bindString(2, serverId)
@@ -74,6 +85,9 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
             bindString(6, serverId)
             bindString(7, userId)
             bindLong(8, detailPayloadVersion)
+            bindString(9, serverId)
+            bindString(10, userId)
+            bindLong(11, personDetailPayloadVersion)
         }.value
     }
 
@@ -100,6 +114,9 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
             UNION
             SELECT ref_media_id FROM CachedMediaDetailRef
             WHERE server_id = ? AND user_id = ? AND payload_version = ?
+            UNION
+            SELECT ref_media_id FROM CachedPersonDetailRef
+            WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_kind IN ('Movie', 'Series')
         """.trimIndent()
         const val DELETE_CONTRIBUTIONS = "DELETE FROM CachedMediaItemContribution WHERE server_id = ? AND user_id = ? AND media_id NOT IN (SELECT media_id FROM temp.YanamixScopeGcRoots)"
         const val DELETE_ITEMS = "DELETE FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id NOT IN (SELECT media_id FROM temp.YanamixScopeGcRoots)"

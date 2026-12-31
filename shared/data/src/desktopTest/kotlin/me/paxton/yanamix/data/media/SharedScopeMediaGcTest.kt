@@ -899,4 +899,66 @@ class SharedScopeMediaGcTest {
             f.assertScopeProtection(PROTECTED_WITH_DETAILS)
         }
     }
+
+    @Test
+    fun persistedPersonDetailRefTableProtectsMovieAndSeriesOnlyInConstantSql() {
+        Fixture().use { f ->
+            val recorder = RecordingDriver(f.driver)
+            val isolated = SharedScopeMediaGc(recorder)
+            val currentVersion = me.paxton.yanamix.data.cache.CachedPersonDetailPayload.VERSION
+            f.cache.transaction {
+                f.cache.cachedPersonDetailRefQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    person_id = "detail",
+                    ref_media_id = "detail",
+                    ref_kind = "Movie",
+                    payload_version = currentVersion,
+                )
+                // 哨兵行（Indexed / Corrupt）即便 ref_media_id 碰巧等于某个 media_id 也不得成为保护根。
+                f.cache.cachedPersonDetailRefQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    person_id = "garbage",
+                    ref_media_id = "garbage",
+                    ref_kind = "Indexed",
+                    payload_version = currentVersion,
+                )
+                f.cache.cachedPersonDetailRefQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    person_id = "failed",
+                    ref_media_id = "failed",
+                    ref_kind = "Corrupt",
+                    payload_version = currentVersion,
+                )
+                // 版本不匹配的行不得提供保护。
+                f.cache.cachedPersonDetailRefQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    person_id = "person-old",
+                    ref_media_id = "garbage",
+                    ref_kind = "Series",
+                    payload_version = currentVersion - 1L,
+                )
+                // 其它 scope 的行不得保护主 scope。
+                f.cache.cachedPersonDetailRefQueries.insertOrReplace(
+                    server_id = OTHER_SCOPES.first().serverId.value,
+                    user_id = OTHER_SCOPES.first().userId.value,
+                    person_id = "person-other",
+                    ref_media_id = "failed",
+                    ref_kind = "Movie",
+                    payload_version = currentVersion,
+                )
+            }
+
+            recorder.statements.clear()
+            f.cache.transaction {
+                isolated.deleteUnreferencedMediaRows(MAIN_SCOPE)
+            }
+
+            assertEquals(6, recorder.statements.size, "仅凭持久化引用表 GC 必须固定 6 条 SQL: ${recorder.statements}")
+            f.assertScopeProtection(PROTECTED_WITH_DETAILS)
+        }
+    }
 }

@@ -243,6 +243,7 @@ class SqlCacheLifecycle(
         // CachedQueryResult，故两张表都不参与引用清理，漏了就是退出服务器后人物简介 /
         // 头像 URL 留在磁盘上。
         sqlCache.cachedPersonDetailQueries.deleteByServer(serverId.value)
+        sqlCache.cachedPersonDetailRefQueries.deleteByServer(serverId.value)
         sqlCache.cachedPersonListQueries.deleteByServer(serverId.value)
         sqlCache.cachedMediaLibraryMembershipQueries.deleteByServer(serverId.value)
         sqlCache.cachedMediaSyncWatermarkQueries.deleteByServer(serverId.value)
@@ -263,6 +264,7 @@ class SqlCacheLifecycle(
         sqlCache.cachedMediaDetailRefQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedPlaybackTracksQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedPersonDetailQueries.deleteByUser(serverId.value, userId.value)
+        sqlCache.cachedPersonDetailRefQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedPersonListQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedMediaLibraryMembershipQueries.deleteByUser(serverId.value, userId.value)
         sqlCache.cachedMediaSyncWatermarkQueries.deleteByUser(serverId.value, userId.value)
@@ -285,6 +287,7 @@ class SqlCacheLifecycle(
         sqlCache.cachedPlaybackTracksQueries.deleteAll()
         // 人物详情与人物列表快照（ADR-0059）。同上。
         sqlCache.cachedPersonDetailQueries.deleteAll()
+        sqlCache.cachedPersonDetailRefQueries.deleteAll()
         sqlCache.cachedPersonListQueries.deleteAll()
         sqlCache.cachedMediaLibraryMembershipQueries.deleteAll()
         sqlCache.cachedMediaSyncWatermarkQueries.deleteAll()
