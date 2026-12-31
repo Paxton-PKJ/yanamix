@@ -25,21 +25,40 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -49,7 +68,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -70,7 +92,15 @@ import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
 private val PlayerMenuMinWidth = 220.dp
+private val PlayerLevelAdjusterWidth = 264.dp
 private val PlayerMenuVerticalPadding = 8.dp
+internal const val PlayerLevelStep = 0.1f
+internal const val PlayerDefaultBrightness = 0.5f
+
+internal fun stepLevelFraction(current: Float, delta: Float): Float {
+    val stepped = (current.coerceIn(0f, 1f) + delta).coerceIn(0f, 1f)
+    return (stepped * 100f).roundToInt() / 100f
+}
 
 // 弹幕面板 Popup 退场保活时长（毫秒）。整体面板本身几乎不做视觉动画（进出交给内部各项的
 // 横向弹性错峰），此值只保证 Popup 存活到最后一项退场结束再卸载，取值需 ≥ 最慢一项的
@@ -336,6 +366,183 @@ internal fun DanmakuPanelButton(
 }
 
 @Composable
+internal fun VolumeAdjustMenu(
+    volumeFraction: Float,
+    onVolumeChange: (Float) -> Unit,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    val clamped = volumeFraction.coerceIn(0f, 1f)
+    var lastNonZeroVolume by remember { mutableFloatStateOf(if (clamped > 0f) clamped else 0.5f) }
+    if (clamped > 0f) {
+        lastNonZeroVolume = clamped
+    }
+    val triggerIcon = when {
+        clamped <= 0f -> Icons.AutoMirrored.Filled.VolumeOff
+        clamped < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+        else -> Icons.AutoMirrored.Filled.VolumeUp
+    }
+    val isMuted = clamped <= 0f
+    PlayerOptionIconMenu(
+        icon = triggerIcon,
+        label = strings.volume,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+        useIntrinsicWidth = false,
+        menuModifier = Modifier.width(PlayerLevelAdjusterWidth),
+    ) { _ ->
+        PlayerLevelAdjuster(
+            title = strings.volume,
+            fraction = clamped,
+            onFractionChange = onVolumeChange,
+            decreaseLabel = strings.decreaseVolume,
+            increaseLabel = strings.increaseVolume,
+            quickActionIcon = if (isMuted) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+            quickActionLabel = if (isMuted) strings.unmuteVolume else strings.muteVolume,
+            quickActionEnabled = true,
+            onQuickAction = {
+                if (isMuted) {
+                    onVolumeChange(lastNonZeroVolume.coerceIn(PlayerLevelStep, 1f))
+                } else {
+                    onVolumeChange(0f)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun BrightnessAdjustMenu(
+    brightnessFraction: Float,
+    onBrightnessChange: (Float) -> Unit,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    val clamped = brightnessFraction.coerceIn(0f, 1f)
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.BrightnessHigh,
+        label = strings.brightness,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+        useIntrinsicWidth = false,
+        menuModifier = Modifier.width(PlayerLevelAdjusterWidth),
+    ) { _ ->
+        PlayerLevelAdjuster(
+            title = strings.brightness,
+            fraction = clamped,
+            onFractionChange = onBrightnessChange,
+            decreaseLabel = strings.decreaseBrightness,
+            increaseLabel = strings.increaseBrightness,
+            quickActionIcon = Icons.Filled.RestartAlt,
+            quickActionLabel = strings.resetBrightness,
+            quickActionEnabled = abs(clamped - PlayerDefaultBrightness) >= 0.01f,
+            onQuickAction = { onBrightnessChange(PlayerDefaultBrightness) },
+        )
+    }
+}
+
+@Composable
+private fun PlayerLevelAdjuster(
+    title: String,
+    fraction: Float,
+    onFractionChange: (Float) -> Unit,
+    decreaseLabel: String,
+    increaseLabel: String,
+    quickActionIcon: ImageVector,
+    quickActionLabel: String,
+    quickActionEnabled: Boolean,
+    onQuickAction: () -> Unit,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val percentText = "${(clamped * 100f).roundToInt()}%"
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = spacingM, vertical = spacingS),
+        verticalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = percentText,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            YanamixIconButton(
+                onClick = { onFractionChange(stepLevelFraction(clamped, -PlayerLevelStep)) },
+                contentDescription = decreaseLabel,
+                enabled = clamped > 0f,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Remove,
+                    contentDescription = null,
+                )
+            }
+            Slider(
+                value = clamped,
+                onValueChange = { onFractionChange(it.coerceIn(0f, 1f)) },
+                valueRange = 0f..1f,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics {
+                        contentDescription = title
+                        stateDescription = percentText
+                    },
+            )
+            YanamixIconButton(
+                onClick = { onFractionChange(stepLevelFraction(clamped, PlayerLevelStep)) },
+                contentDescription = increaseLabel,
+                enabled = clamped < 1f,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = null,
+                )
+            }
+        }
+        TextButton(
+            onClick = onQuickAction,
+            enabled = quickActionEnabled,
+            modifier = Modifier.align(Alignment.End),
+        ) {
+            Icon(
+                imageVector = quickActionIcon,
+                contentDescription = null,
+            )
+            Spacer(modifier = Modifier.width(spacingXS))
+            Text(text = quickActionLabel)
+        }
+    }
+}
+
+@Composable
 private fun PlayerOptionIconMenu(
     icon: ImageVector,
     label: String,
@@ -343,6 +550,8 @@ private fun PlayerOptionIconMenu(
     expanded: Boolean,
     overlayViewportSize: IntSize,
     onExpandedChange: (Boolean) -> Unit,
+    useIntrinsicWidth: Boolean = true,
+    menuModifier: Modifier = Modifier.widthIn(min = PlayerMenuMinWidth),
     menuContent: @Composable ColumnScope.(closeMenu: () -> Unit) -> Unit,
 ) {
     fun setExpanded(value: Boolean) {
@@ -359,7 +568,8 @@ private fun PlayerOptionIconMenu(
             expanded = expanded,
             onDismissRequest = { setExpanded(false) },
             overlayViewportSize = overlayViewportSize,
-            modifier = Modifier.widthIn(min = PlayerMenuMinWidth),
+            modifier = menuModifier,
+            useIntrinsicWidth = useIntrinsicWidth,
         ) {
             menuContent { setExpanded(false) }
         }

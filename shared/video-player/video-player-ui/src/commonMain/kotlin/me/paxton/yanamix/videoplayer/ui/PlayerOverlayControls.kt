@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueryStats
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +32,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -48,6 +51,14 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
+internal val PlayerSeekStep: Duration = 10.seconds
+
+internal fun clampedSeekTarget(position: PlayerPosition, delta: Duration): Duration? {
+    val duration = position.duration ?: return null
+    if (duration <= Duration.ZERO) return null
+    return (position.position + delta).coerceIn(Duration.ZERO, duration)
+}
+
 private enum class PlayerOptionMenu {
     Source,
     Video,
@@ -55,6 +66,8 @@ private enum class PlayerOptionMenu {
     Subtitle,
     Danmaku,
     EpisodeSelection,
+    Volume,
+    Brightness,
 }
 
 @Composable
@@ -96,6 +109,10 @@ internal fun PlayerOverlayControls(
     // 进度条悬停预览：取图入口 + 缩略图开关。时间提示不受该开关控制、恒显示。
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     showSeekPreviewThumbnails: Boolean = false,
+    volumeFraction: Float? = null,
+    onVolumeChange: ((Float) -> Unit)? = null,
+    brightnessFraction: Float? = null,
+    onBrightnessChange: ((Float) -> Unit)? = null,
 ) {
     val inputProfile = LocalInputProfile.current
 
@@ -129,6 +146,7 @@ internal fun PlayerOverlayControls(
         Spacer(modifier = Modifier.height(spacingM))
         PlayerControlRow(
             state = state,
+            positionProvider = positionProvider,
             inputProfile = inputProfile,
             tracks = tracks,
             selected = selected,
@@ -136,6 +154,7 @@ internal fun PlayerOverlayControls(
             strings = strings,
             contentColor = contentColor,
             onPlayPause = onPlayPause,
+            onSeek = onSeek,
             onVideoSelected = onVideoSelected,
             onAudioSelected = onAudioSelected,
             onSubtitleSelected = onSubtitleSelected,
@@ -153,6 +172,10 @@ internal fun PlayerOverlayControls(
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
+            volumeFraction = volumeFraction,
+            onVolumeChange = onVolumeChange,
+            brightnessFraction = brightnessFraction,
+            onBrightnessChange = onBrightnessChange,
         )
     }
 }
@@ -160,6 +183,7 @@ internal fun PlayerOverlayControls(
 @Composable
 private fun PlayerControlRow(
     state: PlayerState,
+    positionProvider: () -> PlayerPosition,
     inputProfile: InputProfile,
     tracks: PlayerTracks,
     selected: SelectedTrackState,
@@ -167,6 +191,7 @@ private fun PlayerControlRow(
     strings: PlayerOverlayStrings,
     contentColor: Color,
     onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
     onVideoSelected: (PlayerVideoTrack) -> Unit,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
@@ -184,6 +209,10 @@ private fun PlayerControlRow(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
+    volumeFraction: Float? = null,
+    onVolumeChange: ((Float) -> Unit)? = null,
+    brightnessFraction: Float? = null,
+    onBrightnessChange: ((Float) -> Unit)? = null,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -213,6 +242,16 @@ private fun PlayerControlRow(
                     onClick = { onPlayPrevious?.invoke() },
                 )
             }
+            PlayerPositionReadScope(positionProvider) { position ->
+                val target = clampedSeekTarget(position, -PlayerSeekStep)
+                PlayerIconButton(
+                    icon = Icons.Filled.Replay10,
+                    label = strings.skipBackward,
+                    contentColor = contentColor,
+                    enabled = state != PlayerState.Released && target != null,
+                    onClick = { clampedSeekTarget(positionProvider(), -PlayerSeekStep)?.let(onSeek) },
+                )
+            }
             val showsPauseAction = playerShowsPauseAction(state)
             PlayerIconButton(
                 icon = if (showsPauseAction) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -221,6 +260,16 @@ private fun PlayerControlRow(
                 enabled = state != PlayerState.Released,
                 onClick = onPlayPause,
             )
+            PlayerPositionReadScope(positionProvider) { position ->
+                val target = clampedSeekTarget(position, PlayerSeekStep)
+                PlayerIconButton(
+                    icon = Icons.Filled.Forward10,
+                    label = strings.skipForward,
+                    contentColor = contentColor,
+                    enabled = state != PlayerState.Released && target != null,
+                    onClick = { clampedSeekTarget(positionProvider(), PlayerSeekStep)?.let(onSeek) },
+                )
+            }
             if (showEpisodeNavigation) {
                 PlayerIconButton(
                     icon = Icons.Filled.SkipNext,
@@ -237,6 +286,28 @@ private fun PlayerControlRow(
             horizontalArrangement = Arrangement.spacedBy(spacingS),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (volumeFraction != null && onVolumeChange != null) {
+                VolumeAdjustMenu(
+                    volumeFraction = volumeFraction,
+                    onVolumeChange = onVolumeChange,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Volume,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Volume, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (brightnessFraction != null && onBrightnessChange != null) {
+                BrightnessAdjustMenu(
+                    brightnessFraction = brightnessFraction,
+                    onBrightnessChange = onBrightnessChange,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Brightness,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Brightness, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
             if (sources.size > 1) {
                 SourceMenu(
                     sources = sources,

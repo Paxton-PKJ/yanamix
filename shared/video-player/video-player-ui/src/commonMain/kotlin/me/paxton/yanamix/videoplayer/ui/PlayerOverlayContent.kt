@@ -3,6 +3,7 @@ package me.paxton.yanamix.videoplayer.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -28,6 +30,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -36,6 +47,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
@@ -239,10 +251,39 @@ fun PlayerOverlayContent(
     // 长按加速的「基准倍率」来源：pointerInput(Unit) 只捕获一次 lambda，故当前倍率经 rememberUpdatedState 取最新值，
     // 避免用到首帧的陈旧值。长按期间宿主忽略 SpeedChanged 回报，故这里读到的恒为加速前基准（Q9 相对加速的原点）。
     val currentSpeedState = rememberUpdatedState(currentSpeed)
+    val onSpeedSelectedState = rememberUpdatedState(onSpeedSelected)
 
     // 长按加速指示器当前显示倍率：非空即在 HUD 居中显示「x.x× »」；长按触发时出现、滑动调速刷新、松手清空。
     var longPressSpeedLabel by remember { mutableStateOf<Float?>(null) }
+    var toggleBoostActive by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+
+    fun toggleSpeedBoost() {
+        val controller = speedBoostState.value ?: return
+        if (toggleBoostActive) {
+            toggleBoostActive = false
+            longPressSpeedLabel = null
+            controller.onEnd()
+        } else {
+            val absolute = longPressBoostedSpeed(
+                currentSpeedState.value.rate,
+                optionsState.value.longPressSpeedMultiplier,
+            )
+            toggleBoostActive = true
+            longPressSpeedLabel = absolute
+            controller.onStart(absolute)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (toggleBoostActive) {
+                toggleBoostActive = false
+                longPressSpeedLabel = null
+                speedBoostState.value?.onEnd?.invoke()
+            }
+        }
+    }
 
     // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
     // 倍速轮盘展开（speedWheelExpanded）与菜单展开同口径：展开期间不自动隐藏，收起后恢复计时（Q6）。
@@ -287,6 +328,22 @@ fun PlayerOverlayContent(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                handlePlayerOverlayKeyEvent(
+                    event = event,
+                    isLocked = pageLock.isLocked,
+                    menuOrWheelOpen = menuExpanded || speedWheelExpanded,
+                    positionProvider = positionProviderState.value,
+                    onSeek = onSeekState.value,
+                    volumeFraction = volumeState.value,
+                    onVolumeChange = onVolumeState.value,
+                    currentSpeed = currentSpeedState.value,
+                    onSpeedSelected = onSpeedSelectedState.value,
+                    onToggleSpeedBoost = speedBoostState.value?.let { { toggleSpeedBoost() } },
+                    onUserInteraction = ::onUserInteraction,
+                )
+            }
             .onSizeChanged { overlayViewportSize = it }
             // overlay 根在**宿主窗口**中的左上原点（像素）。Popup 的 PopupPositionProvider 收到的
             // windowSize/anchorBounds 均为窗口坐标系；MediaMP 路径下 overlay 处于主窗口 Compose 树内，
@@ -515,6 +572,20 @@ fun PlayerOverlayContent(
                     },
                     danmakuPanelContent = danmakuPanelContent,
                     danmakuIconState = danmakuIconState,
+                    volumeFraction = volumeFraction,
+                    onVolumeChange = onVolumeChange?.let { change ->
+                        { fraction ->
+                            onUserInteraction()
+                            change(fraction)
+                        }
+                    },
+                    brightnessFraction = brightnessFraction,
+                    onBrightnessChange = onBrightnessChange?.let { change ->
+                        { fraction ->
+                            onUserInteraction()
+                            change(fraction)
+                        }
+                    },
                     strings = strings,
                     contentColor = Color.White,
                     errorColor = MaterialTheme.colorScheme.error,
@@ -566,6 +637,13 @@ fun PlayerOverlayContent(
                     onSpeedSelected(rate)
                 },
                 onTransitioningChange = { speedTransitioning = it },
+                speedBoostActive = toggleBoostActive,
+                onToggleSpeedBoost = speedBoost?.let {
+                    {
+                        onUserInteraction()
+                        toggleSpeedBoost()
+                    }
+                },
                 strings = strings,
                 contentColor = Color.White,
                 alpha = overlayAlpha,
@@ -622,5 +700,75 @@ fun PlayerOverlayContent(
             longPressSpeedLabel = longPressSpeedLabel,
             strings = strings,
         )
+    }
+}
+
+internal fun handlePlayerOverlayKeyEvent(
+    event: KeyEvent,
+    isLocked: Boolean,
+    menuOrWheelOpen: Boolean,
+    positionProvider: () -> PlayerPosition,
+    onSeek: (Duration) -> Unit,
+    volumeFraction: Float?,
+    onVolumeChange: ((Float) -> Unit)?,
+    currentSpeed: PlaybackSpeed,
+    onSpeedSelected: ((Float) -> Unit)?,
+    onToggleSpeedBoost: (() -> Unit)?,
+    onUserInteraction: () -> Unit,
+): Boolean {
+    if (isLocked || menuOrWheelOpen) return false
+    if (event.type != KeyEventType.KeyDown) return false
+    if (event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) return false
+
+    return when (event.key) {
+        Key.DirectionLeft -> {
+            val target = clampedSeekTarget(positionProvider(), -PlayerSeekStep) ?: return false
+            onUserInteraction()
+            onSeek(target)
+            true
+        }
+        Key.DirectionRight -> {
+            val target = clampedSeekTarget(positionProvider(), PlayerSeekStep) ?: return false
+            onUserInteraction()
+            onSeek(target)
+            true
+        }
+        Key.DirectionUp -> {
+            if (volumeFraction == null || onVolumeChange == null) return false
+            onUserInteraction()
+            onVolumeChange(stepLevelFraction(volumeFraction, PlayerLevelStep))
+            true
+        }
+        Key.DirectionDown -> {
+            if (volumeFraction == null || onVolumeChange == null) return false
+            onUserInteraction()
+            onVolumeChange(stepLevelFraction(volumeFraction, -PlayerLevelStep))
+            true
+        }
+        Key.LeftBracket,
+        Key.Minus,
+        -> {
+            if (onSpeedSelected == null) return false
+            val next = stepPlaybackSpeedPercent((currentSpeed.rate * 100f).roundToInt(), direction = -1)
+            onUserInteraction()
+            if (next != null) onSpeedSelected(next / 100f)
+            true
+        }
+        Key.RightBracket,
+        Key.Equals,
+        -> {
+            if (onSpeedSelected == null) return false
+            val next = stepPlaybackSpeedPercent((currentSpeed.rate * 100f).roundToInt(), direction = 1)
+            onUserInteraction()
+            if (next != null) onSpeedSelected(next / 100f)
+            true
+        }
+        Key.B -> {
+            if (onToggleSpeedBoost == null) return false
+            onUserInteraction()
+            onToggleSpeedBoost()
+            true
+        }
+        else -> false
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +48,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -55,6 +61,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusL
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 
 // 倍速调节范围与步进（grilling Q2/Q3/Q4 共识）：范围 0.25×–4.0×；收起态 +/- 按钮 0.1× 步进；
@@ -101,6 +108,8 @@ internal fun PlayerSpeedColumn(
     contentColor: Color,
     alpha: Float,
     modifier: Modifier = Modifier,
+    speedBoostActive: Boolean = false,
+    onToggleSpeedBoost: (() -> Unit)? = null,
 ) {
     // 收起态数值与 +/- 以「原始百分之一倍」为准（round(rate*100)，夹到 [25,400]）——不吸附 0.25 档，
     // 这样 0.1× 步进的中间档（如 1.1×、1.35×）能如实显示；轮盘中心定位另用 0.25 档对齐（见下）。
@@ -127,50 +136,89 @@ internal fun PlayerSpeedColumn(
     val transitioning = capsuleHeight != targetHeight
     LaunchedEffect(transitioning) { onTransitioningChange(transitioning) }
 
-    Box(
-        modifier = modifier
-            .alpha(alpha)
-            .width(PlaybackSpeedControlWidth)
-            .height(capsuleHeight)
-            .clip(RoundedCornerShape(cornerRadiusL))
-            .background(Color.Black.copy(alpha = PlaybackSpeedButtonBackgroundAlpha)),
+    Column(
+        modifier = modifier.alpha(alpha),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacingS),
     ) {
-        // 内容交叉淡入淡出：收起三分区 ↔ 展开轮盘。与高度伸展共用时长同步启停（B-Q4）。
-        Crossfade(
-            targetState = expanded,
-            animationSpec = tween(durationMillis = PlaybackSpeedTransitionMillis, easing = FastOutSlowInEasing),
-            label = "speedCapsuleContent",
-            modifier = Modifier.fillMaxSize(),
-        ) { isExpanded ->
-            if (isExpanded) {
-                PlaybackSpeedWheel(
-                    ticks = wheelTicks,
-                    // 展开定位到当前倍率最近的 0.25 档（Q4 量化对齐）。
-                    centerPercent = playbackSpeedToNearestTickPercent(currentSpeed.rate),
-                    onTickCentered = { percent -> onSpeedSelected(percent / 100f) },
-                    onCenterTickTapped = { onExpandedChange(false) },
-                    // 过渡进行中锁点击（B-Q9）：淡入淡出叠加期两套内容重叠，点击语义歧义，落定后才响应。
-                    interactive = !transitioning,
-                    contentColor = contentColor,
-                )
+        Box(
+            modifier = Modifier
+                .width(PlaybackSpeedControlWidth)
+                .height(capsuleHeight)
+                .clip(RoundedCornerShape(cornerRadiusL))
+                .background(Color.Black.copy(alpha = PlaybackSpeedButtonBackgroundAlpha)),
+        ) {
+            // 内容交叉淡入淡出：收起三分区 ↔ 展开轮盘。与高度伸展共用时长同步启停（B-Q4）。
+            Crossfade(
+                targetState = expanded,
+                animationSpec = tween(durationMillis = PlaybackSpeedTransitionMillis, easing = FastOutSlowInEasing),
+                label = "speedCapsuleContent",
+                modifier = Modifier.fillMaxSize(),
+            ) { isExpanded ->
+                if (isExpanded) {
+                    PlaybackSpeedWheel(
+                        ticks = wheelTicks,
+                        // 展开定位到当前倍率最近的 0.25 档（Q4 量化对齐）。
+                        centerPercent = playbackSpeedToNearestTickPercent(currentSpeed.rate),
+                        onTickCentered = { percent -> onSpeedSelected(percent / 100f) },
+                        onCenterTickTapped = { onExpandedChange(false) },
+                        // 过渡进行中锁点击（B-Q9）：淡入淡出叠加期两套内容重叠，点击语义歧义，落定后才响应。
+                        interactive = !transitioning,
+                        strings = strings,
+                        contentColor = contentColor,
+                    )
+                } else {
+                    PlaybackSpeedCollapsedContent(
+                        rawPercent = rawPercent,
+                        onIncrease = {
+                            val next = stepPlaybackSpeedPercent(rawPercent, direction = 1)
+                            if (next != null) onSpeedSelected(next / 100f)
+                        },
+                        onDecrease = {
+                            val next = stepPlaybackSpeedPercent(rawPercent, direction = -1)
+                            if (next != null) onSpeedSelected(next / 100f)
+                        },
+                        onValueTapped = { onExpandedChange(true) },
+                        interactive = !transitioning,
+                        strings = strings,
+                        contentColor = contentColor,
+                    )
+                }
+            }
+        }
+        if (onToggleSpeedBoost != null) {
+            val boostStateText = if (speedBoostActive) strings.speedBoostOn else strings.speedBoostOff
+            val boostContainerColor = if (speedBoostActive) {
+                MaterialTheme.colorScheme.primary
             } else {
-                PlaybackSpeedCollapsedContent(
-                    rawPercent = rawPercent,
-                    onIncrease = {
-                        // 对齐轮盘 0.25 档递增：跳到严格大于当前值的最近档（当前在档上则进一档；若因长按
-                        // 加速落在档间则吸附到上方最近档）。已达最高档（4.0×）无更高档时按钮已 disabled。
-                        val next = ticks.firstOrNull { it > rawPercent }
-                        if (next != null) onSpeedSelected(next / 100f)
-                    },
-                    onDecrease = {
-                        // 对齐轮盘 0.25 档递减：跳到严格小于当前值的最近档。已达最低档（0.25×）时按钮已 disabled。
-                        val next = ticks.lastOrNull { it < rawPercent }
-                        if (next != null) onSpeedSelected(next / 100f)
-                    },
-                    onValueTapped = { onExpandedChange(true) },
-                    interactive = !transitioning,
-                    strings = strings,
-                    contentColor = contentColor,
+                Color.Black.copy(alpha = PlaybackSpeedButtonBackgroundAlpha)
+            }
+            val boostIconColor = if (speedBoostActive) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                contentColor
+            }
+            Box(
+                modifier = Modifier
+                    .width(PlaybackSpeedControlWidth)
+                    .height(PlaybackSpeedTickHeight)
+                    .clip(RoundedCornerShape(cornerRadiusL))
+                    .background(boostContainerColor)
+                    .semantics {
+                        contentDescription = strings.speedBoost
+                        stateDescription = boostStateText
+                    }
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = strings.speedBoost,
+                        onClick = onToggleSpeedBoost,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FastForward,
+                    contentDescription = null,
+                    tint = boostIconColor,
                 )
             }
         }
@@ -193,6 +241,7 @@ private fun PlaybackSpeedCollapsedContent(
     // 收起态三分区用 requiredHeight 恒定为收起态高度 + 顶部对齐锚定（B2-Q5）：与轮盘同理，Crossfade 期间
     // 胶囊高度在 120↔200dp 伸展，若三分区 fillMaxSize 会跟着每帧重新三等分、字体上下窜动。固定 120dp 令其
     // 尺寸恒定；展开动画期间超出/不足部分随 Crossfade 淡出，顶部锚定使其不窜动。
+    val speedStateText = formatPlaybackSpeedPercent(rawPercent)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -202,6 +251,7 @@ private fun PlaybackSpeedCollapsedContent(
             onClick = onIncrease,
             enabled = interactive && rawPercent < PlaybackSpeedMaxPercent,
             contentDescription = strings.increaseSpeed,
+            stateDescription = speedStateText,
             modifier = Modifier.weight(1f),
         ) { enabled ->
             Icon(
@@ -218,6 +268,7 @@ private fun PlaybackSpeedCollapsedContent(
             onClick = onValueTapped,
             enabled = interactive,
             contentDescription = strings.playbackSpeed,
+            stateDescription = speedStateText,
             modifier = Modifier.weight(1f),
         ) { _ ->
             // 数值方向性滚动过渡（B3-Q1/Q2）：点 +（值增大）旧值上移出、新值从下进（向上滚）；点 −（值减小）
@@ -264,6 +315,7 @@ private fun PlaybackSpeedCollapsedContent(
             onClick = onDecrease,
             enabled = interactive && rawPercent > PlaybackSpeedMinPercent,
             contentDescription = strings.decreaseSpeed,
+            stateDescription = speedStateText,
             modifier = Modifier.weight(1f),
         ) { enabled ->
             Icon(
@@ -275,21 +327,27 @@ private fun PlaybackSpeedCollapsedContent(
     }
 }
 
-// 胶囊内单个分区：无底衬（底衬在外层胶囊），仅承载点击与居中内容。contentDescription 供无障碍。
+// 胶囊内单个分区：无底衬（底衬在外层胶囊），仅承载点击与居中内容。contentDescription/stateDescription 供无障碍。
 @Composable
 private fun SpeedCapsuleSegment(
     onClick: () -> Unit,
     enabled: Boolean,
     contentDescription: String,
+    stateDescription: String,
     modifier: Modifier = Modifier,
     content: @Composable (enabled: Boolean) -> Unit,
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+                this.stateDescription = stateDescription
+            }
             .clickable(
                 enabled = enabled,
                 onClickLabel = contentDescription,
+                role = Role.Button,
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
@@ -308,6 +366,7 @@ private fun PlaybackSpeedWheel(
     onTickCentered: (Int) -> Unit,
     onCenterTickTapped: () -> Unit,
     interactive: Boolean,
+    strings: PlayerOverlayStrings,
     contentColor: Color,
 ) {
     val initialIndex = remember(ticks, centerPercent) {
@@ -387,11 +446,22 @@ private fun PlaybackSpeedWheel(
         ) {
             items(ticks) { percent ->
                 val isCentered = ticks.getOrNull(centeredIndex) == percent
+                val speedLabel = formatPlaybackSpeedPercent(percent)
+                val rowDescription = "${strings.playbackSpeed} $speedLabel"
+                val rowState = if (isCentered) strings.speedSelected else strings.speedUnselected
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(PlaybackSpeedTickHeight)
-                        .clickable(enabled = interactive) {
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = rowDescription
+                            stateDescription = rowState
+                        }
+                        .clickable(
+                            enabled = interactive,
+                            role = Role.Button,
+                            onClickLabel = rowDescription,
+                        ) {
                             if (isCentered) {
                                 onCenterTickTapped()
                             } else {
@@ -401,7 +471,7 @@ private fun PlaybackSpeedWheel(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = formatPlaybackSpeedPercent(percent),
+                        text = speedLabel,
                         color = if (isCentered) contentColor else contentColor.copy(alpha = 0.55f),
                         style = if (isCentered) {
                             MaterialTheme.typography.titleSmall
@@ -434,6 +504,16 @@ internal fun formatPlaybackSpeedPercent(percent: Int): String {
 
 // Float 倍率 → 最接近的「百分之一倍」整数，并吸附到 0.25 档（Q4 量化对齐）后夹到 [25, 400]。
 // 引擎回报的 currentSpeed 可能是任意实数（如长按加速余量或外部设置），据此对齐到最近展开档。
+internal fun stepPlaybackSpeedPercent(rawPercent: Int, direction: Int): Int? {
+    val clamped = rawPercent.coerceIn(PlaybackSpeedMinPercent, PlaybackSpeedMaxPercent)
+    val ticks = (PlaybackSpeedMinPercent..PlaybackSpeedMaxPercent step PlaybackSpeedTickStepPercent)
+    return when {
+        direction > 0 -> ticks.firstOrNull { it > clamped }
+        direction < 0 -> ticks.lastOrNull { it < clamped }
+        else -> null
+    }
+}
+
 internal fun playbackSpeedToNearestTickPercent(rate: Float): Int {
     val rawPercent = (rate * 100).roundToInt()
     val snapped = ((rawPercent + PlaybackSpeedTickStepPercent / 2) / PlaybackSpeedTickStepPercent) *

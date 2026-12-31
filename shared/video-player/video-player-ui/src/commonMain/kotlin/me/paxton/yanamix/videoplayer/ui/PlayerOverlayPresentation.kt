@@ -273,10 +273,26 @@ internal data class PlayerOverlayStrings(
     // 移动端手势 HUD：亮度/音量条的图标语义标签（无障碍 contentDescription）。
     val brightness: String,
     val volume: String,
-    // 常驻倍速控件的无障碍标签：整列语义名 / 加速按钮 / 减速按钮。倍率数字本身语言中立（formatPlaybackSpeedPercent）。
+    // 单点步进与弹出调节控件的无障碍标签（快退/快进、音量/亮度增减与静音/重置、倍速加速与选中状态）。
+    val skipBackward: String,
+    val skipForward: String,
+    val increaseVolume: String,
+    val decreaseVolume: String,
+    val muteVolume: String,
+    val unmuteVolume: String,
+    val increaseBrightness: String,
+    val decreaseBrightness: String,
+    val resetBrightness: String,
+    // 常驻倍速控件的无障碍标签：整列语义名 / 加速按钮 / 减速按钮 / 倍速加速切换与选中状态。
+    // 倍率数字本身语言中立（formatPlaybackSpeedPercent）。
     val playbackSpeed: String,
     val increaseSpeed: String,
     val decreaseSpeed: String,
+    val speedBoost: String,
+    val speedBoostOn: String,
+    val speedBoostOff: String,
+    val speedSelected: String,
+    val speedUnselected: String,
     // 季分隔标题在无季名时的退化格式化：传入季号得到「第 N 季」/「Season N」。
     val seasonFallback: (Int) -> String,
 )
@@ -307,9 +323,23 @@ internal fun playerOverlayStrings(): PlayerOverlayStrings {
         watchedBadge = appStringResource(AppStrings.player_watched_badge),
         brightness = appStringResource(AppStrings.player_brightness),
         volume = appStringResource(AppStrings.player_volume),
+        skipBackward = appStringResource(AppStrings.player_skip_backward),
+        skipForward = appStringResource(AppStrings.player_skip_forward),
+        increaseVolume = appStringResource(AppStrings.player_increase_volume),
+        decreaseVolume = appStringResource(AppStrings.player_decrease_volume),
+        muteVolume = appStringResource(AppStrings.player_mute_volume),
+        unmuteVolume = appStringResource(AppStrings.player_unmute_volume),
+        increaseBrightness = appStringResource(AppStrings.player_increase_brightness),
+        decreaseBrightness = appStringResource(AppStrings.player_decrease_brightness),
+        resetBrightness = appStringResource(AppStrings.player_reset_brightness),
         playbackSpeed = appStringResource(AppStrings.player_playback_speed),
         increaseSpeed = appStringResource(AppStrings.player_increase_speed),
         decreaseSpeed = appStringResource(AppStrings.player_decrease_speed),
+        speedBoost = appStringResource(AppStrings.player_speed_boost),
+        speedBoostOn = appStringResource(AppStrings.player_speed_boost_on),
+        speedBoostOff = appStringResource(AppStrings.player_speed_boost_off),
+        speedSelected = appStringResource(AppStrings.player_speed_selected),
+        speedUnselected = appStringResource(AppStrings.player_speed_unselected),
         seasonFallback = { number -> seasonPattern.replace("%s", number.toString()) },
     )
 }
