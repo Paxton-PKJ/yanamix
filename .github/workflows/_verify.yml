@@ -7,10 +7,6 @@ on:
         description: Allow draft previews and allowlisted prose-only checks on pull_request events
         type: boolean
         default: false
-      ubuntu_helpers:
-        description: Trial Ubuntu for non-Gradle jobs only
-        type: boolean
-        default: false
     outputs:
       mode:
         description: Verification scope selected for this event (full, docs or draft)
@@ -25,7 +21,7 @@ permissions:
 jobs:
   plan:
     name: Check CI helpers and select scope
-    runs-on: ${{ inputs.ubuntu_helpers && 'ubuntu-latest' || 'windows-2025' }}
+    runs-on: windows-2025
     permissions:
       contents: read
     outputs:
@@ -160,9 +156,11 @@ jobs:
 
   comparison:
     name: Aggregate reports and compare trusted dev baseline
-    if: always() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'full'
+    # Compare failures, but don't start another Windows runner for a cancelled PR.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'full'
     needs: [plan, regression]
-    runs-on: ${{ inputs.ubuntu_helpers && 'ubuntu-latest' || 'windows-2025' }}
+    runs-on: windows-2025
     permissions:
       contents: read
       actions: read
@@ -187,10 +185,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python tools/ci/fetch_baseline.py fetch --output ci-baseline
       - name: Aggregate both targets and compare available evidence
-        if: always()
+        if: ${{ !cancelled() }}
         run: python tools/ci/report_tests.py compare --current ci-current --baseline ci-baseline --output ci-comparison
       - name: Preserve comparison and baseline availability
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
           name: verify-comparison-${{ github.run_attempt }}
@@ -203,7 +201,7 @@ jobs:
     name: Required verification results
     if: always()
     needs: [plan, regression, comparison]
-    runs-on: ${{ inputs.ubuntu_helpers && 'ubuntu-latest' || 'windows-2025' }}
+    runs-on: windows-2025
     permissions: {}
     steps:
       - shell: pwsh

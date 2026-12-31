@@ -20,8 +20,6 @@ jobs:
     uses: ./.github/workflows/_verify.yml
     with:
       allow_pr_shortcuts: true
-      # Opt one PR into the helper-runner trial without scheduling duplicate jobs.
-      ubuntu_helpers: ${{ github.event_name == 'pull_request' && vars.CI_UBUNTU_HELPERS_PR == format('{0}', github.event.pull_request.number) }}
 
   # A skipped job named verify could satisfy a required check. Give drafts
   # their own name based on the event, independent of the classifier output.

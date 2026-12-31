@@ -56,12 +56,30 @@ class VerificationSmokeTest(unittest.TestCase):
         self.assertEqual(jobs["regression"]["strategy"]["matrix"]["target"], ["desktop", "android"])
         self.assertEqual(jobs["regression"]["if"], "needs.plan.outputs.mode == 'full'")
         self.assertEqual(jobs["comparison"]["if"],
-                         "always() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'full'")
-        self.assertEqual(shared["on"]["workflow_call"]["inputs"]["ubuntu_helpers"]["default"], "false")
-        self.assertEqual(caller["jobs"]["checks"]["with"]["ubuntu_helpers"],
-                         "${{ github.event_name == 'pull_request' && vars.CI_UBUNTU_HELPERS_PR == format('{0}', github.event.pull_request.number) }}")
-        for name in ("plan", "comparison", "complete"):
-            self.assertEqual(jobs[name]["runs-on"], "${{ inputs.ubuntu_helpers && 'ubuntu-latest' || 'windows-2025' }}")
+                         "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'full'")
+        self.assertNotIn("ubuntu_helpers", shared["on"]["workflow_call"]["inputs"])
+        self.assertNotIn("ubuntu_helpers", caller["jobs"]["checks"]["with"])
+        for job in [*jobs.values(), caller["jobs"]["verify"]]:
+            self.assertEqual(job["runs-on"], "windows-2025")
+
+    def test_packages_cancel_only_superseded_runs_of_the_same_pr(self):
+        config = workflow("build.yml")["concurrency"]
+        self.assertEqual(config["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        self.assertIn("format('package-pr-{0}', github.event.pull_request.number)", config["group"])
+        self.assertIn("format('package-run-{0}-{1}', github.run_id, github.run_attempt)", config["group"])
+        self.assertNotEqual(config["group"], workflow("verify.yml")["concurrency"]["group"])
+
+    def test_gradle_cache_uses_build_inputs_and_only_dev_can_write(self):
+        steps = workflow("../actions/setup-build/action.yml")["runs"]["steps"]
+        idx = next(i for i, step in enumerate(steps)
+                   if step.get("uses", "").startswith("gradle/actions/setup-gradle@"))
+        self.assertIn("python tools/ci/gradle_cache.py", steps[idx - 1]["run"])
+        self.assertRegex(steps[idx]["uses"], r"@[a-f0-9]{40}$")
+        settings = steps[idx]["with"]
+        self.assertEqual(settings["cache-read-only"],
+                         "${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}")
+        self.assertIn("caches/build-cache-1", settings["gradle-home-cache-excludes"])
+        self.assertFalse(any("actions/cache@" in step.get("uses", "") for step in steps))
 
     def test_result_gate(self):
         job = workflow("_verify.yml")["jobs"]["complete"]
