@@ -25,7 +25,12 @@ import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockOverlay
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 
@@ -83,6 +88,15 @@ class PlayerPageLockKeyGateTest {
         onNodeWithTag(UnderTag).assertIsFocused()
 
         onNodeWithTag(RootTag).performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+        assertEquals(0, underKeys, "焦点被抢走后 Enter/Space 不得激活底层控件")
+        assertEquals(0, unlocks, "焦点不在解除按钮上时 Enter/Space 不得误触解除")
+
+        // Enter 会把焦点拉回解除按钮（但不解锁）；再次模拟底层抢走焦点，以验证 Spacebar 同口径。
+        onNodeWithTag(UnderTag).requestFocus()
+        waitForIdle()
+        onNodeWithTag(UnderTag).assertIsFocused()
+
         onNodeWithTag(RootTag).performKeyInput { pressKey(Key.Spacebar) }
         waitForIdle()
 
@@ -201,6 +215,170 @@ class PlayerPageLockKeyGateTest {
         waitForIdle()
         assertEquals(1, unlocks, "松开 Enter 才解除，且只调用一次")
         assertEquals(0, underKeys, "隐藏态唤醒→解除全程底层按键计数必须为 0")
+    }
+
+    @Test
+    fun directionCenterUnlocksOnceOnKeyUpAndNeverReachesUnderlying() = runComposeUiTest {
+        val lock = lockedState()
+        var unlocks = 0
+        var underKeys = 0
+        setContent { Harness(lock, onUnlock = { unlocks++ }, onUnderlyingKey = { underKeys++ }) }
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertIsFocused()
+
+        onNodeWithTag(RootTag).performKeyInput { keyDown(Key.DirectionCenter) }
+        waitForIdle()
+        assertEquals(0, unlocks, "按下 DirectionCenter 不得立即解除（成对消费，KeyUp 才解除）")
+        assertEquals(0, underKeys, "DirectionCenter 的 KeyDown 不得穿透到底层")
+
+        onNodeWithTag(RootTag).performKeyInput { keyUp(Key.DirectionCenter) }
+        waitForIdle()
+        assertEquals(1, unlocks, "松开 DirectionCenter 才解除，且只调用一次")
+        assertEquals(0, underKeys, "DirectionCenter 的 KeyUp 不得穿透到底层")
+    }
+
+    @Test
+    fun autoHiddenUnlockWakesOnDirectionCenterWithoutUnlockingThenUnlocksOnSecondPress() = runComposeUiTest {
+        val lock = lockedState()
+        var unlocks = 0
+        var underKeys = 0
+        mainClock.autoAdvance = false
+        setContent { Harness(lock, onUnlock = { unlocks++ }, onUnderlyingKey = { underKeys++ }) }
+
+        mainClock.advanceTimeBy(300)
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
+
+        // 真实自动隐藏：静止 3 秒 + 淡出后解除按钮卸载。
+        mainClock.advanceTimeBy(3_000)
+        waitForIdle()
+        mainClock.advanceTimeBy(600)
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
+
+        // 首次按 DirectionCenter：只唤醒并聚焦解除按钮，同一按压的 KeyUp 不得误解除。
+        onNodeWithTag(RootTag).performKeyInput { keyDown(Key.DirectionCenter) }
+        mainClock.advanceTimeBy(50)
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
+        onNodeWithTag(RootTag).performKeyInput { keyUp(Key.DirectionCenter) }
+        mainClock.advanceTimeBy(50)
+        waitForIdle()
+        assertEquals(0, unlocks, "隐藏态首次 DirectionCenter 只能唤醒并聚焦，不得在同次松开时解除")
+        assertEquals(0, underKeys, "隐藏态唤醒按键不得穿透到底层")
+
+        // 第二次按 DirectionCenter：成对消费，KeyUp 时解除一次。
+        onNodeWithTag(RootTag).performKeyInput { keyDown(Key.DirectionCenter) }
+        mainClock.advanceTimeBy(50)
+        waitForIdle()
+        assertEquals(0, unlocks, "第二次按下 DirectionCenter 的 KeyDown 阶段不得提前解除")
+
+        onNodeWithTag(RootTag).performKeyInput { keyUp(Key.DirectionCenter) }
+        mainClock.advanceTimeBy(50)
+        waitForIdle()
+        assertEquals(1, unlocks, "第二次松开 DirectionCenter 应解除一次")
+        assertEquals(0, underKeys, "唤醒并解除全程底层按键计数必须为 0")
+    }
+
+    @Test
+    fun autoHiddenUnlockWakesOnDpadDirectionKeysWithoutUnlockingThenUnlocksOnDirectionCenter() = runComposeUiTest {
+        val dpadKeys = listOf(
+            Key.DirectionUp,
+            Key.DirectionDown,
+            Key.DirectionLeft,
+            Key.DirectionRight,
+        )
+        val lock = lockedState()
+        var unlocks = 0
+        var underKeys = 0
+        mainClock.autoAdvance = false
+        setContent { Harness(lock, onUnlock = { unlocks++ }, onUnderlyingKey = { underKeys++ }) }
+
+        mainClock.advanceTimeBy(300)
+        waitForIdle()
+
+        for (directionKey in dpadKeys) {
+            mainClock.advanceTimeBy(3_000)
+            waitForIdle()
+            mainClock.advanceTimeBy(600)
+            waitForIdle()
+            onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
+
+            onNodeWithTag(RootTag).performKeyInput { pressKey(directionKey) }
+            mainClock.advanceTimeBy(100)
+            waitForIdle()
+            onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
+            assertEquals(0, unlocks, "方向键 $directionKey 只能唤醒并聚焦，不得直接解除")
+            assertEquals(0, underKeys, "方向键 $directionKey 不得穿透到底层")
+        }
+
+        // 方向键唤醒并聚焦后，按 DirectionCenter 解除一次。
+        onNodeWithTag(RootTag).performKeyInput { pressKey(Key.DirectionCenter) }
+        mainClock.advanceTimeBy(100)
+        waitForIdle()
+        assertEquals(1, unlocks, "方向键唤醒后按 DirectionCenter 应解除一次")
+        assertEquals(0, underKeys, "全程底层按键计数必须为 0")
+    }
+
+    @Test
+    fun stolenFocusRecoversOnDirectionCenterAndDpadWithoutUnlockingOrLeaking() = runComposeUiTest {
+        val lock = lockedState()
+        var unlocks = 0
+        var underKeys = 0
+        setContent { Harness(lock, onUnlock = { unlocks++ }, onUnderlyingKey = { underKeys++ }) }
+
+        for (wakeKey in listOf(Key.DirectionCenter, Key.DirectionDown)) {
+            onNodeWithTag(UnderTag).requestFocus()
+            waitForIdle()
+            onNodeWithTag(UnderTag).assertIsFocused()
+
+            onNodeWithTag(RootTag).performKeyInput { pressKey(wakeKey) }
+            waitForIdle()
+
+            onNodeWithContentDescription(unlockLabel).assertIsFocused()
+            onNodeWithTag(UnderTag).assertIsNotFocused()
+            assertEquals(0, unlocks, "焦点被抢走时 $wakeKey 仅找回焦点，不得在同次松开时解除")
+            assertEquals(0, underKeys, "焦点被抢走时 $wakeKey 不得穿透到底层")
+        }
+    }
+
+    @Test
+    fun systemBackWhileLockedRevealsAndFocusesUnlockWithoutExitingOrUnlocking() = runComposeUiTest {
+        val lock = lockedState()
+        var exits = 0
+        val activeRoute = AppRoute.Player(MediaRef(ServerId("s1"), MediaId("m1")))
+        mainClock.autoAdvance = false
+        setContent { Harness(lock, onUnlock = { lock.unlock() }, onUnderlyingKey = {}) }
+
+        mainClock.advanceTimeBy(300)
+        waitForIdle()
+        mainClock.advanceTimeBy(3_000)
+        waitForIdle()
+        mainClock.advanceTimeBy(600)
+        waitForIdle()
+        onNodeWithContentDescription(unlockLabel).assertDoesNotExist()
+
+        handlePlayerOverlaySystemBack(
+            lockState = lock,
+            activeRoute = activeRoute,
+            requestExit = { exits++ },
+        )
+        mainClock.advanceTimeBy(100)
+        waitForIdle()
+
+        assertTrue(lock.isLocked, "锁定态按系统返回不得直接解锁")
+        assertEquals(0, exits, "锁定态按系统返回不得退出播放")
+        onNodeWithContentDescription(unlockLabel).assertExists().assertIsFocused()
+
+        // 解锁后系统返回恢复正常退出播放。
+        lock.unlock()
+        handlePlayerOverlaySystemBack(
+            lockState = lock,
+            activeRoute = activeRoute,
+            requestExit = { exits++ },
+        )
+        assertFalse(lock.isLocked)
+        assertEquals(1, exits, "解锁后按系统返回应正常退出播放")
     }
 
     @Test
