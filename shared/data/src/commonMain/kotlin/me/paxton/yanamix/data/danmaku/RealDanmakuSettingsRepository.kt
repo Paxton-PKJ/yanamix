@@ -94,7 +94,7 @@ class RealDanmakuSettingsRepository(
         val stored = readSources()
         // 保证内置 dandanplay 条目存在（ADR-0032）：仅在缺少初始配置或已成功解码且无该条目时补一条并写回；
         // 解码失败/存储失败/取消时已在 readSources() 传播，绝不写回默认源，原始损坏字节保持原样。
-        if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+        if (stored.none { it.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID }) {
             val withBuiltin = listOf(BUILTIN_DANDANPLAY_ENTRY) + stored
             writeSources(withBuiltin)
             withBuiltin
@@ -107,7 +107,7 @@ class RealDanmakuSettingsRepository(
 
     override suspend fun updateSources(transform: (List<DanmakuSourceEntry>) -> List<DanmakuSourceEntry>): List<DanmakuSourceEntry> = writes.withLock {
         val stored = readSources()
-        val current = if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+        val current = if (stored.none { it.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID }) {
             listOf(BUILTIN_DANDANPLAY_ENTRY) + stored
         } else {
             stored
@@ -204,10 +204,8 @@ class RealDanmakuSettingsRepository(
         private const val KEY_FONTS = "danmaku.fonts"
         private const val KEY_BINDING_PREFIX = "danmaku.binding."
 
-        // 内置弹弹play官方源条目（ADR-0032）：固定 providerId，无 address（用官方 baseUrl）。
-        const val BUILTIN_DANDANPLAY_PROVIDER_ID = "dandanplay"
         private val BUILTIN_DANDANPLAY_ENTRY = DanmakuSourceEntry(
-            providerId = BUILTIN_DANDANPLAY_PROVIDER_ID,
+            providerId = DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
             name = "弹弹play",
             enabled = true,
             address = null,

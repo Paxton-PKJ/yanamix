@@ -199,4 +199,19 @@ class PlayerTouchGestureMathTest {
     fun downloadRateTreatsNegativeAsZero() {
         assertEquals("0 B/s", formatDownloadRate(-100L))
     }
+
+    @Test
+    fun downloadRateRemainsLanguageNeutralAcrossJvmLocales() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            for (locale in listOf(java.util.Locale.US, java.util.Locale.GERMANY, java.util.Locale.FRANCE, java.util.Locale.SIMPLIFIED_CHINESE)) {
+                java.util.Locale.setDefault(locale)
+                assertEquals("1000 B/s", formatDownloadRate(1000L), "B/s must stay language-neutral under $locale")
+                assertEquals("1.5 KB/s", formatDownloadRate(1536L), "KB/s must stay language-neutral under $locale")
+                assertEquals("1.5 MB/s", formatDownloadRate(1024L * 1024L * 3L / 2L), "MB/s must stay language-neutral under $locale")
+            }
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
 }

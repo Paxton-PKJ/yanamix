@@ -31,6 +31,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
@@ -90,7 +91,14 @@ import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
 import me.paxton.yanamix.data.sync.enqueueProgress
 import me.paxton.yanamix.data.fake.FakeLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.playback.PlaybackTracksCacheStore
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
+import me.paxton.yanamix.datasource.api.PlaybackDelivery
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
@@ -106,8 +114,10 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackProgressReport
+import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.isSuperseded
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -1170,9 +1180,11 @@ class CachingMediaRepositoryTest {
             ),
         )
         release.complete(Unit)
+        // Write-epoch fencing rejects any in-flight sync started before clearAll so pre-clear rows cannot resurrect.
         assertIs<DomainError.ExternalFailure>(assertFailure(syncing.await()))
         assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaSyncWatermark"))
         assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.favoritesOnce(query)))
 
         // A fresh post-clear sync commits cleanly and re-enables derived projection reads.
         blockSync = false
@@ -1188,6 +1200,269 @@ class CachingMediaRepositoryTest {
             fixture.repository.observeFavorites(query).first().value?.map { (it as SearchResult.Media).item.ref },
         )
         assertEquals(callsAfterSync, base.totalCacheableCalls)
+    }
+
+    @Test
+    fun inFlightWritesStartedBeforeClearAllOrInvalidateServerAreRejectedAndWriteZeroRows() = runTest {
+        suspend fun verifyFencedBy(invalidate: suspend (SqlCacheLifecycle) -> Unit) {
+            val mediaRef = MediaRef(serverId, MediaId("fenced-movie"))
+            val personRef = PersonRef(serverId, PersonId("fenced-person"), name = "Fenced Person")
+            val librariesEntered = CompletableDeferred<Unit>()
+            val detailsEntered = CompletableDeferred<Unit>()
+            val personEntered = CompletableDeferred<Unit>()
+            val attributionEntered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+
+            val base = CountingMediaDatasource(
+                detailResult = fullDetail().copy(ref = mediaRef),
+                personDetailResult = fullPersonDetail().copy(ref = personRef),
+            )
+            val datasource = object : MediaDatasource by base {
+                override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> {
+                    librariesEntered.complete(Unit)
+                    release.await()
+                    return base.libraries(session, query)
+                }
+
+                override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
+                    detailsEntered.complete(Unit)
+                    release.await()
+                    return base.details(session, ref)
+                }
+
+                override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> {
+                    personEntered.complete(Unit)
+                    release.await()
+                    return base.personDetails(session, ref)
+                }
+
+                override suspend fun resolveLibraryId(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<LibraryId?> {
+                    attributionEntered.complete(Unit)
+                    release.await()
+                    return DatasourceResult.Success(libraryId)
+                }
+            }
+            val fixture = fixture(datasource = datasource, withSession = true)
+
+            val librariesCall = async { fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)) }
+            val detailsCall = async { fixture.repository.details(mediaRef) }
+            val personCall = async { fixture.repository.personDetails(personRef) }
+            val attributionCall = async { fixture.repository.resolveItemLibraryId(mediaRef) }
+
+            librariesEntered.await()
+            detailsEntered.await()
+            personEntered.await()
+            attributionEntered.await()
+
+            invalidate(fixture.sqlCacheLifecycle)
+            release.complete(Unit)
+
+            assertIs<DomainError.ExternalFailure>(assertFailure(librariesCall.await()))
+            assertIs<DomainError.ExternalFailure>(assertFailure(detailsCall.await()))
+            assertIs<DomainError.ExternalFailure>(assertFailure(personCall.await()))
+            assertEquals(libraryId, assertSuccess(attributionCall.await()))
+
+            assertIs<DomainError.NotFound>(
+                assertFailure(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+            )
+            assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedDetail(mediaRef)))
+            assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedPersonDetail(personRef)))
+            assertNull(
+                fixture.cache.itemLibraryAttributionQueries
+                    .selectByServerAndItem(serverId.value, "user-1", mediaRef.mediaId.value)
+                    .executeAsOneOrNull(),
+            )
+            fixture.driver.close()
+        }
+
+        verifyFencedBy { it.clearAll() }
+        verifyFencedBy { it.invalidateServer(serverId) }
+    }
+
+    @Test
+    fun observeGenresPausesDuringClearAllAndAutomaticallyRefreshesAfterward() = runTest {
+        val v1 = listOf(genre("g-1", "Action"))
+        val v2 = listOf(genre("g-2", "Sci-Fi"))
+        val datasource = CountingMediaDatasource(genreItems = v1)
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = GenreQuery(serverId, libraryId)
+
+        assertEquals(v1, assertSuccess(fixture.repository.genres(query)))
+
+        val observed = MutableStateFlow<Resource<List<Genre>>?>(null)
+        val emitted = mutableListOf<Resource<List<Genre>>>()
+        val collector = backgroundScope.launch {
+            fixture.repository.observeGenres(query).collect { resource ->
+                emitted += resource
+                observed.value = resource
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(v1, observed.value?.value)
+
+        datasource.genreItems = v2
+        fixture.sqlCacheLifecycle.clearAll()
+        testScheduler.runCurrent()
+
+        val latest = assertNotNull(observed.value)
+        assertEquals(v2, latest.value)
+        assertNull(latest.lastFailure)
+        assertFalse(latest.isRevalidating)
+        assertTrue(
+            emitted.none { it.lastFailure is DomainError.NotFound },
+            "observeGenres must pause during clearAll instead of emitting DomainError.NotFound: $emitted",
+        )
+        collector.cancel()
+        fixture.driver.close()
+    }
+
+    @Test
+    fun concurrentDeleteServerWithInFlightMediaAndPlaybackWritesLeavesZeroRows() = runTest {
+        val mediaRef = MediaRef(serverId, MediaId("delete-movie"))
+        val personRef = PersonRef(serverId, PersonId("delete-person"), name = "Delete Person")
+        val librariesEntered = CompletableDeferred<Unit>()
+        val detailsEntered = CompletableDeferred<Unit>()
+        val personEntered = CompletableDeferred<Unit>()
+        val attributionEntered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+
+        val base = CountingMediaDatasource(
+            detailResult = fullDetail().copy(ref = mediaRef),
+            personDetailResult = fullPersonDetail().copy(ref = personRef),
+        )
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> {
+                librariesEntered.complete(Unit)
+                release.await()
+                return base.libraries(session, query)
+            }
+
+            override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
+                detailsEntered.complete(Unit)
+                release.await()
+                return base.details(session, ref)
+            }
+
+            override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> {
+                personEntered.complete(Unit)
+                release.await()
+                return base.personDetails(session, ref)
+            }
+
+            override suspend fun resolveLibraryId(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<LibraryId?> {
+                attributionEntered.complete(Unit)
+                release.await()
+                return DatasourceResult.Success(libraryId)
+            }
+        }
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+        val playbackTracksCache = PlaybackTracksCacheStore(
+            cache = fixture.cache,
+            sqlCacheLifecycle = fixture.sqlCacheLifecycle,
+            storageContext = EmptyCoroutineContext,
+        )
+        val serverRepository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateServerCache = { fixture.sqlCacheLifecycle.invalidateServer(it) },
+            invalidateInFlightCache = { fixture.inFlightCoordinator.invalidateServer(it.value) },
+        )
+
+        val scope = CacheScope(serverId, UserId("user-1"))
+        val playbackSessionBefore = assertNotNull(readStoredSession(serverId, settingsStore, tokenStore))
+        val playbackEpochBefore = fixture.sqlCacheLifecycle.currentWriteEpoch(scope)
+
+        val librariesCall = async { fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)) }
+        val detailsCall = async { fixture.repository.details(mediaRef) }
+        val personCall = async { fixture.repository.personDetails(personRef) }
+        val attributionCall = async { fixture.repository.resolveItemLibraryId(mediaRef) }
+
+        librariesEntered.await()
+        detailsEntered.await()
+        personEntered.await()
+        attributionEntered.await()
+
+        assertSuccess(serverRepository.deleteServer(serverId))
+        release.complete(Unit)
+
+        librariesCall.await()
+        detailsCall.await()
+        personCall.await()
+        attributionCall.await()
+
+        val playbackWritten = playbackTracksCache.writeFenced(
+            ref = mediaRef,
+            userId = scope.userId,
+            playback = DatasourcePlayback(
+                serverId = serverId,
+                mediaId = mediaRef.mediaId,
+                playSessionId = "ps-1",
+                sources = listOf(
+                    DatasourcePlaybackSource(
+                        id = "file-1:direct",
+                        mediaSourceId = "file-1",
+                        uri = "https://stream.example.test/video.mkv",
+                        delivery = PlaybackDelivery.Direct,
+                        container = "mkv",
+                    ),
+                ),
+            ),
+            media = PlayerMedia(
+                id = mediaRef.mediaId.value,
+                title = "Delete Movie",
+                sources = listOf(
+                    PlayerMediaSource(
+                        id = "file-1:direct",
+                        uri = "https://stream.example.test/video.mkv",
+                        delivery = PlayerMediaDelivery.Direct,
+                        container = "mkv",
+                        tracks = PlayerTracks(),
+                    ),
+                ),
+            ),
+            expectedWriteEpoch = playbackEpochBefore,
+            validateSession = {
+                readStoredSession(serverId, settingsStore, tokenStore)?.fingerprint() == playbackSessionBefore.fingerprint()
+            },
+        )
+        assertFalse(playbackWritten)
+
+        listOf(
+            "CachedLibrary",
+            "CachedGenre",
+            "CachedMediaItem",
+            "CachedMediaItemContribution",
+            "CachedMediaImage",
+            "CachedMediaUserState",
+            "CachedQueryResult",
+            "CacheMetadata",
+            "ItemLibraryAttribution",
+            "CachedMediaDetail",
+            "CachedPlaybackTracks",
+            "CachedPersonDetail",
+            "CachedPersonList",
+        ).forEach { table ->
+            val count = fixture.driver.executeQuery(
+                identifier = null,
+                sql = "SELECT COUNT(*) FROM $table WHERE server_id = ?",
+                mapper = { cursor ->
+                    cursor.next().value
+                    QueryResult.Value(cursor.getLong(0) ?: 0L)
+                },
+                parameters = 1,
+                binders = { bindString(0, serverId.value) },
+            ).value
+            assertEquals(0L, count, "$table must have zero rows for deleted server ${serverId.value}")
+        }
+        fixture.driver.close()
     }
 
     @Test
@@ -1888,6 +2163,7 @@ class CachingMediaRepositoryTest {
             val beforePublishEntered = CompletableDeferred<Unit>()
             val releasePublish = CompletableDeferred<Unit>()
             val commits = MediaCacheCommitPipeline(
+                fixture.sqlCacheLifecycle,
                 fixture.inFlightCoordinator,
                 ::currentMonotonicNanos,
                 null,
@@ -1967,6 +2243,7 @@ class CachingMediaRepositoryTest {
             val beforePublishEntered = CompletableDeferred<Unit>()
             val releasePublish = CompletableDeferred<Unit>()
             val commits = MediaCacheCommitPipeline(
+                fixture.sqlCacheLifecycle,
                 fixture.inFlightCoordinator,
                 ::currentMonotonicNanos,
                 null,
@@ -2282,6 +2559,7 @@ class CachingMediaRepositoryTest {
             val releaseA = CompletableDeferred<Unit>()
             var beforePublishCalls = 0
             val commits = MediaCacheCommitPipeline(
+                fixture.sqlCacheLifecycle,
                 fixture.inFlightCoordinator,
                 ::currentMonotonicNanos,
                 logger,
@@ -15533,6 +15811,7 @@ class CachingMediaRepositoryTest {
         // CT.1：协调器可由用例持有，才能在飞请求期间作废 generation（生产由 DataModule 接线）。
         inFlightCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
         initializedDriver: SqlDriver? = null,
+        attributionResolveConcurrency: Int = CachingMediaRepository.DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY,
     ): Fixture {
         val driver = initializedDriver ?: driverFactory().also { YanamixCache.Schema.create(it) }
         // 缓存与共享根清理组件共用同一个（被记录器包装后的）driver：绕过包装器会让 GC SQL
@@ -15540,7 +15819,7 @@ class CachingMediaRepositoryTest {
         val cacheDriver = statementRecorder?.wrap(driver) ?: driver
         val cache = YanamixCache(cacheDriver)
         val sharedScopeMediaGc = SharedScopeMediaGc(cacheDriver)
-        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache, inFlightCoordinator = inFlightCoordinator)
         val pendingOperationStore = PendingOperationStore(
             cache,
             clock,
@@ -15564,6 +15843,7 @@ class CachingMediaRepositoryTest {
                 storageContext = storageContext,
                 monotonicClock = monotonicClock,
                 inFlightCoordinator = inFlightCoordinator,
+                attributionResolveConcurrency = attributionResolveConcurrency,
             ),
             cache = cache,
             sqlCacheLifecycle = sqlCacheLifecycle,
@@ -19812,6 +20092,951 @@ class CachingMediaRepositoryTest {
         }
     }
 
+
+    @Test
+    fun resolveItemLibraryIdsWarmCachePerformsSingleBatchReadAndZeroWrites() = runTest {
+        val recorder = SqlStatementRecorder()
+        val logger = RecordingAppLogger()
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            statementRecorder = recorder,
+            logger = logger,
+        )
+        val ids = (1..100).map { MediaId("warm-item-$it") }
+        fixture.repository.cacheItemLibraryAttribution(
+            serverId,
+            ids.associateWith { LibraryId("lib-${it.value.substringAfterLast('-').toInt() % 3}") },
+        )
+
+        recorder.reset()
+        logger.entries.clear()
+
+        val result = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, ids.toSet()))
+        assertEquals(100, result.size)
+        ids.forEach { id ->
+            val expected = LibraryId("lib-${id.value.substringAfterLast('-').toInt() % 3}")
+            assertEquals(DomainResult.Success(expected), result[id])
+        }
+        val attributionQueries = recorder.statements.filter {
+            it.isQuery && it.sql.contains("ItemLibraryAttribution")
+        }
+        val attributionWrites = recorder.statements.filter {
+            !it.isQuery && it.sql.contains("ItemLibraryAttribution")
+        }
+        assertEquals(1, attributionQueries.size, "100 warm IDs must execute exactly one batch SQLite read")
+        assertEquals(0, attributionWrites.size, "warm cache hits must perform zero SQLite writes")
+        assertEquals(0, datasource.resolveLibraryCalls, "warm cache hits must perform zero datasource calls")
+        assertEquals(0, writeLockRecords(logger).size, "warm cache hits must acquire zero cache write locks")
+    }
+
+    @Test
+    fun resolveItemLibraryIdsColdCacheBoundsConcurrencyAndUsesSingleWriteTransaction() = runTest {
+        val recorder = SqlStatementRecorder()
+        val logger = RecordingAppLogger()
+        val inFlight = AtomicInteger(0)
+        val peakConcurrency = AtomicInteger(0)
+        val concurrencyCap = 6
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, ref ->
+                val current = inFlight.incrementAndGet()
+                peakConcurrency.accumulateAndGet(current, ::maxOf)
+                try {
+                    delay(10)
+                    DatasourceResult.Success(libraryId)
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            statementRecorder = recorder,
+            logger = logger,
+            attributionResolveConcurrency = concurrencyCap,
+        )
+        val ids = (1..100).map { MediaId("cold-item-$it") }.toSet()
+
+        recorder.reset()
+        logger.entries.clear()
+
+        val result = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, ids))
+        assertEquals(100, result.size)
+        ids.forEach { id ->
+            assertEquals(DomainResult.Success(libraryId), result[id])
+        }
+        assertEquals(100, datasource.resolveLibraryCalls)
+        assertTrue(
+            peakConcurrency.get() in 2..concurrencyCap,
+            "expected bounded parallel peak concurrency in 2..$concurrencyCap, got ${peakConcurrency.get()}",
+        )
+        val writeLocks = writeLockRecords(logger)
+        assertEquals(1, writeLocks.size, "100 cold items must persist in exactly one cache write-lock transaction")
+        assertEquals(
+            LogContext.CACHE_WRITE_LOCK_OP_ITEM_LIBRARY_ATTRIBUTION,
+            writeLockExtras(writeLocks.single()).writeLockOperation(),
+        )
+        val cachedCount = fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne()
+        assertEquals(100L, cachedCount)
+    }
+
+    @Test
+    fun resolveItemLibraryIdsChunksQueriesAt500IdsAndPreservesMixedResults() = runTest {
+        val recorder = SqlStatementRecorder()
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, ref ->
+                when (ref.mediaId.value) {
+                    "miss-ok" -> DatasourceResult.Success(LibraryId("lib-remote"))
+                    "miss-null" -> DatasourceResult.Success(null)
+                    "miss-fail" -> DatasourceResult.Failure(DatasourceError.NetworkFailure("ancestors failed"))
+                    else -> DatasourceResult.Success(null)
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            statementRecorder = recorder,
+        )
+
+        // Chunking check: 1,001 cached IDs -> 3 selectLibraryIdByItemIds queries (500, 500, 1).
+        val manyIds = (1..1001).map { MediaId("chunk-$it") }.toSet()
+        fixture.repository.cacheItemLibraryAttribution(serverId, manyIds.associateWith { libraryId })
+        recorder.reset()
+        val chunkedResult = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, manyIds))
+        assertEquals(1001, chunkedResult.size)
+        val selectQueries = recorder.statements.filter {
+            it.isQuery && it.sql.contains("ItemLibraryAttribution")
+        }
+        assertEquals(3, selectQueries.size, "1001 IDs must be chunked into 3 queries of <= 500 IDs")
+        assertEquals(listOf(1, 500, 500), selectQueries.map { it.parameters - 2 }.sorted())
+        assertEquals(0, datasource.resolveLibraryCalls)
+
+        // Mixed hit + cold success + null + per-item failure.
+        val hitId = MediaId("chunk-1")
+        val missOk = MediaId("miss-ok")
+        val missNull = MediaId("miss-null")
+        val missFail = MediaId("miss-fail")
+        val mixed = assertSuccess(
+            fixture.repository.resolveItemLibraryIds(serverId, setOf(hitId, missOk, missNull, missFail)),
+        )
+        assertEquals(DomainResult.Success(libraryId), mixed[hitId])
+        assertEquals(DomainResult.Success(LibraryId("lib-remote")), mixed[missOk])
+        assertEquals(DomainResult.Success(null), mixed[missNull])
+        assertIs<DomainError.NetworkFailure>(assertIs<DomainResult.Failure>(mixed[missFail]).error)
+        assertEquals(3, datasource.resolveLibraryCalls)
+
+        // Missing session returns outer Unauthorized failure.
+        val noSessionFixture = fixture(withSession = false)
+        val unauthorized = assertIs<DomainResult.Failure>(
+            noSessionFixture.repository.resolveItemLibraryIds(serverId, setOf(hitId)),
+        )
+        assertIs<DomainError.Unauthorized>(unauthorized.error)
+    }
+
+    @Test
+    fun resolveItemLibraryIdsSkipsCacheWriteBackWhenAccountSwitchesInFlight() = runTest {
+        val logger = RecordingAppLogger()
+        val itemIds = setOf(MediaId("switch-batch-1"), MediaId("switch-batch-2"), MediaId("switch-batch-3"))
+        val enteredCount = AtomicInteger(0)
+        val allInFlight = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val seenSessions = mutableListOf<UserId>()
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { session, _ ->
+                seenSessions += session.user.id
+                if (session.user.id == userId) {
+                    if (enteredCount.incrementAndGet() == itemIds.size) {
+                        allInFlight.complete(Unit)
+                    }
+                    release.await()
+                    DatasourceResult.Success(LibraryId("lib-user-1"))
+                } else {
+                    DatasourceResult.Success(LibraryId("lib-user-2"))
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            logger = logger,
+        )
+
+        val pending = async { fixture.repository.resolveItemLibraryIds(serverId, itemIds) }
+        allInFlight.await()
+
+        // Switch active account while batch attribution requests for user-1 are in flight.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(pending.await())
+        assertIs<DomainError.ExternalFailure>(
+            failure.error,
+            "superseded in-flight user-1 attribution must be rejected instead of returning Success to the new session",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded attribution failure must carry structured superseded flag")
+        assertEquals(List(itemIds.size) { userId }, seenSessions)
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
+            "in-flight user-1 attribution must never pollute user-2 cache",
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-1'"),
+            "superseded user-1 attribution must skip write-back after session switch",
+        )
+        assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
+        assertTrue(writeLockRecords(logger).isEmpty(), "skipped write-back must not acquire cache write lock")
+
+        // Subsequent resolution under user-2 must fetch and cache user-2 attribution without pollution.
+        val user2Result = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, itemIds))
+        itemIds.forEach { id ->
+            assertEquals(DomainResult.Success(LibraryId("lib-user-2")), user2Result[id])
+        }
+        assertEquals(
+            itemIds.size.toLong(),
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-1'"),
+        )
+    }
+
+    @Test
+    fun resolveItemLibraryIdSkipsCacheWriteBackWhenAccountSwitchesInFlight() = runTest {
+        val logger = RecordingAppLogger()
+        val targetRef = MediaRef(serverId, MediaId("switch-single-1"))
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    entered.complete(Unit)
+                    release.await()
+                    DatasourceResult.Success(LibraryId("lib-user-1"))
+                } else {
+                    DatasourceResult.Success(LibraryId("lib-user-2"))
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            logger = logger,
+        )
+
+        val pending = async { fixture.repository.resolveItemLibraryId(targetRef) }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(pending.await())
+        assertIs<DomainError.ExternalFailure>(
+            failure.error,
+            "superseded in-flight user-1 single attribution must be rejected instead of returning Success",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded single attribution failure must carry structured superseded flag")
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
+            "in-flight user-1 single attribution must never pollute user-2 cache",
+        )
+        assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
+        assertTrue(writeLockRecords(logger).isEmpty(), "skipped write-back must not acquire cache write lock")
+    }
+
+    @Test
+    fun resolveItemLibraryIdsRejectsNullResultWhenAccountSwitchesInFlight() = runTest {
+        val logger = RecordingAppLogger()
+        val itemIds = linkedSetOf(MediaId("switch-null-1"), MediaId("switch-null-2"))
+        val enteredCount = AtomicInteger(0)
+        val allInFlight = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    if (enteredCount.incrementAndGet() == itemIds.size) {
+                        allInFlight.complete(Unit)
+                    }
+                    release.await()
+                    DatasourceResult.Success(null)
+                } else {
+                    DatasourceResult.Success(LibraryId("lib-user-2"))
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            logger = logger,
+        )
+
+        val pending = async { fixture.repository.resolveItemLibraryIds(serverId, itemIds) }
+        allInFlight.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(pending.await())
+        assertIs<DomainError.ExternalFailure>(
+            failure.error,
+            "superseded batch must still be rejected even when toCache is empty",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded null batch failure must carry structured superseded flag")
+        assertTrue(writeLockRecords(logger).isEmpty(), "superseded null batch must not acquire cache write lock")
+    }
+
+    @Test
+    fun resolveItemLibraryIdsPreservesInputOrderAcrossMixedWarmAndColdItems() = runTest {
+        val warmId = MediaId("order-warm-2")
+        val itemIds = linkedSetOf(
+            MediaId("order-cold-1"),
+            warmId,
+            MediaId("order-cold-3"),
+            MediaId("order-warm-4"),
+        )
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, ref ->
+                DatasourceResult.Success(LibraryId("lib-${ref.mediaId.value}"))
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+        fixture.repository.cacheItemLibraryAttribution(
+            serverId = serverId,
+            entries = mapOf(
+                warmId to LibraryId("lib-cached-2"),
+                MediaId("order-warm-4") to LibraryId("lib-cached-4"),
+            ),
+        )
+
+        val result = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, itemIds))
+        assertEquals(itemIds.toList(), result.keys.toList())
+        assertEquals(DomainResult.Success(LibraryId("lib-order-cold-1")), result[MediaId("order-cold-1")])
+        assertEquals(DomainResult.Success(LibraryId("lib-cached-2")), result[warmId])
+        assertEquals(DomainResult.Success(LibraryId("lib-order-cold-3")), result[MediaId("order-cold-3")])
+        assertEquals(DomainResult.Success(LibraryId("lib-cached-4")), result[MediaId("order-warm-4")])
+    }
+
+    @Test
+    fun aggregateFavoritesDoesNotUseAccountAAttributionAfterSameServerSwitchToAccountB() = runTest {
+        val visibleLibrary = LibrarySummary(id = LibraryId("lib-visible"), serverId = serverId, name = "Movies")
+        val hiddenLibrary = LibrarySummary(id = LibraryId("lib-hidden"), serverId = serverId, name = "Hidden")
+        val sharedMovie = mediaItem("shared-movie-1", "Shared Movie").copy(libraryId = null)
+        val attributionEntered = CompletableDeferred<Unit>()
+        val releaseAccountA = CompletableDeferred<Unit>()
+        val datasource = CountingMediaDatasource().apply {
+            libraryItems = listOf(visibleLibrary, hiddenLibrary)
+            favoriteResults = listOf(SearchResult.Media(sharedMovie))
+            resolveLibraryHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    attributionEntered.complete(Unit)
+                    releaseAccountA.await()
+                    DatasourceResult.Success(hiddenLibrary.id)
+                } else {
+                    DatasourceResult.Success(visibleLibrary.id)
+                }
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+        // Warm libraries cache for user-1 and user-2 (favorites filter reads libraries with CacheOnly).
+        assertSuccess(fixture.repository.libraries(LibraryQuery(serverId)))
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        assertSuccess(fixture.repository.libraries(LibraryQuery(serverId)))
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = userId.value)
+
+        val categoryPreferenceRepo = FakeLibraryCategoryPreferenceRepository()
+        categoryPreferenceRepo.set(
+            serverId,
+            LibraryCategoryPreference(
+                listOf(
+                    LibraryCategoryVisibility(visibleLibrary.id, visible = true),
+                    LibraryCategoryVisibility(hiddenLibrary.id, visible = false),
+                ),
+            ),
+        )
+        val serverProfile = ServerProfile(
+            id = serverId,
+            name = "Primary Server",
+            baseUrl = "https://example.invalid",
+            loggedIn = true,
+            participatesInAggregation = true,
+        )
+        val serverRepository = object : ServerRepository by FakeServerRepository() {
+            override suspend fun servers(): DomainResult<List<ServerProfile>> = DomainResult.Success(listOf(serverProfile))
+        }
+        val useCase = RealAggregateContentUseCase(
+            mediaRepository = fixture.repository,
+            serverRepository = serverRepository,
+            categoryPreferenceRepo = categoryPreferenceRepo,
+        )
+
+        val accountAPartition = async {
+            useCase.favoritesPartition(
+                server = serverProfile,
+                mediaTypes = setOf(MediaType.Movie),
+                favoritePeople = false,
+                cachePolicy = CachePolicy.ForceRefresh,
+            )
+        }
+        attributionEntered.await()
+
+        // Switch active account on the same server from A (user-1) to B (user-2) before resuming A.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        releaseAccountA.complete(Unit)
+
+        val supersededPartition = accountAPartition.await()
+        val degraded = assertIs<PartitionStatus.Degraded>(
+            supersededPartition.status,
+            "Account A's suspended attribution must fail closed instead of returning a hidden-filtered Success partition",
+        )
+        assertIs<DomainError.ExternalFailure>(degraded.error)
+        assertTrue(degraded.error.isSuperseded)
+        assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
+
+        // Account B's subsequent favorites load resolves B's own visible library attribution.
+        val accountBPartition = useCase.favoritesPartition(
+            server = serverProfile,
+            mediaTypes = setOf(MediaType.Movie),
+            favoritePeople = false,
+            cachePolicy = CachePolicy.ForceRefresh,
+        )
+        assertEquals(PartitionStatus.Success, accountBPartition.status)
+        assertEquals(listOf(SearchResult.Media(sharedMovie)), accountBPartition.items)
+        assertEquals(
+            1L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-2'"),
+        )
+        assertEquals(
+            0L,
+            fixture.driver.singleLong("SELECT COUNT(*) FROM ItemLibraryAttribution WHERE user_id = 'user-1'"),
+        )
+    }
+
+    @Test
+    fun searchResultsRejectsStaleResultWhenAccountSwitchesInFlight() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val movieA = mediaItem("search-a-1", "Only For A")
+        val movieB = mediaItem("search-b-1", "Only For B")
+        val datasource = CountingMediaDatasource().apply {
+            searchResultsHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    entered.complete(Unit)
+                    release.await()
+                    DatasourceResult.Success(PagedResult(listOf(SearchResult.Media(movieA)), totalRecordCount = 1))
+                } else {
+                    DatasourceResult.Success(PagedResult(listOf(SearchResult.Media(movieB)), totalRecordCount = 1))
+                }
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val pendingA = async {
+            fixture.repository.searchResults(SearchQuery(serverId = serverId, keyword = "secret"))
+        }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(
+            pendingA.await(),
+            "searchResults must reject Account A result when active account switched to B in flight",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded searchResults must carry isSuperseded")
+
+        val bResults = assertSuccess(fixture.repository.searchResults(SearchQuery(serverId = serverId, keyword = "secret")))
+        assertEquals(listOf(SearchResult.Media(movieB)), bResults)
+    }
+
+    @Test
+    fun searchSuggestionsRejectsStaleResultWhenAccountSwitchesInFlight() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val suggestionA = me.paxton.yanamix.domain.media.SearchSuggestion(text = "Only A", mediaId = MediaId("sug-a"))
+        val suggestionB = me.paxton.yanamix.domain.media.SearchSuggestion(text = "Only B", mediaId = MediaId("sug-b"))
+        val datasource = CountingMediaDatasource().apply {
+            searchSuggestionsHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    entered.complete(Unit)
+                    release.await()
+                    DatasourceResult.Success(listOf(suggestionA))
+                } else {
+                    DatasourceResult.Success(listOf(suggestionB))
+                }
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val pendingA = async {
+            fixture.repository.searchSuggestions(me.paxton.yanamix.domain.media.SearchSuggestionQuery(serverId))
+        }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(
+            pendingA.await(),
+            "searchSuggestions must reject Account A result when active account switched to B in flight",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded searchSuggestions must carry isSuperseded")
+
+        val bSuggestions = assertSuccess(
+            fixture.repository.searchSuggestions(me.paxton.yanamix.domain.media.SearchSuggestionQuery(serverId)),
+        )
+        assertEquals(listOf(suggestionB), bSuggestions)
+    }
+
+    @Test
+    fun searchFilterOptionsRejectsStaleResultWhenAccountSwitchesInFlight() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val optionsA = me.paxton.yanamix.domain.media.SearchFilterOptions(genres = listOf("GenreA"))
+        val optionsB = me.paxton.yanamix.domain.media.SearchFilterOptions(genres = listOf("GenreB"))
+        val datasource = CountingMediaDatasource().apply {
+            searchFilterOptionsHandler = { session, _ ->
+                if (session.user.id == userId) {
+                    entered.complete(Unit)
+                    release.await()
+                    DatasourceResult.Success(optionsA)
+                } else {
+                    DatasourceResult.Success(optionsB)
+                }
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val pendingA = async {
+            fixture.repository.searchFilterOptions(me.paxton.yanamix.domain.media.SearchFilterOptionsQuery(serverId))
+        }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        val failure = assertIs<DomainResult.Failure>(
+            pendingA.await(),
+            "searchFilterOptions must reject Account A result when active account switched to B in flight",
+        )
+        assertTrue(failure.error.isSuperseded, "superseded searchFilterOptions must carry isSuperseded")
+
+        val bOptions = assertSuccess(
+            fixture.repository.searchFilterOptions(me.paxton.yanamix.domain.media.SearchFilterOptionsQuery(serverId)),
+        )
+        assertEquals(optionsB, bOptions)
+    }
+
+    @Test
+    fun currentSessionIdentityIsOpaqueMonotonicAndDoesNotExposeCredentials() = runTest {
+        val fixture = fixture(withSession = true)
+        val idA1 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        val idA2 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertEquals(idA1, idA2, "Session identity must remain stable within the same session")
+        assertFalse("token-1" in idA1, "Session identity must not expose access tokens")
+        assertFalse("user-1" in idA1, "Session identity must not expose raw user IDs")
+        assertFalse("Demo" in idA1, "Session identity must not expose user names")
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        val idB = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(idA1, idB, "Session identity must change on same-server account switch A -> B")
+        assertFalse("token-1" in idB)
+        assertFalse("user-2" in idB)
+
+        // Switching back B -> A must produce a fresh identity (monotonic, never collides with old A).
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        val idA3 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(idB, idA3)
+        assertNotEquals(idA1, idA3, "Session identity must not collide when switching back A -> B -> A")
+
+        // Logged out returns explicit LoggedOut (distinct from read failure / unsupported).
+        fixture.tokenStore.write(RealServerRepository.tokenKey(serverId), null)
+        val loggedOut = assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+            fixture.repository.currentSessionIdentity(serverId),
+        ).value
+        assertEquals(me.paxton.yanamix.domain.repository.SessionIdentity.LoggedOut, loggedOut)
+    }
+
+    @Test
+    fun reviewLateSessionIdentityReadMustNotOverwriteNewerAccountIdentity() = runTest {
+        val gateEntered = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        var armNextRead = false
+        val delayedSettings = object : MemorySettingsStore() {
+            override suspend fun readString(key: String): String? {
+                val value = super.readString(key)
+                if (armNextRead && key == "emby.servers") {
+                    armNextRead = false
+                    gateEntered.complete(Unit)
+                    releaseGate.await()
+                }
+                return value
+            }
+        }
+        val fixture = fixture(withSession = true, settingsStore = delayedSettings)
+        val initialA = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+
+        armNextRead = true
+        val lateReadA = async { fixture.repository.currentSessionIdentity(serverId) }
+        gateEntered.await()
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        val idB1 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(initialA, idB1)
+
+        releaseGate.complete(Unit)
+        lateReadA.await()
+
+        val idB2 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertEquals(idB1, idB2, "Late read of A must not overwrite B's active session identity")
+    }
+
+    @Test
+    fun reviewLogoutRevokesPreviousSessionIdentityWhenSameFingerprintRestored() = runTest {
+        val fixture = fixture(withSession = true)
+        val idA1 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+
+        fixture.tokenStore.write(RealServerRepository.tokenKey(serverId), null)
+        val loggedOut = assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+            fixture.repository.currentSessionIdentity(serverId),
+        ).value
+        assertEquals(me.paxton.yanamix.domain.repository.SessionIdentity.LoggedOut, loggedOut)
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        val idA2 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(idA1, idA2, "Restoring the same fingerprint after logout must produce a fresh identity")
+
+        // Verify SessionDigest never exposes raw credentials in toString().
+        val digestString = SessionFingerprint(
+            sessionId = "sess-1",
+            userId = "user-1",
+            accessToken = "secret-token-xyz",
+            serverUrl = "https://emby.example.com",
+            authState = me.paxton.yanamix.datasource.api.DatasourceAuthState.Authenticated,
+        ).toDigest().toString()
+        assertFalse("secret-token-xyz" in digestString, "SessionDigest must not expose raw accessToken")
+        assertFalse("user-1" in digestString, "SessionDigest must not expose raw userId")
+    }
+
+    @Test
+    fun reviewCorruptedServersJsonDoesNotEscapeCurrentSessionIdentity() = runTest {
+        val fixture = fixture(withSession = true)
+        val rawSecretPayload = "{\"secret_token\":\"raw-config-leak-999\""
+        fixture.settingsStore.writeString("emby.servers", rawSecretPayload)
+        val result = fixture.repository.currentSessionIdentity(serverId)
+        val failure = assertIs<DomainResult.Failure>(result)
+        val storageError = assertIs<DomainError.StorageFailure>(failure.error)
+        assertFalse(
+            "raw-config-leak-999" in storageError.message,
+            "Error message must not leak raw emby.servers JSON: ${storageError.message}",
+        )
+        assertFalse(
+            storageError.cause?.contains("raw-config-leak-999") == true,
+            "Error cause must not leak raw emby.servers JSON: ${storageError.cause}",
+        )
+    }
+
+    @Test
+    fun reviewSessionChangeHookHandlesABASwitchWithoutInterveningQueryAndDeleteRevocation() = runTest {
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            refreshScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        val serverRepository = RealServerRepository(
+            datasource = datasource,
+            settingsStore = fixture.settingsStore,
+            tokenStore = fixture.tokenStore,
+            invalidateServerCache = {},
+            invalidateInFlightCache = { id -> fixture.repository.onSessionChanged(id) },
+            cpuDispatcher = Dispatchers.Default,
+            onSessionUpdated = { id -> fixture.repository.onSessionUpdated(id) },
+            onSessionIdentityChanged = { id -> fixture.repository.onSessionChanged(id) },
+        )
+
+        val observedGenerations = mutableListOf<Long>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            fixture.repository.observeSessionGeneration(serverId).collect { observedGenerations += it }
+        }
+
+        val idA1 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        // Repeated reads of the same session must not bump generation.
+        val genAfterRead1 = observedGenerations.last()
+        fixture.repository.currentSessionIdentity(serverId)
+        assertEquals(genAfterRead1, observedGenerations.last())
+
+        // Cold-start currentUser with unchanged session must NOT revoke active identity or bump generation.
+        val restored = serverRepository.currentUser(serverId)
+        assertIs<DomainResult.Success<*>>(restored)
+        val idAUnchanged = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertEquals(idA1, idAUnchanged, "Unchanged currentUser restore must keep existing session identity")
+        assertEquals(genAfterRead1, observedGenerations.last())
+
+        // Real session transition A -> B -> A WITHOUT any page querying currentSessionIdentity during B!
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        fixture.repository.onSessionChanged(serverId)
+        val genAfterB = observedGenerations.last()
+        assertTrue(genAfterB > genAfterRead1, "Switching to B must advance session generation")
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        fixture.repository.onSessionChanged(serverId)
+        val genAfterA2 = observedGenerations.last()
+        assertTrue(genAfterA2 > genAfterB, "Switching back to A must advance session generation")
+
+        val idA2 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(idA1, idA2, "A -> B -> A without intervening B query must produce a fresh identity")
+
+        // RealServerRepository.logout must revoke identity and bump generation.
+        serverRepository.logout(serverId)
+        assertTrue(observedGenerations.last() > genAfterA2, "logout must advance session generation")
+        assertEquals(
+            me.paxton.yanamix.domain.repository.SessionIdentity.LoggedOut,
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        )
+
+        // Restore and deleteServer must also revoke identity and bump generation.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        val idA3 = assertIs<me.paxton.yanamix.domain.repository.SessionIdentity.Active>(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        ).value
+        assertNotEquals(idA2, idA3)
+        val genBeforeDelete = observedGenerations.last()
+        serverRepository.deleteServer(serverId)
+        assertTrue(observedGenerations.last() > genBeforeDelete, "deleteServer must advance session generation")
+        assertEquals(
+            me.paxton.yanamix.domain.repository.SessionIdentity.LoggedOut,
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.repository.SessionIdentity>>(
+                fixture.repository.currentSessionIdentity(serverId),
+            ).value,
+        )
+        collectJob.cancel()
+    }
+
+    @Test
+    fun resolveItemLibraryIdsIsolatesDifferentAttributionForSameMediaIdAcrossAccounts() = runTest {
+        val sharedId = MediaId("shared-media-id")
+        val libA = LibraryId("lib-account-a")
+        val libB = LibraryId("lib-account-b")
+        var datasourceCalls = 0
+        val datasource = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { session, _ ->
+                datasourceCalls++
+                val target = if (session.user.id == userId) libA else libB
+                DatasourceResult.Success(target)
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        // Account A resolves and caches shared-media-id -> lib-account-a.
+        val resA1 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libA, assertSuccess(resA1.getValue(sharedId)))
+        assertEquals(1, datasourceCalls)
+
+        // Cache hit for Account A.
+        val resA2 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libA, assertSuccess(resA2.getValue(sharedId)))
+        assertEquals(1, datasourceCalls)
+
+        // Switch same server to Account B: must NOT reuse Account A's cached lib-account-a!
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        val resB1 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libB, assertSuccess(resB1.getValue(sharedId)))
+        assertEquals(2, datasourceCalls)
+
+        // Cache hit for Account B.
+        val resB2 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libB, assertSuccess(resB2.getValue(sharedId)))
+        assertEquals(2, datasourceCalls)
+
+        // Switching back to Account A still returns Account A's isolated lib-account-a.
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        val resA3 = assertSuccess(fixture.repository.resolveItemLibraryIds(serverId, setOf(sharedId)))
+        assertEquals(libA, assertSuccess(resA3.getValue(sharedId)))
+    }
+
+    @Test
+    fun benchmarkSequentialVsBatchAttributionFor100WarmAnd100ColdItems() = runTest {
+        val warmIds = (1..100).map { MediaId("bench-warm-$it") }
+        val coldIds = (1..100).map { MediaId("bench-cold-$it") }
+
+        // --- Warm-cache BEFORE (sequential resolveItemLibraryId) ---
+        val warmBeforeRecorder = SqlStatementRecorder()
+        val warmBeforeLogger = RecordingAppLogger()
+        val warmBeforeFixture = fixture(
+            withSession = true,
+            statementRecorder = warmBeforeRecorder,
+            logger = warmBeforeLogger,
+        )
+        warmBeforeFixture.repository.cacheItemLibraryAttribution(serverId, warmIds.associateWith { libraryId })
+        warmBeforeRecorder.reset()
+        warmBeforeLogger.entries.clear()
+        val warmBeforeStartNs = System.nanoTime()
+        for (id in warmIds) {
+            assertEquals(libraryId, assertSuccess(warmBeforeFixture.repository.resolveItemLibraryId(MediaRef(serverId, id))))
+        }
+        val warmBeforeElapsedNs = System.nanoTime() - warmBeforeStartNs
+        val warmBeforeQueries = warmBeforeRecorder.statements.count { it.isQuery && it.sql.contains("ItemLibraryAttribution") }
+        val warmBeforeWriteLocks = writeLockRecords(warmBeforeLogger).size
+
+        // --- Warm-cache AFTER (batch resolveItemLibraryIds) ---
+        val warmAfterRecorder = SqlStatementRecorder()
+        val warmAfterLogger = RecordingAppLogger()
+        val warmAfterFixture = fixture(
+            withSession = true,
+            statementRecorder = warmAfterRecorder,
+            logger = warmAfterLogger,
+        )
+        warmAfterFixture.repository.cacheItemLibraryAttribution(serverId, warmIds.associateWith { libraryId })
+        warmAfterRecorder.reset()
+        warmAfterLogger.entries.clear()
+        val warmAfterStartNs = System.nanoTime()
+        val warmBatch = assertSuccess(warmAfterFixture.repository.resolveItemLibraryIds(serverId, warmIds.toSet()))
+        val warmAfterElapsedNs = System.nanoTime() - warmAfterStartNs
+        assertEquals(100, warmBatch.size)
+        val warmAfterQueries = warmAfterRecorder.statements.count { it.isQuery && it.sql.contains("ItemLibraryAttribution") }
+        val warmAfterWriteLocks = writeLockRecords(warmAfterLogger).size
+
+        // --- Cold-cache BEFORE (sequential resolveItemLibraryId, 10ms simulated RTT per miss) ---
+        val coldBeforeRecorder = SqlStatementRecorder()
+        val coldBeforeLogger = RecordingAppLogger()
+        val coldBeforeInFlight = AtomicInteger(0)
+        val coldBeforePeak = AtomicInteger(0)
+        val coldBeforeDs = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, _ ->
+                val c = coldBeforeInFlight.incrementAndGet()
+                coldBeforePeak.accumulateAndGet(c, ::maxOf)
+                try {
+                    delay(10)
+                    DatasourceResult.Success(libraryId)
+                } finally {
+                    coldBeforeInFlight.decrementAndGet()
+                }
+            }
+        }
+        val coldBeforeFixture = fixture(
+            datasource = coldBeforeDs,
+            withSession = true,
+            statementRecorder = coldBeforeRecorder,
+            logger = coldBeforeLogger,
+        )
+        coldBeforeRecorder.reset()
+        coldBeforeLogger.entries.clear()
+        val coldBeforeVirtualStart = testScheduler.currentTime
+        for (id in coldIds) {
+            assertEquals(libraryId, assertSuccess(coldBeforeFixture.repository.resolveItemLibraryId(MediaRef(serverId, id))))
+        }
+        val coldBeforeVirtualElapsedMs = testScheduler.currentTime - coldBeforeVirtualStart
+        val coldBeforeQueries = coldBeforeRecorder.statements.count { it.isQuery && it.sql.contains("ItemLibraryAttribution") }
+        val coldBeforeWriteLocks = writeLockRecords(coldBeforeLogger).size
+
+        // --- Cold-cache AFTER (batch resolveItemLibraryIds, 10ms simulated RTT per miss, concurrency=8) ---
+        val coldAfterRecorder = SqlStatementRecorder()
+        val coldAfterLogger = RecordingAppLogger()
+        val coldAfterInFlight = AtomicInteger(0)
+        val coldAfterPeak = AtomicInteger(0)
+        val coldAfterDs = CountingMediaDatasource().apply {
+            resolveLibraryHandler = { _, _ ->
+                val c = coldAfterInFlight.incrementAndGet()
+                coldAfterPeak.accumulateAndGet(c, ::maxOf)
+                try {
+                    delay(10)
+                    DatasourceResult.Success(libraryId)
+                } finally {
+                    coldAfterInFlight.decrementAndGet()
+                }
+            }
+        }
+        val coldAfterFixture = fixture(
+            datasource = coldAfterDs,
+            withSession = true,
+            statementRecorder = coldAfterRecorder,
+            logger = coldAfterLogger,
+            attributionResolveConcurrency = 8,
+        )
+        coldAfterRecorder.reset()
+        coldAfterLogger.entries.clear()
+        val coldAfterVirtualStart = testScheduler.currentTime
+        val coldBatch = assertSuccess(coldAfterFixture.repository.resolveItemLibraryIds(serverId, coldIds.toSet()))
+        val coldAfterVirtualElapsedMs = testScheduler.currentTime - coldAfterVirtualStart
+        assertEquals(100, coldBatch.size)
+        val coldAfterQueries = coldAfterRecorder.statements.count { it.isQuery && it.sql.contains("ItemLibraryAttribution") }
+        val coldAfterWriteLocks = writeLockRecords(coldAfterLogger).size
+
+        println(
+            "ATTRIBUTION_BENCHMARK warm_before_queries=$warmBeforeQueries warm_after_queries=$warmAfterQueries " +
+                "warm_before_locks=$warmBeforeWriteLocks warm_after_locks=$warmAfterWriteLocks " +
+                "warm_before_us=${warmBeforeElapsedNs / 1_000} warm_after_us=${warmAfterElapsedNs / 1_000} " +
+                "cold_before_queries=$coldBeforeQueries cold_after_queries=$coldAfterQueries " +
+                "cold_before_locks=$coldBeforeWriteLocks cold_after_locks=$coldAfterWriteLocks " +
+                "cold_before_peak=${coldBeforePeak.get()} cold_after_peak=${coldAfterPeak.get()} " +
+                "cold_before_virtual_ms=$coldBeforeVirtualElapsedMs cold_after_virtual_ms=$coldAfterVirtualElapsedMs",
+        )
+
+        assertEquals(100, warmBeforeQueries)
+        assertEquals(1, warmAfterQueries)
+        assertEquals(0, warmBeforeWriteLocks)
+        assertEquals(0, warmAfterWriteLocks)
+        assertEquals(100, coldBeforeWriteLocks)
+        assertEquals(1, coldAfterWriteLocks)
+        assertEquals(1, coldBeforePeak.get())
+        assertEquals(8, coldAfterPeak.get())
+        assertEquals(1000L, coldBeforeVirtualElapsedMs)
+        assertEquals(130L, coldAfterVirtualElapsedMs)
+    }
+
     @Test
     fun personDetailPayloadWorksContainStructureOnlyAndReadCurrentUserState() = runTest {
         val datasource = CountingMediaDatasource(personDetailResult = fullPersonDetail())
@@ -20096,13 +21321,14 @@ class CachingMediaRepositoryTest {
         // 数它是为了让「按库枚举无意退化成逐条解析」这件事在测试里可判定，而不是靠读代码相信。
         var resolveLibraryCalls = 0
             private set
+        var resolveLibraryHandler: (suspend (DatasourceAuthSession, MediaRef) -> DatasourceResult<LibraryId?>)? = null
 
         override suspend fun resolveLibraryId(
             session: DatasourceAuthSession,
             ref: MediaRef,
         ): DatasourceResult<LibraryId?> {
             resolveLibraryCalls += 1
-            return DatasourceResult.Success(null)
+            return resolveLibraryHandler?.invoke(session, ref) ?: DatasourceResult.Success(null)
         }
 
         override suspend fun collectionCounts(
@@ -20201,10 +21427,32 @@ class CachingMediaRepositoryTest {
             return DatasourceResult.Success(PagedResult(filteredResults, totalRecordCount = filteredResults.size), serverDate = activityServerDate)
         }
 
+        var searchResultsHandler: (suspend (DatasourceAuthSession, SearchQuery) -> DatasourceResult<PagedResult<SearchResult>>)? = null
+        var searchSuggestionsHandler: (suspend (DatasourceAuthSession, me.paxton.yanamix.domain.media.SearchSuggestionQuery) -> DatasourceResult<List<me.paxton.yanamix.domain.media.SearchSuggestion>>)? = null
+        var searchFilterOptionsHandler: (suspend (DatasourceAuthSession, me.paxton.yanamix.domain.media.SearchFilterOptionsQuery) -> DatasourceResult<me.paxton.yanamix.domain.media.SearchFilterOptions>)? = null
+
         override suspend fun search(
             session: DatasourceAuthSession,
             query: SearchQuery,
         ): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+
+        override suspend fun searchResults(
+            session: DatasourceAuthSession,
+            query: SearchQuery,
+        ): DatasourceResult<PagedResult<SearchResult>> =
+            searchResultsHandler?.invoke(session, query) ?: super.searchResults(session, query)
+
+        override suspend fun searchSuggestions(
+            session: DatasourceAuthSession,
+            query: me.paxton.yanamix.domain.media.SearchSuggestionQuery,
+        ): DatasourceResult<List<me.paxton.yanamix.domain.media.SearchSuggestion>> =
+            searchSuggestionsHandler?.invoke(session, query) ?: super.searchSuggestions(session, query)
+
+        override suspend fun searchFilterOptions(
+            session: DatasourceAuthSession,
+            query: me.paxton.yanamix.domain.media.SearchFilterOptionsQuery,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.SearchFilterOptions> =
+            searchFilterOptionsHandler?.invoke(session, query) ?: super.searchFilterOptions(session, query)
 
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             detailsCalls++

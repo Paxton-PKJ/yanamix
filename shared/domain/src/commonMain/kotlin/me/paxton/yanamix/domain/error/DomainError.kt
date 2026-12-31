@@ -2,13 +2,16 @@ package me.paxton.yanamix.domain.error
 
 sealed interface DomainError {
     val message: String
+    val code: DomainErrorCode? get() = null
 
     data class NotFound(
         override val message: String,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     data class Unauthorized(
         override val message: String,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     /**
@@ -17,33 +20,52 @@ sealed interface DomainError {
      */
     data class PermissionDenied(
         override val message: String,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     data class Unsupported(
         override val message: String,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     data class Validation(
         override val message: String,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     data class ExternalFailure(
         override val message: String,
         val cause: String? = null,
+        /**
+         * 标记该失败源于会话切换或并发代际更替导致的在途结果失效（而非普通网络/服务端故障）。
+         * 消费端应据此显式放弃旧批次提交，不得通过匹配错误文案判断。
+         */
+        val superseded: Boolean = false,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     data class NetworkFailure(
         override val message: String,
         val cause: String? = null,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     data class ResponseFailure(
         override val message: String,
         val statusCode: Int? = null,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 
     data class StorageFailure(
         override val message: String,
         val cause: String? = null,
+        override val code: DomainErrorCode? = null,
     ) : DomainError
 }
+
+/**
+ * 该错误是否表示在途结果因会话切换或并发代际更替而失效。
+ * 供消费端与普通网络/服务端故障区分，避免旧会话整批内容覆盖当前会话状态。
+ */
+val DomainError.isSuperseded: Boolean
+    get() = this is DomainError.ExternalFailure && superseded

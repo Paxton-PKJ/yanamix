@@ -1,6 +1,6 @@
 # 请求重试、缓存与取消
 
-<!-- agent-docs {"kind":"guide","status":"accepted","scope":["data/requests","data/cache"],"sources":["docs/adr/0060-cache-inflight-session-identity.md","docs/adr/0061-cache-media-aggregate-ownership.md","docs/history/legacy/adr/0066-reactive-read-boundary-and-resource-type.md","docs/history/legacy/adr/0068-local-first-write-queue-and-overlay.md","datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/http/EmbyHttpClient.kt","datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/http/EmbyKtorClient.kt","datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt","datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/http/EmbyRequest.kt","shared/data/src/commonMain/sqldelight/me/paxton/yanamix/data/cache/CachedMediaImage.sq","docs/fix-reports/stage-8-page-entry-loading-state-investigation.md","docs/fix-reports/stage-8-search-empty-suggestions.md","docs/fix-reports/stage-8-search-filter-options.md"]} -->
+<!-- agent-docs {"kind":"guide","status":"accepted","scope":["data/requests","data/cache"],"sources":["docs/adr/0060-cache-inflight-session-identity.md","docs/adr/0061-cache-media-aggregate-ownership.md","docs/history/legacy/adr/0066-reactive-read-boundary-and-resource-type.md","docs/history/legacy/adr/0068-local-first-write-queue-and-overlay.md","docs/adr/ba067df7-ee21-4dcd-ac41-b4949024a801-unified-playback-stop-reporting-and-persistence.md","datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/http/EmbyHttpClient.kt","datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/http/EmbyKtorClient.kt","datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt","datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/http/EmbyRequest.kt","shared/data/src/commonMain/sqldelight/me/paxton/yanamix/data/cache/CachedMediaImage.sq","docs/fix-reports/stage-8-page-entry-loading-state-investigation.md","docs/fix-reports/stage-8-search-empty-suggestions.md","docs/fix-reports/stage-8-search-filter-options.md"]} -->
 
 来源：旧 `.trellis/spec/backend/network-retry-cache-governance.md`，按后续已接受决定校准，而不是原样提升。旧“共享行直接覆盖”“用户写只标 stale”“所有用户列表恒用旧 cachedLoad”分别由媒体聚合根、Resource 与本地写队列 ADR 取代。2026-10-02 在 `a32e704f` 静态核对时确认：早先迁入的自动重试与图片 position 已实现表述有误，本次纠正并在末节保留旧文与依据；不修改业务代码，不重跑业务测试。
 
@@ -181,7 +181,7 @@ P5n曾建议Semaphore=1，P5o后续明确不实施；不能把被否决建议或
 
 enqueue的事务、提交后通知与onCommitted留在无挂起的同步存储块内；取消若发生在开始之前可无写入，已提交但返回调度遇取消时，调用方仍可能收到CancellationException而数据及必要通知已完成。不能因取消返回就自动重放写入。onCommitted必须不挂起、不阻塞、不回调持有同一mutex的store；这种取消边界不保证任意logger/listener/callback抛错时仍能走完所有通知，也不是清除跨组件原子性的承诺。
 
-会话钩子与删除服务器的不可取消本地段、进度上报的允许重复边界仍按认证/播放专题各自契约，不扩大为所有网络操作都应NonCancellable。本批不改取消行为或引入新的重试与超时。
+会话钩子、删除服务器以及播放停止本地入队（`DataModule` 中 `PlaybackStopSink.enqueue`）的不可取消本地段、进度/停止上报的至少一次投递边界仍按认证/播放专题各自契约，不扩大为所有网络操作都应 NonCancellable；自然完成等待服务端确认（`awaitStopConfirmation`）保持可取消，以便退出/手动切集立即打断等待（见[统一停止上报决定](../../adr/ba067df7-ee21-4dcd-ac41-b4949024a801-unified-playback-stop-reporting-and-persistence.md)）。本批不引入任意固定超时。
 
 ## 生产接线与验证
 

@@ -16,9 +16,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import me.paxton.yanamix.data.sync.PendingOperationState
+import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -211,7 +213,7 @@ private fun RowItem(
 private fun rowStatusText(row: RowUi): String? = when (row.state) {
     PendingOperationState.Pending -> if (row.backoffUntilEpochMs != null) waitingRetryText else null
     PendingOperationState.InFlight -> inFlightStatusText
-    PendingOperationState.Failed -> row.lastErrorKind?.let { syncFailedText(it) }
+    PendingOperationState.Failed -> presentSyncFailure(row.lastErrorKind ?: SyncErrorKind.Unknown)
 }
 
 /** 行内动作：用户能做什么**只由行状态决定**（Pending 可取消 / Failed 可重试丢弃 / InFlight 只读）。 */
@@ -303,12 +305,6 @@ private val inFlightStatusText: String get() = localizedAppText(simplifiedChines
 
 /** 确认框正文第二句：「N 项正在发送，不会被清除」。 */
 private fun retainedInFlightText(count: Int): String = localizedAppText(simplifiedChinese = "$count 项$inFlightStatusText，不会被清除", english = "$count item(s) $inFlightStatusText, will not be cleared")
-
-/**
- * 失败原因：错误分类是 data 层的**机器可读取值**（`Offline` / `StorageFailure` / …），不是用户文案，
- * 故它嵌在一句本地化句子里显示，而不是单独当作界面文案渲染。
- */
-private fun syncFailedText(kind: String): String = localizedAppText(simplifiedChinese = "同步失败：$kind", english = "Sync failed: $kind")
 
 /** 集数标记：`S2E3`（季集齐全）/ `E3`（只有集号）/ 无（构不成标记）。 */
 private fun episodeMarker(seasonNumber: Long?, episodeNumber: Long?): String? = when {

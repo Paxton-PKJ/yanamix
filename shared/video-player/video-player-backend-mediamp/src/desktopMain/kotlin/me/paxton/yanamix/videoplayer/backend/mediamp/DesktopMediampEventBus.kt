@@ -190,7 +190,7 @@ internal class DesktopMediampEventBus(
                     sessionTerminalEvent = event
                 }
             }
-            PlayerEvent.PlaybackCompleted -> sessionTerminalEvent = event
+            is PlayerEvent.PlaybackCompleted -> sessionTerminalEvent = event
             is PlayerEvent.ErrorOccurred -> sessionTerminalEvent = event
             is PlayerEvent.TracksChanged -> {
                 if (event.origin == TrackChangeOrigin.User) {
@@ -201,7 +201,7 @@ internal class DesktopMediampEventBus(
             is PlayerEvent.SourceChanged,
             is PlayerEvent.SurfaceChanged,
             is PlayerEvent.SpeedChanged,
-            PlayerEvent.FirstFrameRendered,
+            is PlayerEvent.FirstFrameRendered,
             is PlayerEvent.ActionFailed,
             -> Unit
         }

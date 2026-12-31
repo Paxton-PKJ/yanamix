@@ -7,7 +7,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)
-            implementation(projects.shared.data)
+            implementation(projects.shared.dataApi)
             implementation(projects.shared.platform.api)
             implementation(projects.shared.ui.foundation)
             implementation(projects.shared.ui.adaptive)

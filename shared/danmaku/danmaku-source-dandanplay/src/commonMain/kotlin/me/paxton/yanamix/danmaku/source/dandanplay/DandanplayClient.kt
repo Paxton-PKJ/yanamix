@@ -14,6 +14,7 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.util.AttributeKey
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.danmaku.api.DanmakuProviderErrorCode
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -164,7 +165,11 @@ internal class DandanplayClient(
                     "请求失败: $path -> HTTP ${response.status.value}",
                     context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
-                DanmakuProviderResult.Error("HTTP ${response.status.value}")
+                DanmakuProviderResult.Error(
+                    message = "HTTP ${response.status.value}",
+                    code = DanmakuProviderErrorCode.HttpFailure,
+                    httpStatusCode = response.status.value,
+                )
             } else {
                 val result = parse(response)
                 val businessError = (result as? DandanplayResponse)?.businessError()
@@ -175,7 +180,10 @@ internal class DandanplayClient(
                         businessError,
                         context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                     )
-                    return@withNewRequest DanmakuProviderResult.Error(businessError)
+                    return@withNewRequest DanmakuProviderResult.Error(
+                        message = businessError,
+                        code = DanmakuProviderErrorCode.ProviderError,
+                    )
                 }
                 logger?.log(
                     AppLogLevel.Debug,
@@ -195,7 +203,11 @@ internal class DandanplayClient(
                 e,
                 LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
             )
-            DanmakuProviderResult.Error(e.message ?: "Unknown error", e)
+            DanmakuProviderResult.Error(
+                message = e.message ?: "Unknown error",
+                cause = e,
+                code = DanmakuProviderErrorCode.NetworkOrRequestFailure,
+            )
         }
     }
 
