@@ -3,6 +3,7 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
+import org.openani.mediamp.mpv.MpvMediampPlayer
 import org.openani.mediamp.mpv.compose.MpvMediampPlayerSurface
 
 /**
@@ -16,5 +17,6 @@ import org.openani.mediamp.mpv.compose.MpvMediampPlayerSurface
 @Composable
 fun MediampVideoSurface(player: MediaPlayer, modifier: Modifier) {
     val adapter = player as? DesktopMediampMediaPlayer ?: return
-    MpvMediampPlayerSurface(adapter.mediamp, modifier)
+    val mpvPlayer = adapter.mediamp as? MpvMediampPlayer ?: return
+    MpvMediampPlayerSurface(mpvPlayer, modifier)
 }
