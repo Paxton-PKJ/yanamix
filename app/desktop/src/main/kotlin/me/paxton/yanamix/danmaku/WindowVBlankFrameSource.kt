@@ -15,8 +15,12 @@ import me.paxton.yanamix.danmaku.ui.DanmakuFrameSource
 internal const val DANMAKU_FRAME_SOURCE = "yanamix.experiment.danmakuFrameSource"
 internal const val DANMAKU_FRAME_SOURCE_FAILURE = "yanamix.diagnostics.danmakuFrameSourceFailure"
 
-internal fun configuredDanmakuFrameSource(): String = when (val mode = System.getProperty(DANMAKU_FRAME_SOURCE)) {
-    null, "vblank" -> "vblank"
+internal fun configuredDanmakuFrameSource(
+    mode: String? = System.getProperty(DANMAKU_FRAME_SOURCE),
+    osName: String = System.getProperty("os.name").orEmpty(),
+): String = when (mode) {
+    null -> if (osName.startsWith("Windows", ignoreCase = true)) "vblank" else "compose"
+    "vblank" -> "vblank"
     "compose" -> "compose"
     else -> error("Invalid danmakuFrameSource: $mode")
 }
