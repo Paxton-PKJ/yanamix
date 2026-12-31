@@ -5134,6 +5134,326 @@ class PendingOperationSynchronizerTest {
         syncScope.cancel()
     }
 
+    @Test
+    fun http408And429ScheduleRetryAcrossAllMutationKindsWithoutDeadLettering() = runTest {
+        val expectedDelay = me.paxton.yanamix.domain.retry.RetryBackoffSpec.delayFor(1L)
+        for (statusCode in listOf(408, 429)) {
+            val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            YanamixCache.Schema.create(database)
+            var now = 1_000L
+            val store = PendingOperationStore(YanamixCache(database), clock = { now })
+            val settings = MemorySettingsStore()
+            val tokens = MemoryTokenStore()
+            seedSessions(settings, tokens, onlyServer1 = true)
+            val transientError = DatasourceError.ResponseFailure("transient-$statusCode", statusCode = statusCode)
+            val datasource = MultiServerDatasource().apply {
+                favoriteFailures["server-1"] = transientError
+                reporter("server-1").progressResult = DatasourceResult.Failure(transientError)
+                reporter("server-1").stopResult = DatasourceResult.Failure(transientError)
+                reporter("server-1").watchStateResult = DatasourceResult.Failure(transientError)
+            }
+            val recordedDelays = mutableListOf<kotlin.time.Duration>()
+            val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+            val synchronizer = PendingOperationSynchronizer(
+                store = store,
+                datasource = datasource,
+                settingsStore = settings,
+                tokenStore = tokens,
+                networkMonitor = ControlledNetworkMonitor(online = true),
+                scope = syncScope,
+                clock = { now },
+                backoffDelay = { duration -> recordedDelays += duration },
+            )
+
+            store.enqueue(
+                PendingOperationInput(
+                    "server-1",
+                    "user-1",
+                    "media-progress-$statusCode",
+                    PendingOperationKind.SetProgress,
+                    progressPayload(15_000L, 60_000L, now),
+                ),
+            )
+            store.enqueueStop(
+                me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                    serverId = ServerId("server-1"),
+                    userId = UserId("user-1"),
+                    mediaId = MediaId("media-stop-$statusCode"),
+                    position = 30_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                ),
+                lastPlayedEpochMs = now,
+            )
+            store.enqueue(
+                PendingOperationInput(
+                    "server-1",
+                    "user-1",
+                    "media-favorite-$statusCode",
+                    PendingOperationKind.SetFavorite,
+                    "true",
+                ),
+            )
+            store.enqueue(
+                PendingOperationInput(
+                    "server-1",
+                    "user-1",
+                    "media-watched-$statusCode",
+                    PendingOperationKind.SetWatched,
+                    WatchStatus.Watched.name,
+                ),
+            )
+
+            synchronizer.drainOnce()
+
+            val pendingAfterTransient = store.pendingOperations()
+            assertEquals(4, pendingAfterTransient.size, "All 4 mutation kinds must remain pending for retry on HTTP $statusCode")
+            assertTrue(
+                pendingAfterTransient.all {
+                    it.state == PendingOperationState.Pending &&
+                        it.lastErrorKind == "ResponseFailure" &&
+                        it.nextAttemptAtEpochMs == now + expectedDelay.inWholeMilliseconds
+                },
+                "All 4 mutation kinds must schedule RetryBackoffSpec.delayFor(1) on HTTP $statusCode",
+            )
+            assertEquals(
+                listOf(expectedDelay, expectedDelay, expectedDelay, expectedDelay),
+                recordedDelays,
+                "Each transient failure on HTTP $statusCode must schedule RetryBackoffSpec.delayFor(1)",
+            )
+
+            // Once the server recovers and backoff elapses, all 4 mutations drain and complete.
+            now += expectedDelay.inWholeMilliseconds
+            datasource.favoriteFailures["server-1"] = null
+            datasource.reporter("server-1").progressResult = DatasourceResult.Success(Unit)
+            datasource.reporter("server-1").stopResult = DatasourceResult.Success(Unit)
+            datasource.reporter("server-1").watchStateResult = DatasourceResult.Success(Unit)
+            synchronizer.drainOnce()
+
+            assertTrue(store.pendingOperations().isEmpty(), "All 4 mutations must drain after HTTP $statusCode recovers")
+            syncScope.cancel()
+        }
+    }
+
+    @Test
+    fun reportStopHttp408And429FailsAwaitStopConfirmationImmediatelyAndRetryDoesNotRetriggerAutoNext() = runTest {
+        val expectedDelay = me.paxton.yanamix.domain.retry.RetryBackoffSpec.delayFor(1L)
+        for (statusCode in listOf(408, 429)) {
+            val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            YanamixCache.Schema.create(database)
+            val cache = YanamixCache(database)
+            var now = 2_000L
+            val store = PendingOperationStore(cache, clock = { now })
+            val settings = MemorySettingsStore()
+            val tokens = MemoryTokenStore()
+            seedSessions(settings, tokens, onlyServer1 = true)
+            val datasource = MultiServerDatasource()
+            val reporter = datasource.reporter("server-1")
+            val stopEntered = CompletableDeferred<Unit>()
+            val stopRelease = CompletableDeferred<Unit>()
+            var failFirstStop = true
+            val gatedDatasource = object : BaseDatasource() {
+                override fun playbackReporter(session: DatasourceAuthSession) =
+                    object : me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter {
+                        override suspend fun reportStart(report: me.paxton.yanamix.datasource.api.PlaybackStartReport) =
+                            DatasourceResult.Success(Unit)
+
+                        override suspend fun reportProgress(report: me.paxton.yanamix.datasource.api.PlaybackProgressReport) =
+                            DatasourceResult.Success(Unit)
+
+                        override suspend fun reportStop(report: me.paxton.yanamix.datasource.api.PlaybackStopReport): DatasourceResult<Unit> {
+                            reporter.stops += report
+                            return if (failFirstStop) {
+                                failFirstStop = false
+                                stopEntered.complete(Unit)
+                                stopRelease.await()
+                                DatasourceResult.Failure(
+                                    DatasourceError.ResponseFailure("transient-$statusCode", statusCode = statusCode),
+                                )
+                            } else {
+                                DatasourceResult.Success(Unit)
+                            }
+                        }
+
+                        override suspend fun reportWatchState(report: me.paxton.yanamix.datasource.api.WatchStateReport) =
+                            DatasourceResult.Success(Unit)
+                    }
+            }
+            val busEvents = mutableListOf<DataChangeEvent>()
+            val bus = object : me.paxton.yanamix.domain.repository.DataChangeBus {
+                override val events = kotlinx.coroutines.flow.MutableSharedFlow<DataChangeEvent>()
+                override fun emit(event: DataChangeEvent) {
+                    busEvents += event
+                }
+            }
+            val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+            val synchronizer = PendingOperationSynchronizer(
+                store = store,
+                datasource = gatedDatasource,
+                settingsStore = settings,
+                tokenStore = tokens,
+                networkMonitor = ControlledNetworkMonitor(online = true),
+                scope = syncScope,
+                clock = { now },
+                backoffDelay = { _ -> },
+                logger = null,
+                dataChangeBus = bus,
+            )
+
+            val stopOp = store.enqueueStop(
+                me.paxton.yanamix.datasource.api.PlaybackStopReport(
+                    serverId = ServerId("server-1"),
+                    userId = UserId("user-1"),
+                    mediaId = MediaId("media-stop-autonext-$statusCode"),
+                    position = 59_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    duration = 60_000L.let { kotlin.time.Duration.parse("${it}ms") },
+                    playSessionId = "ps-$statusCode",
+                ),
+                lastPlayedEpochMs = now,
+                clientPlaybackSessionId = "client-$statusCode",
+                onCommitted = {
+                    synchronizer.registerExpectedStopConfirmation(it.id, it.serverId, it.userId)
+                },
+            )
+            val key = StopConfirmationKey(stopOp.id, "server-1", "user-1", "client-$statusCode")
+
+            val drainJob = async { synchronizer.drainOnce() }
+            stopEntered.await()
+            val waiter = async { synchronizer.awaitStopConfirmation(key) }
+            runCurrent()
+            assertFalse(waiter.isCompleted, "Waiter must remain suspended while stop request is in flight")
+
+            // Release the HTTP 408/429 failure: active waiter must fail immediately (ADR 928e8f54 Option A).
+            stopRelease.complete(Unit)
+            val confirmation = waiter.await()
+            drainJob.await()
+
+            val failure = assertIs<DomainResult.Failure>(confirmation)
+            val responseError = assertIs<DomainError.ResponseFailure>(failure.error)
+            assertEquals(statusCode, responseError.statusCode)
+
+            // Operation remains queued for background retry (not dead-lettered to Failed).
+            val pending = store.pendingOperations().single()
+            assertEquals(PendingOperationState.Pending, pending.state)
+            assertEquals(now + expectedDelay.inWholeMilliseconds, pending.nextAttemptAtEpochMs)
+            assertEquals(0, busEvents.size)
+
+            // On the next wakeup after backoff elapses, retry succeeds and reconciles without re-triggering auto-next.
+            now += expectedDelay.inWholeMilliseconds
+            synchronizer.drainOnce()
+            assertTrue(store.pendingOperations().isEmpty())
+            assertEquals(2, reporter.stops.size)
+            assertEquals(1, busEvents.size)
+            val confirmed = cache.cachedMediaUserStateQueries
+                .selectByMediaIds("server-1", "user-1", listOf("media-stop-autonext-$statusCode"))
+                .executeAsOne()
+            assertEquals(59_000L, confirmed.playback_position_ms)
+
+            // A late/duplicate waiter must NOT see a stale Success that could re-trigger auto-next.
+            val lateWaiterResult = synchronizer.awaitStopConfirmation(key)
+            assertIs<DomainResult.Failure>(lateWaiterResult)
+
+            syncScope.cancel()
+        }
+    }
+
+    @Test
+    fun drainReadyBucketsBoundsConcurrentDrainsToConfiguredPermitLimit() = runTest {
+        val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(database)
+        val store = PendingOperationStore(YanamixCache(database), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+
+        val permitLimit = 2
+        val totalBuckets = 6
+        var inFlight = 0
+        var maxObservedInFlight = 0
+        val enteredGates = (1..totalBuckets).associate { index ->
+            "media-bucket-$index" to CompletableDeferred<Unit>()
+        }
+        val releaseGates = (1..totalBuckets).associate { index ->
+            "media-bucket-$index" to CompletableDeferred<Unit>()
+        }
+        val completedMediaIds = mutableListOf<String>()
+        val gatedDatasource = object : BaseDatasource() {
+            override suspend fun setFavorite(
+                session: DatasourceAuthSession,
+                ref: MediaRef,
+                favorite: Boolean,
+            ): DatasourceResult<Unit> {
+                inFlight += 1
+                if (inFlight > maxObservedInFlight) {
+                    maxObservedInFlight = inFlight
+                }
+                val mediaId = ref.mediaId.value
+                enteredGates.getValue(mediaId).complete(Unit)
+                try {
+                    releaseGates.getValue(mediaId).await()
+                    completedMediaIds += mediaId
+                    return DatasourceResult.Success(Unit)
+                } finally {
+                    inFlight -= 1
+                }
+            }
+        }
+
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = gatedDatasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { 1_000L },
+            backoffDelay = { _ -> },
+            maxConcurrentBucketDrains = permitLimit,
+        )
+
+        for (index in 1..totalBuckets) {
+            store.enqueue(
+                PendingOperationInput(
+                    "server-1",
+                    "user-1",
+                    "media-bucket-$index",
+                    PendingOperationKind.SetFavorite,
+                    "true",
+                ),
+            )
+        }
+
+        val drainJob = async { synchronizer.drainOnce() }
+        runCurrent()
+
+        assertEquals(permitLimit, inFlight, "Only permitLimit buckets may drain concurrently")
+        assertEquals(permitLimit, maxObservedInFlight)
+        assertEquals(permitLimit, enteredGates.values.count { it.isCompleted })
+
+        // Release buckets one by one and confirm concurrency never exceeds permitLimit.
+        val released = mutableSetOf<String>()
+        while (released.size < totalBuckets) {
+            val nextEntered = enteredGates.entries.first { (id, gate) ->
+                gate.isCompleted && id !in released
+            }.key
+            released += nextEntered
+            releaseGates.getValue(nextEntered).complete(Unit)
+            runCurrent()
+            assertTrue(
+                maxObservedInFlight <= permitLimit,
+                "In-flight bucket drains ($maxObservedInFlight) must never exceed permit limit ($permitLimit)",
+            )
+        }
+
+        drainJob.await()
+        assertEquals(permitLimit, maxObservedInFlight)
+        assertEquals(0, inFlight)
+        assertEquals(totalBuckets, completedMediaIds.size)
+        assertTrue(store.pendingOperations().isEmpty())
+
+        syncScope.cancel()
+    }
+
     private suspend fun seedSessions(
         settings: MemorySettingsStore,
         tokens: MemoryTokenStore,

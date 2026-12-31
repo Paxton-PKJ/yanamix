@@ -21,6 +21,9 @@ import me.paxton.yanamix.data.cache.ClearableCacheSizeMeasurement
 import me.paxton.yanamix.data.cache.UserContentSizeMeasurement
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -118,6 +121,90 @@ class SettingsStateHolderTest {
         assertEquals(postClearMeasurement, content.cacheSize)
         assertEquals("ja", content.preferredAudioLanguage)
         assertEquals("zh-CN", content.preferredSubtitleLanguage)
+    }
+
+    @Test
+    fun earlyLanguageSelectionIsNotOverwrittenByLateInitialRead() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val audioReadStarted = CompletableDeferred<Unit>()
+        val releaseAudioRead = CompletableDeferred<Unit>()
+        val backing = mutableMapOf(
+            PlaybackLanguageSettings.preferredAudioLanguageKey to "ja",
+            PlaybackLanguageSettings.preferredSubtitleLanguageKey to "zh-CN",
+        )
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                val snapshot = backing[key]
+                if (key == PlaybackLanguageSettings.preferredAudioLanguageKey) {
+                    audioReadStarted.complete(Unit)
+                    releaseAudioRead.await()
+                }
+                return snapshot
+            }
+            override suspend fun writeString(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val holder = SettingsStateHolder(
+            settingsStore = store,
+            settingsRepository = SettingsRepository(store, TestScope(dispatcher)),
+            cacheMaintenance = FakeCacheMaintenance(),
+            scope = TestScope(dispatcher),
+            ioDispatcher = dispatcher,
+        )
+        runCurrent()
+        audioReadStarted.await()
+
+        holder.selectPreferredAudioLanguage("en")
+        releaseAudioRead.complete(Unit)
+        advanceUntilIdle()
+
+        val content = holder.content()
+        assertEquals("en", content.preferredAudioLanguage)
+        assertEquals("zh-CN", content.preferredSubtitleLanguage)
+        assertEquals("en", backing[PlaybackLanguageSettings.preferredAudioLanguageKey])
+    }
+
+    @Test
+    fun playbackLanguageReadFailureReportsReadErrorWithoutCrashing() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = object : SettingsStore {
+            override suspend fun readString(key: String): String? {
+                if (key == PlaybackLanguageSettings.preferredAudioLanguageKey) {
+                    throw IllegalStateException("storage unavailable /secret/settings.db")
+                }
+                return null
+            }
+            override suspend fun writeString(key: String, value: String?) = Unit
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) = Unit
+        }
+        val logged = mutableListOf<Triple<LogLevel, String, String>>()
+        val writeFailures = mutableListOf<Throwable>()
+        val logger = object : AppLogger {
+            override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
+                logged += Triple(level, tag, message)
+            }
+        }
+        val holder = SettingsStateHolder(
+            settingsStore = store,
+            settingsRepository = SettingsRepository(MemorySettingsStore(), TestScope(dispatcher)),
+            cacheMaintenance = FakeCacheMaintenance(),
+            scope = TestScope(dispatcher),
+            ioDispatcher = dispatcher,
+            writeErrors = SettingsWriteErrors(logger) { writeFailures += it },
+        )
+        advanceUntilIdle()
+
+        assertEquals(null, holder.content().preferredAudioLanguage)
+        assertTrue(writeFailures.isEmpty())
+        val (level, tag, message) = logged.single()
+        assertEquals(LogLevel.Error, level)
+        assertEquals("SettingsStateHolder", tag)
+        assertTrue("设置读取失败" in message)
+        assertFalse("/secret/settings.db" in message)
     }
 
     private fun newHolder(

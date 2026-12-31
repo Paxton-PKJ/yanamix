@@ -40,13 +40,13 @@ import me.paxton.yanamix.feature.settings.PlayerSettingsRoute
 import me.paxton.yanamix.feature.settings.MpvOptionsEditorScreen
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
-import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -113,6 +113,56 @@ internal fun PlayerSettingsEntryContent(
     }
 }
 
+internal class MpvOptionsEditorState(
+    private val repository: PlayerEngineSettingsRepository,
+    private val appScope: CoroutineScope,
+    private val writeErrors: SettingsWriteErrors,
+) {
+    var draft by mutableStateOf("")
+        private set
+    var baseline by mutableStateOf("")
+        private set
+    var loadFailed by mutableStateOf(false)
+        private set
+    private var userEdited = false
+
+    val dirty: Boolean
+        get() = draft != baseline
+
+    val canSave: Boolean
+        get() = dirty && !loadFailed
+
+    suspend fun load() {
+        try {
+            val loadedText = repository.getSettings().mpvOptionsText
+            baseline = loadedText
+            if (!userEdited) {
+                draft = loadedText
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Throwable) {
+            loadFailed = true
+            writeErrors.reportRead("AppShell", "读取自定义 mpv 参数", error)
+        }
+    }
+
+    fun onDraftChanged(text: String) {
+        userEdited = true
+        draft = text
+    }
+
+    fun save(onSuccess: () -> Unit) {
+        if (loadFailed) return
+        val textToSave = draft
+        // 写入失败时留在本页（草稿仍在）并经 Snackbar 提示，成功才返回；经 updateSettings 原子合并，不覆盖 videoEnhancementMode。
+        appScope.launchSettingsWrite(writeErrors, "AppShell", "saveMpvOptions") {
+            repository.updateSettings { it.copy(mpvOptionsText = textToSave) }
+            onSuccess()
+        }
+    }
+}
+
 @Composable
 internal fun MpvOptionsSettingsEntryContent(
     nav: AppNavigationState,
@@ -124,21 +174,17 @@ internal fun MpvOptionsSettingsEntryContent(
     playerEngineSettingsRepository: PlayerEngineSettingsRepository,
     appScope: CoroutineScope,
 ) {
-    var engineState by remember { mutableStateOf(PlayerEngineSettings()) }
-    LaunchedEffect(Unit) { engineState = playerEngineSettingsRepository.getSettings() }
-    var draft by remember { mutableStateOf("") }
-    var baseline by remember { mutableStateOf("") }
-    LaunchedEffect(engineState) {
-        val text = engineState.mpvOptionsText
-        if (baseline.isEmpty() && text.isNotEmpty()) {
-            baseline = text
-            draft = text
-        }
+    val editorState = remember(playerEngineSettingsRepository, appScope, settingsWriteErrors) {
+        MpvOptionsEditorState(
+            repository = playerEngineSettingsRepository,
+            appScope = appScope,
+            writeErrors = settingsWriteErrors,
+        )
     }
+    LaunchedEffect(editorState) { editorState.load() }
     var showDiscardDialog by remember { mutableStateOf(false) }
-    val dirty = draft != baseline
     fun requestBack() {
-        if (dirty) showDiscardDialog = true else nav.goBack()
+        if (editorState.dirty) showDiscardDialog = true else nav.goBack()
     }
     PageBackAction(
         backLabel = strings.backToSettings,
@@ -149,14 +195,8 @@ internal fun MpvOptionsSettingsEntryContent(
         title = appStringResource(AppStrings.app_shell_custom_mpv_title),
         trailingAction = { tint ->
             Button(
-                onClick = {
-                    // 写入失败时留在本页（草稿仍在）并经 Snackbar 提示，成功才返回。
-                    appScope.launchSettingsWrite(settingsWriteErrors, "AppShell", "saveMpvOptions") {
-                        playerEngineSettingsRepository.setSettings(engineState.copy(mpvOptionsText = draft))
-                        nav.goBack()
-                    }
-                },
-                enabled = dirty,
+                onClick = { editorState.save { nav.goBack() } },
+                enabled = editorState.canSave,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -173,8 +213,8 @@ internal fun MpvOptionsSettingsEntryContent(
     ) { backAwarePadding ->
         Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
             MpvOptionsEditorScreen(
-                text = draft,
-                onTextChanged = { draft = it },
+                text = editorState.draft,
+                onTextChanged = editorState::onDraftChanged,
             )
         }
     }

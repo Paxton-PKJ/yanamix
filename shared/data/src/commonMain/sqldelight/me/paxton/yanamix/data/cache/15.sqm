@@ -1,0 +1,19 @@
+-- 为 PendingOperation 补状态与合并键复合索引（schema 15 → 16）。
+--
+-- 背景：
+-- 1. selectPending / selectFailed / selectInFlight / countPending / resetInFlight /
+--    clearPendingAndFailed 仅按 state 过滤并按 id 排序；既有索引只包含
+--    PendingOperation_pending_coalesce_idx（仅覆盖 state = 'Pending' 的部分唯一索引）与
+--    PendingOperation_bucket_idx（以 server_id 为前缀），导致上述查询在 writeMutex 内全表扫描。
+-- 2. selectPendingAndFailedByCoalesceKey / deletePendingAndFailedByCoalesceKey /
+--    deleteFailedByCoalesceKey / selectActiveByCoalesceKeyExcept 跨多状态按 coalesce_key 过滤
+--    （含按 id DESC 取单行），缺少以 coalesce_key 为前缀的非部分索引时会全表扫描或建临时 B-tree。
+--
+-- 本迁移**只建索引**（兼容 SQLite 3.9.2+ / Android API 24+）：不 DROP 重建、不搬业务数据、
+-- 不改 sqlite_sequence，保留既有 PendingOperation_pending_coalesce_idx 唯一约束与
+-- PendingOperation_bucket_idx。
+CREATE INDEX PendingOperation_state_id_idx
+ON PendingOperation(state, id);
+
+CREATE INDEX PendingOperation_coalesce_id_idx
+ON PendingOperation(coalesce_key, id);

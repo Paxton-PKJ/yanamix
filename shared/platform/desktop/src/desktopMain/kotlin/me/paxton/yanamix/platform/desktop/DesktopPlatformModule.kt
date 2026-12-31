@@ -34,6 +34,7 @@ import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
+import me.paxton.yanamix.platform.api.file.AtomicFileWriter
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.file.JvmAppFileSystem
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -63,7 +64,7 @@ fun desktopPlatformModule(): Module = module {
 	single { CachingTokenStore(DesktopTokenStore(get())) }.onClose { it?.close() } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
-	single { DesktopSystemAppearanceProvider() }.onClose { it?.close() } bind SystemAppearanceProvider::class
+	single { DesktopSystemAppearanceProvider(logger = get()) }.onClose { it?.close() } bind SystemAppearanceProvider::class
 	single { DesktopNetworkMonitor(logger = get()) }.onClose { it?.close() } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
 	// 日志跨进程存活（ADR-0068「一条阶段间依赖」）：内存段容量沿用原先的 2000，另落盘到 logs 目录。
@@ -100,14 +101,23 @@ class DesktopTokenStore(private val secureStorage: SecureStorage) : TokenStore {
 	override suspend fun write(key: String, value: String?) = secureStorage.write(SecureStorageKey("token.$key"), value)
 }
 
-class DesktopSettingsStore(paths: DesktopAppPaths) : SettingsStore {
-	private val store = DesktopStringFileStore(File(paths.configDirectory, "settings.properties"))
+class DesktopSettingsStore private constructor(
+	private val store: DesktopStringFileStore,
+) : SettingsStore {
+	constructor(paths: DesktopAppPaths) : this(
+		DesktopStringFileStore(File(paths.configDirectory, "settings.properties")),
+	)
+
+	internal constructor(
+		file: File,
+		atomicFileWriter: AtomicFileWriter,
+	) : this(DesktopStringFileStore(file, atomicFileWriter))
 
 	override suspend fun readString(key: String): String? = store.read(key)
 
 	override suspend fun writeString(key: String, value: String?) = store.write(key, value)
 
-	override suspend fun readBoolean(key: String): Boolean? = store.read(key)?.toBooleanStrict()
+	override suspend fun readBoolean(key: String): Boolean? = store.read(key)?.toBooleanStrictOrNull()
 
 	override suspend fun writeBoolean(key: String, value: Boolean?) = store.write(key, value?.toString())
 }
@@ -570,6 +580,7 @@ private fun isLinux(): Boolean = System.getProperty("os.name").lowercase().conta
 
 internal class DesktopStringFileStore(
 	private val file: File,
+	private val atomicFileWriter: AtomicFileWriter = AtomicFileWriter.Default,
 ) {
 	private val writeMutex = Mutex()
 
@@ -593,7 +604,7 @@ internal class DesktopStringFileStore(
 			val properties = Properties().apply {
 				updated.forEach { (k, v) -> setProperty(k, v) }
 			}
-			file.outputStream().use { output ->
+			atomicFileWriter.write(file) { output ->
 				properties.store(output, "Yanamix desktop platform store")
 			}
 			snapshot = updated

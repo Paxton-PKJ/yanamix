@@ -55,6 +55,8 @@ class SettingsWriteFailureTest {
     ) : PlayerCacheSettingsRepository {
         override suspend fun getConfig(): PlayerCacheConfig = defaults
         override suspend fun setConfig(config: PlayerCacheConfig) = throw failure
+        override suspend fun updateConfig(transform: (PlayerCacheConfig) -> PlayerCacheConfig): PlayerCacheConfig =
+            throw failure
         override fun observeConfig(): Flow<PlayerCacheConfig> = flowOf(defaults)
     }
 
@@ -64,6 +66,8 @@ class SettingsWriteFailureTest {
         private val defaults = PlayerEngineSettings()
         override suspend fun getSettings(): PlayerEngineSettings = defaults
         override suspend fun setSettings(settings: PlayerEngineSettings) = throw failure
+        override suspend fun updateSettings(transform: (PlayerEngineSettings) -> PlayerEngineSettings): PlayerEngineSettings =
+            throw failure
         override fun observeSettings(): Flow<PlayerEngineSettings> = flowOf(defaults)
     }
 
