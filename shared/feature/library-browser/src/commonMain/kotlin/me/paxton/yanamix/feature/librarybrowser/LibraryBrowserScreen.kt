@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +66,9 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.Tag
 import me.paxton.yanamix.domain.media.TagRef
+import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
+import me.paxton.yanamix.ui.foundation.accessibility.DefaultStatusDebounceMillis
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -403,6 +407,8 @@ private fun LibraryBrowserTabLabel(
     }
 }
 
+internal const val LibraryBrowserCountLiveRegionTag = "library-browser-count-live-region"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LibraryBrowserToolbar(
@@ -417,6 +423,7 @@ private fun LibraryBrowserToolbar(
 ) {
     var filterOpen by remember { mutableStateOf(false) }
     var displayOpen by remember { mutableStateOf(false) }
+    val resultCountText = strings.resultCount(resultCount)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -424,12 +431,19 @@ private fun LibraryBrowserToolbar(
         horizontalArrangement = Arrangement.spacedBy(spacingS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = strings.resultCount(resultCount),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
+        Box(modifier = Modifier.weight(1f)) {
+            Text(
+                text = resultCountText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            DebouncedStatusRegion(
+                message = resultCountText,
+                role = StatusLiveRegionRole.Status,
+                debounceMillis = DefaultStatusDebounceMillis,
+                modifier = Modifier.testTag(LibraryBrowserCountLiveRegionTag),
+            )
+        }
         YanamixIconButton(
             onClick = { filterOpen = true },
             contentDescription = strings.filter,

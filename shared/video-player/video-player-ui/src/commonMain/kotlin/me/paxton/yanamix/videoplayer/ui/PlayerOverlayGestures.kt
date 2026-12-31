@@ -32,10 +32,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.foundation.accessibility.DebouncedStatusRegion
+import me.paxton.yanamix.ui.foundation.accessibility.GestureHudStatusDebounceMillis
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -298,6 +302,32 @@ internal fun formatSpeedMultiplier(multiplier: Float): String {
     return "$whole.$fraction×"
 }
 
+internal const val PlayerGestureHudLiveRegionTag = "player-gesture-hud-live-region"
+
+internal fun quantizeGesturePercent(fraction: Float, stepPercent: Int = 10): Int {
+    val percent = (fraction.coerceIn(0f, 1f) * 100f).roundToInt()
+    return ((percent + stepPercent / 2) / stepPercent) * stepPercent
+}
+
+internal fun gestureHudAnnouncement(
+    activeGesture: PlayerGestureKind?,
+    seekPreview: PlayerSeekPreview?,
+    brightnessFraction: Float?,
+    volumeFraction: Float?,
+    longPressSpeedLabel: Float?,
+    strings: PlayerOverlayStrings,
+): String? = when {
+    activeGesture == PlayerGestureKind.Volume && volumeFraction != null ->
+        "${strings.volume} ${quantizeGesturePercent(volumeFraction)}%"
+    activeGesture == PlayerGestureKind.Brightness && brightnessFraction != null ->
+        "${strings.brightness} ${quantizeGesturePercent(brightnessFraction)}%"
+    activeGesture == PlayerGestureKind.Seek && seekPreview != null ->
+        "${seekPreview.targetMillis.milliseconds.formatClock()} / ${seekPreview.durationMillis.milliseconds.formatClock()} (${formatSignedClock(seekPreview.deltaMillis)})"
+    longPressSpeedLabel != null ->
+        formatSpeedMultiplier(longPressSpeedLabel)
+    else -> null
+}
+
 // 移动端手势 HUD 层：铺满 overlay，仅在拖动中按 activeGesture 渲染对应反馈。空布局节点无 pointer 修饰，
 // 不参与命中测试，不会截走底层手势事件。
 @Composable
@@ -309,6 +339,21 @@ internal fun BoxScope.PlayerGestureHudLayer(
     longPressSpeedLabel: Float?,
     strings: PlayerOverlayStrings,
 ) {
+    DebouncedStatusRegion(
+        message = gestureHudAnnouncement(
+            activeGesture = activeGesture,
+            seekPreview = seekPreview,
+            brightnessFraction = brightnessFraction,
+            volumeFraction = volumeFraction,
+            longPressSpeedLabel = longPressSpeedLabel,
+            strings = strings,
+        ),
+        role = StatusLiveRegionRole.Status,
+        debounceMillis = GestureHudStatusDebounceMillis,
+        clearImmediatelyOnNull = true,
+        modifier = Modifier.testTag(PlayerGestureHudLiveRegionTag),
+    )
+
     // 竖向亮度/音量条：各自居中于「对侧」半屏。左半屏调亮度→亮度条落右半屏；右半屏调音量→音量条落左半屏。
     if (activeGesture == PlayerGestureKind.Brightness || activeGesture == PlayerGestureKind.Volume) {
         Row(modifier = Modifier.fillMaxSize()) {

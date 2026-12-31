@@ -14,6 +14,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -32,7 +34,8 @@ fun FallbackNotice(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = spacingL, vertical = spacingXS),
+            .padding(horizontal = spacingL, vertical = spacingXS)
+            .statusLiveRegion(StatusLiveRegionRole.Status),
     )
 }
 
@@ -92,7 +95,9 @@ fun <T> ServerPartitionSection(
                         text = degradedMessage(status.error),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .statusLiveRegion(StatusLiveRegionRole.Status),
                     )
                 }
             }
@@ -104,7 +109,9 @@ fun <T> ServerPartitionSection(
                     text = emptyMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = spacingL),
+                    modifier = Modifier
+                        .padding(horizontal = spacingL)
+                        .statusLiveRegion(StatusLiveRegionRole.Status),
                 )
             } else {
                 content(partition.items)

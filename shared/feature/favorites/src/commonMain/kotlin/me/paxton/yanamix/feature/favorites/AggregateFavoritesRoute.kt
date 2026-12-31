@@ -58,6 +58,8 @@ import me.paxton.yanamix.ui.foundation.media.title
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -366,7 +368,9 @@ private fun CenteredNotice(message: String) {
             text = message,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = spacingL),
+            modifier = Modifier
+                .padding(horizontal = spacingL)
+                .statusLiveRegion(StatusLiveRegionRole.Status),
             textAlign = TextAlign.Center,
         )
     }

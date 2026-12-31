@@ -1,9 +1,12 @@
 package me.paxton.yanamix.feature.servermanagement
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,10 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.server.ServerConnectionLine
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
@@ -33,6 +39,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
+
+internal const val ServerLoginStatusLiveRegionTag = "server-login-status-live-region"
 
 @Composable
 fun ServerLoginDialog(
@@ -150,47 +158,62 @@ fun ServerLoginDialog(
                 message != null -> message.text
                 else -> null
             }
-            statusMessage?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = when {
-                        operation == ServerManagementOperation.LoggingIn ||
-                            operation == ServerManagementOperation.TestingConnection -> MaterialTheme.colorScheme.onSurfaceVariant
-                        message?.type == ServerManagementDialogMessageType.Success -> ColorSuccess
-                        else -> MaterialTheme.colorScheme.error
+            // Keep the live-region container mounted in place alongside ServerEndpointFields inside a
+            // non-spaced Column so status updates announce cleanly without adding an extra 8.dp gap
+            // when statusMessage is null.
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(ServerLoginStatusLiveRegionTag)
+                        .statusLiveRegion(StatusLiveRegionRole.Status, mergeDescendants = true),
+                ) {
+                    statusMessage?.let {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = it,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when {
+                                    operation == ServerManagementOperation.LoggingIn ||
+                                        operation == ServerManagementOperation.TestingConnection -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    message?.type == ServerManagementDialogMessageType.Success -> ColorSuccess
+                                    else -> MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                    }
+                }
+                ServerEndpointFields(
+                    nameLabel = appStringResource(AppStrings.server_login_name_label),
+                    name = serverName,
+                    onNameChange = { serverName = it },
+                    namePlaceholder = appStringResource(AppStrings.server_login_name_placeholder),
+                    address = serverAddress,
+                    onAddressChange = { value ->
+                        serverAddress = value
+                        serverPort = defaultPortForAddressChange(serverPort, value)
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    addressTouched = serverAddressTouched,
+                    onAddressBlur = { serverAddressTouched = true },
+                    port = serverPort,
+                    onPortChange = { serverPort = it },
+                    portTouched = serverPortTouched,
+                    onPortBlur = { serverPortTouched = true },
+                    path = serverPath,
+                    onPathChange = { serverPath = it },
+                    submitAttempted = submitAttempted,
+                    showTestButton = true,
+                    testButtonEnabled = !busy &&
+                        serverAddress.isNotBlank() &&
+                        serverPort.isNotBlank(),
+                    onTestConnection = {
+                        onDialogMessageCleared()
+                        onTestConnection(primaryServerUrl)
+                    },
                 )
             }
-            ServerEndpointFields(
-                nameLabel = appStringResource(AppStrings.server_login_name_label),
-                name = serverName,
-                onNameChange = { serverName = it },
-                namePlaceholder = appStringResource(AppStrings.server_login_name_placeholder),
-                address = serverAddress,
-                onAddressChange = { value ->
-                    serverAddress = value
-                    serverPort = defaultPortForAddressChange(serverPort, value)
-                },
-                addressTouched = serverAddressTouched,
-                onAddressBlur = { serverAddressTouched = true },
-                port = serverPort,
-                onPortChange = { serverPort = it },
-                portTouched = serverPortTouched,
-                onPortBlur = { serverPortTouched = true },
-                path = serverPath,
-                onPathChange = { serverPath = it },
-                submitAttempted = submitAttempted,
-                showTestButton = true,
-                testButtonEnabled = !busy &&
-                    serverAddress.isNotBlank() &&
-                    serverPort.isNotBlank(),
-                onTestConnection = {
-                    onDialogMessageCleared()
-                    onTestConnection(primaryServerUrl)
-                },
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

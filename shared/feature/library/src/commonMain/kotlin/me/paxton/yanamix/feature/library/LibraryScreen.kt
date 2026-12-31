@@ -108,6 +108,8 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.ui.foundation.accessibility.StatusLiveRegionRole
+import me.paxton.yanamix.ui.foundation.accessibility.statusLiveRegion
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
@@ -850,7 +852,8 @@ internal fun ServerBadge(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .padding(start = spacingS),
+                    .padding(start = spacingS)
+                    .statusLiveRegion(StatusLiveRegionRole.Status),
             )
         }
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
@@ -2574,7 +2577,9 @@ private fun LibraryRailPlaceholder(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = spacingS),
+                    modifier = Modifier
+                        .padding(horizontal = spacingS)
+                        .statusLiveRegion(StatusLiveRegionRole.Status),
                 )
             }
             // 以下两行只为对齐真实卡片的文字区高度，不承载信息。
