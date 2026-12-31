@@ -48,6 +48,8 @@ import me.paxton.yanamix.domain.repository.SessionIdentity
 import me.paxton.yanamix.data.cache.CachedPersonList
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.MediaMembershipStore
+import me.paxton.yanamix.data.cache.MembershipListKind
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.currentEpochMs
 import me.paxton.yanamix.data.playback.PlaybackSeriesDetailCache
@@ -59,6 +61,7 @@ import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
@@ -2737,15 +2740,28 @@ class CachingMediaRepository internal constructor(
         return when (val result = datasource.watchHistory(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
                 val responseReceivedAtEpochMs = clock()
+                val reconcileAbsent = isCompleteUnscopedList(query, result.value)
                 commits.commitOrReject(context, CommitWritePath.Items, result.value.items) { timing ->
-                    writes.writeCachedItems(
-                        context.snapshot.scope,
-                        context.cacheKey,
-                        result.value.items,
-                        ItemCacheSource.WatchHistory,
-                        responseReceivedAtEpochMs,
-                        timing = timing,
-                    )
+                    writes.timingTransaction(timing) {
+                        writes.writeCachedItems(
+                            context.snapshot.scope,
+                            context.cacheKey,
+                            result.value.items,
+                            ItemCacheSource.WatchHistory,
+                            responseReceivedAtEpochMs,
+                            runScopeGc = false,
+                            timing = timing,
+                        )
+                        MediaMembershipStore(cache).reconcileSingleListRefresh(
+                            scope = context.snapshot.scope,
+                            kind = MembershipListKind.WatchHistory,
+                            returnedMediaIds = result.value.items.map { it.ref.mediaId },
+                            reconcileAbsent = reconcileAbsent,
+                            mediaTypes = query.mediaTypes,
+                            responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                        )
+                        writes.runScopeMediaGc(context.snapshot.scope, timing)
+                    }
                 }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
@@ -2770,20 +2786,44 @@ class CachingMediaRepository internal constructor(
                         )
                 }
                 val responseReceivedAtEpochMs = clock()
+                val reconcileAbsent = isCompleteUnscopedList(query, result.value)
                 commits.commitOrReject(context, CommitWritePath.Items, items) { timing ->
-                    writes.writeCachedItems(
-                        context.snapshot.scope,
-                        context.cacheKey,
-                        items,
-                        ItemCacheSource.Favorites,
-                        responseReceivedAtEpochMs,
-                        timing = timing,
-                    )
+                    writes.timingTransaction(timing) {
+                        writes.writeCachedItems(
+                            context.snapshot.scope,
+                            context.cacheKey,
+                            items,
+                            ItemCacheSource.Favorites,
+                            responseReceivedAtEpochMs,
+                            runScopeGc = false,
+                            timing = timing,
+                        )
+                        MediaMembershipStore(cache).reconcileSingleListRefresh(
+                            scope = context.snapshot.scope,
+                            kind = MembershipListKind.Favorites,
+                            returnedMediaIds = items.map { it.ref.mediaId },
+                            reconcileAbsent = reconcileAbsent,
+                            mediaTypes = query.mediaTypes,
+                            responseReceivedAtEpochMs = responseReceivedAtEpochMs,
+                        )
+                        writes.runScopeMediaGc(context.snapshot.scope, timing)
+                    }
                 }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
+
+    private fun isCompleteUnscopedList(query: MediaQuery, page: PagedResult<*>): Boolean =
+        query.libraryId == null &&
+            query.genreId == null &&
+            query.genreName.isNullOrBlank() &&
+            query.tagId == null &&
+            query.recursive != false &&
+            query.page.offset == 0 &&
+            query.page.limit == null &&
+            page.nextPage == null &&
+            (page.totalRecordCount == null || page.items.size >= page.totalRecordCount!!)
 
     private suspend fun refreshGenres(query: GenreQuery, context: CacheRefreshContext): DomainResult<List<Genre>> {
         return when (val result = datasource.genres(context.snapshot.session, query)) {

@@ -53,6 +53,33 @@ deleteRemoteByScope:
 DELETE FROM CachedMediaLibraryMembership
 WHERE server_id = ? AND user_id = ? AND local_intent = 0;
 
+-- 单列表刷新对账退休：只删除本批已清零且 local_intent = 0、既不再收藏也不再续播且无活跃
+-- PendingOperation 的远端成员，避免一次收藏/续播刷新误删另一列表或本机待同步所需成员。
+deleteInactiveRemoteByMediaIds:
+DELETE FROM CachedMediaLibraryMembership
+WHERE server_id = :serverId
+  AND user_id = :userId
+  AND local_intent = 0
+  AND media_id IN :mediaIds
+  AND NOT EXISTS (
+      SELECT 1 FROM CachedMediaUserState AS user_state
+      WHERE user_state.server_id = CachedMediaLibraryMembership.server_id
+        AND user_state.user_id = CachedMediaLibraryMembership.user_id
+        AND user_state.media_id = CachedMediaLibraryMembership.media_id
+        AND (
+            user_state.is_favorite = 1
+            OR user_state.playback_position_ms > 0
+            OR user_state.watched_status = 'InProgress'
+        )
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM PendingOperation AS pending
+      WHERE pending.server_id = CachedMediaLibraryMembership.server_id
+        AND pending.user_id = CachedMediaLibraryMembership.user_id
+        AND pending.entity_id = CachedMediaLibraryMembership.media_id
+        AND pending.state IN ('Pending', 'InFlight')
+  );
+
 deleteByServer:
 DELETE FROM CachedMediaLibraryMembership WHERE server_id = ?;
 

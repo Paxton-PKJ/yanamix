@@ -202,6 +202,23 @@ WHERE server_id = :serverId AND user_id = :userId
       WHERE server_id = :serverId AND user_id = :userId
   );
 
+selectFavoriteIdsForReconciliationByMediaTypes:
+SELECT user_state.media_id
+FROM CachedMediaUserState AS user_state
+INNER JOIN CachedMediaItem AS item
+    ON item.server_id = user_state.server_id
+   AND item.user_id = user_state.user_id
+   AND item.media_id = user_state.media_id
+WHERE user_state.server_id = :serverId
+  AND user_state.user_id = :userId
+  AND user_state.is_favorite = 1
+  AND user_state.cached_at_epoch_ms < :responseReceivedAtEpochMs
+  AND item.type IN :mediaTypes
+  AND user_state.media_id IN (
+      SELECT media_id FROM CachedMediaLibraryMembership
+      WHERE server_id = :serverId AND user_id = :userId
+  );
+
 clearFavoriteByMediaIds:
 UPDATE CachedMediaUserState SET is_favorite = 0
 WHERE server_id = ? AND user_id = ? AND media_id IN ?;
@@ -212,6 +229,23 @@ WHERE server_id = :serverId AND user_id = :userId
   AND (playback_position_ms > 0 OR watched_status = 'InProgress')
   AND cached_at_epoch_ms < :responseReceivedAtEpochMs
   AND media_id IN (
+      SELECT media_id FROM CachedMediaLibraryMembership
+      WHERE server_id = :serverId AND user_id = :userId
+  );
+
+selectResumableIdsForReconciliationByMediaTypes:
+SELECT user_state.media_id
+FROM CachedMediaUserState AS user_state
+INNER JOIN CachedMediaItem AS item
+    ON item.server_id = user_state.server_id
+   AND item.user_id = user_state.user_id
+   AND item.media_id = user_state.media_id
+WHERE user_state.server_id = :serverId
+  AND user_state.user_id = :userId
+  AND (user_state.playback_position_ms > 0 OR user_state.watched_status = 'InProgress')
+  AND user_state.cached_at_epoch_ms < :responseReceivedAtEpochMs
+  AND item.type IN :mediaTypes
+  AND user_state.media_id IN (
       SELECT media_id FROM CachedMediaLibraryMembership
       WHERE server_id = :serverId AND user_id = :userId
   );
