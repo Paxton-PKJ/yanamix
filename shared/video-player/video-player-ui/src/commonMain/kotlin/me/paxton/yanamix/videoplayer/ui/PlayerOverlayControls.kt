@@ -8,8 +8,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
@@ -18,8 +22,11 @@ import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,7 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
@@ -46,6 +57,9 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMaxPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMinPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 private enum class PlayerOptionMenu {
@@ -96,6 +110,11 @@ internal fun PlayerOverlayControls(
     // 进度条悬停预览：取图入口 + 缩略图开关。时间提示不受该开关控制、恒显示。
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     showSeekPreviewThumbnails: Boolean = false,
+    // 桌面指针档位专用音量与静音控件（由 PlayerVolumeSupport 能力门控；Android/TV 与不支持后端为 null）。
+    desktopVolumeState: PlayerVolumeState? = null,
+    onDesktopVolumeChange: ((Int) -> Unit)? = null,
+    onDesktopMuteToggle: (() -> Unit)? = null,
+    onVolumeDraggingChange: (Boolean) -> Unit = {},
 ) {
     val inputProfile = LocalInputProfile.current
 
@@ -153,6 +172,10 @@ internal fun PlayerOverlayControls(
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
+            desktopVolumeState = desktopVolumeState,
+            onDesktopVolumeChange = onDesktopVolumeChange,
+            onDesktopMuteToggle = onDesktopMuteToggle,
+            onVolumeDraggingChange = onVolumeDraggingChange,
         )
     }
 }
@@ -184,6 +207,10 @@ private fun PlayerControlRow(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
+    desktopVolumeState: PlayerVolumeState? = null,
+    onDesktopVolumeChange: ((Int) -> Unit)? = null,
+    onDesktopMuteToggle: (() -> Unit)? = null,
+    onVolumeDraggingChange: (Boolean) -> Unit = {},
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -228,6 +255,22 @@ private fun PlayerControlRow(
                     contentColor = contentColor,
                     enabled = onPlayNext != null,
                     onClick = { onPlayNext?.invoke() },
+                )
+            }
+            if (
+                inputProfile == InputProfile.Pointer &&
+                desktopVolumeState != null &&
+                onDesktopVolumeChange != null &&
+                onDesktopMuteToggle != null
+            ) {
+                DesktopVolumeControl(
+                    volumeState = desktopVolumeState,
+                    strings = strings,
+                    contentColor = contentColor,
+                    enabled = state != PlayerState.Released,
+                    onVolumeChange = onDesktopVolumeChange,
+                    onMuteToggle = onDesktopMuteToggle,
+                    onDraggingChange = onVolumeDraggingChange,
                 )
             }
         }
@@ -333,3 +376,77 @@ private fun PlayerControlRow(
         }
     }
 }
+
+@Composable
+private fun DesktopVolumeControl(
+    volumeState: PlayerVolumeState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    enabled: Boolean,
+    onVolumeChange: (Int) -> Unit,
+    onMuteToggle: () -> Unit,
+    onDraggingChange: (Boolean) -> Unit,
+) {
+    var draggingValue by remember { mutableStateOf<Float?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (draggingValue != null) {
+                draggingValue = null
+                onDraggingChange(false)
+            }
+        }
+    }
+
+    val effectivePercent = (draggingValue?.roundToInt() ?: volumeState.volumePercent)
+        .coerceIn(PlayerVolumeMinPercent, PlayerVolumeMaxPercent)
+    val sliderValue = if (volumeState.isMuted && draggingValue == null) 0f else effectivePercent.toFloat()
+    val volumeIcon = when {
+        volumeState.isMuted || effectivePercent == 0 -> Icons.AutoMirrored.Filled.VolumeOff
+        effectivePercent < 50 -> Icons.AutoMirrored.Filled.VolumeDown
+        else -> Icons.AutoMirrored.Filled.VolumeUp
+    }
+    val muteLabel = if (volumeState.isMuted) strings.unmute else strings.mute
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PlayerIconButton(
+            icon = volumeIcon,
+            label = muteLabel,
+            contentColor = contentColor,
+            enabled = enabled,
+            onClick = onMuteToggle,
+        )
+        Slider(
+            value = sliderValue,
+            onValueChange = { raw ->
+                val clamped = raw.coerceIn(
+                    PlayerVolumeMinPercent.toFloat(),
+                    PlayerVolumeMaxPercent.toFloat(),
+                )
+                if (draggingValue == null) {
+                    onDraggingChange(true)
+                }
+                draggingValue = clamped
+                onVolumeChange(clamped.roundToInt())
+            },
+            onValueChangeFinished = {
+                draggingValue = null
+                onDraggingChange(false)
+            },
+            valueRange = PlayerVolumeMinPercent.toFloat()..PlayerVolumeMaxPercent.toFloat(),
+            enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = contentColor,
+                activeTrackColor = contentColor,
+                inactiveTrackColor = contentColor.copy(alpha = 0.3f),
+            ),
+            modifier = Modifier
+                .width(DesktopVolumeSliderWidth)
+                .semantics { contentDescription = strings.volume },
+        )
+    }
+}
+
+private val DesktopVolumeSliderWidth = 96.dp

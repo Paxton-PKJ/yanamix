@@ -758,8 +758,10 @@
     <string name="player_stop">停止</string>
     <string name="player_subtitle_track">字幕</string>
     <string name="player_subtitles_off">关闭字幕</string>
+    <string name="player_mute">静音</string>
     <string name="player_unlock">解除锁定</string>
     <string name="player_unlock_restore_failed">已解除锁定，但统计信息未能恢复</string>
+    <string name="player_unmute">取消静音</string>
     <string name="player_video_track">视频轨</string>
     <string name="player_volume">音量</string>
     <string name="player_watched_badge">已看</string>

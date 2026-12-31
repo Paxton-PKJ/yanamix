@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
@@ -217,6 +218,18 @@ fun PlayerRoute(
     // route 卸载即释放锁控制器：取消在途 native 任务并拒绝迟到结果（scope 取消是另一道兜底）。
     DisposableEffect(lockController) {
         onDispose { lockController.dispose() }
+    }
+
+    // 桌面音量防抖持久化控制器：滑块拖动防抖落盘、静音立即落盘、卸载时刷出待写音量。
+    val volumePersistenceController = remember(playerInteractionSettingsRepository, routeScope, appLogger) {
+        DesktopVolumePersistenceController(
+            repository = playerInteractionSettingsRepository,
+            scope = routeScope,
+            appLogger = appLogger,
+        )
+    }
+    DisposableEffect(volumePersistenceController) {
+        onDispose { volumePersistenceController.flushPending() }
     }
 
     // Player interaction/overlay preferences (gesture toggles, overlay info clusters, long-press speed).
@@ -711,6 +724,9 @@ fun PlayerRoute(
         }
     }
 
+    val activePlayerState by remember(player) {
+        player?.state ?: MutableStateFlow<PlayerState?>(null)
+    }.collectAsState()
     // 播放页强制深色（沉浸式），不受全局主题模式 / 场景动态主题影响，退出播放页自然恢复外层主题。
     // colorScheme 由宿主下发：始终为深色方案，但强调色跟随用户调色板种子色（见形参注释与 ADR-0031 §4.1 v1.11）。
     YanamixTheme(colorScheme = colorScheme) {
@@ -721,6 +737,7 @@ fun PlayerRoute(
             PlayerPageLockFrame(
                 lockState = lockState,
                 onUnlock = { lockController.requestUnlock() },
+                hideCursorWhenHidden = activePlayerState == PlayerState.Playing,
             ) {
                 PlayerPageBody(
                     locked = lockState.isLocked,
@@ -807,6 +824,12 @@ fun PlayerRoute(
                                 }
                             }
                         },
+                        onVolumeChanged = { percent ->
+                            volumePersistenceController.onVolumeChanged(percent)
+                        },
+                        onMutedChanged = { muted ->
+                            volumePersistenceController.onMutedChanged(muted)
+                        },
                     )
                 }
                 // 局部提示（截图结果 / 锁定抑制失败 / 解除恢复失败）：叠在播放器之上的一小块可关闭提示，
@@ -852,12 +875,17 @@ internal fun PlayerPageLockFrame(
     lockState: PlayerPageLockState,
     onUnlock: () -> Unit,
     modifier: Modifier = Modifier,
+    hideCursorWhenHidden: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         content()
         if (lockState.isLocked) {
-            PlayerPageLockOverlay(onUnlock = onUnlock, lockState = lockState)
+            PlayerPageLockOverlay(
+                onUnlock = onUnlock,
+                lockState = lockState,
+                hideCursorWhenHidden = hideCursorWhenHidden,
+            )
         }
     }
 }

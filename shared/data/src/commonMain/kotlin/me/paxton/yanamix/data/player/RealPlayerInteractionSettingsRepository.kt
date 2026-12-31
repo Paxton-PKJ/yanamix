@@ -69,7 +69,9 @@ class RealPlayerInteractionSettingsRepository(
     override suspend fun updateConfig(
         transform: (PlayerInteractionConfig) -> PlayerInteractionConfig,
     ): PlayerInteractionConfig = writes.withLock {
-        transform(readConfig()).also { writeConfig(it) }
+        val normalized = transform(readConfig()).toDto().toDomain()
+        writeConfig(normalized)
+        normalized
     }
 
     private suspend fun writeConfig(config: PlayerInteractionConfig) {
@@ -99,6 +101,8 @@ private data class PlayerInteractionConfigDto(
     @SerialName("longPressSpeedEnabled") val longPressSpeedEnabled: Boolean = true,
     @SerialName("longPressSpeedMultiplier") val longPressSpeedMultiplier: Float = 2.0f,
     @SerialName("longPressSlideAdjustEnabled") val longPressSlideAdjustEnabled: Boolean = false,
+    @SerialName("desktopVolumePercent") val desktopVolumePercent: Int = 100,
+    @SerialName("desktopMuted") val desktopMuted: Boolean = false,
 )
 
 private fun PlayerInteractionConfigDto.toDomain() = PlayerInteractionConfig(
@@ -113,6 +117,8 @@ private fun PlayerInteractionConfigDto.toDomain() = PlayerInteractionConfig(
     longPressSpeedEnabled = longPressSpeedEnabled,
     longPressSpeedMultiplier = longPressSpeedMultiplier,
     longPressSlideAdjustEnabled = longPressSlideAdjustEnabled,
+    desktopVolumePercent = desktopVolumePercent.coerceIn(0, 100),
+    desktopMuted = desktopMuted,
 )
 
 private fun PlayerInteractionConfig.toDto() = PlayerInteractionConfigDto(
@@ -127,4 +133,6 @@ private fun PlayerInteractionConfig.toDto() = PlayerInteractionConfigDto(
     longPressSpeedEnabled = longPressSpeedEnabled,
     longPressSpeedMultiplier = longPressSpeedMultiplier,
     longPressSlideAdjustEnabled = longPressSlideAdjustEnabled,
+    desktopVolumePercent = desktopVolumePercent.coerceIn(0, 100),
+    desktopMuted = desktopMuted,
 )

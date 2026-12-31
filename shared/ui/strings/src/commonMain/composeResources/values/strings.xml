@@ -758,8 +758,10 @@
     <string name="player_stop">Stop</string>
     <string name="player_subtitle_track">Subtitles</string>
     <string name="player_subtitles_off">Subtitles off</string>
+    <string name="player_mute">Mute</string>
     <string name="player_unlock">Unlock</string>
     <string name="player_unlock_restore_failed">Unlocked, but the stats overlay could not be restored</string>
+    <string name="player_unmute">Unmute</string>
     <string name="player_video_track">Video track</string>
     <string name="player_volume">Volume</string>
     <string name="player_watched_badge">Watched</string>

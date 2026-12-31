@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -54,6 +55,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 // OverlayAutoHideDelay / OverlayFadeDuration 已上移到 PlayerSideActions.kt：锁定层的解除按钮需要复用
@@ -190,13 +192,24 @@ fun PlayerOverlayContent(
     // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
     // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
     batteryPercent: Int? = null,
+    // 桌面指针档位专用音量状态与回调（由 PlayerVolumeSupport 能力门控；Android/TV 与不支持后端保持 null）。
+    desktopVolumeState: PlayerVolumeState? = null,
+    onDesktopVolumeChange: ((Int) -> Unit)? = null,
+    onDesktopMuteToggle: (() -> Unit)? = null,
+    // 向宿主（桌面端表面）上报当前控件可见性状态，用于同步隐藏/恢复鼠标光标。
+    onVisibilityStateChange: ((OverlayVisibilityState) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // 锁定保留视频、字幕与弹幕：整棵 overlay（顶栏、信息簇、控件条、倍速列、手势 HUD、缓冲/加载提示，
     // 以及其中全部 Popup/下拉菜单）在此不再组合；锁前展开的菜单随之卸载，解锁后以默认（收起）状态重建。
     // 视频 surface 与弹幕 composable 不在这棵子树内——前者由平台内容原样挂载（组合调用点不变），
     // 后者继续绘制。解除按钮由 PlayerRoute 在更外层提供，不依赖本 overlay 是否组合。
-    if (pageLock.isLocked) return
+    if (pageLock.isLocked) {
+        LaunchedEffect(onVisibilityStateChange) {
+            onVisibilityStateChange?.invoke(OverlayVisibilityState.Visible)
+        }
+        return
+    }
 
     val strings = playerOverlayStrings()
     val inputProfile = LocalInputProfile.current
@@ -218,6 +231,8 @@ fun PlayerOverlayContent(
     // 倍速胶囊收起↔展开过渡进行中标记（B-Q10）：由 PlayerSpeedColumn 经 onTransitioningChange 回传。
     // 过渡期间与 speedWheelExpanded 同口径暂停自动隐藏，避免伸展动画中途被淡出打断。
     var speedTransitioning by remember { mutableStateOf(false) }
+    // 桌面音量滑块拖动中标记：拖动期间暂停自动隐藏，松手后恢复计时。
+    var volumeDragging by remember { mutableStateOf(false) }
 
     // 移动端（Touch）手势的瞬时 HUD 状态：activeGesture 标记当前拖动种类（决定显示哪个 HUD 及其对侧半屏
     // 位置）；seekPreview 承载水平拖动的目标/总时长/带符号增量预览。二者随拖动开始出现、抬指清空，不引入
@@ -245,10 +260,10 @@ fun PlayerOverlayContent(
     val haptic = LocalHapticFeedback.current
 
     // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
-    // 倍速轮盘展开（speedWheelExpanded）与菜单展开同口径：展开期间不自动隐藏，收起后恢复计时（Q6）。
-    LaunchedEffect(interactionVersion, state, menuExpanded, speedWheelExpanded, speedTransitioning) {
-        // 只有在播放中且没有弹出菜单 / 倍速轮盘 / 倍速过渡进行中时才自动隐藏控件（B-Q10）
-        if (state == PlayerState.Playing && !menuExpanded && !speedWheelExpanded && !speedTransitioning) {
+    // 倍速轮盘展开（speedWheelExpanded）、音量滑块拖动（volumeDragging）与菜单展开同口径：期间不自动隐藏，结束后恢复计时。
+    LaunchedEffect(interactionVersion, state, menuExpanded, speedWheelExpanded, speedTransitioning, volumeDragging) {
+        // 只有在播放中且没有弹出菜单 / 倍速轮盘 / 倍速过渡 / 音量拖动进行中时才自动隐藏控件（B-Q10）
+        if (state == PlayerState.Playing && !menuExpanded && !speedWheelExpanded && !speedTransitioning && !volumeDragging) {
             visibilityState = OverlayVisibilityState.Visible
             delay(OverlayAutoHideDelay)
             visibilityState = OverlayVisibilityState.FadingOut
@@ -259,6 +274,15 @@ fun PlayerOverlayContent(
         } else {
             // 非播放状态或菜单展开时始终显示控件
             visibilityState = OverlayVisibilityState.Visible
+        }
+    }
+
+    LaunchedEffect(visibilityState, onVisibilityStateChange) {
+        onVisibilityStateChange?.invoke(visibilityState)
+    }
+    DisposableEffect(onVisibilityStateChange) {
+        onDispose {
+            onVisibilityStateChange?.invoke(OverlayVisibilityState.Visible)
         }
     }
 
@@ -515,6 +539,23 @@ fun PlayerOverlayContent(
                     },
                     danmakuPanelContent = danmakuPanelContent,
                     danmakuIconState = danmakuIconState,
+                    desktopVolumeState = desktopVolumeState,
+                    onDesktopVolumeChange = onDesktopVolumeChange?.let { changeVolume ->
+                        { percent ->
+                            onUserInteraction()
+                            changeVolume(percent)
+                        }
+                    },
+                    onDesktopMuteToggle = onDesktopMuteToggle?.let { toggleMute ->
+                        {
+                            onUserInteraction()
+                            toggleMute()
+                        }
+                    },
+                    onVolumeDraggingChange = { dragging ->
+                        volumeDragging = dragging
+                        onUserInteraction()
+                    },
                     strings = strings,
                     contentColor = Color.White,
                     errorColor = MaterialTheme.colorScheme.error,

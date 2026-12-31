@@ -270,9 +270,11 @@ internal data class PlayerOverlayStrings(
     val nextEpisode: String,
     val episodeList: String,
     val watchedBadge: String,
-    // 移动端手势 HUD：亮度/音量条的图标语义标签（无障碍 contentDescription）。
+    // 移动端手势 HUD 与桌面音量控件的语义标签（工具提示与无障碍 contentDescription）。
     val brightness: String,
     val volume: String,
+    val mute: String,
+    val unmute: String,
     // 常驻倍速控件的无障碍标签：整列语义名 / 加速按钮 / 减速按钮。倍率数字本身语言中立（formatPlaybackSpeedPercent）。
     val playbackSpeed: String,
     val increaseSpeed: String,
@@ -307,6 +309,8 @@ internal fun playerOverlayStrings(): PlayerOverlayStrings {
         watchedBadge = appStringResource(AppStrings.player_watched_badge),
         brightness = appStringResource(AppStrings.player_brightness),
         volume = appStringResource(AppStrings.player_volume),
+        mute = appStringResource(AppStrings.player_mute),
+        unmute = appStringResource(AppStrings.player_unmute),
         playbackSpeed = appStringResource(AppStrings.player_playback_speed),
         increaseSpeed = appStringResource(AppStrings.player_increase_speed),
         decreaseSpeed = appStringResource(AppStrings.player_decrease_speed),

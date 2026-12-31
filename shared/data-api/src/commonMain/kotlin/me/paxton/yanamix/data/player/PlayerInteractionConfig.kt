@@ -43,4 +43,6 @@ data class PlayerInteractionConfig(
     val longPressSpeedEnabled: Boolean = true,
     val longPressSpeedMultiplier: Float = 2.0f,
     val longPressSlideAdjustEnabled: Boolean = false,
+    val desktopVolumePercent: Int = 100,
+    val desktopMuted: Boolean = false,
 )

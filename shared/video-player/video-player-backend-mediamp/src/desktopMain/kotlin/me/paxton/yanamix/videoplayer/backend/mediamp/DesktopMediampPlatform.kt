@@ -11,6 +11,10 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeDefaultPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMaxPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMinPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.MpvOption
 import me.paxton.yanamix.videoplayer.api.extractMpvOptionsForBackend
 import kotlinx.coroutines.flow.Flow
@@ -28,6 +32,7 @@ fun mediampMediaPlayerFactory(
     engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
     engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     logSink: MpvLogSink = MpvLogSink.Noop,
+    initialVolumeState: PlayerVolumeState? = null,
 ): MediaPlayerFactory {
     val osName = System.getProperty("os.name").orEmpty()
     return if ("windows" in osName.lowercase()) {
@@ -36,6 +41,7 @@ fun mediampMediaPlayerFactory(
             engineSettings = engineSettings,
             engineSettingsFlow = engineSettingsFlow,
             logSink = logSink,
+            initialVolumeState = initialVolumeState,
         )
     } else {
         // 本阶段仅接入 Windows（任务范围）；MediaMP 自身具备 macOS/Linux 后端，未来平台接入时
@@ -59,6 +65,7 @@ internal class WindowsMediampMediaPlayerFactory(
     private val engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
     private val engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     private val logSink: MpvLogSink = MpvLogSink.Noop,
+    private val initialVolumeState: PlayerVolumeState? = null,
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
 
@@ -67,8 +74,9 @@ internal class WindowsMediampMediaPlayerFactory(
         // MpvMediampPlayer 构造会加载 native runtime（零配置路径：首个实例创建时从 classpath 的
         // mediamp-mpv-runtime-windows-x64 jar 解包 DLL）并执行 mpv_create/initialize，
         // 属阻塞型初始化工作，切到 IO 线程避免卡住 Compose 主线程。
+        val customOptions = extractMpvOptionsForBackend(engineSettings.mpvOptionsText)
+        val effectiveInitialVolumeState = resolvedInitialVolumeState(initialVolumeState, customOptions)
         val mediampPlayer = withContext(Dispatchers.IO) {
-            val customOptions = extractMpvOptionsForBackend(engineSettings.mpvOptionsText)
             // hook 内只记录必需配置的 false 返回，不直接抛出：false 不会中止构造，需等构造返回、
             // 拿到 player 引用后再 close 并报错（见下方 requiredFailure 分支）。
             // 若 hook 自身抛 Throwable，则由上游 JvmMpvMediampPlayer 构造的 try/catch 关闭该实例句柄
@@ -95,6 +103,8 @@ internal class WindowsMediampMediaPlayerFactory(
                         requiredFailure = "MediaMP runtime rejected blend-subtitles=video."
                     }
                     applyCacheSettings(handle, cacheSettings, handle::option)
+                    // 持久化音量与静音：仅在用户自定义 mpv 参数未显式设置 volume/mute 时应用。
+                    applyInitialVolumeOptions(handle, initialVolumeState, customOptions)
                     // 用户有效项最后写入，覆盖上游默认与上面的项目必需项（含重复键原顺序）。
                     applyCustomMpvOptions(handle, customOptions)
                 },
@@ -121,6 +131,7 @@ internal class WindowsMediampMediaPlayerFactory(
                 (cacheSettings.storage as? PlayerCacheStorage.TempFile)?.fileSizeLimitBytes,
             diskCacheDir = cacheSettings.diskCacheDir,
             logSink = logSink,
+            initialVolumeState = effectiveInitialVolumeState,
         )
     }
 }
@@ -131,6 +142,67 @@ internal fun applyCustomMpvOptions(handle: MPVHandle, options: List<MpvOption>) 
             System.err.println("[Yanamix mediamp][warn] mpv rejected custom option ${option.name}=${option.value}; the option may require initialization-time configuration")
         }
     }
+}
+
+/**
+ * 计算创建播放器时应写入的初始音量/静音 mpv 选项。
+ *
+ * 若用户在自定义 `mpvOptionsText` 中已显式设置 `volume` 或 `mute`，则跳过对应持久化项，
+ * 保留用户的自定义 mpv 覆盖。
+ */
+internal fun initialVolumeMpvOptions(
+    initialVolumeState: PlayerVolumeState?,
+    customOptions: List<MpvOption>,
+): List<MpvOption> {
+    if (initialVolumeState == null) return emptyList()
+    val customKeys = customOptions.mapTo(HashSet()) { it.name }
+    return buildList {
+        if ("volume" !in customKeys) {
+            val clamped = initialVolumeState.volumePercent.coerceIn(PlayerVolumeMinPercent, PlayerVolumeMaxPercent)
+            add(MpvOption("volume", clamped.toString()))
+        }
+        if ("mute" !in customKeys) {
+            add(MpvOption("mute", if (initialVolumeState.isMuted) "yes" else "no"))
+        }
+    }
+}
+
+internal fun applyInitialVolumeOptions(
+    handle: MPVHandle,
+    initialVolumeState: PlayerVolumeState?,
+    customOptions: List<MpvOption>,
+) {
+    initialVolumeMpvOptions(initialVolumeState, customOptions).forEach { option ->
+        if (!handle.option(option.name, option.value)) {
+            System.err.println("[Yanamix mediamp][warn] mpv rejected initial audio option ${option.name}=${option.value}")
+        }
+    }
+}
+
+/**
+ * 解析播放器创建时的有效初始音量与静音状态：以持久化值为基础，若自定义 `mpvOptionsText`
+ * 覆盖了 `volume` 或 `mute` 则采用最后一条有效自定义值，避免在构造期读取 native handle 属性。
+ */
+internal fun resolvedInitialVolumeState(
+    initialVolumeState: PlayerVolumeState?,
+    customOptions: List<MpvOption>,
+): PlayerVolumeState {
+    var volume = (initialVolumeState?.volumePercent ?: PlayerVolumeDefaultPercent)
+        .coerceIn(PlayerVolumeMinPercent, PlayerVolumeMaxPercent)
+    var muted = initialVolumeState?.isMuted ?: false
+    customOptions.forEach { option ->
+        when (option.name) {
+            "volume" -> option.value.trim().toDoubleOrNull()?.let { parsed ->
+                volume = kotlin.math.round(parsed).toInt()
+                    .coerceIn(PlayerVolumeMinPercent, PlayerVolumeMaxPercent)
+            }
+            "mute" -> when (option.value.trim().lowercase()) {
+                "yes", "true", "1" -> muted = true
+                "no", "false", "0" -> muted = false
+            }
+        }
+    }
+    return PlayerVolumeState(volumePercent = volume, isMuted = muted)
 }
 
 /**

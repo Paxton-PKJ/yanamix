@@ -1,10 +1,12 @@
 package me.paxton.yanamix.player
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
+import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
@@ -12,6 +14,9 @@ import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMaxPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeMinPercent
+import me.paxton.yanamix.videoplayer.api.PlayerVolumeState
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import me.paxton.yanamix.videoplayer.backend.mediamp.mediampMediaPlayerFactory
 import org.koin.core.module.Module
@@ -19,7 +24,7 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 
 /**
- * 桌面 MediaMP 工厂：每次 [createPlayer]（即每次进入播放页）读取当前缓存及引擎配置。
+ * 桌面 MediaMP 工厂：每次 [createPlayer]（即每次进入播放页）读取当前缓存、引擎及桌面音频配置。
  * 构造期选项在下次创建播放器时生效，已有播放器保留自己的配置快照；引擎设置流仍交给
  * MediaMP 处理可运行期更新的增强设置。[capabilities] 始终来自同一桌面 MediaMP 平台工厂。
  */
@@ -28,19 +33,39 @@ class SettingsDrivenMediaPlayerFactory(
     private val engineSettingsRepository: PlayerEngineSettingsRepository,
     private val diskCacheDir: String,
     private val logSink: MpvLogSink,
-    private val mediampFactoryFor: (PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>, MpvLogSink) -> MediaPlayerFactory,
+    private val mediampFactoryFor: (PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>, MpvLogSink, PlayerVolumeState?) -> MediaPlayerFactory,
+    private val interactionSettingsRepository: PlayerInteractionSettingsRepository? = null,
 ) : MediaPlayerFactory {
     override val capabilities: PlayerCapabilities
         // capabilities 与缓存配置无关（前者是编解码/事件能力），故这里用默认缓存设置构造即可。
         get() = factoryFor(defaultCacheSettings()).capabilities
 
     override suspend fun createPlayer(): MediaPlayer =
-        factoryFor(currentCacheSettings(), currentEngineSettings()).createPlayer()
+        factoryFor(
+            cacheSettings = currentCacheSettings(),
+            engineSettings = currentEngineSettings(),
+            initialVolumeState = currentInitialVolumeState(),
+        ).createPlayer()
 
     private suspend fun currentCacheSettings(): PlayerCacheSettings =
         cacheSettingsFrom(cacheRepository.getConfig())
 
     private suspend fun currentEngineSettings(): PlayerEngineSettings = engineSettingsRepository.getSettings()
+
+    private suspend fun currentInitialVolumeState(): PlayerVolumeState? {
+        val repository = interactionSettingsRepository ?: return null
+        return try {
+            val config = repository.getConfig()
+            PlayerVolumeState(
+                volumePercent = config.desktopVolumePercent.coerceIn(PlayerVolumeMinPercent, PlayerVolumeMaxPercent),
+                isMuted = config.desktopMuted,
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     private fun defaultCacheSettings(): PlayerCacheSettings =
         cacheSettingsFrom(PlayerCacheOptions.Desktop.defaults)
@@ -67,16 +92,21 @@ class SettingsDrivenMediaPlayerFactory(
     private fun factoryFor(
         cacheSettings: PlayerCacheSettings,
         engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
+        initialVolumeState: PlayerVolumeState? = null,
     ): MediaPlayerFactory = mediampFactoryFor(
-        cacheSettings, engineSettings, engineSettingsRepository.observeSettings(), logSink,
+        cacheSettings,
+        engineSettings,
+        engineSettingsRepository.observeSettings(),
+        logSink,
+        initialVolumeState,
     )
 }
 
 internal fun settingsDrivenMediaPlayerModule(
     diskCacheDir: String,
     logSink: MpvLogSink,
-    mediampFactoryFor: (PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>, MpvLogSink) -> MediaPlayerFactory =
-        { cache, engine, flow, sink -> mediampMediaPlayerFactory(cache, engine, flow, sink) },
+    mediampFactoryFor: (PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>, MpvLogSink, PlayerVolumeState?) -> MediaPlayerFactory =
+        { cache, engine, flow, sink, volume -> mediampMediaPlayerFactory(cache, engine, flow, sink, volume) },
 ): Module = module {
     single {
         SettingsDrivenMediaPlayerFactory(
@@ -85,6 +115,7 @@ internal fun settingsDrivenMediaPlayerModule(
             diskCacheDir = diskCacheDir,
             mediampFactoryFor = mediampFactoryFor,
             logSink = logSink,
+            interactionSettingsRepository = getOrNull<PlayerInteractionSettingsRepository>(),
         )
     } bind MediaPlayerFactory::class
 }

@@ -62,6 +62,8 @@ fun PlayerPageLockOverlay(
     onUnlock: () -> Unit,
     lockState: PlayerPageLockState,
     modifier: Modifier = Modifier,
+    hideCursorWhenHidden: Boolean = false,
+    onVisibilityStateChange: ((OverlayVisibilityState) -> Unit)? = null,
 ) {
     val unlockLabel = appStringResource(AppStrings.player_unlock)
     val focusRequester = remember { FocusRequester() }
@@ -83,10 +85,18 @@ fun PlayerPageLockOverlay(
     }
 
     // 隐藏时按钮不组合，焦点自然不在它上面：显式清掉标记，使 App 根键门控在隐藏态消费 Enter/Space（不穿透、
-    // 也不误解锁），而不是读到已卸载按钮的过期焦点。
-    LaunchedEffect(visibility) {
+    // 也不误解锁），而不是读到已卸载按钮的过期焦点。同时把可见性同步回 lockState 与回调，供桌面端同步隐藏光标。
+    LaunchedEffect(visibility, lockState, onVisibilityStateChange) {
+        lockState.overlayVisibilityState = visibility
+        onVisibilityStateChange?.invoke(visibility)
         if (visibility == OverlayVisibilityState.Hidden) {
             lockState.isUnlockFocused = false
+        }
+    }
+    DisposableEffect(lockState, onVisibilityStateChange) {
+        onDispose {
+            lockState.overlayVisibilityState = OverlayVisibilityState.Visible
+            onVisibilityStateChange?.invoke(OverlayVisibilityState.Visible)
         }
     }
 
@@ -129,6 +139,7 @@ fun PlayerPageLockOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .desktopCursorHidden(hideCursorWhenHidden && visibility == OverlayVisibilityState.Hidden)
             // 活动观察器：只观察、不消费，保证可见按钮的正常点击不被提前吞掉。哪些指针事件算「真实活动」的
             // 判据与坑见下方 event 处理处。
             .pointerInput(Unit) {
