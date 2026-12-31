@@ -1,0 +1,26 @@
+-- 为 CachedPersonDetail 补独立持久化保护引用索引表（schema 13 → 14）。
+--
+-- 本迁移仅以增量方式建表、建索引与建兼容删除触发器（兼容 SQLite 3.9.2+ / Android API 24+，
+-- 不使用 JSON1 或 ON CONFLICT DO NOTHING），不改写既有 CachedPersonDetail 行；
+-- 存量人物详情行的引用在 MediaCacheWrites 的按 scope 惰性反连接回填中一次性补齐。
+CREATE TABLE CachedPersonDetailRef (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    ref_media_id TEXT NOT NULL,
+    ref_kind TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, person_id, ref_media_id, ref_kind, payload_version)
+);
+
+CREATE INDEX CachedPersonDetailRef_scope_version_kind_ref_idx
+ON CachedPersonDetailRef(server_id, user_id, payload_version, ref_kind, ref_media_id);
+
+CREATE TRIGGER CachedPersonDetail_after_delete_cleanup_refs
+AFTER DELETE ON CachedPersonDetail
+BEGIN
+    DELETE FROM CachedPersonDetailRef
+    WHERE server_id = old.server_id
+      AND user_id = old.user_id
+      AND person_id = old.person_id;
+END;

@@ -210,10 +210,10 @@ class SettingsRepositoryTest {
         val raw = "{corrupt json"
         store.writeString(SettingsRepository.KeyCrossServerRecommendationPreferences, raw)
         store.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.High.name)
-        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val logs = mutableListOf<Triple<LogLevel, String, Throwable?>>()
         val logger = object : AppLogger {
             override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-                logs += level to cause
+                logs += Triple(level, tag, cause)
             }
         }
 
@@ -228,7 +228,8 @@ class SettingsRepositoryTest {
         assertEquals(raw, store.readString(SettingsRepository.KeyCrossServerRecommendationPreferences))
         assertEquals(1, logs.size)
         assertEquals(LogLevel.Warning, logs.single().first)
-        assertTrue(logs.single().second is SerializationException)
+        assertEquals("SettingsRepository", logs.single().second)
+        assertTrue(logs.single().third is SerializationException)
     }
 
     @Test
@@ -237,10 +238,10 @@ class SettingsRepositoryTest {
         val raw = """{"mode":"UNKNOWN_MODE"}"""
         store.writeString(SettingsRepository.KeyCrossServerRecommendationPreferences, raw)
         store.writeString(SettingsRepository.KeyMediaImageQuality, MediaImageQuality.High.name)
-        val logs = mutableListOf<Pair<LogLevel, Throwable?>>()
+        val logs = mutableListOf<Triple<LogLevel, String, Throwable?>>()
         val logger = object : AppLogger {
             override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) {
-                logs += level to cause
+                logs += Triple(level, tag, cause)
             }
         }
 
@@ -255,7 +256,8 @@ class SettingsRepositoryTest {
         assertEquals(raw, store.readString(SettingsRepository.KeyCrossServerRecommendationPreferences))
         assertEquals(1, logs.size)
         assertEquals(LogLevel.Warning, logs.single().first)
-        assertTrue(logs.single().second is IllegalArgumentException)
+        assertEquals("SettingsRepository", logs.single().second)
+        assertTrue(logs.single().third is IllegalArgumentException)
     }
 
     private class MemorySettingsStore : SettingsStore {

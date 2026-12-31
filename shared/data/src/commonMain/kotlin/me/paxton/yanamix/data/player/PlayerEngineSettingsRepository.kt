@@ -11,12 +11,6 @@ import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
-interface PlayerEngineSettingsRepository {
-    suspend fun getSettings(): PlayerEngineSettings
-    suspend fun setSettings(settings: PlayerEngineSettings)
-    fun observeSettings(): Flow<PlayerEngineSettings>
-}
-
 class RealPlayerEngineSettingsRepository(
     private val settingsStore: SettingsStore,
 ) : PlayerEngineSettingsRepository {

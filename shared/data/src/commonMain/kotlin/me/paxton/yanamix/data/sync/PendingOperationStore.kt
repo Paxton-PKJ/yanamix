@@ -33,43 +33,12 @@ import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 
-enum class PendingOperationKind {
-    SetFavorite,
-    SetWatched,
-    SetProgress,
-    ReportStop,
-}
-
-enum class PendingOperationState {
-    Pending,
-    InFlight,
-    Failed,
-}
-
 data class PendingOperationInput(
     val serverId: String,
     val userId: String,
     val entityId: String,
     val kind: PendingOperationKind,
     val payload: String,
-)
-
-data class PendingOperationRecord(
-    val id: Long,
-    val serverId: String,
-    val userId: String,
-    val entityId: String,
-    val kind: PendingOperationKind,
-    val payload: String,
-    val coalesceKey: String,
-    val state: PendingOperationState,
-    val createdAtEpochMs: Long,
-    val updatedAtEpochMs: Long,
-    val attemptCount: Long,
-    val nextAttemptAtEpochMs: Long?,
-    val responseReceivedAtEpochMs: Long?,
-    val lastErrorKind: String?,
-    val lastErrorDetail: String?,
 )
 
 sealed class PendingOperationDisposition {
@@ -119,7 +88,7 @@ class PendingOperationStore(
      */
     private val storageContext: CoroutineContext = EmptyCoroutineContext,
     private val sqlCacheLifecycle: SqlCacheLifecycle? = null,
-) {
+) : FailedOperationsStore {
     private val membershipStore = MediaMembershipStore(cache)
     private val writeMutex = Mutex()
     private val bucketRegistryMutex = Mutex()
@@ -167,7 +136,7 @@ class PendingOperationStore(
     val enqueueEvents: Flow<Unit> = changeChannel.receiveAsFlow()
 
     /** Emits durable queue state changes for UI projections; it does not wake the synchronizer. */
-    val stateChanges: SharedFlow<Unit> = stateChangeFlow.asSharedFlow()
+    override val stateChanges: SharedFlow<Unit> = stateChangeFlow.asSharedFlow()
 
     /**
      * P5p.5b（ADR-0069 §4.5 v1.34）：集摘要派生钩子。`writeCachedItems` 等条目写入路径在
@@ -915,6 +884,14 @@ class PendingOperationStore(
         }
     }
 
+    override suspend fun retryFailedOperation(id: Long) {
+        retryFailed(id)
+    }
+
+    override suspend fun discardFailedOperation(id: Long) {
+        discardFailed(id)
+    }
+
     /** Explicitly discard one Failed row; no automatic caller uses this command. */
     suspend fun discardFailed(id: Long): Boolean = writeMutex.withLock {
         withContext(storageContext) {
@@ -1066,7 +1043,7 @@ class PendingOperationStore(
             }
         }
 
-    suspend fun failedOperations(): List<PendingOperationRecord> = writeMutex.withLock {
+    override suspend fun failedOperations(): List<PendingOperationRecord> = writeMutex.withLock {
         withContext(storageContext) {
             cache.pendingOperationQueries.selectFailed().executeAsList().map(PendingOperation::toRecord)
         }

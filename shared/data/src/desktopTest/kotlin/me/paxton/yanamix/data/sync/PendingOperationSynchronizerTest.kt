@@ -1,5 +1,9 @@
 package me.paxton.yanamix.data.sync
 
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -219,6 +223,409 @@ class PendingOperationSynchronizerTest {
         assertTrue(store.pendingOperations().isEmpty(), "唤醒到期后队列必须排空")
         synchronizer.stop()
         syncScope.cancel()
+    }
+
+    @Test
+    fun startEntersWakeupsLoopWhenRecoverInFlightThrows() = runTest {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(delegate)
+        var failNextExecute = false
+        val driver = object : SqlDriver by delegate {
+            override fun execute(
+                identifier: Int?,
+                sql: String,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<Long> {
+                if (failNextExecute) {
+                    failNextExecute = false
+                    throw IllegalStateException("transient recoverInFlight failure")
+                }
+                return delegate.execute(identifier, sql, parameters, binders)
+            }
+        }
+        val store = PendingOperationStore(YanamixCache(driver), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-1", PendingOperationKind.SetFavorite, "true"))
+
+        val datasource = MultiServerDatasource()
+        val logger = RecordingLogger()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            logger = logger,
+        )
+
+        failNextExecute = true
+        synchronizer.start()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            logger.entries.any { entry ->
+                entry.level == LogLevel.Warning &&
+                    entry.tag == "PendingOperationSynchronizer" &&
+                    entry.message.contains("recoverInFlight")
+            },
+            "Startup recovery failure in recoverInFlight must be logged.",
+        )
+        assertEquals(1, datasource.favoriteCalls["server-1"], "Consumer loop must start and drain persisted operations.")
+        assertTrue(store.pendingOperations().isEmpty())
+
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-2", PendingOperationKind.SetFavorite, "false"))
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, datasource.favoriteCalls["server-1"], "Consumer loop must keep processing new enqueues.")
+
+        synchronizer.stop()
+        syncScope.cancel()
+        delegate.close()
+    }
+
+    @Test
+    fun startEntersWakeupsLoopWhenRestoreBlockedServersAndRescheduleDeferredRetriesThrow() = runTest {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(delegate)
+        var remainingQueryFailures = 0
+        val driver = object : SqlDriver by delegate {
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                if (remainingQueryFailures > 0) {
+                    remainingQueryFailures--
+                    throw IllegalStateException("transient startup query failure")
+                }
+                return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+        val store = PendingOperationStore(YanamixCache(driver), clock = { 1_000L })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-3", PendingOperationKind.SetFavorite, "true"))
+
+        val datasource = MultiServerDatasource()
+        val logger = RecordingLogger()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            logger = logger,
+        )
+
+        remainingQueryFailures = 3
+        synchronizer.start()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("recoverInFlight") },
+            "Startup recovery failure in recoverInFlight must be logged.",
+        )
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("restoreBlockedServers") },
+            "Startup recovery failure in restoreBlockedServers must be logged.",
+        )
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("rescheduleDeferredRetries") },
+            "Startup recovery failure in rescheduleDeferredRetries must be logged.",
+        )
+        assertEquals(1, datasource.favoriteCalls["server-1"], "Consumer loop must still start and drain operations.")
+        assertTrue(store.pendingOperations().isEmpty())
+
+        synchronizer.stop()
+        syncScope.cancel()
+        delegate.close()
+    }
+
+    @Test
+    fun startReschedulesDeferredRetriesOnInitialWakeupWhenStartupStepFails() = runTest {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(delegate)
+        var failOnQueryNumber = -1
+        var queryCount = 0
+        val driver = object : SqlDriver by delegate {
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                queryCount++
+                if (queryCount == failOnQueryNumber) {
+                    throw IllegalStateException("transient rescheduleDeferredRetries failure")
+                }
+                return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+        var now = 1_000L
+        val store = PendingOperationStore(YanamixCache(driver), clock = { now })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-deferred-1", PendingOperationKind.SetFavorite, "true"))
+        val id = store.pendingOperations().single().id
+        store.markInFlight(id)
+        store.markRetry(id, nextAttemptAtEpochMs = 31_000L, errorKind = "NetworkFailure", errorDetail = "fixture")
+
+        val datasource = MultiServerDatasource()
+        val logger = RecordingLogger()
+        val recordedDelays = mutableListOf<kotlin.time.Duration>()
+        val gate = CompletableDeferred<Unit>()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { now },
+            backoffDelay = { duration -> recordedDelays += duration; gate.await() },
+            logger = logger,
+        )
+
+        // During start(): query 1 = recoverInFlight (selectInFlight), query 2 = countPending,
+        // query 3 = restoreBlockedServers (selectPending), query 4 = rescheduleDeferredRetries (selectPending).
+        queryCount = 0
+        failOnQueryNumber = 4
+        synchronizer.start()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("rescheduleDeferredRetries") },
+            "Startup failure in rescheduleDeferredRetries must be logged.",
+        )
+        assertNull(datasource.favoriteCalls["server-1"], "Deferred row must not be sent before nextAttemptAtEpochMs.")
+        assertEquals(
+            listOf(30.seconds),
+            recordedDelays,
+            "Initial wakeup must recover and reschedule the persisted 30s deferred retry.",
+        )
+
+        now = 31_000L
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, datasource.favoriteCalls["server-1"], "Rescheduled deferred retry must drain once due.")
+        assertTrue(store.pendingOperations().isEmpty())
+
+        synchronizer.stop()
+        syncScope.cancel()
+        delegate.close()
+    }
+
+    @Test
+    fun rescheduleDeferredRetriesBacksOffAndRecoversAcrossConsecutiveFailuresWithoutStalling() = runTest {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(delegate)
+        var failPendingQueries = false
+        val driver = object : SqlDriver by delegate {
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                if (failPendingQueries && sql.contains("state = 'Pending'")) {
+                    throw IllegalStateException("persistent transient storage failure")
+                }
+                return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+        var now = 1_000L
+        val store = PendingOperationStore(YanamixCache(driver), clock = { now })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-deferred-backoff", PendingOperationKind.SetFavorite, "true"))
+        val id = store.pendingOperations().single().id
+        store.markInFlight(id)
+        store.markRetry(id, nextAttemptAtEpochMs = 31_000L, errorKind = "NetworkFailure", errorDetail = "fixture")
+
+        val datasource = MultiServerDatasource()
+        val logger = RecordingLogger()
+        val recordedDelays = mutableListOf<kotlin.time.Duration>()
+        val gates = mutableListOf<CompletableDeferred<Unit>>()
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { now },
+            backoffDelay = { duration ->
+                recordedDelays += duration
+                val gate = CompletableDeferred<Unit>()
+                gates += gate
+                gate.await()
+            },
+            logger = logger,
+        )
+
+        // Storage fails throughout startup and initial wakeups; recovery must deduplicate into a single
+        // attempt-1 backoff (2s) without stalling.
+        failPendingQueries = true
+        synchronizer.start()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(
+            listOf(2.seconds),
+            recordedDelays,
+            "Failed delayed-retry recovery on initial wakeups must schedule a single attempt 1 backoff (2s).",
+        )
+        assertNull(datasource.favoriteCalls["server-1"])
+
+        // Storage is still failing when attempt 1 wakes up: wakeup immediately fails again on
+        // UnconfinedTestDispatcher, verifying recoveryWakeupScheduled was cleared before wakeups.send(Unit)
+        // and attempt 2 (4s) is scheduled.
+        now = 3_000L
+        gates[0].complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(
+            listOf(2.seconds, 4.seconds),
+            recordedDelays,
+            "Consecutive recovery failure must schedule attempt 2 backoff (4s) without dropping the timer.",
+        )
+        assertNull(datasource.favoriteCalls["server-1"])
+
+        // Storage recovers before attempt 2 wakes up: remaining delay is 31_000 - 7_000 = 24s.
+        failPendingQueries = false
+        now = 7_000L
+        gates[1].complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(
+            listOf(2.seconds, 4.seconds, 24.seconds),
+            recordedDelays,
+            "Recovered wakeup must reschedule the persisted operation for its remaining 24s backoff.",
+        )
+        assertNull(datasource.favoriteCalls["server-1"], "Operation must still wait until nextAttemptAtEpochMs.")
+
+        // Complete the rescheduled 24s gate at 31_000L: operation must drain and queue must empty.
+        now = 31_000L
+        gates[2].complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, datasource.favoriteCalls["server-1"], "Queue must not stall after delayed-retry recovery failures.")
+        assertTrue(store.pendingOperations().isEmpty())
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("rescheduleDeferredRetries") },
+            "Startup rescheduleDeferredRetries failure must be logged.",
+        )
+        assertTrue(
+            logger.entries.any { it.level == LogLevel.Warning && it.message.contains("attempt=1") },
+            "Scheduled recovery wakeup must be logged.",
+        )
+
+        synchronizer.stop()
+        syncScope.cancel()
+        delegate.close()
+    }
+
+    @Test
+    fun rescheduleDeferredRetriesCancelsPendingRecoveryWakeupWhenEarlyWakeupSucceeds() = runTest {
+        val delegate = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(delegate)
+        var failPendingQueries = false
+        val driver = object : SqlDriver by delegate {
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                if (failPendingQueries && sql.contains("state = 'Pending'")) {
+                    throw IllegalStateException("transient storage failure")
+                }
+                return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+        var now = 1_000L
+        val store = PendingOperationStore(YanamixCache(driver), clock = { now })
+        val settings = MemorySettingsStore()
+        val tokens = MemoryTokenStore()
+        seedSessions(settings, tokens, onlyServer1 = true)
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-deferred-early", PendingOperationKind.SetFavorite, "true"))
+        val id = store.pendingOperations().single().id
+        store.markInFlight(id)
+        store.markRetry(id, nextAttemptAtEpochMs = 31_000L, errorKind = "NetworkFailure", errorDetail = "fixture")
+
+        val datasource = MultiServerDatasource()
+        val recordedDelays = mutableListOf<kotlin.time.Duration>()
+        val gates = mutableListOf<CompletableDeferred<Unit>>()
+        var recoveryTimerCancelled = false
+        val syncScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val synchronizer = PendingOperationSynchronizer(
+            store = store,
+            datasource = datasource,
+            settingsStore = settings,
+            tokenStore = tokens,
+            networkMonitor = ControlledNetworkMonitor(online = true),
+            scope = syncScope,
+            clock = { now },
+            backoffDelay = { duration ->
+                recordedDelays += duration
+                val index = gates.size
+                val gate = CompletableDeferred<Unit>()
+                gates += gate
+                try {
+                    gate.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (index == 0) recoveryTimerCancelled = true
+                    throw e
+                }
+            },
+        )
+
+        // Storage fails during startup and initial wakeups, scheduling the 2s recovery wakeup.
+        failPendingQueries = true
+        synchronizer.start()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf(2.seconds), recordedDelays, "Pending recovery wakeup (2s) must be scheduled.")
+
+        // Storage recovers and an unrelated enqueue arrives early while the recovery timer is still waiting.
+        failPendingQueries = false
+        store.enqueue(PendingOperationInput("server-1", "user-1", "media-immediate", PendingOperationKind.SetFavorite, "false"))
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(recoveryTimerCancelled, "Pending recovery wakeup must be cancelled once an early wakeup succeeds.")
+        assertEquals(1, datasource.favoriteCalls["server-1"], "Immediate enqueued operation must drain right away.")
+        assertEquals(
+            listOf(2.seconds, 30.seconds),
+            recordedDelays,
+            "Early wakeup must reschedule the deferred retry once without duplicating timers.",
+        )
+
+        now = 31_000L
+        gates[1].complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(2, datasource.favoriteCalls["server-1"], "Deferred operation must drain once due.")
+        assertTrue(store.pendingOperations().isEmpty())
+
+        synchronizer.stop()
+        syncScope.cancel()
+        delegate.close()
     }
 
     /** P5o.5b 护栏 a：已到期的行不排唤醒——启动那一发 wakeup 直接排空它们。 */
@@ -1001,7 +1408,8 @@ class PendingOperationSynchronizerTest {
         synchronizer.drainOnce()
         val afterTransient = store.pendingOperations().single()
         assertEquals("ResponseFailure", afterTransient.lastErrorKind)
-        assertTrue(afterTransient.nextAttemptAtEpochMs != null && afterTransient.nextAttemptAtEpochMs > 1_000L)
+        val nextAttemptAtEpochMs = afterTransient.nextAttemptAtEpochMs
+        assertTrue(nextAttemptAtEpochMs != null && nextAttemptAtEpochMs > 1_000L)
 
         // 401 blocks server until session updated.
         val database2 = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)

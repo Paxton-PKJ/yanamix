@@ -4,14 +4,18 @@ import me.paxton.yanamix.data.cache.ItemCacheSource
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -167,7 +171,15 @@ class CachingMediaRepository internal constructor(
     internal suspend fun synchronizeLibraryMembership(serverId: ServerId): DomainResult<Unit> =
         membership.synchronizeLibraryMembership(serverId)
 
-    internal fun onSessionUpdated(serverId: ServerId) = membership.onSessionUpdated(serverId)
+    internal fun onSessionUpdated(serverId: ServerId) {
+        evictSearchFilterOptions(serverId)
+        membership.onSessionUpdated(serverId)
+    }
+
+    private val filterOptionsMutex = Mutex()
+    private val filterOptionsCache = mutableMapOf<FilterOptionsCacheKey, CachedFilterOptions>()
+    private val inFlightFilterOptions = mutableMapOf<FilterOptionsCacheKey, InFlightFilterOptions>()
+    private val filterOptionsServerGeneration = mutableMapOf<ServerId, Long>()
 
     private data class ServerSessionIdentityState(
         var activeDigest: SessionDigest? = null,
@@ -1363,18 +1375,152 @@ class CachingMediaRepository internal constructor(
         }
     }
 
-    override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> = withStorageErrorMapping(storageContext) {
-        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        val expectedFingerprint = session.fingerprint()
-        val result = datasource.searchFilterOptions(session, query)
-        if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
-            return@withStorageErrorMapping supersededSessionFailure("Search filter options were superseded by a session change.")
+    override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+        withStorageErrorMapping(storageContext) {
+            loadSearchFilterOptions(query)
         }
-        when (result) {
-            is DatasourceResult.Success -> DomainResult.Success(result.value)
-            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+
+    private suspend fun loadSearchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> {
+        val initialSession = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        val expectedFingerprint = initialSession.fingerprint()
+        var currentSession = initialSession
+        while (true) {
+            val key = FilterOptionsCacheKey(
+                scope = CacheScope(query.serverId, currentSession.user.id),
+                sessionFingerprint = expectedFingerprint,
+            )
+            val (cached, entry, isProducer) = filterOptionsMutex.withLock {
+                val existing = filterOptionsCache[key]
+                if (existing != null && !isStale(existing.cachedAtEpochMs, cacheMaxAgeMs)) {
+                    Triple(existing.value, null, false)
+                } else {
+                    if (existing != null) {
+                        filterOptionsCache.remove(key)
+                    }
+                    val currentInFlight = inFlightFilterOptions[key]
+                    if (currentInFlight != null) {
+                        Triple(null, currentInFlight, false)
+                    } else {
+                        val generation = filterOptionsServerGeneration[query.serverId] ?: 0L
+                        val created = InFlightFilterOptions(generation = generation)
+                        inFlightFilterOptions[key] = created
+                        Triple(null, created, true)
+                    }
+                }
+            }
+            if (cached != null) {
+                return DomainResult.Success(cached)
+            }
+            val inFlight = checkNotNull(entry)
+            if (isProducer) {
+                try {
+                    val dsResult = datasource.searchFilterOptions(currentSession, query)
+                    val result = if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+                        supersededSessionFailure("Search filter options were superseded by a session change.")
+                    } else {
+                        when (dsResult) {
+                            is DatasourceResult.Success -> DomainResult.Success(dsResult.value)
+                            is DatasourceResult.Failure -> DomainResult.Failure(dsResult.error.toDomainError())
+                        }
+                    }
+                    withContext(NonCancellable) {
+                        filterOptionsMutex.withLock {
+                            if (inFlightFilterOptions[key] === inFlight) {
+                                inFlightFilterOptions.remove(key)
+                            }
+                            val currentGeneration = filterOptionsServerGeneration[query.serverId] ?: 0L
+                            if (result is DomainResult.Success && currentGeneration == inFlight.generation) {
+                                filterOptionsCache[key] = CachedFilterOptions(
+                                    value = result.value,
+                                    cachedAtEpochMs = clock(),
+                                )
+                            }
+                        }
+                        inFlight.result.complete(result)
+                    }
+                    return result
+                } catch (error: CancellationException) {
+                    withContext(NonCancellable) {
+                        filterOptionsMutex.withLock {
+                            if (inFlightFilterOptions[key] === inFlight) {
+                                inFlightFilterOptions.remove(key)
+                            }
+                        }
+                        inFlight.result.cancel(error)
+                    }
+                    throw error
+                } catch (error: Throwable) {
+                    withContext(NonCancellable) {
+                        filterOptionsMutex.withLock {
+                            if (inFlightFilterOptions[key] === inFlight) {
+                                inFlightFilterOptions.remove(key)
+                            }
+                        }
+                        inFlight.result.completeExceptionally(error)
+                    }
+                    throw error
+                }
+            } else {
+                try {
+                    val result = inFlight.result.await()
+                    if (readSession(query.serverId)?.fingerprint() != expectedFingerprint) {
+                        return supersededSessionFailure("Search filter options were superseded by a session change.")
+                    }
+                    return result
+                } catch (error: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw error
+                    val refreshedSession = readSession(query.serverId)
+                    if (refreshedSession == null || refreshedSession.fingerprint() != expectedFingerprint) {
+                        return supersededSessionFailure("Search filter options were superseded by a session change.")
+                    }
+                    currentSession = refreshedSession
+                }
+            }
         }
     }
+
+    private fun evictSearchFilterOptions(serverId: ServerId) {
+        if (filterOptionsMutex.tryLock()) {
+            try {
+                evictSearchFilterOptionsLocked(serverId)
+            } finally {
+                filterOptionsMutex.unlock()
+            }
+        } else {
+            refreshScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                filterOptionsMutex.withLock {
+                    evictSearchFilterOptionsLocked(serverId)
+                }
+            }
+        }
+    }
+
+    private fun evictSearchFilterOptionsLocked(serverId: ServerId) {
+        filterOptionsServerGeneration[serverId] = (filterOptionsServerGeneration[serverId] ?: 0L) + 1L
+        filterOptionsCache.keys.removeAll { it.scope.serverId == serverId }
+        val evictedInFlight = inFlightFilterOptions.entries
+            .filter { it.key.scope.serverId == serverId }
+            .map { it.key to it.value }
+        evictedInFlight.forEach { (key, entry) ->
+            inFlightFilterOptions.remove(key)
+            entry.result.cancel(CancellationException("Session updated for server ${serverId.value}"))
+        }
+    }
+
+    private data class FilterOptionsCacheKey(
+        val scope: CacheScope,
+        val sessionFingerprint: SessionFingerprint,
+    )
+
+    private data class CachedFilterOptions(
+        val value: SearchFilterOptions,
+        val cachedAtEpochMs: Long,
+    )
+
+    private class InFlightFilterOptions(
+        val generation: Long,
+        val result: CompletableDeferred<DomainResult<SearchFilterOptions>> = CompletableDeferred(),
+    )
 
     /**
      * 详情仍是**每次进入都回源**的端点（ADR-0056 沿用 ADR-0041 的实时语义，不设新鲜窗口、不做 SWR）。

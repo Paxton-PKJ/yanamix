@@ -13,5 +13,10 @@ kotlin {
                 implementation(libs.jna.platform)
             }
         }
+        getByName("desktopTest") {
+            dependencies {
+                implementation(libs.kotlinx.coroutines.test)
+            }
+        }
     }
 }

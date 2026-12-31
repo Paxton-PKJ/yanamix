@@ -80,6 +80,7 @@ kotlin {
         commonTest.dependencies {
             implementation(projects.shared.dataTesting)
             implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
+            implementation(libs.ktor.client.mock)
             implementation(libs.kotlinx.coroutines.test)
         }
 
