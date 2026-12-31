@@ -14,7 +14,6 @@ import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
 import me.paxton.yanamix.data.cache.CachedMediaAggregateVersion
 import me.paxton.yanamix.data.cache.CachedMediaItemContribution
-import me.paxton.yanamix.data.cache.CachedMediaUserState
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CachedPersonListPayload
 import me.paxton.yanamix.data.cache.CacheScope
@@ -622,21 +621,8 @@ internal class MediaCacheWrites(
                 }
             }
             if (replaceSnapshot) cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
-            val lastWatchHistoryImageIndexByMediaId = if (source == ItemCacheSource.WatchHistory) {
-                buildMap<String, Int> {
-                    items.forEachIndexed { index, item ->
-                        if (item.images.isNotEmpty()) {
-                            put(item.ref.mediaId.value, index)
-                        }
-                    }
-                }
-            } else {
-                emptyMap()
-            }
             if (source == ItemCacheSource.WatchHistory) {
-                // WatchHistory 响应通常只携带观看态；只有本次响应明确带出非空图片集合时，
-                // 才替换该条目的 WatchHistory 图片贡献。空集合保留旧图片，避免稀疏刷新抹图。
-                (lastWatchHistoryImageIndexByMediaId.keys + retiredMediaIds).executeInBatches { batch ->
+                retiredMediaIds.executeInBatches { batch ->
                     cache.cachedMediaImageQueries.deleteBySourceOwnerIds(
                         scope.serverId.value,
                         scope.userId.value,
@@ -652,18 +638,10 @@ internal class MediaCacheWrites(
             } else {
                 null
             }
-            val existingUserStatesByMediaId = if (mediaIds.isNotEmpty()) {
-                mediaIds.selectInBatches { batch ->
-                    cache.cachedMediaUserStateQueries
-                        .selectByMediaIds(scope.serverId.value, scope.userId.value, batch)
-                        .executeAsList()
-                }.associateByTo(HashMap(mediaIds.size)) { it.media_id }
-            } else {
-                HashMap()
-            }
             items.forEachIndexed { index, item ->
-                val mediaId = item.ref.mediaId.value
-                val existingUserState = existingUserStatesByMediaId[mediaId]
+                val existingUserState = cache.cachedMediaUserStateQueries
+                    .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(item.ref.mediaId.value))
+                    .executeAsOneOrNull()
                 // User-state columns are confirmed server values. A response received at or after the
                 // current confirmation may replace them; an older response may still update content
                 // contributions, but must not roll back a newer confirmation.
@@ -726,42 +704,35 @@ internal class MediaCacheWrites(
                     episode_number = item.episodeNumber?.toLong(),
                     cached_at_epoch_ms = now,
                 )
-                val userStateUnplayedItemCount = existingUserState?.unplayed_item_count
-                val userStateCachedAtEpochMs = if (responseIsCurrent) now else requireNotNull(existingUserState).cached_at_epoch_ms
                 cache.cachedMediaUserStateQueries.insertOrReplace(
                     server_id = scope.serverId.value,
                     user_id = scope.userId.value,
-                    media_id = mediaId,
+                    media_id = item.ref.mediaId.value,
                     watched_status = watchedStatus,
                     playback_position_ms = watchedPosition,
                     playback_duration_ms = watchedDuration,
                     last_played_epoch_ms = watchedLastPlayed,
                     is_favorite = userStateFavorite,
-                    unplayed_item_count = userStateUnplayedItemCount,
-                    cached_at_epoch_ms = userStateCachedAtEpochMs,
+                    unplayed_item_count = existingUserState?.unplayed_item_count,
+                    cached_at_epoch_ms = if (responseIsCurrent) now else requireNotNull(existingUserState).cached_at_epoch_ms,
                 )
-                existingUserStatesByMediaId[mediaId] = CachedMediaUserState(
-                    server_id = scope.serverId.value,
-                    user_id = scope.userId.value,
-                    media_id = mediaId,
-                    watched_status = watchedStatus,
-                    playback_position_ms = watchedPosition,
-                    playback_duration_ms = watchedDuration,
-                    last_played_epoch_ms = watchedLastPlayed,
-                    is_favorite = userStateFavorite,
-                    unplayed_item_count = userStateUnplayedItemCount,
-                    cached_at_epoch_ms = userStateCachedAtEpochMs,
-                )
-                val shouldInsertImages = item.images.isNotEmpty() && (
-                    source != ItemCacheSource.WatchHistory ||
-                        lastWatchHistoryImageIndexByMediaId[mediaId] == index
+                if (source == ItemCacheSource.WatchHistory && item.images.isNotEmpty()) {
+                    // WatchHistory 响应通常只携带观看态；只有本次响应明确带出非空图片集合时，
+                    // 才替换该条目的 WatchHistory 图片贡献。空集合保留旧图片，避免稀疏刷新抹图。
+                    cache.cachedMediaImageQueries.deleteBySourceOwnerIds(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        CachedImageOwnerKind.Media.name,
+                        cacheKey,
+                        listOf(item.ref.mediaId.value),
                     )
-                if (shouldInsertImages) item.images.forEach { image ->
+                }
+                if (item.images.isNotEmpty()) item.images.forEach { image ->
                     cache.cachedMediaImageQueries.insertOrReplace(
                         scope.serverId.value,
                         scope.userId.value,
                         CachedImageOwnerKind.Media.name,
-                        mediaId,
+                        item.ref.mediaId.value,
                         cacheKey,
                         source.name,
                         image.url,
@@ -835,6 +806,11 @@ internal class MediaCacheWrites(
                 .selectByMediaIds(scope.serverId.value, scope.userId.value, batch)
                 .executeAsList()
         }.groupBy { it.media_id }
+        val userStatesByMediaId = distinctMediaIds.selectInBatches { batch ->
+            cache.cachedMediaUserStateQueries
+                .selectByMediaIds(scope.serverId.value, scope.userId.value, batch)
+                .executeAsList()
+        }.associateBy { it.media_id }
         val invalidMediaIds = mutableListOf<String>()
 
         distinctMediaIds.forEach { mediaId ->
@@ -849,6 +825,7 @@ internal class MediaCacheWrites(
                 invalidMediaIds += mediaId
                 return@forEach
             }
+            val userState = userStatesByMediaId[mediaId]
             // P7.3：legacy 用户态列已随 8.sqm 删除，投影只写结构列。favorite_hint 的
             // legacy 兜底（userState.is_favorite NULL 时经 is_favorite 列兜住）失去载体
             // ——收藏真值只经 writeUserStates 写独立表；hint 列与写入点保留（响应事实）。
