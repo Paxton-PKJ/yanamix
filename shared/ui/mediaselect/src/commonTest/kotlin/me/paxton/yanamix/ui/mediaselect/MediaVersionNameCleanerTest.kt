@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
@@ -328,6 +329,177 @@ class MediaVersionNameCleanerTest {
         assertEquals(
             "movie",
             originalFileNameFromPath("""C:\media\library\movie.mp4"""),
+        )
+    }
+
+    @Test
+    fun multiVersionBatchProducesExactExpectedLabelsAcrossNonCollidingCollidingAndIdenticalCases() {
+        val nonColliding = resolveVersionDisplayNames(
+            originalFileNamesById = mapOf(
+                "v1" to "[Lilith-Raws] Sousou no Frieren - 01 [Baha][WEB-DL][1080p][AVC AAC][CHT]",
+                "v2" to "[ANi] Sousou-no-Frieren - 01 [1080P][Baha][WEB-DL][AAC AVC][CHT]",
+                "v3" to "[VCB-Studio] Sousou no Frieren [01][Ma10p_1080p][x265_flac]",
+                "v4" to "Sousou.no.Frieren.S01E01.2160p.WEB-DL.DV.HEVC.Atmos",
+                "v5" to null,
+            ),
+            context = frieren,
+            fallbackById = mapOf("v5" to "Fallback Track Title"),
+        )
+        assertEquals("[Lilith-Raws] [Baha][WEB-DL][AVC AAC][CHT]", nonColliding.getValue("v1"))
+        assertEquals("[ANi] [Baha][WEB-DL][AAC AVC][CHT]", nonColliding.getValue("v2"))
+        assertEquals("[VCB-Studio] [Ma10p][x265_flac]", nonColliding.getValue("v3"))
+        assertEquals("WEB-DL.DV.HEVC.Atmos", nonColliding.getValue("v4"))
+        assertEquals("Fallback Track Title", nonColliding.getValue("v5"))
+
+        val mixedCollision = resolveVersionDisplayNames(
+            originalFileNamesById = mapOf(
+                "a" to "The.Last.of.Us.S01E03.1080p.WEB-DL.DV.HEVC.Atmos",
+                "b" to "The.Last.of.Us.S01E03.2160p.WEB-DL.DV.HEVC.Atmos",
+                "c" to "The.Last.of.Us.S01E03.1080p.BluRay.x264.DTS",
+            ),
+            context = lastOfUs,
+        )
+        assertEquals("1080p.WEB-DL.DV.HEVC.Atmos", mixedCollision.getValue("a"))
+        assertEquals("2160p.WEB-DL.DV.HEVC.Atmos", mixedCollision.getValue("b"))
+        assertEquals("BluRay.x264.DTS", mixedCollision.getValue("c"))
+
+        val identicalCollision = resolveVersionDisplayNames(
+            originalFileNamesById = mapOf(
+                "x" to "The.Last.of.Us.S01E03.1080p.WEB-DL",
+                "y" to "The.Last.of.Us.S01E03.1080p.WEB-DL",
+            ),
+            context = lastOfUs,
+        )
+        assertEquals("x", identicalCollision.getValue("x"))
+        assertEquals("y", identicalCollision.getValue("y"))
+    }
+
+    @Test
+    fun resolveVersionDisplayNamesSkipsKeepResolutionWhenNoCollisionsOccur() {
+        val computedIds = mutableListOf<String>()
+        val names = resolveVersionDisplayNamesInternal(
+            originalFileNamesById = mapOf(
+                "v1" to "[Lilith-Raws] Sousou no Frieren - 01 [Baha][WEB-DL][1080p][AVC AAC][CHT]",
+                "v2" to "[ANi] Sousou-no-Frieren - 01 [1080P][Baha][WEB-DL][AAC AVC][CHT]",
+                "v3" to "[VCB-Studio] Sousou no Frieren [01][Ma10p_1080p][x265_flac]",
+            ),
+            context = frieren,
+            onKeepResolutionComputed = computedIds::add,
+        )
+        assertEquals(emptyList(), computedIds)
+        assertEquals("[Lilith-Raws] [Baha][WEB-DL][AVC AAC][CHT]", names.getValue("v1"))
+        assertEquals("[ANi] [Baha][WEB-DL][AAC AVC][CHT]", names.getValue("v2"))
+        assertEquals("[VCB-Studio] [Ma10p][x265_flac]", names.getValue("v3"))
+    }
+
+    @Test
+    fun resolveVersionDisplayNamesComputesKeepResolutionLazilyOnlyForCollidingIds() {
+        val computedIds = mutableListOf<String>()
+        val names = resolveVersionDisplayNamesInternal(
+            originalFileNamesById = mapOf(
+                "a" to "The.Last.of.Us.S01E03.1080p.WEB-DL.DV.HEVC.Atmos",
+                "b" to "The.Last.of.Us.S01E03.2160p.WEB-DL.DV.HEVC.Atmos",
+                "c" to "The.Last.of.Us.S01E03.1080p.BluRay.x264.DTS",
+            ),
+            context = lastOfUs,
+            onKeepResolutionComputed = computedIds::add,
+        )
+        assertEquals(setOf("a", "b"), computedIds.toSet())
+        assertEquals(2, computedIds.size)
+        assertEquals("1080p.WEB-DL.DV.HEVC.Atmos", names.getValue("a"))
+        assertEquals("2160p.WEB-DL.DV.HEVC.Atmos", names.getValue("b"))
+        assertEquals("BluRay.x264.DTS", names.getValue("c"))
+    }
+
+    @Test
+    fun resolveVersionDisplayNamesCachesKeepResolutionAcrossMultipleLadderSteps() {
+        val computedIds = mutableListOf<String>()
+        val context = MediaVersionNameContext(mediaTitle = "Show", isEpisode = false)
+        val names = resolveVersionDisplayNamesInternal(
+            originalFileNamesById = mapOf(
+                "a" to "Show.1080p.WEB-DL",
+                "b" to "Show.1080p.WEB-DL",
+            ),
+            context = context,
+            fallbackById = mapOf("a" to "Show.1080p.WEB-DL", "b" to "Show.1080p.WEB-DL"),
+            onKeepResolutionComputed = computedIds::add,
+        )
+        assertEquals(setOf("a", "b"), computedIds.toSet())
+        assertEquals(2, computedIds.size)
+        assertEquals("a", names.getValue("a"))
+        assertEquals("b", names.getValue("b"))
+    }
+
+    @Test
+    fun resolveVersionDisplayNamesHandlesEmptyAndNullInputsWithoutKeepResolution() {
+        val computedIds = mutableListOf<String>()
+        assertEquals(
+            emptyMap(),
+            resolveVersionDisplayNamesInternal(
+                originalFileNamesById = emptyMap(),
+                context = frieren,
+                onKeepResolutionComputed = computedIds::add,
+            ),
+        )
+        val nullPaths = resolveVersionDisplayNamesInternal(
+            originalFileNamesById = mapOf("a" to null, "b" to null),
+            context = frieren,
+            fallbackById = mapOf("a" to "Track A", "b" to "Track B"),
+            onKeepResolutionComputed = computedIds::add,
+        )
+        assertEquals(emptyList(), computedIds)
+        assertEquals(mapOf("a" to "Track A", "b" to "Track B"), nullPaths)
+    }
+
+    @Test
+    fun benchmarkMultiVersionEpisodeBatches() {
+        val fiveVersions = mapOf(
+            "v1" to "[Lilith-Raws] Sousou no Frieren - 01 [Baha][WEB-DL][1080p][AVC AAC][CHT]",
+            "v2" to "[ANi] Sousou-no-Frieren - 01 [1080P][Baha][WEB-DL][AAC AVC][CHT]",
+            "v3" to "[VCB-Studio] Sousou no Frieren [01][Ma10p_1080p][x265_flac]",
+            "v4" to "Sousou.no.Frieren.S01E01.2160p.WEB-DL.DV.HEVC.Atmos",
+            "v5" to "Sousou.no.Frieren.S01E01.1080p.BluRay.REMUX.HEVC.FLAC",
+        )
+        val tenVersions = fiveVersions + mapOf(
+            "v6" to "[SubsPlease] Sousou no Frieren - 01 (1080p) [WEB-DL][AAC]",
+            "v7" to "[Erai-raws] Sousou no Frieren - 01 [1080p][Multiple Subtitle][HEVC]",
+            "v8" to "Sousou_no_Frieren_S01E01_720p_WEB-DL_x264_AAC",
+            "v9" to "Sousou.no.Frieren.S01E01.1080p.WEB-DL.DV.HEVC.Atmos",
+            "v10" to "Sousou.no.Frieren.S01E01.4K.UHD.BluRay.x265.10bit.HDR",
+        )
+
+        val warmupIterations = 100
+        val measureIterations = 500
+        repeat(warmupIterations) {
+            resolveVersionDisplayNames(fiveVersions, frieren)
+            resolveVersionDisplayNames(tenVersions, frieren)
+        }
+
+        val clock = TimeSource.Monotonic
+        val start5 = clock.markNow()
+        var last5: Map<String, String> = emptyMap()
+        repeat(measureIterations) {
+            last5 = resolveVersionDisplayNames(fiveVersions, frieren)
+        }
+        val elapsed5 = start5.elapsedNow()
+
+        val start10 = clock.markNow()
+        var last10: Map<String, String> = emptyMap()
+        repeat(measureIterations) {
+            last10 = resolveVersionDisplayNames(tenVersions, frieren)
+        }
+        val elapsed10 = start10.elapsedNow()
+
+        assertEquals(5, last5.size)
+        assertEquals(5, last5.values.toSet().size)
+        assertEquals(10, last10.size)
+        assertEquals(10, last10.values.toSet().size)
+        // v4 (2160p) and v9 (1080p) collide after stripping resolution and must disambiguate.
+        assertTrue(last10.getValue("v4").contains("2160p"), "got ${last10["v4"]}")
+        assertTrue(last10.getValue("v9").contains("1080p"), "got ${last10["v9"]}")
+        println(
+            "MediaVersionNameCleaner benchmark ($measureIterations iterations): " +
+                "5-version=${elapsed5.inWholeMilliseconds}ms, 10-version=${elapsed10.inWholeMilliseconds}ms",
         )
     }
 }

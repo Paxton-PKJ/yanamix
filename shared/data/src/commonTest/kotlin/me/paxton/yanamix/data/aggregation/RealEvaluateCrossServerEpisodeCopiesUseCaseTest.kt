@@ -303,6 +303,92 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
         assertEquals(emptyList(), playback.resolvedRefs)
     }
 
+    @Test
+    fun evaluateMatchReusesSourceDetailWithoutFetchingCurrentSeriesAgain() = runTest {
+        val current = server("current")
+        val otherA = server("other-a")
+        val otherB = server("other-b")
+        val currentDetail = seriesDetail(current, "series", episode(current, "current-e1", 1, 1))
+        val repository = EpisodeRepository(
+            mapOf(
+                ref(otherA, "series") to seriesDetail(otherA, "series", episode(otherA, "otherA-e1", 1, 1)),
+                ref(otherB, "series") to seriesDetail(otherB, "series", episode(otherB, "otherB-e1", 1, 1)),
+            ),
+        )
+        val playback = ResolvingPlaybackUseCase(
+            mapOf(
+                ref(otherA, "otherA-e1") to successMedia("a", PlayerMediaDelivery.Direct, 1920, 1080, 8_000_000),
+                ref(otherB, "otherB-e1") to successMedia("b", PlayerMediaDelivery.Transcoded, 3840, 2160, 24_000_000),
+            ),
+        )
+        val currentSources = (successMedia(
+            "current",
+            PlayerMediaDelivery.Direct,
+            1920,
+            1080,
+            10_000_000,
+        ) as DomainResult.Success).value.sources
+        val useCase = evaluator(repository, playback)
+
+        val currentCandidate = assertIs<DomainResult.Success<me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate>>(
+            useCase.evaluateMatch(
+                sourceDetail = currentDetail,
+                selectedEpisodeRef = ref(current, "current-e1"),
+                match = match(current, current = true),
+                currentSources = currentSources,
+            ),
+        ).value
+        assertIs<CrossServerEpisodeAvailability.CurrentServer>(currentCandidate.availability)
+        assertEquals(emptyList(), repository.requestedRefs)
+        assertEquals(emptyList(), playback.resolvedRefs)
+
+        val candidateA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate>>(
+            useCase.evaluateMatch(
+                sourceDetail = currentDetail,
+                selectedEpisodeRef = ref(current, "current-e1"),
+                match = match(otherA),
+            ),
+        ).value
+        val candidateB = assertIs<DomainResult.Success<me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate>>(
+            useCase.evaluateMatch(
+                sourceDetail = currentDetail,
+                selectedEpisodeRef = ref(current, "current-e1"),
+                match = match(otherB),
+            ),
+        ).value
+
+        assertIs<CrossServerEpisodeAvailability.Available>(candidateA.availability)
+        assertIs<CrossServerEpisodeAvailability.Available>(candidateB.availability)
+        assertEquals(listOf(ref(otherA, "series"), ref(otherB, "series")), repository.requestedRefs)
+        assertEquals(listOf(ref(otherA, "otherA-e1"), ref(otherB, "otherB-e1")), playback.resolvedRefs)
+    }
+
+    @Test
+    fun evaluateMatchEvaluatesMovieDirectlyWithoutFetchingAnyDetails() = runTest {
+        val current = server("current")
+        val other = server("other")
+        val currentMovie = ref(current, "movie")
+        val otherMovie = ref(other, "other-movie")
+        val currentDetail = MediaDetail(currentMovie, "Movie", MediaType.Movie)
+        val repository = EpisodeRepository(emptyMap())
+        val playback = ResolvingPlaybackUseCase(
+            mapOf(otherMovie to successMedia("other", PlayerMediaDelivery.Direct, 1920, 1080, 8_000_000)),
+        )
+        val useCase = evaluator(repository, playback)
+
+        val candidate = assertIs<DomainResult.Success<me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate>>(
+            useCase.evaluateMatch(
+                sourceDetail = currentDetail,
+                selectedEpisodeRef = currentMovie,
+                match = match(other, media = "other-movie", type = MediaType.Movie),
+            ),
+        ).value
+
+        assertIs<CrossServerEpisodeAvailability.Available>(candidate.availability)
+        assertEquals(emptyList(), repository.requestedRefs)
+        assertEquals(listOf(otherMovie), playback.resolvedRefs)
+    }
+
     private fun me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation.reasonAt(index: Int) =
         (candidates[index].availability as CrossServerEpisodeAvailability.Unavailable).reason
 
@@ -378,12 +464,16 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
     private class EpisodeRepository(
         private val details: Map<MediaRef, MediaDetail>,
     ) : MediaRepository {
+        val requestedRefs = mutableListOf<MediaRef>()
+
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = error("not used")
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = error("not used")
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = error("not used")
-        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
-            details[ref]?.let(DomainResult<MediaDetail>::Success)
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> {
+            requestedRefs += ref
+            return details[ref]?.let(DomainResult<MediaDetail>::Success)
                 ?: DomainResult.Failure(DomainError.NotFound("missing detail"))
+        }
         override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = error("not used")
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = error("not used")
     }

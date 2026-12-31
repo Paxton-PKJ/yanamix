@@ -115,6 +115,14 @@ class PlayerVideoEnhancementLoggingTest {
             current = settings
         }
 
+        override suspend fun updateSettings(
+            transform: (PlayerEngineSettings) -> PlayerEngineSettings,
+        ): PlayerEngineSettings {
+            val next = transform(getSettings())
+            setSettings(next)
+            return next
+        }
+
         override fun observeSettings(): Flow<PlayerEngineSettings> = emptyFlow()
     }
 }

@@ -5,6 +5,7 @@ import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.platform.api.network.HttpOrigin
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.server.ServerRecordDto
 import me.paxton.yanamix.data.server.ServerRecordStore
@@ -209,7 +210,12 @@ internal fun urlOwnershipPrefix(raw: String): String? {
     val protocol = parsed.protocolOrNull ?: return null
     // Url.port 的语义是「显式端口，未写则取协议默认端口」，故 `https://h:443` 与 `https://h` 在此都得 443，
     // 与 defaultPort 相等即省略——这正是本函数要消除的那处不一致。非默认端口保留，仍参与区分。
-    val portSuffix = if (parsed.port == protocol.defaultPort) "" else ":${parsed.port}"
+    val origin = HttpOrigin.from(
+        scheme = protocol.name,
+        host = parsed.host,
+        port = parsed.port,
+        defaultPort = protocol.defaultPort,
+    ) ?: return null
     val path = parsed.encodedPath.trimEnd('/')
-    return "${protocol.name.lowercase()}://${parsed.host.lowercase()}$portSuffix$path"
+    return "${origin.normalized}$path"
 }

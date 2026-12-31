@@ -34,17 +34,10 @@ fun cleanVersionFileName(
     context: MediaVersionNameContext,
     stripResolution: Boolean = true,
 ): String {
+    val compiled = compileVersionNameContext(context)
     val withoutExtension = stripKnownContainerExtension(originalFileName)
-    var current = withoutExtension
-    current = removeSeasonEpisodeCombo(current, context)
-    current = removeMediaTitle(current, context.mediaTitle)
-    current = removeSeasonOnly(current, context.seasonNumber)
-    current = removeEpisode(current, context)
-    if (stripResolution) {
-        current = removeResolution(current)
-    }
-    current = tidySeparators(current)
-    return if (isMeaningfulVersionName(current)) current else withoutExtension
+    val preResolution = compiled.stripCommonTokens(withoutExtension)
+    return finalizeVersionName(preResolution, withoutExtension, stripResolution)
 }
 
 /**
@@ -57,33 +50,75 @@ fun resolveVersionDisplayNames(
     originalFileNamesById: Map<String, String?>,
     context: MediaVersionNameContext,
     fallbackById: Map<String, String> = emptyMap(),
+): Map<String, String> = resolveVersionDisplayNamesInternal(
+    originalFileNamesById = originalFileNamesById,
+    context = context,
+    fallbackById = fallbackById,
+    onKeepResolutionComputed = null,
+)
+
+internal fun resolveVersionDisplayNamesInternal(
+    originalFileNamesById: Map<String, String?>,
+    context: MediaVersionNameContext,
+    fallbackById: Map<String, String> = emptyMap(),
+    onKeepResolutionComputed: ((String) -> Unit)? = null,
 ): Map<String, String> {
-    data class Candidate(
+    if (originalFileNamesById.isEmpty()) return emptyMap()
+
+    class Candidate(
         val id: String,
-        val original: String?,
+        val withoutExtension: String?,
+        val preResolution: String?,
         val fullClean: String?,
-        val keepResolution: String?,
         val fallback: String,
-    )
+    ) {
+        private var keepResolutionComputed = false
+        private var cachedKeepResolution: String? = null
+
+        fun keepResolution(): String? {
+            if (!keepResolutionComputed) {
+                if (preResolution != null && withoutExtension != null) {
+                    onKeepResolutionComputed?.invoke(id)
+                    cachedKeepResolution = finalizeVersionName(
+                        preResolution = preResolution,
+                        withoutExtension = withoutExtension,
+                        stripResolution = false,
+                    ).takeIf(::isMeaningfulVersionName)
+                }
+                keepResolutionComputed = true
+            }
+            return cachedKeepResolution
+        }
+    }
+
+    val compiled = if (originalFileNamesById.values.any { it != null }) {
+        compileVersionNameContext(context)
+    } else {
+        null
+    }
 
     val candidates = originalFileNamesById.map { (id, original) ->
         val fallback = original?.takeIf { it.isNotBlank() } ?: fallbackById[id] ?: id
-        val fullClean = original?.let { name ->
-            cleanVersionFileName(name, context, stripResolution = true)
-                .takeIf(::isMeaningfulVersionName)
-        }
-        val keepResolution = original?.let { name ->
-            cleanVersionFileName(name, context, stripResolution = false)
-                .takeIf(::isMeaningfulVersionName)
+        val withoutExtension = original?.let(::stripKnownContainerExtension)
+        val preResolution = withoutExtension?.let { compiled!!.stripCommonTokens(it) }
+        val fullClean = if (preResolution != null && withoutExtension != null) {
+            finalizeVersionName(
+                preResolution = preResolution,
+                withoutExtension = withoutExtension,
+                stripResolution = true,
+            ).takeIf(::isMeaningfulVersionName)
+        } else {
+            null
         }
         Candidate(
             id = id,
-            original = original,
+            withoutExtension = withoutExtension,
+            preResolution = preResolution,
             fullClean = fullClean,
-            keepResolution = keepResolution,
             fallback = fallback,
         )
     }
+    val candidatesById = candidates.associateBy { it.id }
 
     val assigned = candidates.associate { candidate ->
         candidate.id to (candidate.fullClean ?: candidate.fallback)
@@ -91,7 +126,7 @@ fun resolveVersionDisplayNames(
 
     fun ladder(candidate: Candidate): List<String> = listOfNotNull(
         candidate.fullClean,
-        candidate.keepResolution,
+        candidate.keepResolution(),
         candidate.fallback,
         candidate.id,
     ).distinct()
@@ -105,7 +140,7 @@ fun resolveVersionDisplayNames(
             .flatten()
         if (collidingIds.isEmpty()) return assigned
         for (id in collidingIds) {
-            val candidate = candidates.first { it.id == id }
+            val candidate = candidatesById.getValue(id)
             val options = ladder(candidate)
             val current = assigned.getValue(id)
             val index = options.indexOf(current)
@@ -120,24 +155,193 @@ internal fun isMeaningfulVersionName(value: String): Boolean {
     return stripped.isNotEmpty()
 }
 
+private fun finalizeVersionName(
+    preResolution: String,
+    withoutExtension: String,
+    stripResolution: Boolean,
+): String {
+    val resolved = if (stripResolution) removeResolution(preResolution) else preResolution
+    val tidied = tidySeparators(resolved)
+    return if (isMeaningfulVersionName(tidied)) tidied else withoutExtension
+}
+
+private class CompiledVersionNameContext(
+    private val mediaTitleRegex: Regex?,
+    private val isNumericTitle: Boolean,
+    private val seasonEpisodeComboPatterns: List<Regex>,
+    private val seasonOnlyPatterns: List<Regex>,
+    private val episodeStrongPatterns: List<Regex>,
+    private val episodeBracketRegex: Regex?,
+    private val episodeDashedRegex: Regex?,
+    private val episodePaddedRegex: Regex?,
+) {
+    fun stripCommonTokens(withoutExtension: String): String {
+        var current = withoutExtension
+        current = removeSeasonEpisodeCombo(current)
+        current = removeMediaTitle(current)
+        current = removeSeasonOnly(current)
+        current = removeEpisode(current)
+        return current
+    }
+
+    private fun removeMediaTitle(input: String): String {
+        val regex = mediaTitleRegex ?: return input
+        if (!isNumericTitle) {
+            return regex.replace(input, "")
+        }
+        return regex.replace(input) { match ->
+            if (isHighConfidenceNumericTitleMatch(input, match)) "" else match.value
+        }
+    }
+
+    private fun removeSeasonEpisodeCombo(input: String): String =
+        seasonEpisodeComboPatterns.fold(input) { current, pattern -> pattern.replace(current, "") }
+
+    private fun removeSeasonOnly(input: String): String =
+        seasonOnlyPatterns.fold(input) { current, pattern -> pattern.replace(current, "") }
+
+    private fun removeEpisode(input: String): String {
+        if (episodeStrongPatterns.isEmpty()) return input
+        var current = episodeStrongPatterns.fold(input) { value, pattern -> pattern.replace(value, "") }
+        if (episodeBracketRegex != null) {
+            current = episodeBracketRegex.replace(current, "")
+        }
+        if (episodeDashedRegex != null) {
+            current = episodeDashedRegex.replace(current, "")
+        }
+        if (episodePaddedRegex != null) {
+            val beforePadded = current
+            current = episodePaddedRegex.replace(beforePadded) { match ->
+                if (isPartOfDecimal(beforePadded, match)) match.value else ""
+            }
+        }
+        return current
+    }
+}
+
+private fun compileVersionNameContext(context: MediaVersionNameContext): CompiledVersionNameContext {
+    val tokens = titleTokens(context.mediaTitle)
+    val mediaTitleRegex = tokens?.let {
+        val tokenPattern = it.joinToString(TITLE_SEPARATOR_CLASS) { token -> Regex.escape(token) }
+        Regex("$NOT_LETTER_OR_DIGIT_BEHIND$tokenPattern$NOT_LETTER_OR_DIGIT_AHEAD", RegexOption.IGNORE_CASE)
+    }
+    val isNumericTitle = tokens != null && tokens.size == 1 && tokens[0].all { it.isDigit() }
+
+    val season = context.seasonNumber
+    val episode = context.episodeNumber
+
+    val seasonEpisodeComboPatterns = if (context.isEpisode && season != null && episode != null && season >= 0 && episode >= 0) {
+        val seasonAlt = season.toString()
+        val episodeAlt = episode.toString()
+        listOf(
+            Regex(
+                "$NOT_LETTER_OR_DIGIT_BEHIND" +
+                    "S0*$seasonAlt(?!\\d)\\.?E0*$episodeAlt(?!\\d)" +
+                    NOT_LETTER_OR_DIGIT_AHEAD,
+                RegexOption.IGNORE_CASE,
+            ),
+            Regex(
+                "$NOT_LETTER_OR_DIGIT_BEHIND" +
+                    "$seasonAlt\\s*[xX]\\s*0*$episodeAlt(?!\\d)" +
+                    NOT_LETTER_OR_DIGIT_AHEAD,
+            ),
+            Regex(
+                "$NOT_LETTER_OR_DIGIT_BEHIND" +
+                    "Season\\s*0*$seasonAlt\\s*Episode\\s*0*$episodeAlt(?!\\d)" +
+                    NOT_LETTER_OR_DIGIT_AHEAD,
+                RegexOption.IGNORE_CASE,
+            ),
+        )
+    } else {
+        emptyList()
+    }
+
+    val seasonOnlyPatterns = if (season != null && season >= 0) {
+        val seasonAlt = season.toString()
+        listOf(
+            Regex(
+                "$NOT_LETTER_OR_DIGIT_BEHIND" +
+                    "S0*$seasonAlt(?!\\d)(?![Ee])" +
+                    NOT_LETTER_OR_DIGIT_AHEAD,
+                RegexOption.IGNORE_CASE,
+            ),
+            Regex(
+                "$NOT_LETTER_OR_DIGIT_BEHIND" +
+                    "Season\\s*0*$seasonAlt(?!\\d)" +
+                    NOT_LETTER_OR_DIGIT_AHEAD,
+                RegexOption.IGNORE_CASE,
+            ),
+        )
+    } else {
+        emptyList()
+    }
+
+    val episodeStrongPatterns: List<Regex>
+    val episodeBracketRegex: Regex?
+    val episodeDashedRegex: Regex?
+    val episodePaddedRegex: Regex?
+    if (context.isEpisode && episode != null && episode >= 0) {
+        val episodeAlt = episode.toString()
+        episodeStrongPatterns = listOf(
+            Regex(
+                "$NOT_LETTER_OR_DIGIT_BEHIND" +
+                    "EP\\.?\\s*0*$episodeAlt(?!\\d)" +
+                    NOT_LETTER_OR_DIGIT_AHEAD,
+                RegexOption.IGNORE_CASE,
+            ),
+            Regex(
+                "$NOT_LETTER_OR_DIGIT_BEHIND" +
+                    "Episode[\\s._]*0*$episodeAlt(?!\\d)" +
+                    NOT_LETTER_OR_DIGIT_AHEAD,
+                RegexOption.IGNORE_CASE,
+            ),
+            Regex(
+                "$NOT_LETTER_OR_DIGIT_BEHIND" +
+                    "E\\.?0*$episodeAlt(?!\\d)" +
+                    NOT_LETTER_OR_DIGIT_AHEAD,
+                RegexOption.IGNORE_CASE,
+            ),
+            Regex("第\\s*0*$episodeAlt\\s*集"),
+        )
+        if (episode in RESOLUTION_HEIGHTS) {
+            episodeBracketRegex = null
+            episodeDashedRegex = null
+            episodePaddedRegex = null
+        } else {
+            episodeBracketRegex = Regex("\\[0*$episodeAlt\\]|\\(0*$episodeAlt\\)")
+            episodeDashedRegex = Regex("(?<=[\\s\\]!.,])-\\s*0*$episodeAlt(?![\\p{L}\\p{N}])")
+            // 仅删除带前导零的裸集数（01），不删未补零的 1：后者太容易碰到音频声道、版本号。
+            // 四位及以上数字的弱形式更像年份，需求明确不删年份，故不走这条弱规则。
+            episodePaddedRegex = if (episodeAlt.length < 4) {
+                Regex("$NOT_LETTER_OR_DIGIT_BEHIND" + "0+$episodeAlt" + NOT_LETTER_OR_DIGIT_AHEAD)
+            } else {
+                null
+            }
+        }
+    } else {
+        episodeStrongPatterns = emptyList()
+        episodeBracketRegex = null
+        episodeDashedRegex = null
+        episodePaddedRegex = null
+    }
+
+    return CompiledVersionNameContext(
+        mediaTitleRegex = mediaTitleRegex,
+        isNumericTitle = isNumericTitle,
+        seasonEpisodeComboPatterns = seasonEpisodeComboPatterns,
+        seasonOnlyPatterns = seasonOnlyPatterns,
+        episodeStrongPatterns = episodeStrongPatterns,
+        episodeBracketRegex = episodeBracketRegex,
+        episodeDashedRegex = episodeDashedRegex,
+        episodePaddedRegex = episodePaddedRegex,
+    )
+}
+
 private fun stripKnownContainerExtension(fileName: String): String {
     val dot = fileName.lastIndexOf('.')
     if (dot <= 0) return fileName
     val extension = fileName.substring(dot + 1).lowercase()
     return if (extension in KNOWN_CONTAINER_EXTENSIONS) fileName.substring(0, dot) else fileName
-}
-
-private fun removeMediaTitle(input: String, title: String?): String {
-    val tokens = titleTokens(title) ?: return input
-    val tokenPattern = tokens.joinToString(TITLE_SEPARATOR_CLASS) { Regex.escape(it) }
-    val regex = Regex("$NOT_LETTER_OR_DIGIT_BEHIND$tokenPattern$NOT_LETTER_OR_DIGIT_AHEAD", RegexOption.IGNORE_CASE)
-    val numericTitle = tokens.size == 1 && tokens[0].all { it.isDigit() }
-    if (!numericTitle) {
-        return regex.replace(input, "")
-    }
-    return regex.replace(input) { match ->
-        if (isHighConfidenceNumericTitleMatch(input, match)) "" else match.value
-    }
 }
 
 private fun titleTokens(title: String?): List<String>? {
@@ -162,97 +366,6 @@ private fun isHighConfidenceNumericTitleMatch(input: String, match: MatchResult)
     val precededOk = before == null || before in NUMERIC_TITLE_EDGES
     val followedOk = after == null || after in NUMERIC_TITLE_EDGES
     return precededOk && followedOk
-}
-
-private fun removeSeasonEpisodeCombo(input: String, context: MediaVersionNameContext): String {
-    val season = context.seasonNumber ?: return input
-    val episode = context.episodeNumber ?: return input
-    if (!context.isEpisode || season < 0 || episode < 0) return input
-    val seasonAlt = season.toString()
-    val episodeAlt = episode.toString()
-    val patterns = listOf(
-        Regex(
-            "$NOT_LETTER_OR_DIGIT_BEHIND" +
-                "S0*$seasonAlt(?!\\d)\\.?E0*$episodeAlt(?!\\d)" +
-                NOT_LETTER_OR_DIGIT_AHEAD,
-            RegexOption.IGNORE_CASE,
-        ),
-        Regex(
-            "$NOT_LETTER_OR_DIGIT_BEHIND" +
-                "$seasonAlt\\s*[xX]\\s*0*$episodeAlt(?!\\d)" +
-                NOT_LETTER_OR_DIGIT_AHEAD,
-        ),
-        Regex(
-            "$NOT_LETTER_OR_DIGIT_BEHIND" +
-                "Season\\s*0*$seasonAlt\\s*Episode\\s*0*$episodeAlt(?!\\d)" +
-                NOT_LETTER_OR_DIGIT_AHEAD,
-            RegexOption.IGNORE_CASE,
-        ),
-    )
-    return patterns.fold(input) { current, pattern -> pattern.replace(current, "") }
-}
-
-private fun removeSeasonOnly(input: String, seasonNumber: Int?): String {
-    if (seasonNumber == null || seasonNumber < 0) return input
-    val seasonAlt = seasonNumber.toString()
-    val patterns = listOf(
-        Regex(
-            "$NOT_LETTER_OR_DIGIT_BEHIND" +
-                "S0*$seasonAlt(?!\\d)(?![Ee])" +
-                NOT_LETTER_OR_DIGIT_AHEAD,
-            RegexOption.IGNORE_CASE,
-        ),
-        Regex(
-            "$NOT_LETTER_OR_DIGIT_BEHIND" +
-                "Season\\s*0*$seasonAlt(?!\\d)" +
-                NOT_LETTER_OR_DIGIT_AHEAD,
-            RegexOption.IGNORE_CASE,
-        ),
-    )
-    return patterns.fold(input) { current, pattern -> pattern.replace(current, "") }
-}
-
-private fun removeEpisode(input: String, context: MediaVersionNameContext): String {
-    val episode = context.episodeNumber ?: return input
-    if (!context.isEpisode || episode < 0) return input
-    val episodeAlt = episode.toString()
-    var current = input
-    val strongPatterns = listOf(
-        Regex(
-            "$NOT_LETTER_OR_DIGIT_BEHIND" +
-                "EP\\.?\\s*0*$episodeAlt(?!\\d)" +
-                NOT_LETTER_OR_DIGIT_AHEAD,
-            RegexOption.IGNORE_CASE,
-        ),
-        Regex(
-            "$NOT_LETTER_OR_DIGIT_BEHIND" +
-                "Episode[\\s._]*0*$episodeAlt(?!\\d)" +
-                NOT_LETTER_OR_DIGIT_AHEAD,
-            RegexOption.IGNORE_CASE,
-        ),
-        Regex(
-            "$NOT_LETTER_OR_DIGIT_BEHIND" +
-                "E\\.?0*$episodeAlt(?!\\d)" +
-                NOT_LETTER_OR_DIGIT_AHEAD,
-            RegexOption.IGNORE_CASE,
-        ),
-        Regex("第\\s*0*$episodeAlt\\s*集"),
-    )
-    current = strongPatterns.fold(current) { value, pattern -> pattern.replace(value, "") }
-    if (episode in RESOLUTION_HEIGHTS) return current
-    val bracket = Regex("\\[0*$episodeAlt\\]|\\(0*$episodeAlt\\)")
-    current = bracket.replace(current, "")
-    val dashed = Regex("(?<=[\\s\\]!.,])-\\s*0*$episodeAlt(?![\\p{L}\\p{N}])")
-    current = dashed.replace(current, "")
-    // 仅删除带前导零的裸集数（01），不删未补零的 1：后者太容易碰到音频声道、版本号。
-    // 四位及以上数字的弱形式更像年份，需求明确不删年份，故不走这条弱规则。
-    if (episodeAlt.length < 4) {
-        val padded = Regex("$NOT_LETTER_OR_DIGIT_BEHIND" + "0+$episodeAlt" + NOT_LETTER_OR_DIGIT_AHEAD)
-        current = padded.replace(current) { match ->
-            if (isPartOfDecimal(current, match)) match.value else ""
-        }
-    }
-    return current
 }
 
 private fun isPartOfDecimal(input: String, match: MatchResult): Boolean {
@@ -286,26 +399,43 @@ private fun isVideoDimension(raw: String): Boolean {
 
 internal fun tidySeparators(input: String): String {
     var current = input
-    current = current.replace(Regex("[ \\t]+"), " ")
-    current = current.replace(Regex("\\.{2,}"), ".")
-    current = current.replace(Regex("_{2,}"), "_")
-    current = current.replace(Regex("\\s+-\\s+"), " ")
-    current = current.replace(Regex("(?<=\\])\\s*[._\\-]+\\s*(?=\\[)"), " ")
-    current = current.replace(Regex("[._\\-]+]"), "]")
-    current = current.replace(Regex("\\[[._\\-]+"), "[")
-    current = current.replace(Regex("[._\\-]+\\)"), ")")
-    current = current.replace(Regex("\\([._\\-]+"), "(")
+    current = current.replace(TIDY_HORIZONTAL_SPACE_REGEX, " ")
+    current = current.replace(TIDY_REPEATED_DOT_REGEX, ".")
+    current = current.replace(TIDY_REPEATED_UNDERSCORE_REGEX, "_")
+    current = current.replace(TIDY_SPACED_HYPHEN_REGEX, " ")
+    current = current.replace(TIDY_BETWEEN_BRACKETS_REGEX, " ")
+    current = current.replace(TIDY_BEFORE_CLOSE_BRACKET_REGEX, "]")
+    current = current.replace(TIDY_AFTER_OPEN_BRACKET_REGEX, "[")
+    current = current.replace(TIDY_BEFORE_CLOSE_PAREN_REGEX, ")")
+    current = current.replace(TIDY_AFTER_OPEN_PAREN_REGEX, "(")
     current = current.replace("[]", "")
     current = current.replace("()", "")
-    current = current.replace(Regex("\\s+([\\]\\)])"), "$1")
-    current = current.replace(Regex("([\\[\\(])\\s+"), "$1")
-    current = current.replace(Regex("\\s+\\."), ".")
-    current = current.replace(Regex("\\.\\s+"), ".")
-    current = current.replace(Regex("^[\\s._\\-]+"), "")
-    current = current.replace(Regex("[\\s._\\-]+$"), "")
-    current = current.replace(Regex(" +"), " ").trim()
+    current = current.replace(TIDY_SPACE_BEFORE_CLOSING_REGEX, "$1")
+    current = current.replace(TIDY_SPACE_AFTER_OPENING_REGEX, "$1")
+    current = current.replace(TIDY_SPACE_BEFORE_DOT_REGEX, ".")
+    current = current.replace(TIDY_SPACE_AFTER_DOT_REGEX, ".")
+    current = current.replace(TIDY_LEADING_SEPARATORS_REGEX, "")
+    current = current.replace(TIDY_TRAILING_SEPARATORS_REGEX, "")
+    current = current.replace(TIDY_REPEATED_SPACE_REGEX, " ").trim()
     return current
 }
+
+private val TIDY_HORIZONTAL_SPACE_REGEX = Regex("[ \\t]+")
+private val TIDY_REPEATED_DOT_REGEX = Regex("\\.{2,}")
+private val TIDY_REPEATED_UNDERSCORE_REGEX = Regex("_{2,}")
+private val TIDY_SPACED_HYPHEN_REGEX = Regex("\\s+-\\s+")
+private val TIDY_BETWEEN_BRACKETS_REGEX = Regex("(?<=\\])\\s*[._\\-]+\\s*(?=\\[)")
+private val TIDY_BEFORE_CLOSE_BRACKET_REGEX = Regex("[._\\-]+]")
+private val TIDY_AFTER_OPEN_BRACKET_REGEX = Regex("\\[[._\\-]+")
+private val TIDY_BEFORE_CLOSE_PAREN_REGEX = Regex("[._\\-]+\\)")
+private val TIDY_AFTER_OPEN_PAREN_REGEX = Regex("\\([._\\-]+")
+private val TIDY_SPACE_BEFORE_CLOSING_REGEX = Regex("\\s+([\\]\\)])")
+private val TIDY_SPACE_AFTER_OPENING_REGEX = Regex("([\\[\\(])\\s+")
+private val TIDY_SPACE_BEFORE_DOT_REGEX = Regex("\\s+\\.")
+private val TIDY_SPACE_AFTER_DOT_REGEX = Regex("\\.\\s+")
+private val TIDY_LEADING_SEPARATORS_REGEX = Regex("^[\\s._\\-]+")
+private val TIDY_TRAILING_SEPARATORS_REGEX = Regex("[\\s._\\-]+$")
+private val TIDY_REPEATED_SPACE_REGEX = Regex(" +")
 
 private val TITLE_SPLIT_REGEX = Regex("""[\s._\-]+""")
 private const val TITLE_SEPARATOR_CLASS = """[\s._\-]+"""

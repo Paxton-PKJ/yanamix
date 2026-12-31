@@ -2344,8 +2344,8 @@ class CachingMediaRepositoryTest {
                     session: DatasourceAuthSession,
                     query: MediaQuery,
                 ): DatasourceResult<PagedResult<SearchResult>> {
-                    favoritesCalls++
-                    val isStale = releaseA.isCompleted && watchHistoryCalls == 1
+                    val attempt = ++favoritesCalls
+                    val isStale = attempt == 1
                     val item = if (isStale) staleItem else freshItem
                     val date = if (isStale) staleDate else freshDate
                     return DatasourceResult.Success(
@@ -2388,7 +2388,7 @@ class CachingMediaRepositoryTest {
             testScheduler.runCurrent()
 
             assertEquals(2, watchHistoryCalls, "[$label] B must run an independent fetch while B2 coalesces with B")
-            assertEquals(1, favoritesCalls, "[$label] B and B2 must share a single post-clear favorites fetch")
+            assertEquals(2, favoritesCalls, "[$label] A and B each run one favorites fetch while B2 coalesces with B")
             assertEquals(
                 listOf(freshItem.ref.mediaId.value),
                 fixture.cache.cachedMediaLibraryMembershipQueries

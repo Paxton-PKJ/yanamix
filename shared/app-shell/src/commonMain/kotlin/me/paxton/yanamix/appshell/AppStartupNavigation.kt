@@ -18,7 +18,10 @@ import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import androidx.compose.runtime.MutableState
+import kotlinx.coroutines.CancellationException
 import me.paxton.yanamix.appshell.image.AppImageRuntimeOwner
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.NavigationWorkObserver
 
 internal class AppStartupNavigation(
@@ -35,6 +38,7 @@ internal fun rememberAppStartupNavigation(
     imageRuntimeOwner: AppImageRuntimeOwner,
     diagnosticScenario: DiagnosticPlaybackScenario?,
     startupProbe: LibraryStartupProbe?,
+    logger: AppLogger? = null,
 ): AppStartupNavigation {
     // 原有偏好/服务器读取及最短展示计时与图片 runtime 并行；ready 只是导航的额外条件。
     val sideNavigationExpandedPreferenceState = remember { mutableStateOf<Boolean?>(null) }
@@ -46,7 +50,7 @@ internal fun rememberAppStartupNavigation(
     // of image-runtime replacement. An unfinished navigation reuses this single prepared result.
     LaunchedEffect(nav) {
         startupServerResult = prepareAppImageStartup(SplashMinDisplayMs) {
-            sideNavigationExpandedPreference = settingsStore.readBoolean(SideNavigationExpandedKey)
+            sideNavigationExpandedPreference = readSideNavigationExpandedPreference(settingsStore, logger)
             sideNavigationExpandedPreferenceReady = true
             serverRepo.activeServer()
         }
@@ -82,6 +86,23 @@ internal fun rememberAppStartupNavigation(
         sideNavigationExpandedPreferenceReady,
         navigationWorkObserver,
     )
+}
+
+internal suspend fun readSideNavigationExpandedPreference(
+    settingsStore: SettingsStore,
+    logger: AppLogger? = null,
+): Boolean? = try {
+    settingsStore.readBoolean(SideNavigationExpandedKey)
+} catch (cancellation: CancellationException) {
+    throw cancellation
+} catch (error: Exception) {
+    logger?.log(
+        level = LogLevel.Warning,
+        tag = "AppStartupNavigation",
+        message = "Failed to read side navigation expanded preference; falling back to default.",
+        cause = error,
+    )
+    null
 }
 
 internal const val SideNavigationExpandedKey = "navigation.sideNavigation.expanded"

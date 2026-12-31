@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlin.time.Duration
@@ -43,6 +45,7 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.retry.RetryBackoffSpec
+import me.paxton.yanamix.domain.retry.isTransientHttpStatus
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -91,7 +94,15 @@ class PendingOperationSynchronizer(
     private val backoffDelay: suspend (Duration) -> Unit = { duration -> delay(duration) },
     private val logger: AppLogger? = null,
     private val dataChangeBus: DataChangeBus? = null,
+    private val maxConcurrentBucketDrains: Int = DEFAULT_MAX_CONCURRENT_BUCKET_DRAINS,
 ) {
+    init {
+        require(maxConcurrentBucketDrains > 0) {
+            "maxConcurrentBucketDrains must be positive, was $maxConcurrentBucketDrains"
+        }
+    }
+
+    private val bucketDrainSemaphore = Semaphore(maxConcurrentBucketDrains)
     constructor(
         store: PendingOperationStore,
         datasource: MediaDatasource,
@@ -155,9 +166,16 @@ class PendingOperationSynchronizer(
      */
     val blockedServers: StateFlow<Set<String>> = _blockedServers.asStateFlow()
 
-    private companion object {
-        const val blockedErrorKind = "Blocked"
-        const val logTag = "PendingOperationSynchronizer"
+    companion object {
+        /**
+         * Default concurrent bucket drain limit, matching OkHttp's standard
+         * `Dispatcher.maxRequestsPerHost` baseline while keeping UI/image HTTP
+         * dispatcher concurrency unbounded.
+         */
+        const val DEFAULT_MAX_CONCURRENT_BUCKET_DRAINS: Int = 5
+
+        private const val blockedErrorKind = "Blocked"
+        private const val logTag = "PendingOperationSynchronizer"
     }
 
     fun start(): Job {
@@ -712,34 +730,36 @@ class PendingOperationSynchronizer(
         coroutineScope {
             buckets.forEach { bucket ->
                 launch {
-                    try {
-                        store.drainBucketClaimed(bucket.serverId, bucket.userId, bucket.entityId, ::process)
-                    } catch (e: PendingOperationCommitException) {
-                        // P5p.5a（ADR-0068 v1.13）：单条操作落库失败——异常已中断该桶的循环
-                        // （停桶，与 Retry 停桶同形态，不改 FIFO）；其它桶继续。行保持 InFlight，
-                        // 下一次唤醒经 recoverInFlight 重置后重发（HTTP 幂等）。
-                        val commitError = DomainError.StorageFailure(
-                            e.cause?.message ?: e.message ?: "Queued operation commit failed.",
-                        )
-                        if (e.operation.kind == PendingOperationKind.ReportStop) {
-                            publishStopOutcome(
-                                e.operation,
-                                StopConfirmationOutcome.NotConfirmed(commitError),
+                    bucketDrainSemaphore.withPermit {
+                        try {
+                            store.drainBucketClaimed(bucket.serverId, bucket.userId, bucket.entityId, ::process)
+                        } catch (e: PendingOperationCommitException) {
+                            // P5p.5a（ADR-0068 v1.13）：单条操作落库失败——异常已中断该桶的循环
+                            // （停桶，与 Retry 停桶同形态，不改 FIFO）；其它桶继续。行保持 InFlight，
+                            // 下一次唤醒经 recoverInFlight 重置后重发（HTTP 幂等）。
+                            val commitError = DomainError.StorageFailure(
+                                e.cause?.message ?: e.message ?: "Queued operation commit failed.",
                             )
-                        }
-                        // An earlier operation's commit failure also stops this bucket; fail any
-                        // queued ReportStop in the same bucket so natural completion does not hang.
-                        store.pendingByBucket(bucket.serverId, bucket.userId, bucket.entityId)
-                            .filter { it.kind == PendingOperationKind.ReportStop }
-                            .forEach { stopOp ->
+                            if (e.operation.kind == PendingOperationKind.ReportStop) {
                                 publishStopOutcome(
-                                    stopOp,
+                                    e.operation,
                                     StopConfirmationOutcome.NotConfirmed(commitError),
                                 )
                             }
-                        logCommitFailed(e.operation, e.cause ?: e)
-                    } finally {
-                        bucketDrainSignals.tryEmit(Unit)
+                            // An earlier operation's commit failure also stops this bucket; fail any
+                            // queued ReportStop in the same bucket so natural completion does not hang.
+                            store.pendingByBucket(bucket.serverId, bucket.userId, bucket.entityId)
+                                .filter { it.kind == PendingOperationKind.ReportStop }
+                                .forEach { stopOp ->
+                                    publishStopOutcome(
+                                        stopOp,
+                                        StopConfirmationOutcome.NotConfirmed(commitError),
+                                    )
+                                }
+                            logCommitFailed(e.operation, e.cause ?: e)
+                        } finally {
+                            bucketDrainSignals.tryEmit(Unit)
+                        }
                     }
                 }
             }
@@ -2252,7 +2272,7 @@ private fun PendingOperationDisposition.logLevel(): LogLevel = when (this) {
 
 private fun DomainError.isTransientSyncFailure(): Boolean = when (this) {
     is DomainError.NetworkFailure -> true
-    is DomainError.ResponseFailure -> statusCode != null && statusCode in 500..599
+    is DomainError.ResponseFailure -> statusCode?.isTransientHttpStatus() == true
     else -> false
 }
 

@@ -23,6 +23,12 @@ WHERE state = 'Pending';
 CREATE INDEX PendingOperation_bucket_idx
 ON PendingOperation(server_id, user_id, entity_id, id);
 
+CREATE INDEX PendingOperation_state_id_idx
+ON PendingOperation(state, id);
+
+CREATE INDEX PendingOperation_coalesce_id_idx
+ON PendingOperation(coalesce_key, id);
+
 selectPendingByCoalesceKey:
 SELECT * FROM PendingOperation WHERE coalesce_key = ? AND state = 'Pending' LIMIT 1;
 

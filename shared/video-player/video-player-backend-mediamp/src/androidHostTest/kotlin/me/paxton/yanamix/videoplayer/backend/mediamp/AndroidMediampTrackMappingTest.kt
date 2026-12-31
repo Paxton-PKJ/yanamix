@@ -2,6 +2,8 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
@@ -200,6 +202,44 @@ class AndroidMediampTrackMappingTest {
         assertEquals(emptyList(), next.mediaData().extraFiles.subtitles)
         assertEquals(0, success(next.resolve(nextTracks, SelectedTrackState(subtitleTrackId = "4", sourceId = "next"),
             listOf(group(0, "embedded", AndroidMediampTrackKind.Subtitle)))).subtitle?.index)
+    }
+
+    @Test
+    fun mediaDataAcceptsValidCustomRfc9110HeadersIncludingCommas() {
+        val headers = mapOf(
+            "Authorization" to "MediaBrowser Token=fixture-token, Client=Yanamix",
+            "X-Custom-Header" to "a, b",
+            "User-Agent" to "Yanamix/1.0",
+        )
+        val tracks = PlayerTracks()
+        val data = AndroidMediampTrackMapping(source(tracks).copy(requiredHttpHeaders = headers), tracks).mediaData()
+        assertEquals(headers, data.headers)
+    }
+
+    @Test
+    fun mediaDataRejectsCrLfNulControlAndColonBearingHeadersWithoutLeakingValues() {
+        val secret = "android-secret-token"
+        val malformedCases = listOf(
+            mapOf("X-Test" to "$secret\r\nX-Injected: marker"),
+            mapOf("X-Test" to "$secret\rX-Injected: marker"),
+            mapOf("X-Test" to "$secret\nX-Injected: marker"),
+            mapOf("X-Null" to "$secret\u0000after"),
+            mapOf("X-Ctrl" to "$secret\u0007bell"),
+            mapOf("Bad:Name" to secret),
+            mapOf("Bad:Name\r\nX-Name-Injected" to secret),
+            mapOf("" to secret),
+        )
+        val tracks = PlayerTracks()
+        for (headers in malformedCases) {
+            val mapping = AndroidMediampTrackMapping(source(tracks).copy(requiredHttpHeaders = headers), tracks)
+            val error = assertFailsWith<IllegalArgumentException> {
+                mapping.mediaData()
+            }
+            val message = error.message.orEmpty()
+            assertFalse(message.contains(secret), "Raw header value must not appear in exception message")
+            assertFalse(message.contains("X-Injected"))
+            assertFalse(message.contains("X-Name-Injected"))
+        }
     }
 
     private fun source(tracks: PlayerTracks) = PlayerMediaSource(

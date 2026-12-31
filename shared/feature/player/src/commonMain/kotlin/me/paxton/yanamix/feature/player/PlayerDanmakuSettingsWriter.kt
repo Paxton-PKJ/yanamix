@@ -69,6 +69,23 @@ internal class PlayerDanmakuSettingsWriter(
 /** 手动选集绑定持久化的写入操作名（同时供壳层区分绑定保存失败的 Snackbar 展示与其余设置）。 */
 const val DanmakuBindingSaveOperation: String = "弹幕选集绑定"
 
+/** 自动加载前读取手动选集绑定失败时的读取操作名。 */
+internal const val DanmakuBindingReadOperation: String = "读取弹幕选集绑定"
+
+/**
+ * 格式化脱敏后的异常类型详情（仅保留异常与首个不同根因的类简单名，不读取 `message` 或堆栈），
+ * 供未捕获异常与加载/读写失败日志共用，避免本机路径或签名查询串泄漏到日志。
+ */
+internal fun formatSanitizedDanmakuThrowableDetail(error: Throwable): String {
+    val errorType = error::class.simpleName ?: "Throwable"
+    val causeType = error.firstDistinctCauseType()
+    return if (causeType != null) {
+        "exception_type=$errorType, cause_type=$causeType"
+    } else {
+        "exception_type=$errorType"
+    }
+}
+
 /**
  * 将手动选集绑定写入失败以脱敏诊断形式写入 [AppLogger]：
  * 保留操作名与异常/根因类型（不读取或透传原始 `Throwable` 及 `message`），避免本机路径或签名查询串
@@ -80,13 +97,7 @@ fun logSanitizedDanmakuBindingWriteFailure(
     error: Throwable,
 ) {
     if (logger == null) return
-    val errorType = error::class.simpleName ?: "Throwable"
-    val causeType = error.firstDistinctCauseType()
-    val detail = if (causeType != null) {
-        "exception_type=$errorType, cause_type=$causeType"
-    } else {
-        "exception_type=$errorType"
-    }
+    val detail = formatSanitizedDanmakuThrowableDetail(error)
     logger.log(
         level = LogLevel.Error,
         tag = "PlayerDanmakuEffect",

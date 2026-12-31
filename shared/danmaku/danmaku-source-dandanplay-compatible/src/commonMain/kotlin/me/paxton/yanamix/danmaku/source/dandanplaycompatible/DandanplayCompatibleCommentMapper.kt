@@ -8,6 +8,32 @@ import kotlin.math.max
 internal object DandanplayCompatibleCommentMapper {
 
     fun toDanmaku(comment: DandanplayCompatibleComment, sourceAddress: String): Danmaku? {
+        return toDanmakuWithSourceId(comment, sourceIdentity(sourceAddress))
+    }
+
+    fun toDanmakuList(
+        comments: List<DandanplayCompatibleComment>,
+        sourceAddress: String,
+    ): List<Danmaku> {
+        return toDanmakuList(comments, sourceAddress, ::sourceIdentity)
+    }
+
+    internal fun toDanmakuList(
+        comments: List<DandanplayCompatibleComment>,
+        sourceAddress: String,
+        sourceIdentityProvider: (String) -> String,
+    ): List<Danmaku> {
+        if (comments.isEmpty()) return emptyList()
+        val sourceId = sourceIdentityProvider(sourceAddress)
+        return comments.mapNotNull { comment ->
+            toDanmakuWithSourceId(comment, sourceId)
+        }
+    }
+
+    private fun toDanmakuWithSourceId(
+        comment: DandanplayCompatibleComment,
+        sourceId: String,
+    ): Danmaku? {
         val parts = comment.p.split(",")
         if (parts.size < 3) return null
 
@@ -26,7 +52,7 @@ internal object DandanplayCompatibleCommentMapper {
 
         return Danmaku(
             // Opaque source namespace: distinguish equal comment IDs without exposing the address.
-            id = "dandanplay-compatible-${sourceIdentity(sourceAddress)}-${comment.cid}",
+            id = "dandanplay-compatible-$sourceId-${comment.cid}",
             providerId = DandanplayCompatibleProvider.PROVIDER_ID,
             playTimeMs = playTimeMs,
             color = color,

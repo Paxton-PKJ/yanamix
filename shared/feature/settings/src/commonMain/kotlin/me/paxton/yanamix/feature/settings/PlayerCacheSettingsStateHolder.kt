@@ -1,10 +1,7 @@
 package me.paxton.yanamix.feature.settings
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.player.BackwardCacheCapacity
 import me.paxton.yanamix.data.player.ForwardCacheCapacity
 import me.paxton.yanamix.data.player.ForwardCacheDuration
@@ -16,7 +13,7 @@ import me.paxton.yanamix.data.player.TempFileCacheLimit
 
 /**
  * 「播放缓存」分组的状态持有者：
- * [MutableStateFlow] 为唯一真源，改动即乐观更新 + 异步持久化；init 载入已存配置。
+ * [StateFlow] 为唯一真源，改动即乐观更新 + 串行增量持久化；init 载入已存配置并重放早期编辑。
  *
  * **下次进入播放页生效**：这些值在创建播放器时写入 mpv，运行时热改
  * 会让"当前实例用的是哪个值"变得不可预期。页面文案明示该语义。
@@ -24,15 +21,19 @@ import me.paxton.yanamix.data.player.TempFileCacheLimit
 class PlayerCacheSettingsStateHolder(
     private val repository: PlayerCacheSettingsRepository,
     val options: PlayerCacheOptions,
-    private val scope: CoroutineScope,
-    private val writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
+    scope: CoroutineScope,
+    writeErrors: SettingsWriteErrors = SettingsWriteErrors(),
 ) {
-    private val _config = MutableStateFlow(options.defaults)
-    val config: StateFlow<PlayerCacheConfig> = _config.asStateFlow()
-
-    init {
-        scope.launch { _config.value = repository.getConfig() }
-    }
+    private val holder = SerializedSettingsStateHolder(
+        initialValue = options.defaults,
+        scope = scope,
+        writeErrors = writeErrors,
+        tag = "PlayerCacheSettingsStateHolder",
+        readOperation = "getConfig",
+        load = repository::getConfig,
+        persist = repository::updateConfig,
+    )
+    val config: StateFlow<PlayerCacheConfig> get() = holder.state
 
     fun selectForwardDuration(duration: ForwardCacheDuration) = update { it.copy(forwardDuration = duration) }
 
@@ -48,12 +49,7 @@ class PlayerCacheSettingsStateHolder(
 
     fun selectTempFileLimit(limit: TempFileCacheLimit) = update { it.copy(tempFileLimit = limit) }
 
-
     private fun update(transform: (PlayerCacheConfig) -> PlayerCacheConfig) {
-        val next = transform(_config.value)
-        _config.value = next
-        scope.launchSettingsWrite(writeErrors, "PlayerCacheSettingsStateHolder", "setConfig") {
-            repository.setConfig(next)
-        }
+        holder.update("setConfig", transform)
     }
 }

@@ -427,7 +427,7 @@ private fun AppShell(
     val diagnosticScenario = LocalDiagnosticPlaybackScenario.current
     val playerDiagnosticScenario = remember(diagnosticScenario) { diagnosticScenario?.toPlayerScenario() }
     val startupNavigation = rememberAppStartupNavigation(
-        nav, settingsStore, serverRepo, imageRuntimeOwner, diagnosticScenario, startupProbe,
+        nav, settingsStore, serverRepo, imageRuntimeOwner, diagnosticScenario, startupProbe, appLogger,
     )
     var sideNavigationExpandedPreference by startupNavigation.sideNavigationExpandedPreferenceState
     val sideNavigationExpandedPreferenceReady = startupNavigation.sideNavigationExpandedPreferenceReady
