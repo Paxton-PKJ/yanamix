@@ -104,6 +104,35 @@ class WorkflowSelectionTest(unittest.TestCase):
         self.assertEqual(len(json.loads(fields["targets"])), 4)
 
 class ReleaseSmokeTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Both signing jobs use Windows PowerShell runners")
+    def test_offline_signing_fixture_propagates_its_own_result_to_actions(self):
+        commands = set()
+        for name in ("nightly.yml", "release.yml"):
+            steps = workflow(name)["jobs"]["sign"]["steps"]
+            fixture, = [s for s in steps if "test_release_sign.ps1" in s.get("run", "")]
+            self.assertEqual(fixture["shell"], "pwsh")
+            commands.add(fixture["run"])
+        # Actions dot-sources each step and forwards the last native exit code.
+        # The signing fixture intentionally exercises a program that exits 9.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script = root / "step.ps1"
+            failure = root / "tools/tests/test_release_sign.ps1"
+            failure.parent.mkdir(parents=True)
+            failure.write_text("throw 'fixture failure control'\n", encoding="utf-8")
+            for command in commands:
+                script.write_text("$ErrorActionPreference = 'Stop'\n" + command +
+                                  "\nif (Test-Path -LiteralPath variable:\\LASTEXITCODE) { exit $LASTEXITCODE }\n",
+                                  encoding="utf-8")
+                for cwd, success in ((WORKFLOWS.parents[1], True), (root, False)):
+                    with self.subTest(command=command, success=success):
+                        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command",
+                                                 ". $env:STEP_SCRIPT"], env=dict(os.environ, STEP_SCRIPT=str(script)),
+                                                cwd=cwd, capture_output=True)
+                        self.assertEqual(result.returncode == 0, success, result)
+                        self.assertIn(b"PASS: release signing offline fixtures" if success else b"fixture failure control",
+                                      result.stdout + result.stderr)
+
     def test_nightly_requires_explicit_distribution_and_a_trusted_source(self):
         config = workflow("nightly.yml")
         self.assertEqual(config["on"]["workflow_dispatch"]["inputs"]["mode"]["default"], "plan")
