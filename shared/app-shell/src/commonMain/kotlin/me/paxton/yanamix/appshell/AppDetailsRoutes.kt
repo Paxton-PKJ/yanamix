@@ -46,89 +46,101 @@ import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import androidx.compose.runtime.MutableState
 
+internal class DetailsRouteSession(
+    val activeServerState: State<ServerProfile?>,
+    val loggedOutServersState: MutableState<Map<ServerId, String>>,
+    val blockedSyncServers: Set<String>,
+    val aggregationEnabled: Boolean,
+    val requestServerLogin: (ServerId) -> Unit,
+    val isServerLoggedIn: (ServerId) -> Boolean,
+    val showBlockedServerPrompt: (ServerId) -> Unit,
+    val runBlockedAction: (ServerId, () -> Unit) -> Unit,
+)
+
+internal class DetailsRoutePresentation(
+    val padding: PaddingValues,
+    val strings: AppShellStrings,
+    val detailDynamicThemeEnabled: Boolean,
+    val frostedPageBackgroundEnabled: Boolean,
+    val onSceneSeedChange: (Color?) -> Unit,
+    val onPageBackdropChange: (String?) -> Unit,
+    val navigationLayout: YanamixNavigationLayout,
+    val windowContentTopPadding: Dp,
+    val orientationUi: OrientationUi,
+    val onPortraitPlayerNavigationRequested: () -> Unit,
+    val pageTransitions: PageTransitionRegistry,
+)
+
+internal class DetailsRouteDependencies(
+    val mediaRepo: MediaRepository,
+    val playbackUseCase: PlaybackUseCase,
+    val resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
+    val trackSelectionRepository: TrackSelectionRepository,
+    val mediaUserDataUseCase: MediaUserDataUseCase,
+    val dataChangeBus: DataChangeBus,
+    val cachedMediaSummarySource: CachedMediaSummarySource,
+    val cachedPlaybackTracksSource: CachedPlaybackTracksSource,
+    val findSameMediaAcrossServersUseCase: FindSameMediaAcrossServersUseCase,
+    val evaluateCrossServerEpisodeCopiesUseCase: EvaluateCrossServerEpisodeCopiesUseCase,
+    val serverRepo: ServerRepository,
+    val settingsRepository: SettingsRepository,
+    val pendingOperationStore: PendingOperationStore?,
+)
+
 @Composable
 internal fun DetailsEntryContent(
     route: AppRoute.Details,
-    loggedOutServersState: MutableState<Map<ServerId, String>>,
     nav: AppNavigationState,
-    padding: PaddingValues,
-    strings: AppShellStrings,
-    activeServerState: State<ServerProfile?>,
-    blockedSyncServers: Set<String>,
-    aggregationEnabled: Boolean,
-    detailDynamicThemeEnabled: Boolean,
-    frostedPageBackgroundEnabled: Boolean,
-    onSceneSeedChange: (Color?) -> Unit,
-    onPageBackdropChange: (String?) -> Unit,
-    requestServerLogin: (ServerId) -> Unit,
-    isServerLoggedIn: (ServerId) -> Boolean,
-    showBlockedServerPrompt: (ServerId) -> Unit,
-    runBlockedWrite: (ServerId, () -> Unit) -> Unit,
-    mediaRepo: MediaRepository,
-    playbackUseCase: PlaybackUseCase,
-    resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
-    trackSelectionRepository: TrackSelectionRepository,
-    mediaUserDataUseCase: MediaUserDataUseCase,
-    dataChangeBus: DataChangeBus,
-    cachedMediaSummarySource: CachedMediaSummarySource,
-    cachedPlaybackTracksSource: CachedPlaybackTracksSource,
-    findSameMediaAcrossServersUseCase: FindSameMediaAcrossServersUseCase,
-    evaluateCrossServerEpisodeCopiesUseCase: EvaluateCrossServerEpisodeCopiesUseCase,
-    serverRepo: ServerRepository,
-    settingsRepository: SettingsRepository,
-    pendingOperationStore: PendingOperationStore?,
-    navigationLayout: YanamixNavigationLayout,
-    windowContentTopPadding: Dp,
-    orientationUi: OrientationUi,
-    onPortraitPlayerNavigationRequested: () -> Unit,
-    pageTransitions: PageTransitionRegistry,
+    session: DetailsRouteSession,
+    presentation: DetailsRoutePresentation,
+    dependencies: DetailsRouteDependencies,
 ) {
-    val activeServer by activeServerState
-    var loggedOutServers by loggedOutServersState
+    val activeServer by session.activeServerState
+    val loggedOutServers by session.loggedOutServersState
     val serverId = route.mediaRef.serverId
     val serverName = activeServer?.takeIf { it.id == serverId }?.name
         ?: loggedOutServers[serverId]
         ?: serverId.value
     ServerBoundContent(
-        loggedIn = isServerLoggedIn(serverId),
+        loggedIn = session.isServerLoggedIn(serverId),
         serverId = serverId,
         serverName = serverName,
-        strings = strings,
-        contentPadding = padding,
+        strings = presentation.strings,
+        contentPadding = presentation.padding,
         label = "detailsServerSession",
-        onRelogin = requestServerLogin,
+        onRelogin = session.requestServerLogin,
     ) {
         // Holder 只在所属服务器可用时创建。退出登录后条目和既有 Holder 仍由 Nav3 保留，
         // 但不会为首次进入的已退出服务器发起媒体请求（ADR-0044 v2.0）。
         val entry = LocalAppNavigationEntry.current
         val holder = nav.entryHolder(entry) { scope ->
             DetailsStateHolder(
-                mediaRepo = mediaRepo,
-                playbackUseCase = playbackUseCase,
-                resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
-                trackSelectionRepository = trackSelectionRepository,
-                mediaUserDataUseCase = mediaUserDataUseCase,
-                dataChangeBus = dataChangeBus,
+                mediaRepo = dependencies.mediaRepo,
+                playbackUseCase = dependencies.playbackUseCase,
+                resolvePlaybackTargetUseCase = dependencies.resolvePlaybackTargetUseCase,
+                trackSelectionRepository = dependencies.trackSelectionRepository,
+                mediaUserDataUseCase = dependencies.mediaUserDataUseCase,
+                dataChangeBus = dependencies.dataChangeBus,
                 ref = route.mediaRef,
                 requestedPlaybackTargetRef = route.playbackTargetRef,
                 scope = scope,
                 // 首屏 cache-first（ADR-0053）：命中本地条目摘要就先画出来，
                 // 随后 details() 的服务器真值原子替换；未命中照旧从 Loading 开始。
-                cachedMediaSummarySource = cachedMediaSummarySource,
+                cachedMediaSummarySource = dependencies.cachedMediaSummarySource,
                 // 选轨胶囊 / 媒体信息栏的 cache-first（ADR-0057）：命中本地缓存的
                 // 文件固有信息就先画标签（只可看不可选），真协商到达后原子替换。
-                cachedPlaybackTracksSource = cachedPlaybackTracksSource,
+                cachedPlaybackTracksSource = dependencies.cachedPlaybackTracksSource,
                 // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
                 // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
                 // holder 随条目存活，同时订阅下方 aggregationEnabledState：从设置页切换后
                 // 返回既有详情条目也会即时隐藏/恢复跨服区，不需销毁详情状态。
-                aggregationEnabled = aggregationEnabled,
-                findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
-                evaluateCrossServerEpisodeCopiesUseCase = evaluateCrossServerEpisodeCopiesUseCase,
-                serverRepository = serverRepo,
-                recommendationPreferences = settingsRepository.crossServerRecommendationPreferences,
-                aggregationEnabledState = settingsRepository.aggregationEnabled,
-                pendingOperationStore = pendingOperationStore,
+                aggregationEnabled = session.aggregationEnabled,
+                findSameMediaAcrossServersUseCase = dependencies.findSameMediaAcrossServersUseCase,
+                evaluateCrossServerEpisodeCopiesUseCase = dependencies.evaluateCrossServerEpisodeCopiesUseCase,
+                serverRepository = dependencies.serverRepo,
+                recommendationPreferences = dependencies.settingsRepository.crossServerRecommendationPreferences,
+                aggregationEnabledState = dependencies.settingsRepository.aggregationEnabled,
+                pendingOperationStore = dependencies.pendingOperationStore,
             )
         }
         // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
@@ -144,11 +156,11 @@ internal fun DetailsEntryContent(
         val detailsState by holder.state.collectAsState()
         var detailsUseLightButtons by remember { mutableStateOf<Boolean?>(null) }
         PageBackAction(
-            backLabel = route.backLabel(strings) ?: strings.back,
+            backLabel = route.backLabel(presentation.strings) ?: presentation.strings.back,
             onBack = { nav.goBack() },
-            layout = navigationLayout,
-            contentPadding = padding,
-            contentTopInset = windowContentTopPadding,
+            layout = presentation.navigationLayout,
+            contentPadding = presentation.padding,
+            contentTopInset = presentation.windowContentTopPadding,
             useLightButtons = detailsUseLightButtons,
             trailingAction = if (
                 detailsInputMode != InputMode.Touch &&
@@ -169,34 +181,34 @@ internal fun DetailsEntryContent(
             DetailsRoute(
                 holder = holder,
                 onPlay = { ref, resume, startPosition ->
-                    if (ref.serverId.value in blockedSyncServers) {
-                        showBlockedServerPrompt(ref.serverId)
+                    if (ref.serverId.value in session.blockedSyncServers) {
+                        session.showBlockedServerPrompt(ref.serverId)
                     } else {
                         // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：Android 竖屏需锁横屏 /
                         // 沉浸，桌面竖屏窗口同理由平台侧处理。横屏该回调为空实现，不影响。
-                        if (orientationUi == OrientationUi.PortraitUi) {
-                            onPortraitPlayerNavigationRequested()
+                        if (presentation.orientationUi == OrientationUi.PortraitUi) {
+                            presentation.onPortraitPlayerNavigationRequested()
                         }
                         nav.navigateTo(AppRoute.Player(ref, resume, startPosition))
                     }
                 },
                 onToggleFavorite = { ref ->
-                    runBlockedWrite(ref.serverId) { holder.toggleFavorite() }
+                    session.runBlockedAction(ref.serverId) { holder.toggleFavorite() }
                 },
                 onToggleWatched = { ref ->
-                    runBlockedWrite(ref.serverId) { holder.toggleWatched() }
+                    session.runBlockedAction(ref.serverId) { holder.toggleWatched() }
                 },
                 onToggleEpisodeFavorite = { ref ->
-                    runBlockedWrite(ref.serverId) { holder.toggleEpisodeFavorite(ref) }
+                    session.runBlockedAction(ref.serverId) { holder.toggleEpisodeFavorite(ref) }
                 },
                 onToggleEpisodeWatched = { ref ->
-                    runBlockedWrite(ref.serverId) { holder.toggleEpisodeWatched(ref) }
+                    session.runBlockedAction(ref.serverId) { holder.toggleEpisodeWatched(ref) }
                 },
                 onToggleSeasonFavorite = { seasonId ->
-                    runBlockedWrite(serverId) { holder.toggleSeasonFavorite(seasonId) }
+                    session.runBlockedAction(serverId) { holder.toggleSeasonFavorite(seasonId) }
                 },
                 onToggleSeasonWatched = { seasonId ->
-                    runBlockedWrite(serverId) { holder.toggleSeasonWatched(seasonId) }
+                    session.runBlockedAction(serverId) { holder.toggleSeasonWatched(seasonId) }
                 },
                 onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                 // 「其他服务器上的同一部」命中点击（ADR-0042 surface 4）：导航到对应服务器详情。
@@ -215,13 +227,13 @@ internal fun DetailsEntryContent(
                     )
                 },
                 onBack = { nav.goBack() },
-                dynamicThemeEnabled = detailDynamicThemeEnabled,
-                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
-                onSceneSeedChange = onSceneSeedChange,
-                onPageBackdropChange = onPageBackdropChange,
+                dynamicThemeEnabled = presentation.detailDynamicThemeEnabled,
+                frostedPageBackgroundEnabled = presentation.frostedPageBackgroundEnabled,
+                onSceneSeedChange = presentation.onSceneSeedChange,
+                onPageBackdropChange = presentation.onPageBackdropChange,
                 onTopButtonThemeChange = { useLightButtons -> detailsUseLightButtons = useLightButtons },
                 contentPadding = backAwarePadding,
-                pageTransitions = pageTransitions,
+                pageTransitions = presentation.pageTransitions,
             )
         }
     }
