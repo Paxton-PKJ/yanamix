@@ -114,6 +114,85 @@ class AndroidNetworkMonitorTest {
     }
 
     @Test
+    fun defaultNetworkSwitchEvictsSupersededNetworkWithoutOldOnLostAndAllowsReconnectEdge() {
+        val registrar = FakeRegistrar(initialNetwork = null)
+        val monitor = AndroidNetworkMonitor(registrar)
+        try {
+            val receiver = assertNotNull(registrar.receiver)
+            // Wi-Fi becomes the initial default network with internet.
+            receiver.onAvailable("wifi-1")
+            receiver.onCapabilitiesChanged(
+                "wifi-1",
+                AndroidNetworkCapabilitiesSnapshot(hasInternet = true, type = NetworkType.Wifi),
+            )
+            assertEquals(NetworkState(isOnline = true, type = NetworkType.Wifi), monitor.state.value)
+
+            // Default network switches to cellular; per registerDefaultNetworkCallback semantics,
+            // Android does not send onLost("wifi-1").
+            receiver.onAvailable("cell-1")
+            assertEquals(NetworkState(isOnline = true, type = NetworkType.Wifi), monitor.state.value)
+
+            receiver.onCapabilitiesChanged(
+                "cell-1",
+                AndroidNetworkCapabilitiesSnapshot(hasInternet = true, type = NetworkType.Cellular),
+            )
+            assertEquals(NetworkState(isOnline = true, type = NetworkType.Cellular), monitor.state.value)
+
+            // Only the last default network receives onLost; state must transition offline
+            // instead of remaining falsely online from the superseded Wi-Fi entry.
+            receiver.onLost("cell-1")
+            assertEquals(NetworkState(isOnline = false, type = NetworkType.Offline), monitor.state.value)
+
+            // Subsequent reconnect must emit a real false -> true edge so sync backoff resets.
+            receiver.onAvailable("wifi-2")
+            assertEquals(NetworkState(isOnline = false, type = NetworkType.Offline), monitor.state.value)
+            receiver.onCapabilitiesChanged(
+                "wifi-2",
+                AndroidNetworkCapabilitiesSnapshot(hasInternet = true, type = NetworkType.Wifi),
+            )
+            assertEquals(NetworkState(isOnline = true, type = NetworkType.Wifi), monitor.state.value)
+        } finally {
+            monitor.close()
+        }
+    }
+
+    @Test
+    fun defaultNetworkSwitchToNoInternetOrLostBeforeCapabilitiesDoesNotFallBackToOldNetwork() {
+        val registrar = FakeRegistrar(initialNetwork = null)
+        val monitor = AndroidNetworkMonitor(registrar)
+        try {
+            val receiver = assertNotNull(registrar.receiver)
+            receiver.onAvailable("wifi-1")
+            receiver.onCapabilitiesChanged(
+                "wifi-1",
+                AndroidNetworkCapabilitiesSnapshot(hasInternet = true, type = NetworkType.Wifi),
+            )
+            assertEquals(NetworkState(isOnline = true, type = NetworkType.Wifi), monitor.state.value)
+
+            // New default network takes over with hasInternet = false (no onLost for wifi-1).
+            receiver.onAvailable("cell-1")
+            receiver.onCapabilitiesChanged(
+                "cell-1",
+                AndroidNetworkCapabilitiesSnapshot(hasInternet = false, type = NetworkType.Cellular),
+            )
+            assertEquals(NetworkState(isOnline = false, type = NetworkType.Offline), monitor.state.value)
+
+            // Recover to online on cell-1, then switch to wifi-2 which is lost before capabilities arrive.
+            receiver.onCapabilitiesChanged(
+                "cell-1",
+                AndroidNetworkCapabilitiesSnapshot(hasInternet = true, type = NetworkType.Cellular),
+            )
+            assertEquals(NetworkState(isOnline = true, type = NetworkType.Cellular), monitor.state.value)
+
+            receiver.onAvailable("wifi-2")
+            receiver.onLost("wifi-2")
+            assertEquals(NetworkState(isOnline = false, type = NetworkType.Offline), monitor.state.value)
+        } finally {
+            monitor.close()
+        }
+    }
+
+    @Test
     fun outOfOrderCapabilitiesBeforeOnAvailableIsPreserved() {
         val registrar = FakeRegistrar(initialNetwork = null)
         val monitor = AndroidNetworkMonitor(registrar)

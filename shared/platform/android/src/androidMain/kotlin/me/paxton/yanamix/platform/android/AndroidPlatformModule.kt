@@ -215,8 +215,16 @@ class AndroidNetworkMonitor internal constructor(
     )
 
     private val lock = Any()
-    private val activeNetworks = LinkedHashMap<Any, AndroidNetworkCapabilitiesSnapshot?>()
-    private var unconfirmedInitialNetwork: Any? = null
+    // registerDefaultNetworkCallback tracks only the single system default network: once a new
+    // default network becomes available, Android stops sending callbacks (including onLost) for
+    // the previous default network, and onLost only applies to the last default network.
+    private var currentNetwork: Any? = null
+    private var currentCapabilities: AndroidNetworkCapabilitiesSnapshot? = null
+    // Retained only across the brief onAvailable(new) -> onCapabilitiesChanged(new) window so a
+    // seamless default-network switch does not emit a spurious Online -> Offline -> Online edge.
+    // Evicted as soon as the new default network reports capabilities (online or offline) or is lost.
+    private var handoverNetwork: Any? = null
+    private var handoverCapabilities: AndroidNetworkCapabilitiesSnapshot? = null
     private var closed = false
     private val mutableState: MutableStateFlow<NetworkState>
     private val unregister: () -> Unit
@@ -227,9 +235,17 @@ class AndroidNetworkMonitor internal constructor(
         override fun onAvailable(network: Any) {
             synchronized(lock) {
                 if (closed) return
-                reconcileInitialSeedLocked(network)
-                if (!activeNetworks.containsKey(network)) {
-                    activeNetworks[network] = null
+                if (network != currentNetwork) {
+                    val previousCapabilities = currentCapabilities
+                    if (currentNetwork != null && previousCapabilities != null && previousCapabilities.hasInternet) {
+                        handoverNetwork = currentNetwork
+                        handoverCapabilities = previousCapabilities
+                    } else {
+                        handoverNetwork = null
+                        handoverCapabilities = null
+                    }
+                    currentNetwork = network
+                    currentCapabilities = null
                 }
                 mutableState.value = deriveStateLocked()
             }
@@ -238,10 +254,14 @@ class AndroidNetworkMonitor internal constructor(
         override fun onCapabilitiesChanged(network: Any, capabilities: AndroidNetworkCapabilitiesSnapshot) {
             synchronized(lock) {
                 if (closed) return
-                reconcileInitialSeedLocked(network)
-                // Re-insert at the tail so the most recently updated active network is preferred during handover.
-                activeNetworks.remove(network)
-                activeNetworks[network] = capabilities
+                if (network == handoverNetwork && network != currentNetwork) {
+                    handoverCapabilities = capabilities
+                } else {
+                    currentNetwork = network
+                    currentCapabilities = capabilities
+                    handoverNetwork = null
+                    handoverCapabilities = null
+                }
                 mutableState.value = deriveStateLocked()
             }
         }
@@ -249,8 +269,18 @@ class AndroidNetworkMonitor internal constructor(
         override fun onLost(network: Any) {
             synchronized(lock) {
                 if (closed) return
-                reconcileInitialSeedLocked(network)
-                activeNetworks.remove(network)
+                when (network) {
+                    currentNetwork -> {
+                        currentNetwork = null
+                        currentCapabilities = null
+                        handoverNetwork = null
+                        handoverCapabilities = null
+                    }
+                    handoverNetwork -> {
+                        handoverNetwork = null
+                        handoverCapabilities = null
+                    }
+                }
                 mutableState.value = deriveStateLocked()
             }
         }
@@ -259,8 +289,8 @@ class AndroidNetworkMonitor internal constructor(
     init {
         val initialState = synchronized(lock) {
             registrar.readInitialNetwork()?.let { (network, capabilities) ->
-                activeNetworks[network] = capabilities
-                unconfirmedInitialNetwork = network
+                currentNetwork = network
+                currentCapabilities = capabilities
             }
             deriveStateLocked()
         }
@@ -273,25 +303,19 @@ class AndroidNetworkMonitor internal constructor(
         val toUnregister = synchronized(lock) {
             if (closed) return
             closed = true
-            activeNetworks.clear()
-            unconfirmedInitialNetwork = null
+            currentNetwork = null
+            currentCapabilities = null
+            handoverNetwork = null
+            handoverCapabilities = null
             unregister
         }
         toUnregister()
     }
 
-    private fun reconcileInitialSeedLocked(callbackNetwork: Any) {
-        val initial = unconfirmedInitialNetwork ?: return
-        unconfirmedInitialNetwork = null
-        if (initial != callbackNetwork) {
-            activeNetworks.remove(initial)
-        }
-    }
-
     private fun deriveStateLocked(): NetworkState {
-        val activeOnline = activeNetworks.values.lastOrNull { it != null && it.hasInternet }
-        return if (activeOnline != null) {
-            NetworkState(isOnline = true, type = activeOnline.type)
+        val activeCapabilities = currentCapabilities ?: handoverCapabilities
+        return if (activeCapabilities != null && activeCapabilities.hasInternet) {
+            NetworkState(isOnline = true, type = activeCapabilities.type)
         } else {
             NetworkState(isOnline = false, type = NetworkType.Offline)
         }
