@@ -10,6 +10,8 @@ plugins {
 
 // 应用版本号从 version catalog 的 `yanamix-app` 生成为 Kotlin 常量，供「关于」页在运行时展示。
 // 生成而非硬编码：Android versionName、desktop packageVersion 与本常量同出一处，避免三处漂移。
+// Nightly overrides only application variant outputs. Never read nightlyVersionCode
+// here: this common source is shared by ordinary Android and desktop builds.
 val appVersion = libs.versions.yanamix.app.get()
 val generateBuildInfoDir = layout.buildDirectory.dir("generated/yanamixBuildInfo/kotlin")
 val generateYanamixBuildInfo by tasks.registering {

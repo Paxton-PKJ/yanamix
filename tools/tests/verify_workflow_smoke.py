@@ -34,10 +34,111 @@ def outcomes(job, cases):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "cases.json"
         path.write_text(json.dumps(cases), encoding="utf-8")
-        env = dict(os.environ, CASES=str(path), GITHUB_STEP_SUMMARY=str(Path(tmp) / "summary"))
+        env = dict(os.environ, CASES=str(path), GITHUB_STEP_SUMMARY=str(Path(tmp) / "summary"),
+                   GITHUB_OUTPUT=str(Path(tmp) / "outputs"))
         result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
                                 env=env, check=True, text=True, stdout=subprocess.PIPE)
         return result.stdout.splitlines()
+
+
+class WorkflowSelectionTest(unittest.TestCase):
+    """Run the actual reusable workflow selector with synthetic GitHub context."""
+
+    def select(self, **overrides):
+        script = workflow("_package.yml")["jobs"]["select"]["steps"][0]["run"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            file = root / "select.ps1"
+            output = root / "output.txt"
+            file.write_text(script, encoding="utf-8")
+            env = dict(os.environ, TARGET="android-all", VARIANT="nightly", OFFICIAL="false", CHANNEL="nightly",
+                       NIGHTLY_CODE="42", EVENT_NAME="workflow_dispatch", SOURCE_REF="refs/heads/dev",
+                       WINDOWS_DISTRIBUTION_APPROVED="false", GITHUB_OUTPUT=str(output))
+            env.update(overrides)
+            result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(file)], env=env,
+                                    capture_output=True)
+            fields = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8-sig").splitlines()) if output.exists() else {}
+            return result, fields
+
+    def test_nightly_android_selection_and_legacy_official_channel(self):
+        for target, expected in (("android-all", ["android-mobile", "android-tv"]), ("android-mobile", ["android-mobile"]),
+                                 ("android-tv", ["android-tv"])):
+            with self.subTest(target=target):
+                result, fields = self.select(TARGET=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(fields["targets"]), expected)
+                self.assertEqual(fields["channel"], "nightly")
+        for tag, channel in (("v1.0.0", "stable"), ("v1.0.0-rc.1", "preview"), ("v1.0.0-alpha.0", "preview")):
+            result, fields = self.select(TARGET="all", VARIANT="release", OFFICIAL="true", CHANNEL="development",
+                                         NIGHTLY_CODE="", EVENT_NAME="push", SOURCE_REF="refs/tags/" + tag)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(fields["channel"], channel)
+
+    def test_rejects_untrusted_sources_channels_and_unapproved_windows_nightly(self):
+        cases = [dict(SOURCE_REF="refs/heads/feature"), dict(SOURCE_REF="refs/heads/Dev"),
+                 dict(EVENT_NAME="schedule", SOURCE_REF="refs/heads/main"),
+                 dict(EVENT_NAME="pull_request"), dict(EVENT_NAME="push"), dict(OFFICIAL="true"),
+                 dict(TARGET="all"), dict(TARGET="windows-msi"), dict(TARGET="windows-portable"),
+                 dict(VARIANT="release"), dict(NIGHTLY_CODE=""), dict(NIGHTLY_CODE="2100000001"),
+                 dict(CHANNEL="stable", VARIANT="release", NIGHTLY_CODE=""),
+                 dict(CHANNEL="development", VARIANT="release", NIGHTLY_CODE="42"),
+                 dict(CHANNEL="preview", VARIANT="release", NIGHTLY_CODE="", OFFICIAL="true"),
+                 dict(CHANNEL="stable", VARIANT="release", NIGHTLY_CODE="", OFFICIAL="true", EVENT_NAME="push", SOURCE_REF="refs/tags/v1.0.0-rc.1")]
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                result, fields = self.select(**overrides)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("targets", fields)
+
+    def test_approved_nightly_portable_and_development_pr_inspection(self):
+        result, fields = self.select(TARGET="android-mobile", VARIANT="release", CHANNEL="development",
+                                     NIGHTLY_CODE="", SOURCE_REF="refs/heads/feature")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(fields["targets"]), ["android-mobile"])
+        result, fields = self.select(TARGET="windows-portable", WINDOWS_DISTRIBUTION_APPROVED="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(fields["targets"]), ["windows-portable"])
+        result, fields = self.select(TARGET="all", VARIANT="debug", CHANNEL="development", NIGHTLY_CODE="",
+                                     EVENT_NAME="pull_request", SOURCE_REF="refs/pull/123/merge")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(json.loads(fields["targets"])), 4)
+
+class ReleaseSmokeTest(unittest.TestCase):
+    def test_nightly_requires_explicit_distribution_and_a_trusted_source(self):
+        config = workflow("nightly.yml")
+        self.assertEqual(config["on"]["workflow_dispatch"]["inputs"]["mode"]["default"], "plan")
+        self.assertEqual(config["on"]["schedule"], [{"cron": "17 20 * * *"}])
+        jobs = config["jobs"]
+        self.assertIn("NIGHTLY_SCHEDULE_ENABLED", jobs["plan"]["if"])
+        self.assertIn("needs.plan.outputs.mode != 'plan'", jobs["package"]["if"])
+        self.assertEqual(jobs["package"]["with"]["target"], "android-all")
+        self.assertEqual(jobs["package"]["with"]["upload_packages"],
+                         "${{ needs.plan.outputs.mode == 'draft' || needs.plan.outputs.mode == 'publish' }}")
+        base = dict(MODE="plan", GITHUB_REF="refs/heads/dev", ENABLED="", AUTO_PUBLISH="",
+                    NIGHTLY_CERT="a" * 64, OFFICIAL_CERT="b" * 64)
+        cases = [base, dict(base, MODE="build"), dict(base, GITHUB_REF="refs/heads/main"),
+                 dict(base, MODE="draft"), dict(base, MODE="draft", ENABLED="true"),
+                 dict(base, MODE="publish", ENABLED="true"), dict(base, MODE="publish", ENABLED="true", AUTO_PUBLISH="true"),
+                 dict(base, MODE="draft", ENABLED="true", OFFICIAL_CERT="A" * 64),
+                 dict(base, MODE="draft", ENABLED="true", OFFICIAL_CERT=""),
+                 dict(base, MODE="draft", ENABLED="true", OFFICIAL_CERT="invalid")]
+        self.assertEqual(outcomes({"steps": jobs["plan"]["steps"][:1]}, cases),
+                         ["pass", "pass", "fail", "fail", "pass", "fail", "pass", "fail", "pass", "fail"])
+
+    def test_signers_have_isolated_environments_and_only_final_jobs_write(self):
+        for name, environment, writer in (("nightly.yml", "nightly", "publish"), ("release.yml", "release", "draft")):
+            config = workflow(name)
+            self.assertEqual(config["permissions"]["contents"], "read")
+            for key, job in config["jobs"].items():
+                self.assertEqual(job.get("permissions", {}).get("contents") == "write", key == writer)
+                if key in {"sign", writer}:
+                    self.assertEqual(job["environment"], environment)
+                secrets = [value for step in job.get("steps", []) for value in step.get("env", {}).values()
+                           if "secrets." in value]
+                self.assertEqual(bool(secrets), key == "sign")
+                for value in secrets:
+                    self.assertEqual("secrets.NIGHTLY_ANDROID_" in value, environment == "nightly")
+        self.assertIn("inputs.upload_packages", workflow("_package.yml")["jobs"]["package"]["steps"][-2]["if"])
 
 
 class VerificationSmokeTest(unittest.TestCase):
