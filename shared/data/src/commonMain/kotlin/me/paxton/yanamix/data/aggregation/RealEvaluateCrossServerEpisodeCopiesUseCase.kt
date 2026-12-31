@@ -15,6 +15,7 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -33,6 +34,8 @@ class RealEvaluateCrossServerEpisodeCopiesUseCase(
     private val systemLanguageProvider: SystemLanguageProvider,
 ) : EvaluateCrossServerEpisodeCopiesUseCase {
 
+    override val supportsIncrementalEvaluation: Boolean = true
+
     override suspend fun evaluate(
         currentSeriesRef: MediaRef,
         selectedEpisodeRef: MediaRef,
@@ -45,6 +48,65 @@ class RealEvaluateCrossServerEpisodeCopiesUseCase(
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
+        val sourceContext = when (val result = resolveSourceContext(sourceDetail, selectedEpisodeRef)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return result
+        }
+        val preferredAudioLanguage = effectivePreferredAudioLanguage()
+
+        val candidates = coroutineScope {
+            seriesMatches.map { match ->
+                async {
+                    evaluateMatchWithContext(
+                        sourceContext = sourceContext,
+                        selectedEpisodeRef = selectedEpisodeRef,
+                        match = match,
+                        currentSources = currentSources,
+                        currentUserSelection = currentUserSelection,
+                        preferredAudioLanguage = preferredAudioLanguage,
+                    )
+                }
+            }.awaitAll()
+        }
+        return DomainResult.Success(
+            rankCrossServerEpisodeEvaluation(
+                evaluation = CrossServerEpisodeEvaluation(
+                    sourceEpisodeRef = selectedEpisodeRef,
+                    candidates = candidates,
+                ),
+                preferences = preferences,
+            ),
+        )
+    }
+
+    override suspend fun evaluateMatch(
+        sourceDetail: MediaDetail,
+        selectedEpisodeRef: MediaRef,
+        match: MediaMatch,
+        currentSources: List<PlayerMediaSource>,
+        currentUserSelection: UserTrackSelection?,
+    ): DomainResult<CrossServerEpisodeCandidate> {
+        val sourceContext = when (val result = resolveSourceContext(sourceDetail, selectedEpisodeRef)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return result
+        }
+        val preferredAudioLanguage = effectivePreferredAudioLanguage()
+        return DomainResult.Success(
+            evaluateMatchWithContext(
+                sourceContext = sourceContext,
+                selectedEpisodeRef = selectedEpisodeRef,
+                match = match,
+                currentSources = currentSources,
+                currentUserSelection = currentUserSelection,
+                preferredAudioLanguage = preferredAudioLanguage,
+            ),
+        )
+    }
+
+    private fun resolveSourceContext(
+        sourceDetail: MediaDetail,
+        selectedEpisodeRef: MediaRef,
+    ): DomainResult<SourceEvaluationContext> {
         val sourceEpisode = if (sourceDetail.type == MediaType.Series) {
             sourceDetail.episodes.firstOrNull { episode -> episode.id == selectedEpisodeRef.mediaId }
                 ?: return DomainResult.Failure(
@@ -61,46 +123,50 @@ class RealEvaluateCrossServerEpisodeCopiesUseCase(
         if (sourceDetail.type == MediaType.Series && episodeNumber == null) {
             return DomainResult.Failure(DomainError.Validation("Selected episode has no episode number."))
         }
-        val preferredAudioLanguage = effectivePreferredAudioLanguage()
-
-        val candidates = coroutineScope {
-            seriesMatches.map { match ->
-                async {
-                    when {
-                        match.isCurrentServer -> CrossServerEpisodeCandidate(
-                            match = match,
-                            episodeRef = selectedEpisodeRef,
-                            seasonNumber = seasonNumber,
-                            episodeNumber = episodeNumber,
-                            availability = CrossServerEpisodeAvailability.CurrentServer(
-                                selectBestEpisodeQuality(
-                                    sources = currentSources,
-                                    userSelection = currentUserSelection,
-                                    preferredAudioLanguage = preferredAudioLanguage,
-                                ),
-                            ),
-                        )
-                        sourceDetail.type == MediaType.Series -> evaluateOtherServer(
-                            match = match,
-                            seasonNumber = requireNotNull(seasonNumber),
-                            episodeNumber = requireNotNull(episodeNumber),
-                            preferredAudioLanguage = preferredAudioLanguage,
-                        )
-                        else -> evaluateDirectMedia(match, preferredAudioLanguage)
-                    }
-                }
-            }.awaitAll()
-        }
         return DomainResult.Success(
-            rankCrossServerEpisodeEvaluation(
-                evaluation = CrossServerEpisodeEvaluation(
-                    sourceEpisodeRef = selectedEpisodeRef,
-                    candidates = candidates,
-                ),
-                preferences = preferences,
+            SourceEvaluationContext(
+                sourceType = sourceDetail.type,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
             ),
         )
     }
+
+    private suspend fun evaluateMatchWithContext(
+        sourceContext: SourceEvaluationContext,
+        selectedEpisodeRef: MediaRef,
+        match: MediaMatch,
+        currentSources: List<PlayerMediaSource>,
+        currentUserSelection: UserTrackSelection?,
+        preferredAudioLanguage: String?,
+    ): CrossServerEpisodeCandidate = when {
+        match.isCurrentServer -> CrossServerEpisodeCandidate(
+            match = match,
+            episodeRef = selectedEpisodeRef,
+            seasonNumber = sourceContext.seasonNumber,
+            episodeNumber = sourceContext.episodeNumber,
+            availability = CrossServerEpisodeAvailability.CurrentServer(
+                selectBestEpisodeQuality(
+                    sources = currentSources,
+                    userSelection = currentUserSelection,
+                    preferredAudioLanguage = preferredAudioLanguage,
+                ),
+            ),
+        )
+        sourceContext.sourceType == MediaType.Series -> evaluateOtherServer(
+            match = match,
+            seasonNumber = requireNotNull(sourceContext.seasonNumber),
+            episodeNumber = requireNotNull(sourceContext.episodeNumber),
+            preferredAudioLanguage = preferredAudioLanguage,
+        )
+        else -> evaluateDirectMedia(match, preferredAudioLanguage)
+    }
+
+    private data class SourceEvaluationContext(
+        val sourceType: MediaType,
+        val seasonNumber: Int?,
+        val episodeNumber: Int?,
+    )
 
     private suspend fun evaluateDirectMedia(
         match: MediaMatch,

@@ -29,6 +29,9 @@ CREATE TABLE CachedMediaDetail (
 selectById:
 SELECT * FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id = ?;
 
+selectByIds:
+SELECT * FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id IN ?;
+
 selectByScope:
 SELECT * FROM CachedMediaDetail WHERE server_id = ? AND user_id = ?;
 

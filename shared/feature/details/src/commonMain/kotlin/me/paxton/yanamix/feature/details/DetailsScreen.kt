@@ -210,6 +210,10 @@ private fun DetailsContent(
     mediaInfoEnabled: Boolean = true,
 ) {
     val detail = state.detail
+    val versionNameContext = state.versionNameContext()
+    val resolvedVersionDisplayNames = remember(state.displaySources, versionNameContext) {
+        versionDisplayNames(state.displaySources, versionNameContext)
+    }
     val layoutDirection = LocalLayoutDirection.current
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
@@ -307,6 +311,7 @@ private fun DetailsContent(
             Column(modifier = horizontal) {
                 ActionRow(
                     state = state,
+                    versionDisplayNames = resolvedVersionDisplayNames,
                     onPlay = onPlay,
                     onSelectAudioTrack = onSelectAudioTrack,
                     onSelectSubtitleTrack = onSelectSubtitleTrack,
@@ -528,10 +533,7 @@ private fun DetailsContent(
                 MediaInfoSection(
                     sources = state.displaySources,
                     selectedSourceId = state.selectedTracks.preferredSourceId,
-                    versionDisplayNames = versionDisplayNames(
-                        state.displaySources,
-                        state.versionNameContext(),
-                    ),
+                    versionDisplayNames = resolvedVersionDisplayNames,
                     dateCreated = state.currentTargetDateCreated,
                     titleModifier = horizontal,
                     railContentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),

@@ -87,10 +87,14 @@ class CachingMediaRepository internal constructor(
     private val monotonicClock: () -> Long = ::currentMonotonicNanos,
     private val attributionResolveConcurrency: Int = DEFAULT_ATTRIBUTION_RESOLVE_CONCURRENCY,
     private val authSessionLifecycle: AuthSessionLifecycle = AuthSessionLifecycle(),
+    private val membershipSeriesHydrationConcurrency: Int = MediaCacheMembership.DEFAULT_SERIES_HYDRATION_CONCURRENCY,
 ) : MediaRepository, CachedMediaSummarySource, PlaybackSeriesDetailCache {
     init {
         require(attributionResolveConcurrency > 0) {
             "attributionResolveConcurrency must be positive, got $attributionResolveConcurrency"
+        }
+        require(membershipSeriesHydrationConcurrency > 0) {
+            "membershipSeriesHydrationConcurrency must be positive, got $membershipSeriesHydrationConcurrency"
         }
     }
 
@@ -98,8 +102,17 @@ class CachingMediaRepository internal constructor(
     private val cacheSnapshots = MediaCacheSnapshots(sqlCacheLifecycle, storageContext)
     private val writes = MediaCacheWrites(sqlCacheLifecycle, sharedScopeMediaGc, clock, logger, commits, ::readSession)
     private val membership = MediaCacheMembership(
-        datasource, sqlCacheLifecycle, refreshScope, clock, logger, storageContext,
-        cacheSnapshots, writes, commits, ::readSession,
+        datasource = datasource,
+        sqlCacheLifecycle = sqlCacheLifecycle,
+        refreshScope = refreshScope,
+        clock = clock,
+        logger = logger,
+        storageContext = storageContext,
+        snapshots = cacheSnapshots,
+        writes = writes,
+        commits = commits,
+        readSession = ::readSession,
+        seriesHydrationConcurrency = membershipSeriesHydrationConcurrency,
     )
     private val sessionIdentityTracker = SessionIdentityTracker(storageContext, ::readSession)
     private val refreshLogger = MediaRefreshLogger(logger, ::readSession)
