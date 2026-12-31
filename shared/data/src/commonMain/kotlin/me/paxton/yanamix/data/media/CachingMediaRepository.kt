@@ -279,6 +279,9 @@ class CachingMediaRepository internal constructor(
             }
         }
 
+    internal fun materializeSummaryFromCachedDetail(scope: CacheScope, mediaId: MediaId): Boolean =
+        writes.materializeSummaryFromCachedDetail(scope, mediaId)
+
     internal fun materializeEpisodeSummaryFromCachedSeries(scope: CacheScope, mediaId: MediaId): Boolean =
         writes.materializeEpisodeSummaryFromCachedSeries(scope, mediaId)
 
@@ -293,7 +296,7 @@ class CachingMediaRepository internal constructor(
         // P5p.5b（ADR-0069 §4.5 v1.34）：注册集摘要派生钩子——条目写入路径（writeCachedItems）
         // 在本仓储，PendingOperationStore 无法自达；注册后其 enqueue 的准入在 Miss 时可从
         // 已缓存剧集详情派生集摘要（同一事务）。替身/未注入 store 时保持 P5p.1 行为。
-        pendingOperationStore?.episodeSummaryMaterializer = ::materializeEpisodeSummaryFromCachedSeries
+        pendingOperationStore?.detailSummaryMaterializer = ::materializeSummaryFromCachedDetail
     }
 
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping(storageContext) {
