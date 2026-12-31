@@ -927,7 +927,7 @@ internal class MediaCacheWrites(
                 } else {
                     existing.is_favorite
                 },
-                unplayed_item_count = if (input.replaceUnplayedItemCount) {
+                unplayed_item_count = if (responseIsCurrent && input.replaceUnplayedItemCount) {
                     input.unplayedItemCount?.toLong()
                 } else {
                     existing?.unplayed_item_count

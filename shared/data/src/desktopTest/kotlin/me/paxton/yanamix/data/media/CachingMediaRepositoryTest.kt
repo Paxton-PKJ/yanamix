@@ -12062,6 +12062,102 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun staleSeasonDetailResponsePreservesNewerUnplayedItemCountAndTimestamp() = runTest {
+        val staleDetail = fullDetail().let { current ->
+            current.copy(seasons = current.seasons.map { it.copy(unplayedItemCount = 12) })
+        }
+        val fixture = fixture(
+            datasource = CountingMediaDatasource(detailResult = staleDetail),
+            withSession = true,
+            clock = { 100L },
+        )
+        fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = "season-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = 3L,
+            cached_at_epoch_ms = 500L,
+        )
+
+        assertSuccess(fixture.repository.details(MediaRef(serverId, MediaId("series-1"))))
+
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf("season-1"))
+            .executeAsOne()
+        assertEquals(3L, stored.unplayed_item_count)
+        assertEquals(500L, stored.cached_at_epoch_ms)
+    }
+
+    @Test
+    fun staleSeasonDetailResponseWithNullUnplayedCountPreservesNewerCountAndTimestamp() = runTest {
+        val staleDetail = fullDetail().let { current ->
+            current.copy(seasons = current.seasons.map { it.copy(unplayedItemCount = null) })
+        }
+        val fixture = fixture(
+            datasource = CountingMediaDatasource(detailResult = staleDetail),
+            withSession = true,
+            clock = { 100L },
+        )
+        fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = "season-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = 3L,
+            cached_at_epoch_ms = 500L,
+        )
+
+        assertSuccess(fixture.repository.details(MediaRef(serverId, MediaId("series-1"))))
+
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf("season-1"))
+            .executeAsOne()
+        assertEquals(3L, stored.unplayed_item_count)
+        assertEquals(500L, stored.cached_at_epoch_ms)
+    }
+
+    @Test
+    fun staleSeasonDetailResponseDoesNotBackfillNewerClearedNullUnplayedItemCount() = runTest {
+        val staleDetail = fullDetail().let { current ->
+            current.copy(seasons = current.seasons.map { it.copy(unplayedItemCount = 5) })
+        }
+        val fixture = fixture(
+            datasource = CountingMediaDatasource(detailResult = staleDetail),
+            withSession = true,
+            clock = { 100L },
+        )
+        fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = "season-1",
+            watched_status = null,
+            playback_position_ms = null,
+            playback_duration_ms = null,
+            last_played_epoch_ms = null,
+            is_favorite = 0L,
+            unplayed_item_count = null,
+            cached_at_epoch_ms = 500L,
+        )
+
+        assertSuccess(fixture.repository.details(MediaRef(serverId, MediaId("series-1"))))
+
+        val stored = fixture.cache.cachedMediaUserStateQueries
+            .selectByMediaIds(serverId.value, userId.value, listOf("season-1"))
+            .executeAsOne()
+        assertEquals(null, stored.unplayed_item_count)
+        assertEquals(500L, stored.cached_at_epoch_ms)
+    }
+
+    @Test
     fun olderListRefreshBackfillsNullFavoriteFromCompleteProgressWithoutRollingBackNewerProgress() = runTest {
         val now = 200L
         val ref = MediaRef(serverId, MediaId("media-backfill-list"))
