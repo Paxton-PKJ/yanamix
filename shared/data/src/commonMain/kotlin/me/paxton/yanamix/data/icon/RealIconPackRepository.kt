@@ -1,10 +1,14 @@
 package me.paxton.yanamix.data.icon
 
 import io.ktor.client.HttpClient
-import io.ktor.client.request.get
-import io.ktor.client.statement.bodyAsBytes
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.cancel
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -51,13 +55,14 @@ class RealIconPackRepository(
     private val logger: AppLogger? = null,
     // 限制单次批量缓存的并发下载数，防止大图标包滚动时产生无界并发 HTTP/磁盘 I/O，同时保持可配置便于测试与调优。
     private val maxConcurrentDownloads: Int = DEFAULT_MAX_CONCURRENT_DOWNLOADS,
+    private val resolveHostAddresses: suspend (String) -> List<ByteArray> = ::resolveIconPackHostAddresses,
 ) : IconPackRepository {
     init {
         require(maxConcurrentDownloads > 0) { "maxConcurrentDownloads must be positive" }
     }
 
     private val ownsHttpClient = httpClient == null
-    private val httpClient = httpClient ?: HttpClient()
+    private val httpClient = httpClient?.config { followRedirects = false } ?: createDefaultIconPackHttpClient()
 
     fun close() {
         if (ownsHttpClient) httpClient.close()
@@ -85,6 +90,18 @@ class RealIconPackRepository(
                     code = DomainErrorCode.IconPackBlankSourceUrl,
                 ),
             )
+        when (val validation = validateRemoteIconPackUrl(normalizedUrl, resolveHostAddresses)) {
+            is RemoteUrlValidationResult.Valid -> Unit
+            is RemoteUrlValidationResult.Invalid -> {
+                logDiagnostic(LogLevel.Warning, "validate_source_url", "status=blocked; reason=${validation.reason}")
+                return DomainResult.Failure(
+                    DomainError.Validation(
+                        message = "Icon pack URL must be a valid public http(s) URL.",
+                        code = DomainErrorCode.IconPackInvalidSourceUrl,
+                    ),
+                )
+            }
+        }
         val snapshot = when (
             val result = cacheMutationMutex.withLock {
                 withStorageErrorMapping {
@@ -786,6 +803,18 @@ class RealIconPackRepository(
     }
 
     private suspend fun fetchRemotePack(sourceUrl: String): DomainResult<ParsedRemotePack> {
+        when (val validation = validateRemoteIconPackUrl(sourceUrl, resolveHostAddresses)) {
+            is RemoteUrlValidationResult.Valid -> Unit
+            is RemoteUrlValidationResult.Invalid -> {
+                logDiagnostic(LogLevel.Warning, "validate_source_url", "status=blocked; reason=${validation.reason}")
+                return DomainResult.Failure(
+                    DomainError.Validation(
+                        message = "Icon pack URL must be a valid public http(s) URL.",
+                        code = DomainErrorCode.IconPackInvalidSourceUrl,
+                    ),
+                )
+            }
+        }
         val packText = when (val result = getText(sourceUrl)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return DomainResult.Failure(result.error)
@@ -819,6 +848,19 @@ class RealIconPackRepository(
                 ),
             )
         }
+        if (remotePack.icons.size > MAX_ICON_COUNT) {
+            logDiagnostic(
+                LogLevel.Warning,
+                "parse_pack",
+                "status=rejected; reason=too_many_icons; count=${remotePack.icons.size}; max=$MAX_ICON_COUNT",
+            )
+            return DomainResult.Failure(
+                DomainError.Validation(
+                    message = "Icon pack exceeds the maximum of $MAX_ICON_COUNT icons.",
+                    code = DomainErrorCode.IconPackTooManyIcons(MAX_ICON_COUNT),
+                ),
+            )
+        }
         val icons = remotePack.icons.map { remoteIcon ->
             val iconName = remoteIcon.name.trim().ifBlank {
                 return DomainResult.Failure(
@@ -835,6 +877,18 @@ class RealIconPackRepository(
                         code = DomainErrorCode.IconPackMissingIconUrl(iconName),
                     ),
                 )
+            }
+            when (val validation = validateRemoteIconPackUrl(remoteUrl, resolveHostAddresses)) {
+                is RemoteUrlValidationResult.Valid -> Unit
+                is RemoteUrlValidationResult.Invalid -> {
+                    logDiagnostic(LogLevel.Warning, "validate_icon_url", "status=blocked; reason=${validation.reason}")
+                    return DomainResult.Failure(
+                        DomainError.Validation(
+                            message = "Icon \"$iconName\" has an invalid image URL.",
+                            code = DomainErrorCode.IconPackInvalidIconUrl(iconName),
+                        ),
+                    )
+                }
             }
             ParsedRemoteIcon(name = iconName, remoteUrl = remoteUrl)
         }
@@ -873,56 +927,201 @@ class RealIconPackRepository(
         )
     }
 
-    private suspend fun getText(url: String): DomainResult<String> = try {
-        val response = httpClient.get(url)
-        if (!response.status.isSuccess()) {
-            logDiagnostic(LogLevel.Warning, "fetch_pack", "status=failed; http_status=${response.status.value}")
-            DomainResult.Failure(
-                DomainError.ExternalFailure(
-                    message = "Failed to fetch icon pack.",
-                    cause = "HTTP ${response.status.value}",
-                    code = DomainErrorCode.IconPackRequestFailed(httpStatusCode = response.status.value),
-                ),
+    private suspend fun getText(url: String): DomainResult<String> =
+        when (
+            val result = fetchBoundedBytes(
+                initialUrl = url,
+                maxBytes = MAX_MANIFEST_BYTES,
+                stage = "fetch_pack",
+                isIcon = false,
             )
-        } else {
-            DomainResult.Success(response.bodyAsText())
+        ) {
+            is DomainResult.Success -> DomainResult.Success(result.value.decodeToString())
+            is DomainResult.Failure -> result
         }
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Throwable) {
-        logFailure("fetch_pack", error)
-        DomainResult.Failure(
-            DomainError.ExternalFailure(
-                message = "Failed to fetch icon pack.",
-                cause = error.toErrorCause(),
-                code = DomainErrorCode.IconPackRequestFailed(),
-            ),
-        )
-    }
 
-    private suspend fun getBytes(url: String): DomainResult<ByteArray> = try {
-        val response = httpClient.get(url)
-        if (!response.status.isSuccess()) {
-            logDiagnostic(LogLevel.Warning, "download_icon", "status=failed; http_status=${response.status.value}")
-            DomainResult.Failure(
-                DomainError.ExternalFailure(
-                    message = "Failed to download icon image.",
-                    cause = "$url HTTP ${response.status.value}",
-                    code = DomainErrorCode.IconPackIconDownloadFailed(httpStatusCode = response.status.value),
-                ),
-            )
-        } else {
-            DomainResult.Success(response.bodyAsBytes())
+    private suspend fun getBytes(url: String): DomainResult<ByteArray> =
+        fetchBoundedBytes(
+            initialUrl = url,
+            maxBytes = MAX_ICON_BYTES,
+            stage = "download_icon",
+            isIcon = true,
+        )
+
+    private suspend fun fetchBoundedBytes(
+        initialUrl: String,
+        maxBytes: Long,
+        stage: String,
+        isIcon: Boolean,
+    ): DomainResult<ByteArray> {
+        var currentUrl = initialUrl
+        for (hop in 0..MAX_REDIRECT_HOPS) {
+            when (val validation = validateRemoteIconPackUrl(currentUrl, resolveHostAddresses)) {
+                is RemoteUrlValidationResult.Valid -> currentUrl = validation.url
+                is RemoteUrlValidationResult.Invalid -> {
+                    logDiagnostic(LogLevel.Warning, stage, "status=blocked; reason=${validation.reason}; hop=$hop")
+                    return DomainResult.Failure(
+                        DomainError.Validation(
+                            message = if (isIcon) {
+                                "Icon image URL must be a valid public http(s) URL."
+                            } else {
+                                "Icon pack URL must be a valid public http(s) URL."
+                            },
+                            code = if (isIcon) {
+                                DomainErrorCode.IconPackInvalidIconUrl()
+                            } else {
+                                DomainErrorCode.IconPackInvalidSourceUrl
+                            },
+                        ),
+                    )
+                }
+            }
+
+            val stepOutcome: FetchStepOutcome = try {
+                httpClient.prepareGet(currentUrl).execute { response ->
+                    val statusCode = response.status.value
+                    if (statusCode in 300..399) {
+                        val location = response.headers[HttpHeaders.Location]
+                        if (location.isNullOrBlank()) {
+                            logDiagnostic(LogLevel.Warning, stage, "status=failed; http_status=$statusCode; reason=missing_redirect_location")
+                            FetchStepOutcome.Done(
+                                DomainResult.Failure(
+                                    DomainError.ExternalFailure(
+                                        message = if (isIcon) "Failed to download icon image." else "Failed to fetch icon pack.",
+                                        cause = if (isIcon) "$initialUrl HTTP $statusCode" else "HTTP $statusCode",
+                                        code = if (isIcon) {
+                                            DomainErrorCode.IconPackIconDownloadFailed(httpStatusCode = statusCode)
+                                        } else {
+                                            DomainErrorCode.IconPackRequestFailed(httpStatusCode = statusCode)
+                                        },
+                                    ),
+                                ),
+                            )
+                        } else if (hop >= MAX_REDIRECT_HOPS) {
+                            logDiagnostic(LogLevel.Warning, stage, "status=failed; reason=too_many_redirects; max_hops=$MAX_REDIRECT_HOPS")
+                            FetchStepOutcome.Done(
+                                DomainResult.Failure(
+                                    DomainError.ExternalFailure(
+                                        message = if (isIcon) "Failed to download icon image." else "Failed to fetch icon pack.",
+                                        cause = "Too many redirects (max $MAX_REDIRECT_HOPS)",
+                                        code = if (isIcon) {
+                                            DomainErrorCode.IconPackIconDownloadFailed()
+                                        } else {
+                                            DomainErrorCode.IconPackRequestFailed()
+                                        },
+                                    ),
+                                ),
+                            )
+                        } else {
+                            val resolvedTarget = resolveRedirectLocation(currentUrl, location)
+                            if (resolvedTarget == null) {
+                                logDiagnostic(LogLevel.Warning, stage, "status=blocked; reason=invalid_redirect_location; hop=$hop")
+                                FetchStepOutcome.Done(
+                                    DomainResult.Failure(
+                                        DomainError.Validation(
+                                            message = if (isIcon) {
+                                                "Icon image URL must be a valid public http(s) URL."
+                                            } else {
+                                                "Icon pack URL must be a valid public http(s) URL."
+                                            },
+                                            code = if (isIcon) {
+                                                DomainErrorCode.IconPackInvalidIconUrl()
+                                            } else {
+                                                DomainErrorCode.IconPackInvalidSourceUrl
+                                            },
+                                        ),
+                                    ),
+                                )
+                            } else {
+                                FetchStepOutcome.Redirect(resolvedTarget)
+                            }
+                        }
+                    } else if (!response.status.isSuccess()) {
+                        logDiagnostic(LogLevel.Warning, stage, "status=failed; http_status=$statusCode")
+                        FetchStepOutcome.Done(
+                            DomainResult.Failure(
+                                DomainError.ExternalFailure(
+                                    message = if (isIcon) "Failed to download icon image." else "Failed to fetch icon pack.",
+                                    cause = if (isIcon) "$initialUrl HTTP $statusCode" else "HTTP $statusCode",
+                                    code = if (isIcon) {
+                                        DomainErrorCode.IconPackIconDownloadFailed(httpStatusCode = statusCode)
+                                    } else {
+                                        DomainErrorCode.IconPackRequestFailed(httpStatusCode = statusCode)
+                                    },
+                                ),
+                            ),
+                        )
+                    } else {
+                        val contentLength = response.contentLength()
+                        if (contentLength != null && contentLength > maxBytes) {
+                            logDiagnostic(LogLevel.Warning, stage, "status=failed; reason=payload_too_large; max_bytes=$maxBytes")
+                            FetchStepOutcome.Done(
+                                DomainResult.Failure(
+                                    DomainError.ExternalFailure(
+                                        message = if (isIcon) {
+                                            "Icon image exceeds the maximum allowed size."
+                                        } else {
+                                            "Icon pack manifest exceeds the maximum allowed size."
+                                        },
+                                        cause = "Payload exceeds limit of $maxBytes bytes",
+                                        code = DomainErrorCode.IconPackPayloadTooLarge(maxBytes),
+                                    ),
+                                ),
+                            )
+                        } else {
+                            val bytes = readChannelBounded(response.bodyAsChannel(), maxBytes)
+                            if (bytes == null) {
+                                logDiagnostic(LogLevel.Warning, stage, "status=failed; reason=payload_too_large; max_bytes=$maxBytes")
+                                FetchStepOutcome.Done(
+                                    DomainResult.Failure(
+                                        DomainError.ExternalFailure(
+                                            message = if (isIcon) {
+                                                "Icon image exceeds the maximum allowed size."
+                                            } else {
+                                                "Icon pack manifest exceeds the maximum allowed size."
+                                            },
+                                            cause = "Payload exceeds limit of $maxBytes bytes",
+                                            code = DomainErrorCode.IconPackPayloadTooLarge(maxBytes),
+                                        ),
+                                    ),
+                                )
+                            } else {
+                                FetchStepOutcome.Done(DomainResult.Success(bytes))
+                            }
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                logFailure(stage, error)
+                return DomainResult.Failure(
+                    DomainError.ExternalFailure(
+                        message = if (isIcon) "Failed to download icon image." else "Failed to fetch icon pack.",
+                        cause = if (isIcon) "$initialUrl ${error.toErrorCause()}" else error.toErrorCause(),
+                        code = if (isIcon) {
+                            DomainErrorCode.IconPackIconDownloadFailed()
+                        } else {
+                            DomainErrorCode.IconPackRequestFailed()
+                        },
+                    ),
+                )
+            }
+
+            when (stepOutcome) {
+                is FetchStepOutcome.Done -> return stepOutcome.result
+                is FetchStepOutcome.Redirect -> currentUrl = stepOutcome.targetUrl
+            }
         }
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Throwable) {
-        logFailure("download_icon", error)
-        DomainResult.Failure(
+        return DomainResult.Failure(
             DomainError.ExternalFailure(
-                message = "Failed to download icon image.",
-                cause = "$url ${error.toErrorCause()}",
-                code = DomainErrorCode.IconPackIconDownloadFailed(),
+                message = if (isIcon) "Failed to download icon image." else "Failed to fetch icon pack.",
+                cause = "Too many redirects (max $MAX_REDIRECT_HOPS)",
+                code = if (isIcon) {
+                    DomainErrorCode.IconPackIconDownloadFailed()
+                } else {
+                    DomainErrorCode.IconPackRequestFailed()
+                },
             ),
         )
     }
@@ -1149,10 +1348,48 @@ class RealIconPackRepository(
     companion object {
         private const val iconPacksKey = "iconPacks.v1"
         const val DEFAULT_MAX_CONCURRENT_DOWNLOADS: Int = 4
+        // Security bounds for untrusted remote icon packs (SSRF & unbounded download DoS mitigation):
+        // cap manifest size (1 MiB), individual icon image size (5 MiB), icon count (500), and redirect hops (5).
+        const val MAX_ICON_COUNT: Int = 500
+        const val MAX_MANIFEST_BYTES: Long = 1L * 1024L * 1024L
+        const val MAX_ICON_BYTES: Long = 5L * 1024L * 1024L
+        const val MAX_REDIRECT_HOPS: Int = 5
         private val json = DataJson.preferences
 
         fun iconPackIdFor(sourceUrl: String): IconPackId = IconPackId("icon-pack-${stableHash(sourceUrl)}")
     }
+}
+
+private const val READ_BUFFER_SIZE: Int = 8 * 1024
+
+private sealed interface FetchStepOutcome {
+    data class Done(val result: DomainResult<ByteArray>) : FetchStepOutcome
+    data class Redirect(val targetUrl: String) : FetchStepOutcome
+}
+
+private suspend fun readChannelBounded(channel: ByteReadChannel, maxBytes: Long): ByteArray? {
+    val limit = maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val chunks = ArrayList<ByteArray>()
+    var total = 0
+    val buffer = ByteArray(READ_BUFFER_SIZE)
+    while (true) {
+        val read = channel.readAvailable(buffer, 0, buffer.size)
+        if (read == -1) break
+        if (read == 0) continue
+        if (total + read > limit) {
+            channel.cancel()
+            return null
+        }
+        chunks += buffer.copyOf(read)
+        total += read
+    }
+    val combined = ByteArray(total)
+    var offset = 0
+    for (chunk in chunks) {
+        chunk.copyInto(combined, destinationOffset = offset)
+        offset += chunk.size
+    }
+    return combined
 }
 
 private data class ImportOrUpdateSnapshot(

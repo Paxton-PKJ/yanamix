@@ -32,6 +32,7 @@ import me.paxton.yanamix.ui.strings.appStringResource
  */
 fun DomainError.toUiText(): UiText = when (val errorCode = code) {
     DomainErrorCode.IconPackBlankSourceUrl -> UiText.Resource(AppStrings.error_icon_pack_blank_source_url)
+    DomainErrorCode.IconPackInvalidSourceUrl -> UiText.Resource(AppStrings.error_icon_pack_invalid_url)
     is DomainErrorCode.IconPackNotFound -> UiText.Resource(AppStrings.error_icon_pack_not_found_id, errorCode.packId)
     is DomainErrorCode.IconPackOccupiedByServers -> UiText.Plural(
         AppPlurals.error_icon_pack_occupied_by_servers,
@@ -70,6 +71,9 @@ fun DomainError.toUiText(): UiText = when (val errorCode = code) {
     is DomainErrorCode.ServerDeleteLocalFailed,
     DomainErrorCode.ServerStorageFailure,
     is DomainErrorCode.IconPackIconNotFound,
+    is DomainErrorCode.IconPackInvalidIconUrl,
+    is DomainErrorCode.IconPackTooManyIcons,
+    is DomainErrorCode.IconPackPayloadTooLarge,
     DomainErrorCode.MembershipMissingHttpDate,
     DomainErrorCode.MembershipIncompletePage,
     DomainErrorCode.DanmakuNoEnabledSources,

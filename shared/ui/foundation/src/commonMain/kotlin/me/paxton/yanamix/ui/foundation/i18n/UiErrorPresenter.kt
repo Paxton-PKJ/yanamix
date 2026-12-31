@@ -70,6 +70,8 @@ fun presentDomainErrorCode(
             if (isChinese) "服务器本地存储读写失败。" else "Failed to access local server storage."
         DomainErrorCode.IconPackBlankSourceUrl ->
             if (isChinese) "图标包链接不能为空。" else "Icon pack URL cannot be blank."
+        DomainErrorCode.IconPackInvalidSourceUrl ->
+            if (isChinese) "请输入有效的公开 http(s) 图标包链接。" else "Please enter a valid public http(s) icon pack URL."
         is DomainErrorCode.IconPackNotFound ->
             if (isChinese) "未找到指定的图标包。" else "Icon pack not found."
         is DomainErrorCode.IconPackIconNotFound ->
@@ -84,6 +86,18 @@ fun presentDomainErrorCode(
             if (isChinese) "图标包包含空图标名称。" else "Icon pack contains a blank icon name."
         is DomainErrorCode.IconPackMissingIconUrl ->
             if (isChinese) "图标「${code.iconName}」缺少图片链接。" else "Icon \"${code.iconName}\" is missing an image URL."
+        is DomainErrorCode.IconPackInvalidIconUrl -> {
+            val iconName = code.iconName?.takeIf { it.isNotBlank() }
+            if (isChinese) {
+                if (iconName != null) "图标「$iconName」的图片链接无效或不受支持。" else "图标的图片链接无效或不受支持。"
+            } else {
+                if (iconName != null) "Icon \"$iconName\" has an invalid or disallowed image URL." else "Icon has an invalid or disallowed image URL."
+            }
+        }
+        is DomainErrorCode.IconPackTooManyIcons ->
+            if (isChinese) "图标包包含的图标数量超出上限（最多 ${code.maxIcons} 个）。" else "Icon pack exceeds the maximum of ${code.maxIcons} icons."
+        is DomainErrorCode.IconPackPayloadTooLarge ->
+            if (isChinese) "图标包或图标文件体积超出允许上限。" else "Icon pack or icon file exceeds the maximum allowed size."
         is DomainErrorCode.IconPackRequestFailed -> {
             val status = code.httpStatusCode
             if (isChinese) {

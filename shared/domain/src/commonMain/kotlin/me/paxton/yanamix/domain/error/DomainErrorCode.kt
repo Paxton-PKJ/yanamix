@@ -34,6 +34,8 @@ sealed interface DomainErrorCode {
     // Icon pack repository
     data object IconPackBlankSourceUrl : DomainErrorCode
 
+    data object IconPackInvalidSourceUrl : DomainErrorCode
+
     data class IconPackNotFound(
         val packId: String,
     ) : DomainErrorCode
@@ -55,6 +57,18 @@ sealed interface DomainErrorCode {
 
     data class IconPackMissingIconUrl(
         val iconName: String,
+    ) : DomainErrorCode
+
+    data class IconPackInvalidIconUrl(
+        val iconName: String? = null,
+    ) : DomainErrorCode
+
+    data class IconPackTooManyIcons(
+        val maxIcons: Int,
+    ) : DomainErrorCode
+
+    data class IconPackPayloadTooLarge(
+        val maxBytes: Long,
     ) : DomainErrorCode
 
     data class IconPackRequestFailed(
