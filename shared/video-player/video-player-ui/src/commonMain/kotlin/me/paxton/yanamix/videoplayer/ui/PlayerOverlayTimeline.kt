@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -38,10 +39,20 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -76,6 +87,13 @@ private val TimelineTrackInsideCorner = 2.dp
 // （见 TimelineControl 的 thumb 插槽说明），故需要显式声明这两个量。
 private val TimelineThumbWidth = 4.dp
 private val TimelineThumbHeight = 44.dp
+private val TimelineFocusRingPadding = 4.dp
+private val TimelineFocusRingStrokeWidth = 2.dp
+private val TimelineFocusThumbHaloPadding = 4.dp
+private const val TimelineFocusRingAlpha = 0.92f
+private const val TimelineFocusThumbHaloAlpha = 0.28f
+
+internal const val PlayerTimelineTestTag = "player_timeline_slider"
 
 // 进度条悬停预览卡：缩略图宽 160dp（16:9 下高约 90dp，够看清画面又不遮挡视频主体）。
 // Lift 是元素底边与其下方参照物之间的间距：时间抬离轨道用一份，缩略图叠在时间之上再用一份。
@@ -127,6 +145,7 @@ internal fun TimelineControl(
     // 用函数类型而非具体类型：video-player-ui 不依赖 shared:data，也不理解 ThumbnailSet / ImageTag。
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     showSeekPreviewThumbnails: Boolean = false,
+    onInteraction: () -> Unit = {},
 ) {
     PlayerPositionReadScope(positionProvider) { position ->
         val duration = position.duration
@@ -155,14 +174,26 @@ internal fun TimelineControl(
         val sliderState = remember(durationMillis) {
             SliderState(value = positionMillis.toFloat(), valueRange = 0f..durationMillis.coerceAtLeast(1L).toFloat())
         }
+        // 遥控器方向键步进寻址预览位置：在播放器尚未回报新位置前保持预览值，使连续按左/右键按步长累加，
+        // 一旦播放器回报新位置或焦点离开进度条即清空恢复跟随。
+        var keyScrubPreviewMillis by remember(durationMillis) { mutableStateOf<Long?>(null) }
+        var lastObservedPositionMillis by remember(durationMillis) { mutableStateOf(positionMillis) }
+        if (positionMillis != lastObservedPositionMillis) {
+            lastObservedPositionMillis = positionMillis
+            keyScrubPreviewMillis = null
+        }
+        val effectivePositionMillis = keyScrubPreviewMillis ?: positionMillis
         // 拖拽期间进来的位置事件不得把滑块拉回（拖动手感），松手后恢复跟随。
         // 直接赋值而非在 LaunchedEffect 里赋值：LaunchedEffect 的 body 在 composition 之后才执行，
         // 会让 thumb 比同一帧算出的分界慢一帧——表现为竖线先动、间隙隔一帧才跟上。
-        if (!sliderState.isDragging && sliderState.value != positionMillis.toFloat()) {
-            sliderState.value = positionMillis.toFloat()
+        if (!sliderState.isDragging && sliderState.value != effectivePositionMillis.toFloat()) {
+            sliderState.value = effectivePositionMillis.toFloat()
         }
         // 松手即发一次绝对精确 seek（mpv 会取消在途 seek 并跳到该点）。
-        sliderState.onValueChangeFinished = { onSeek(sliderState.value.toLong().milliseconds) }
+        sliderState.onValueChangeFinished = {
+            keyScrubPreviewMillis = null
+            onSeek(sliderState.value.toLong().milliseconds)
+        }
 
         // 已播放 / 未播放的分界。**必须与 thumb 取自同一个源**（sliderState.coercedValueAsFraction），
         // 否则两者相差一帧：竖线先动、间隙随后跟上。拖动期间该值即手指位置，因此拖动会实时遮盖
@@ -174,6 +205,8 @@ internal fun TimelineControl(
         // （按下即拖动），下面的 onPointerEvent 也只在指针环境挂载。
         var hoverFraction by remember { mutableStateOf<Float?>(null) }
         var trackWidthPx by remember { mutableStateOf(0f) }
+        var isFocused by remember { mutableStateOf(false) }
+        var swallowedDirectionKey by remember { mutableStateOf<Key?>(null) }
         val inputProfile = LocalInputProfile.current
         val hoverEnabled = inputProfile == InputProfile.Pointer && durationMillis > 0
         // 时间提示立即跟随，不做任何 debounce：它只是一次纯计算，没有 IO。
@@ -187,7 +220,48 @@ internal fun TimelineControl(
                     state = sliderState,
                     enabled = durationMillis > 0,
                     modifier = Modifier
+                        .testTag(PlayerTimelineTestTag)
                         .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                        .onFocusChanged { focusState ->
+                            isFocused = focusState.isFocused
+                            if (focusState.isFocused) {
+                                onInteraction()
+                            } else {
+                                keyScrubPreviewMillis = null
+                            }
+                        }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyUp && event.key == swallowedDirectionKey) {
+                                swallowedDirectionKey = null
+                                return@onPreviewKeyEvent true
+                            }
+                            if (
+                                event.type != KeyEventType.KeyDown ||
+                                event.isAltPressed ||
+                                event.isCtrlPressed ||
+                                event.isMetaPressed ||
+                                durationMillis <= 0L
+                            ) {
+                                return@onPreviewKeyEvent false
+                            }
+                            val delta = when (event.key) {
+                                Key.DirectionLeft -> -PlayerKeySeekStep
+                                Key.DirectionRight -> PlayerKeySeekStep
+                                else -> null
+                            } ?: return@onPreviewKeyEvent false
+
+                            val currentPosition = (keyScrubPreviewMillis ?: sliderState.value.toLong()).milliseconds
+                            val target = computeStepSeekTarget(
+                                position = PlayerPosition(position = currentPosition, duration = duration),
+                                delta = delta,
+                            )
+                            keyScrubPreviewMillis = target.inWholeMilliseconds
+                            sliderState.value = target.inWholeMilliseconds.toFloat()
+                            onInteraction()
+                            onSeek(target)
+                            swallowedDirectionKey = event.key
+                            true
+                        }
                         .then(
                             if (hoverEnabled) {
                                 Modifier.timelineHoverTracking(
@@ -214,6 +288,7 @@ internal fun TimelineControl(
                         TimelineTrack(
                             boundaryFraction = boundaryFraction,
                             cachedFractions = cachedFractions,
+                            isFocused = isFocused,
                         )
                     },
                 )
@@ -232,7 +307,7 @@ internal fun TimelineControl(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = position.position.formatClock(),
+                    text = effectivePositionMillis.milliseconds.formatClock(),
                     style = MaterialTheme.typography.bodySmall,
                     color = contentColor,
                 )
@@ -426,6 +501,7 @@ private fun rememberSeekPreviewImageUrl(
 private fun TimelineTrack(
     boundaryFraction: Float,
     cachedFractions: List<ClosedFloatingPointRange<Float>>?,
+    isFocused: Boolean = false,
 ) {
     // 三段配色直接取自 M3 SliderColors，不自定义色值：这是「与 Material 3 保持一致」的落点，
     // 主题换色时三段一起跟随。已缓存段介于两者之间——用 active 色降透明度，从而在
@@ -502,6 +578,29 @@ private fun TimelineTrack(
         // thumb：与轨道同一套浮点坐标，落位不取整（这是「逐秒跳格」的修复点，见本函数 KDoc）。
         val thumbHeight = TimelineThumbHeight.toPx()
         val thumbRadius = thumbWidth / 2f
+        if (isFocused) {
+            val focusPad = TimelineFocusRingPadding.toPx()
+            val strokeWidth = TimelineFocusRingStrokeWidth.toPx()
+            val ringHeight = (trackHeight + focusPad * 2f).coerceAtMost(size.height - strokeWidth)
+            val ringTop = (size.height - ringHeight) / 2f
+            val ringRadius = ringHeight / 2f
+            drawRoundRect(
+                color = Color.White.copy(alpha = TimelineFocusRingAlpha),
+                topLeft = Offset(strokeWidth / 2f, ringTop),
+                size = Size((size.width - strokeWidth).coerceAtLeast(0f), ringHeight),
+                cornerRadius = CornerRadius(ringRadius, ringRadius),
+                style = Stroke(width = strokeWidth),
+            )
+            val haloPad = TimelineFocusThumbHaloPadding.toPx()
+            val haloWidth = thumbWidth + haloPad * 2f
+            val haloRadius = haloWidth / 2f
+            drawRoundRect(
+                color = Color.White.copy(alpha = TimelineFocusThumbHaloAlpha),
+                topLeft = Offset(boundaryPx - haloRadius, (size.height - thumbHeight) / 2f),
+                size = Size(haloWidth, thumbHeight),
+                cornerRadius = CornerRadius(haloRadius, haloRadius),
+            )
+        }
         drawRoundRect(
             color = thumbColor,
             topLeft = Offset(boundaryPx - thumbRadius, (size.height - thumbHeight) / 2f),
