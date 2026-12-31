@@ -1,131 +1,84 @@
 package me.paxton.yanamix.appshell
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.navigation3.runtime.NavEntry
-import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.ui.LocalNavAnimatedContentScope
-import androidx.navigation3.ui.NavDisplay
-import me.paxton.yanamix.ui.foundation.component.LocalNavigationWorkObserver
-import me.paxton.yanamix.ui.foundation.component.NavigationWorkStage
-import me.paxton.yanamix.ui.foundation.component.ObserveNavigationComposition
-import me.paxton.yanamix.ui.foundation.component.observeNavigationWork
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
 import me.paxton.yanamix.appshell.image.AppImageRuntimeInput
 import me.paxton.yanamix.appshell.image.appImageRuntimeOrSplash
 import me.paxton.yanamix.appshell.image.clearFailedImagesOnReconnect
 import me.paxton.yanamix.appshell.image.rememberAppImageRuntimeOwner
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
-import me.paxton.yanamix.appshell.navigation.AppNavigationEntry
-import me.paxton.yanamix.appshell.navigation.appNavigationEntry
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.AnimatedSceneTheme
-import me.paxton.yanamix.data.image.ServerImageRequestResolution
-import me.paxton.yanamix.data.image.ServerTokenResolver
-import me.paxton.yanamix.domain.image.ImageRequestPolicy
-import me.paxton.yanamix.data.media.MediaUserDataUseCase
-import me.paxton.yanamix.data.sync.PendingOperationStore
-import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
-import me.paxton.yanamix.data.sync.SyncQueueObserver
+import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
+import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
+import me.paxton.yanamix.data.cache.CacheCleaner
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
-import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.data.image.ServerImageRequestResolution
+import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
+import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
+import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
+import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
-import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
-import me.paxton.yanamix.data.playback.PlaybackUseCase
-import me.paxton.yanamix.data.playback.SeekPreviewProvider
-import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.data.sync.PendingOperationStore
+import me.paxton.yanamix.data.sync.PendingOperationSynchronizer
+import me.paxton.yanamix.data.sync.SyncQueueObserver
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.image.ImageRequestPolicy
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
-import me.paxton.yanamix.domain.error.DomainResult
-import me.paxton.yanamix.domain.id.UserId
-import me.paxton.yanamix.domain.id.ServerId
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
-import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
-import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
-import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
-import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
-import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.library.LibraryWorkloadDiagnostics
-import me.paxton.yanamix.feature.player.LocalPlayerDiagnosticScenario
-import me.paxton.yanamix.feature.player.PlayerRoute
-import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
-import me.paxton.yanamix.feature.servermanagement.ServerLoginDialog
-import me.paxton.yanamix.feature.servermanagement.ServerManagementUiState
 import me.paxton.yanamix.feature.servermanagement.ServerCardDetailsCacheStoreImpl
 import me.paxton.yanamix.feature.settings.SettingsWriteErrors
 import me.paxton.yanamix.feature.settings.launchSettingsWrite
-import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
-import me.paxton.yanamix.feature.logviewer.DetachedLogViewerContent
-import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
-import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
-import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogStorage
-import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
-import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.platform.api.storage.SettingsStore
-import me.paxton.yanamix.data.cache.CacheCleaner
-import me.paxton.yanamix.data.cache.SqlCacheLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.launch
-import okio.FileSystem
-import okio.Path.Companion.toPath
+import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.InputMode
-import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.adaptive.LocalIsTv
@@ -134,15 +87,13 @@ import me.paxton.yanamix.ui.adaptive.LocalOrientationUi
 import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
-import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
-import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarHost
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarManager
 import me.paxton.yanamix.ui.foundation.component.AppSnackbarMessage
-import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
-import me.paxton.yanamix.ui.foundation.component.PageBackButton
-import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
+import me.paxton.yanamix.ui.foundation.component.LocalNavigationWorkObserver
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
@@ -151,23 +102,22 @@ import me.paxton.yanamix.ui.foundation.image.ImageSourceResolution
 import me.paxton.yanamix.ui.foundation.image.ImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
-import me.paxton.yanamix.ui.foundation.image.LocalImagePageScope
-import me.paxton.yanamix.ui.foundation.image.LocalImagePageVisit
 import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
+import me.paxton.yanamix.ui.foundation.image.LocalImagePageScope
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
-import me.paxton.yanamix.ui.foundation.image.nextImagePageVisitToken
-import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
-import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import me.paxton.yanamix.ui.foundation.transition.Register
+import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
+import okio.FileSystem
+import okio.Path.Companion.toPath
 import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
-import me.paxton.yanamix.ui.strings.AppStrings
-import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun YanamixApp(
@@ -333,26 +283,8 @@ private fun AppShell(
     pageTransitions.Register(tabTransitionRunning)
     val activeServerState = nav.activeServer.collectAsState()
     val activeServer by activeServerState
+
     val serverRepo = koinInject<ServerRepository>()
-    var activeServerUserId by remember { mutableStateOf<UserId?>(null) }
-    LaunchedEffect(serverRepo, activeServer?.id, activeServer?.loggedIn) {
-        // 壳层的 LaunchedEffect / rememberCoroutineScope 是组合作用域、拿不到页面归属（本仓既有教训），
-        // 故这段会话解析显式标为「会话恢复」来源；否则其「恢复会话」操作节点在查看器里退回业务域
-        // 「服务器」，与其它服务器操作无从区分（实测一次会话 11 个这样的节点全部无归属）。
-        // 只在此处填、不在 RealServerRepository.currentUser 里填：后者是通用方法，另一个调用点
-        // （ServerManagementStateHolder）跑在 serverManagementPageScope 上，无条件覆盖会把它错标。
-        withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
-            val server = activeServer
-            activeServerUserId = if (server?.loggedIn == true) {
-                when (val result = serverRepo.currentUser(server.id)) {
-                    is DomainResult.Success -> result.value?.profile?.id
-                    is DomainResult.Failure -> null
-                }
-            } else {
-                null
-            }
-        }
-    }
     val mediaRepo = koinInject<MediaRepository>()
     // 条目级本地缓存读（ADR-0053）：详情页首屏先画本地摘要。两个 data module 都绑定了它
     // （真实实现即 CachingMediaRepository 自身，fake 分支恒返回 NotFound）。
@@ -392,62 +324,12 @@ private fun AppShell(
         }
     }
 
-    // 日志查看器「弹出为独立窗口」状态（ADR-0049）。仅在平台提供 detachedWindowRenderer 时可进入。
-    //
-    // 状态留在壳层而非平台层：壳层最多渲染一个独立日志窗口，故「单实例」由此天然成立，平台侧无需维护
-    // 窗口注册表，也不会出现两处状态不一致。
-    // - detached=true 时日志页不在主窗口栈内（弹出时已 goBack 回设置页），设置页入口改为「聚焦已有窗口」。
-    // - 用户关闭独立窗口 = 收回：detached 置回 false，下次从设置进入又是主窗口内页面。
-    val logViewerDetachedState = remember { mutableStateOf(false) }
-    var logViewerDetached by logViewerDetachedState
-    // 聚焦请求计数：设置页在已弹出时点日志查看器 → 自增 → 平台侧置前取焦（一次性动作，故用计数不用布尔）。
-    val logViewerFocusRequestState = remember { mutableStateOf(0) }
-    var logViewerFocusRequest by logViewerFocusRequestState
-    // 独立日志窗口置顶开关（窗口内可切换）。默认置顶——弹出独立窗口的核心诉求是「边操作应用边看日志」，
-    // 不置顶会被主窗口盖住，等于没弹出。
-    var logViewerAlwaysOnTop by remember { mutableStateOf(true) }
-    // 独立窗口内日志查看器的 Holder：独立于 nav.entryHolder（弹出时主窗口条目已出栈、其 Holder 被释放），
-    // 故挂在 appScope 的子作用域上并显式并入页面归属，与 entryHolder 对其它页的处理一致（ADR-0048 决策 15）。
-    //
-    // 惰性创建：仅在**真正弹出过**窗口后才建。Holder 的 init 会立刻 load()（读 2000 条 + 建整棵树）并启动
-    // 常驻订阅协程；无条件创建会让从未打开日志窗口的用户（以及根本没有该能力的 Android / TV）白付这份代价。
-    // 一旦创建就保留（不随收回销毁），使反复弹出/收回不重复加载。
-    //
-    // SupervisorJob 而非直接复用 appScope 的 Job：与 entryHolder 同口径。若不隔离，此 Holder 内任一协程
-    // 失败会顺着 appScope 取消**所有**页面 Holder，把局部故障放大成整个应用无响应。
-    val detachedLogViewerHolder = remember(logStorage, mpvLogStore) {
-        if (logStorage == null || detachedWindowRenderer == null) {
-            null
-        } else {
-            val scope = CoroutineScope(
-                appScope.coroutineContext +
-                    SupervisorJob(appScope.coroutineContext[Job]) +
-                    pageScopeContextElement("LogViewer"),
-            )
-            lazy {
-                LogViewerHolders(
-                    app = LogViewerStateHolder(logStorage = logStorage, scope = scope),
-                    mpv = mpvLogStore?.let { store ->
-                        MpvLogViewerStateHolder(store = store, scope = scope)
-                    },
-                )
-            }
-        }
-    }
-    // 独立窗口存在期间即为可见（窗口自身就是它的可见性边界），与主窗口 currentRoute 无关——
-    // 这样主窗口离开日志页不会连带停掉独立窗口的实时刷新。
-    // 只在已弹出过（lazy 已初始化）时触碰，避免这个 effect 反倒把惰性创建变成饥饿创建。
-    //
-    // 窗口内的**按源**细分由 DetachedLogViewerContent 自己负责（源选择是它的内部状态）：这里只管
-    // 「窗口开着没有」这一层，关窗时把两路都置否兜底。
-    LaunchedEffect(logViewerDetached, detachedLogViewerHolder) {
-        if (logViewerDetached || detachedLogViewerHolder?.isInitialized() == true) {
-            detachedLogViewerHolder?.value?.app?.setVisible(logViewerDetached)
-            if (!logViewerDetached) {
-                detachedLogViewerHolder?.value?.mpv?.setVisible(false)
-            }
-        }
-    }
+    val detachedLogViewer = rememberAppDetachedLogViewerState(
+        appScope = appScope,
+        logStorage = logStorage,
+        mpvLogStore = mpvLogStore,
+        detachedWindowRenderer = detachedWindowRenderer,
+    )
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val pendingOperationStore = if (hasRealDataSource) {
@@ -493,46 +375,17 @@ private fun AppShell(
     val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
-    val aggregateUserIds = remember { mutableStateMapOf<ServerId, UserId>() }
-    LaunchedEffect(serverRepo, aggregationEnabled) {
-        // 同上：聚合模式的逐服务器会话解析同属壳层会话恢复，标为「会话恢复」来源。
-        withPageScope(LogEntry.PAGE_SCOPE_SESSION_RESTORE) {
-            if (!aggregationEnabled) {
-                aggregateUserIds.clear()
-            } else {
-                when (val result = serverRepo.servers()) {
-                    is DomainResult.Success -> {
-                        val resolved = buildMap {
-                            result.value.filter { it.participatesInAggregation && it.loggedIn }.forEach { server ->
-                                when (val user = serverRepo.currentUser(server.id)) {
-                                    is DomainResult.Success -> user.value?.profile?.id?.let { put(server.id, it) }
-                                    is DomainResult.Failure -> Unit
-                                }
-                            }
-                        }
-                        aggregateUserIds.clear()
-                        aggregateUserIds.putAll(resolved)
-                    }
-                    is DomainResult.Failure -> aggregateUserIds.clear()
-                }
-            }
-        }
-    }
+    ObserveAppSessionRestore(
+        serverRepo = serverRepo,
+        activeServer = activeServer,
+        aggregationEnabled = aggregationEnabled,
+    )
 
     // 全局主题由 ResolvedYanamixTheme 解析，场景主题只处理当前页面的取色与过渡。
     val sceneTheme = rememberAppSceneTheme(
         currentRoute, globalTheme, libraryDynamicThemeEnabled, detailDynamicThemeEnabled,
         frostedPageBackgroundEnabled, pageTransitions, tabTransitionRunning,
     )
-    val sceneTarget = sceneTheme.sceneTarget
-    val playerColorScheme = sceneTheme.playerColorScheme
-    val effectiveFrostedBackdropUrl = sceneTheme.effectiveFrostedBackdropUrl
-    val onSceneSeedChange = sceneTheme.onSceneSeedChange
-    val onPageBackdropChange = sceneTheme.onPageBackdropChange
-    val frostedPreviewActiveState = sceneTheme.frostedPreviewActiveState
-    val frostedPreviewExitSignalState = sceneTheme.frostedPreviewExitSignalState
-    // 独立日志窗口始终使用全局色源，避免场景 seed 扩散到第二窗口（ADR-0049）。
-    val globalScheme = globalTheme.colorScheme
 
     val tokenResolver = koinInject<ServerTokenResolver>()
     val imageRequestPolicy = koinInject<ImageRequestPolicy>()
@@ -673,9 +526,7 @@ private fun AppShell(
     val libraryHolder = rootPageHolders.libraryHolder
     val favoritesHolder by rootPageHolders.favoritesHolder
     val aggregateHistoryHolder = rootPageHolders.aggregateHistoryHolder
-    val aggregateSearchHolder = rootPageHolders.aggregateSearchHolder
     val aggregateFavoritesHolder = rootPageHolders.aggregateFavoritesHolder
-    val settingsHolder by rootPageHolders.settingsHolder
     val serverManagementState by serverManagementHolder.state.collectAsState()
 
     // 可见性边界重读派发（ADR-0041 §4）：根标签 Holder（媒体库 / 收藏）常驻壳层 appScope，切标签 / 从子页
@@ -701,55 +552,20 @@ private fun AppShell(
         }
     }
 
-    // 播放器为覆盖在标签 scaffold 之上的全屏层（ADR-0032 §5 / ADR-0033 §6）。全屏状态由 app-shell 持有、
-    // 不持久化：退出播放器路由时复位；TV 进入播放器即自动全屏。（try-mpv-overlay 播放器全屏能力并入 Nav3 壳。）
-    val activePlayerRoute = currentRoute as? AppRoute.Player
-    // 播放页全页锁态：**页面会话**状态。壳层持有唯一实例并下发给 PlayerRoute——换集与全屏切换保留，
-    // 退出播放页复位、重进默认解锁（见下方 LaunchedEffect(playerActive)）。不用 rememberSaveable：
-    // 锁态是会话内即时状态，进程重建后默认解锁即可。
-    val playerLockState = remember { PlayerPageLockState() }
-    val playerExitPresentation = remember { PlayerExitPresentationState() }
-    val playerRoute = playerExitPresentation.presentedRoute(activePlayerRoute)
-    val playerActive = playerRoute != null
-    val playerExitInProgress = activePlayerRoute == null && playerExitPresentation.isRetainingRoute
-    // 退出播放页（含退出滑动动画结束）即复位锁态；重进默认解锁。换集时 playerActive 恒真，故锁态保留。
-    LaunchedEffect(playerActive) {
-        if (!playerActive) playerLockState.unlock()
-    }
-    val playerOverlayVisibility = remember { MutableTransitionState(false) }
-    playerOverlayVisibility.targetState = activePlayerRoute != null
-    LaunchedEffect(playerOverlayVisibility.isIdle, playerOverlayVisibility.currentState) {
-        if (playerOverlayVisibility.isIdle && !playerOverlayVisibility.currentState) {
-            playerExitPresentation.finishExit()
-        }
-    }
-    val requestPlayerExit: (AppRoute.Player) -> Unit = { route ->
-        playerExitPresentation.beginExit(route, retainPlayerContentOnExit)
-        if (!nav.goBack()) {
-            playerExitPresentation.finishExit()
-        }
-    }
-    var playerFullscreen by remember { mutableStateOf(false) }
-    LaunchedEffect(playerActive, isTv) {
-        playerFullscreen = when {
-            !playerActive -> false
-            isTv -> true
-            // 诊断场景复现用户的全屏播放；场景只打开一个播放页。
-            diagnosticScenario != null -> true
-            else -> playerFullscreen
-        }
-    }
-    val fullscreenActive = playerActive && playerFullscreen
-    // 全屏状态上提给平台入口：桌面移动窗口铺满显示器、Android 沉浸式隐藏系统栏并锁横屏。
-    LaunchedEffect(fullscreenActive) {
-        onPlayerFullscreenChanged(fullscreenActive)
-    }
+    val playerOverlay = rememberAppPlayerOverlayState(
+        currentRoute = currentRoute,
+        nav = nav,
+        isTv = isTv,
+        diagnosticScenario = diagnosticScenario,
+        retainPlayerContentOnExit = retainPlayerContentOnExit,
+        onPlayerFullscreenChanged = onPlayerFullscreenChanged,
+    )
 
     // 标签栏显隐：Splash 前置态（activeTab==null）隐藏；播放器全屏时也隐藏导航骨架与窗口标题栏；
     // 播放页锁定后壳层一切 chrome 同样不呈现（只留播放画面与播放器内的解除按钮）。
     val shellChrome = playerPageShellChrome(
-        locked = playerLockState.isLocked,
-        fullscreenActive = fullscreenActive,
+        locked = playerOverlay.lockState.isLocked,
+        fullscreenActive = playerOverlay.fullscreenActive,
         hasActiveTab = activeTab != null,
         windowContentTopPadding = windowContentTopPadding,
     )
@@ -768,8 +584,8 @@ private fun AppShell(
     }
     // 锁定播放页时立即收起 sync sheet：navigation=false 已使它不呈现，这里再显式关一次状态位，
     // 避免解锁后它又自己弹回去（锁定期间不应有应用弹窗「挂起等解锁」）。
-    LaunchedEffect(playerLockState.isLocked) {
-        if (playerLockState.isLocked) syncSheetOpen = false
+    LaunchedEffect(playerOverlay.lockState.isLocked) {
+        if (playerOverlay.lockState.isLocked) syncSheetOpen = false
     }
     val navigationLayout = navigationLayoutFor(
         orientationUi = orientationUi,
@@ -791,41 +607,15 @@ private fun AppShell(
     }
     val backLabel = currentRoute.backLabel(strings)
 
-    // 侧边栏服务器由仓库中的显式有序钉选列表驱动。首次失败保留 Error；已有成功快照后的失败
-    // 保留最后快照并叠加错误，绝不回退旧频率算法或服务器管理卡片顺序（ADR-0044 v2.0）。
-    val sidebarServersState = remember { mutableStateOf<List<YanamixNavigationServerItem>>(emptyList()) }
-    var sidebarServers by sidebarServersState
-    val sidebarServersLoadedState = remember { mutableStateOf(false) }
-    val sidebarServersLoadingState = remember { mutableStateOf(true) }
-    var sidebarServersLoading by sidebarServersLoadingState
-    val sidebarServersErrorState = remember { mutableStateOf<String?>(null) }
-    var sidebarServersError by sidebarServersErrorState
-    var sidebarServersRevision by remember { mutableStateOf(0) }
-    imageSourceResolutionCache.activateRevision(sidebarServersRevision)
-    val pendingServerLoginIdState = remember { mutableStateOf<ServerId?>(null) }
-    var pendingServerLoginId by pendingServerLoginIdState
-    var inlineLoginServerId by remember { mutableStateOf<ServerId?>(null) }
-    val loggedOutServersState = remember { mutableStateOf<Map<ServerId, String>>(emptyMap()) }
-    var loggedOutServers by loggedOutServersState
-    var sidebarSorting by remember { mutableStateOf(false) }
-    val sidebarSortingExitSignalState = remember { mutableStateOf(0) }
-    var sidebarSortingExitSignal by sidebarSortingExitSignalState
-    val sidebarServerMutations = remember(serverRepo, appScope) {
-        SidebarServerMutationQueue(appScope)
-    }
-
-    fun requestSidebarServersRefresh() {
-        sidebarServersRevision += 1
-    }
-
-    fun requestServerLogin(serverId: ServerId) {
-        inlineLoginServerId = serverId
-    }
+    val sidebarServers = rememberAppSidebarServersState(
+        serverRepo = serverRepo,
+        appScope = appScope,
+        activeServerState = activeServerState,
+        imageSourceResolutionCache = imageSourceResolutionCache,
+    )
 
     fun showBlockedServerPrompt(serverId: ServerId) {
-        val serverName = sidebarServers.firstOrNull { it.id == serverId.value }?.name
-            ?: loggedOutServers[serverId]
-            ?: serverId.value
+        val serverName = sidebarServers.serverDisplayName(serverId)
         appScope.launch {
             snackbarManager.show(
                 AppSnackbarMessage(
@@ -843,7 +633,7 @@ private fun AppShell(
         // 保留：这是「用户在 Blocked 期间主动发起写操作」时的既有 P4f 行为（见下方 runBlockedAction），
         // 直接把他带到登录流程，不是上面那条 Snackbar 的动作。ADR-0072 决策 F 只改 Snackbar 动作，
         // 没有推翻这条主动路径。
-        requestServerLogin(serverId)
+        sidebarServers.requestLogin(serverId)
     }
 
     fun runBlockedAction(serverId: ServerId, action: () -> Unit) {
@@ -854,31 +644,17 @@ private fun AppShell(
         action()
     }
 
-    fun runBlockedWrite(serverId: ServerId, action: () -> Unit) {
-        if (serverId.value in blockedSyncServers) {
-            showBlockedServerPrompt(serverId)
-            return
-        }
-        action()
-    }
-
     ObserveAppSyncFeedback(
-        blockedSyncServers, syncShellUiState, sidebarServersState, loggedOutServersState,
+        blockedSyncServers, syncShellUiState, sidebarServers.serversState, sidebarServers.loggedOutServersState,
         syncSheetOpenState, snackbarManager, strings,
     )
 
     fun isServerLoggedIn(serverId: ServerId): Boolean =
-        activeServer?.takeIf { it.id == serverId }?.loggedIn ?: (serverId !in loggedOutServers)
-
-    ObserveAppSidebarServers(
-        serverRepo, activeServerState, sidebarServersRevision,
-        sidebarServersState, sidebarServersLoadedState, sidebarServersLoadingState,
-        sidebarServersErrorState, loggedOutServersState,
-    )
+        sidebarServers.isServerLoggedIn(activeServer, serverId)
 
     // 排序态优先消费系统返回；播放器返回处理在下方据此禁用，保证一次返回只退出排序态。
-    systemBackHandler(sidebarSorting) {
-        sidebarSortingExitSignal += 1
+    systemBackHandler(sidebarServers.sorting) {
+        sidebarServers.exitSorting()
     }
 
     // side sheet 同样消费系统返回（ADR-0072 决策 E：返回键关 sheet）。
@@ -901,325 +677,194 @@ private fun AppShell(
 
     // 图片日志页面标识的**壳层兜底值**：只覆盖不在标签栈内渲染的图片（如侧边栏服务器图标、
     // 播放覆盖层）。标签栈内的页面各自由 NavDisplay 的 entryProvider 按条目自身路由覆盖此值
-    // （见下方 entryProvider），故这里取全局 currentRoute 不会造成错标。
+    // （见 AppRouteHost），故这里取全局 currentRoute 不会造成错标。
     //
     // 为何不能只靠这个全局值：它随导航变化，而播放覆盖层盖在标签内容之上、底层页面并未卸载，
     // 底层卡片刷新 identity 时会读到「当前」路由，日志遂错标成播放器（ADR-0048 决策 17）。
     // 存内部标识而非文案：日志查看器经 logPageLabel 映射成本地化页面名后再展示。
     val imagePageScope = currentRoute::class.simpleName ?: ImageLogScope.UnknownPage
 
+    val routeHostDependencies = AppRouteHostDependencies(
+        appScope = appScope,
+        serverRepo = serverRepo,
+        mediaRepo = mediaRepo,
+        cachedMediaSummarySource = cachedMediaSummarySource,
+        cachedPlaybackTracksSource = cachedPlaybackTracksSource,
+        iconPackRepo = iconPackRepo,
+        playbackUseCase = playbackUseCase,
+        resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
+        trackSelectionRepository = trackSelectionRepository,
+        mediaUserDataUseCase = mediaUserDataUseCase,
+        dataChangeBus = dataChangeBus,
+        findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
+        evaluateCrossServerEpisodeCopiesUseCase = evaluateCrossServerEpisodeCopiesUseCase,
+        settingsRepository = settingsRepository,
+        pendingOperationStore = pendingOperationStore,
+        playerInteractionSettingsRepository = playerInteractionSettingsRepository,
+        playerEngineSettingsRepository = playerEngineSettingsRepository,
+        playerCacheSettingsRepository = playerCacheSettingsRepository,
+        playerCacheOptions = playerCacheOptions,
+        danmakuSettingsRepository = danmakuSettingsRepository,
+        danmakuFontStore = danmakuFontStore,
+        tokenStore = tokenStore,
+        settingsWriteErrors = settingsWriteErrors,
+        platformServices = platformServices,
+        platformDiagnosticsConfig = platformDiagnosticsConfig,
+        dataDiagnosticsConfig = dataDiagnosticsConfig,
+        logStorage = logStorage,
+        mpvLogStore = mpvLogStore,
+        detachedWindowRenderer = detachedWindowRenderer,
+    )
+    val playerDependencies = AppPlayerDependencies(
+        playbackUseCase = playbackUseCase,
+        playerFactory = playerFactory,
+        trackSelectionRepository = trackSelectionRepository,
+        danmakuUseCase = danmakuUseCase,
+        danmakuSettingsRepository = danmakuSettingsRepository,
+        danmakuFontStore = danmakuFontStore,
+        playerInteractionSettingsRepository = playerInteractionSettingsRepository,
+        playerEngineSettingsRepository = playerEngineSettingsRepository,
+        seekPreviewProvider = seekPreviewProvider,
+        appLogger = appLogger,
+        settingsWriteErrors = settingsWriteErrors,
+        snackbarManager = snackbarManager,
+        appScope = appScope,
+        playerVideoSurface = playerVideoSurface,
+        playerDiagnosticScenario = playerDiagnosticScenario,
+    )
+
     CompositionLocalProvider(
         LocalImageLoader provides imageLoader,
         LocalFailedImageRegistry provides failedImageRegistry,
         LocalImageSourceIdentityResolver provides imageSourceIdentityResolver,
         LocalImageSourceResolutionCache provides imageSourceResolutionCache,
-        LocalImageIdentityRevision provides sidebarServersRevision,
+        LocalImageIdentityRevision provides sidebarServers.revision,
         LocalImagePageScope provides imagePageScope,
         LocalNavigationWorkObserver provides navigationWorkObserver,
     ) {
-    // 根级键门控：锁定播放页时消费普通应用键（Tab/方向/F5 等）；仅当解除按钮**确实持有焦点**时才把
-    // Enter/Space 放行给真实的解除处理器，此外只放行明确的 OS 窗口组合 Alt+F4。挂在这里是因为只有根上的
-    // preview 阶段能无条件截住任何焦点路径下的键事件。unlockFocused 惰性读取，避免焦点变化触发整棵重组。
-    Box(
-        modifier = Modifier.fillMaxSize().playerPageLockKeyGate(
-            locked = playerLockState.isLocked,
-            unlockFocused = { playerLockState.isUnlockFocused },
-            onRequestUnlockFocus = { playerLockState.requestUnlockFocus() },
-        ),
-    ) {
-        AnimatedSceneTheme(targetScheme = sceneTarget) {
-            // Splash 前置门覆盖侧边栏偏好加载：showNavigation 在 activeTab!=null 时才为 true，
-            // 而 navigate 离开 Splash 发生在偏好 ready 之后，故侧边栏首帧即用最终展开态。
-            val sidebarServerActions = AppSidebarServerActions(
-                serverRepo, appScope, nav, sidebarServerMutations, strings,
-                ::requestServerLogin, serverManagementHolder::refreshAfterExternalChange,
-                sidebarServersState, sidebarServersErrorState, loggedOutServersState,
-                sidebarSortingExitSignalState,
-            )
-            YanamixNavigationScaffold(
-                layout = navigationLayout,
-                items = navigationItems,
-                compactItems = compactItems,
-                // 「同步」项是**动作**不是目的地（ADR-0072 决策 G）：只开 sheet，不切 tab、不动任何标签栈。
-                // 竖屏下同一次点击里 Drawer 会自行收起（foundation 的 `onItemSelected` 之后即收起），
-                // 两段动画并发、不加任何延时的理由见 ADR-0072 v1.4。
-                onItemSelected = { id ->
-                    if (id == NavId.Sync) {
-                        syncSheetOpen = true
-                    } else {
-                        navRouteFor(id)?.let { route -> nav.navigateTo(route) }
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-                showNavigation = showNavigation,
-                backLabel = backLabel,
-                onBack = { nav.goBack() },
-                snackbarHost = {
-                    // 播放页锁定期间不呈现 snackbar。业务消息照常进入 manager（不丢），只是不显示。
-                    if (shellChrome.snackbar) {
-                        AppSnackbarHost(
-                            manager = snackbarManager,
-                            modifier = Modifier.padding(horizontal = spacingM, vertical = spacingM),
+        // 根级键门控：锁定播放页时消费普通应用键（Tab/方向/F5 等）；仅当解除按钮**确实持有焦点**时才把
+        // Enter/Space 放行给真实的解除处理器，此外只放行明确的 OS 窗口组合 Alt+F4。挂在这里是因为只有根上的
+        // preview 阶段能无条件截住任何焦点路径下的键事件。unlockFocused 惰性读取，避免焦点变化触发整棵重组。
+        Box(
+            modifier = Modifier.fillMaxSize().playerPageLockKeyGate(
+                locked = playerOverlay.lockState.isLocked,
+                unlockFocused = { playerOverlay.lockState.isUnlockFocused },
+                onRequestUnlockFocus = { playerOverlay.lockState.requestUnlockFocus() },
+            ),
+        ) {
+            AnimatedSceneTheme(targetScheme = sceneTheme.sceneTarget) {
+                // Splash 前置门覆盖侧边栏偏好加载：showNavigation 在 activeTab!=null 时才为 true，
+                // 而 navigate 离开 Splash 发生在偏好 ready 之后，故侧边栏首帧即用最终展开态。
+                val sidebarServerActions = AppSidebarServerActions(
+                    serverRepo, appScope, nav, sidebarServers.mutations, strings,
+                    sidebarServers::requestLogin, serverManagementHolder::refreshAfterExternalChange,
+                    sidebarServers.serversState, sidebarServers.errorState, sidebarServers.loggedOutServersState,
+                    sidebarServers.sortingExitSignalState,
+                )
+                YanamixNavigationScaffold(
+                    layout = navigationLayout,
+                    items = navigationItems,
+                    compactItems = compactItems,
+                    // 「同步」项是**动作**不是目的地（ADR-0072 决策 G）：只开 sheet，不切 tab、不动任何标签栈。
+                    // 竖屏下同一次点击里 Drawer 会自行收起（foundation 的 `onItemSelected` 之后即收起），
+                    // 两段动画并发、不加任何延时的理由见 ADR-0072 v1.4。
+                    onItemSelected = { id ->
+                        if (id == NavId.Sync) {
+                            syncSheetOpen = true
+                        } else {
+                            navRouteFor(id)?.let { route -> nav.navigateTo(route) }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    showNavigation = showNavigation,
+                    backLabel = backLabel,
+                    onBack = { nav.goBack() },
+                    snackbarHost = {
+                        // 播放页锁定期间不呈现 snackbar。业务消息照常进入 manager（不丢），只是不显示。
+                        if (shellChrome.snackbar) {
+                            AppSnackbarHost(
+                                manager = snackbarManager,
+                                modifier = Modifier.padding(horizontal = spacingM, vertical = spacingM),
+                            )
+                        }
+                    },
+                    // 顶部内嵌：锁定时归零（标题栏已隐藏，画面铺满客户区）；解锁/全屏既有行为不变。
+                    contentTopInset = shellChrome.contentTopInset,
+                    // 进入播放器时收起侧边栏（对齐 try-mpv-overlay 合并前行为）：播放覆盖层已渲染在内容区内、
+                    // 侧边栏保持可见，收起是为让播放画面获得更大横向空间。playerRoute 作为一次性信号，
+                    // 每次进/换播放器触发收起；退出播放器（playerRoute 变 null）不强制展开，沿用用户当前状态。
+                    // 该临时收起不写回偏好；用户点展开/收起按钮时才持久化。
+                    sideNavigationResetSignal = playerOverlay.presentedRoute,
+                    sideNavigationResetExpanded = playerOverlay.presentedRoute?.let { false },
+                    sideNavigationExpandedPreference = sideNavigationExpandedPreference,
+                    sideNavigationExpandedPreferenceReady = sideNavigationExpandedPreferenceReady,
+                    onSideNavigationExpandedPreferenceChange = { expanded ->
+                        sideNavigationExpandedPreference = expanded
+                        appScope.launchSettingsWrite(settingsWriteErrors, "AppShell", "writeSideNavigationExpanded") {
+                            settingsStore.writeBoolean(SideNavigationExpandedKey, expanded)
+                        }
+                    },
+                    // 整页毛玻璃背景图源（媒体库 / 详情经 onPageBackdropChange 上报）：非空时导航壳在侧边栏
+                    // 与内容区之下铺满整窗（含侧边栏区域）的模糊背景图 + 遮罩，形成连续整窗毛玻璃底；侧边栏
+                    // 另叠更实遮罩（更厚磨砂玻璃）。为 null（关闭 / 非场景页 / 加载态离开上下文）走原纯色底。
+                    frostedBackdropUrl = sceneTheme.effectiveFrostedBackdropUrl,
+                    // 毛玻璃遮罩强度（外观设置，用户可分别调节）：内容区较通透 / 侧边栏更实。
+                    frostedContentScrimAlpha = frostedContentScrimAlpha,
+                    frostedSidebarScrimAlpha = frostedSidebarScrimAlpha,
+                    // 背景模糊半径（外观设置，用户可调）。
+                    frostedBackdropBlurDp = frostedBackdropBlurDp,
+                    // 页面过渡动画进行中时背景层推迟换图（性能）：见 PageTransitionRegistry。
+                    pageTransitions = pageTransitions,
+                    sidebarServers = sidebarServers.servers,
+                    sidebarServersLoading = sidebarServers.loading,
+                    sidebarServersError = sidebarServers.error,
+                    onSidebarServersRetry = sidebarServers::retryRefresh,
+                    onSidebarServerSelected = sidebarServerActions::select,
+                    onSidebarServerRemoved = sidebarServerActions::remove,
+                    onSidebarServersReordered = sidebarServerActions::reorder,
+                    sidebarSortingExitSignal = sidebarServers.sortingExitSignal,
+                    onSidebarSortingChanged = { sidebarServers.sorting = it },
+                    // 同步中心 side sheet（ADR-0072 决策 E）：壳层覆盖层，**不是目的地**——经导航壳的
+                    // overlay 槽位渲染，故 z 序在内容区、底部栏与竖屏 Drawer 之上。`showNavigation` 参与
+                    // 开合判断：播放器全屏时导航面整体隐藏，sheet 也随之压下（回到非全屏即按 syncSheetOpen 恢复）。
+                    //
+                    // **为什么必须在这个槽位里，而不是像 .4 那样放在壳外同一个 Box 里**：面板的「跟随侧边栏
+                    // 毛玻璃」质感由 `Modifier.navigationOverlaySurface` 提供，它读的是导航壳内部 provide 的
+                    // `LocalNavigationFrosted`。放在壳外读到的是默认上下文（alpha 恒 0）⇒ 面板永远是纯色平面，
+                    // 真机截图里就是那块「纯灰面板」（ADR-0072 决策 E v1.6）。
+                    overlay = {
+                        AppSyncSideSheet(
+                            syncCenterHolder, syncSheetOpenState, showNavigation, strings, sidebarServers::requestLogin,
                         )
-                    }
-                },
-                // 顶部内嵌：锁定时归零（标题栏已隐藏，画面铺满客户区）；解锁/全屏既有行为不变。
-                contentTopInset = shellChrome.contentTopInset,
-                // 进入播放器时收起侧边栏（对齐 try-mpv-overlay 合并前行为）：播放覆盖层已渲染在内容区内、
-                // 侧边栏保持可见，收起是为让播放画面获得更大横向空间。playerRoute 作为一次性信号，
-                // 每次进/换播放器触发收起；退出播放器（playerRoute 变 null）不强制展开，沿用用户当前状态。
-                // 该临时收起不写回偏好；用户点展开/收起按钮时才持久化。
-                sideNavigationResetSignal = playerRoute,
-                sideNavigationResetExpanded = playerRoute?.let { false },
-                sideNavigationExpandedPreference = sideNavigationExpandedPreference,
-                sideNavigationExpandedPreferenceReady = sideNavigationExpandedPreferenceReady,
-                onSideNavigationExpandedPreferenceChange = { expanded ->
-                    sideNavigationExpandedPreference = expanded
-                    appScope.launchSettingsWrite(settingsWriteErrors, "AppShell", "writeSideNavigationExpanded") {
-                        settingsStore.writeBoolean(SideNavigationExpandedKey, expanded)
-                    }
-                },
-                // 整页毛玻璃背景图源（媒体库 / 详情经 onPageBackdropChange 上报）：非空时导航壳在侧边栏
-                // 与内容区之下铺满整窗（含侧边栏区域）的模糊背景图 + 遮罩，形成连续整窗毛玻璃底；侧边栏
-                // 另叠更实遮罩（更厚磨砂玻璃）。为 null（关闭 / 非场景页 / 加载态离开上下文）走原纯色底。
-                frostedBackdropUrl = effectiveFrostedBackdropUrl,
-                // 毛玻璃遮罩强度（外观设置，用户可分别调节）：内容区较通透 / 侧边栏更实。
-                frostedContentScrimAlpha = frostedContentScrimAlpha,
-                frostedSidebarScrimAlpha = frostedSidebarScrimAlpha,
-                // 背景模糊半径（外观设置，用户可调）。
-                frostedBackdropBlurDp = frostedBackdropBlurDp,
-                // 页面过渡动画进行中时背景层推迟换图（性能）：见 PageTransitionRegistry。
-                pageTransitions = pageTransitions,
-                sidebarServers = sidebarServers,
-                sidebarServersLoading = sidebarServersLoading,
-                sidebarServersError = sidebarServersError,
-                onSidebarServersRetry = {
-                    sidebarServersError = null
-                    requestSidebarServersRefresh()
-                },
-                onSidebarServerSelected = sidebarServerActions::select,
-                onSidebarServerRemoved = sidebarServerActions::remove,
-                onSidebarServersReordered = sidebarServerActions::reorder,
-                sidebarSortingExitSignal = sidebarSortingExitSignal,
-                onSidebarSortingChanged = { sidebarSorting = it },
-                // 同步中心 side sheet（ADR-0072 决策 E）：壳层覆盖层，**不是目的地**——经导航壳的
-                // overlay 槽位渲染，故 z 序在内容区、底部栏与竖屏 Drawer 之上。`showNavigation` 参与
-                // 开合判断：播放器全屏时导航面整体隐藏，sheet 也随之压下（回到非全屏即按 syncSheetOpen 恢复）。
-                //
-                // **为什么必须在这个槽位里，而不是像 .4 那样放在壳外同一个 Box 里**：面板的「跟随侧边栏
-                // 毛玻璃」质感由 `Modifier.navigationOverlaySurface` 提供，它读的是导航壳内部 provide 的
-                // `LocalNavigationFrosted`。放在壳外读到的是默认上下文（alpha 恒 0）⇒ 面板永远是纯色平面，
-                // 真机截图里就是那块「纯灰面板」（ADR-0072 决策 E v1.6）。
-                overlay = {
-                    AppSyncSideSheet(
-                        syncCenterHolder, syncSheetOpenState, showNavigation, strings, ::requestServerLogin,
-                    )
-                },
-            ) { padding ->
-                // Nav3 条目工厂（ADR-0033）：所有可入标签栈的路由在此登记；四个标签共用同一 entryProvider，
-                // 每个标签的 NavDisplay 仅渲染各自栈内条目。Player / Splash 不入栈，不在此登记。
-                // 子页 Holder 经 nav.entryHolder(条目键) 懒建、随出栈释放（ADR-0033 D2-A）；根页 Holder 用壳层
-                // appScope 记忆（活在 AnimatedContent 之上，切标签不销毁）。媒体库 / 详情等自绘避让页透传
-                // contentPadding，其余页在条目外层套 padding。
-                val appEntryProvider = entryProvider<AppRoute> {
-                    entry<AppRoute.ServerManagement> {
-                        ServerManagementEntryContent(
-                            pendingServerLoginIdState = pendingServerLoginIdState,
-                            loggedOutServersState = loggedOutServersState,
+                    },
+                ) { padding ->
+                    AppRouteHost(
+                        tabTransition = tabTransition,
+                        tabSaveableStateHolder = tabSaveableStateHolder,
+                        state = AppRouteHostState(
                             nav = nav,
-                            padding = padding,
+                            currentRouteState = currentRouteState,
                             activeServerState = activeServerState,
+                            rootPageHolders = rootPageHolders,
+                            sidebarServers = sidebarServers,
+                            detachedLogViewer = detachedLogViewer,
+                            sceneTheme = sceneTheme,
                             blockedSyncServers = blockedSyncServers,
-                            serverManagementHolder = serverManagementHolder,
-                            requestSidebarServersRefresh = ::requestSidebarServersRefresh,
-                        )
-                    }
-                    entry<AppRoute.Library> {
-                        LibraryEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            activeServerState = activeServerState,
-                            libraryHolder = libraryHolder,
-                            libraryTopStartInset = libraryTopStartInset,
-                            libraryNavButtonTopAnchor = libraryNavButtonTopAnchor,
+                            aggregationEnabled = aggregationEnabled,
                             libraryDynamicThemeEnabled = libraryDynamicThemeEnabled,
-                            frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
-                            onSceneSeedChange = onSceneSeedChange,
-                            onPageBackdropChange = onPageBackdropChange,
-                            requestServerLogin = ::requestServerLogin,
-                        )
-                    }
-                    entry<AppRoute.Search> {
-                        SearchEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            activeServerState = activeServerState,
-                            searchHolder = rootPageHolders.searchHolder,
-                            aggregateSearchHolder = aggregateSearchHolder,
-                            aggregationEnabled = aggregationEnabled,
-                            requestServerLogin = ::requestServerLogin,
-                        )
-                    }
-                    entry<AppRoute.Favorites> {
-                        FavoritesEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            activeServerState = activeServerState,
-                            favoritesHolder = rootPageHolders.favoritesHolder,
-                            aggregateFavoritesHolder = aggregateFavoritesHolder,
-                            aggregationEnabled = aggregationEnabled,
-                            requestServerLogin = ::requestServerLogin,
-                        )
-                    }
-                    // 聚合历史（ADR-0042 §6）：第 6 个条件顶层目的地。Holder 仅在聚合模式开启时存在；
-                    // 若栈仍指向本 route 但开关已关（Holder 为 null），显式提示前往设置开启，不静默空白。
-                    // 跳转与收藏页一致：电影进详情，剧集进剧集详情并带播放目标 ref。
-                    entry<AppRoute.AggregateHistory> {
-                        AggregateHistoryEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            aggregateHistoryHolder = aggregateHistoryHolder,
-                        )
-                    }
-                    entry<AppRoute.Details> { route ->
-                        DetailsEntryContent(
-                            route = route,
-                            loggedOutServersState = loggedOutServersState,
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            activeServerState = activeServerState,
-                            blockedSyncServers = blockedSyncServers,
-                            aggregationEnabled = aggregationEnabled,
                             detailDynamicThemeEnabled = detailDynamicThemeEnabled,
                             frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
-                            onSceneSeedChange = onSceneSeedChange,
-                            onPageBackdropChange = onPageBackdropChange,
-                            requestServerLogin = ::requestServerLogin,
-                            isServerLoggedIn = ::isServerLoggedIn,
-                            showBlockedServerPrompt = ::showBlockedServerPrompt,
-                            runBlockedWrite = ::runBlockedWrite,
-                            mediaRepo = mediaRepo,
-                            playbackUseCase = playbackUseCase,
-                            resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
-                            trackSelectionRepository = trackSelectionRepository,
-                            mediaUserDataUseCase = mediaUserDataUseCase,
-                            dataChangeBus = dataChangeBus,
-                            cachedMediaSummarySource = cachedMediaSummarySource,
-                            cachedPlaybackTracksSource = cachedPlaybackTracksSource,
-                            findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
-                            evaluateCrossServerEpisodeCopiesUseCase = evaluateCrossServerEpisodeCopiesUseCase,
-                            serverRepo = serverRepo,
-                            settingsRepository = settingsRepository,
-                            pendingOperationStore = pendingOperationStore,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            orientationUi = orientationUi,
-                            onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
-                            pageTransitions = pageTransitions,
-                        )
-                    }
-                    entry<AppRoute.PersonDetails> { route ->
-                        PersonDetailsEntryContent(
-                            route = route,
-                            loggedOutServersState = loggedOutServersState,
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            activeServerState = activeServerState,
-                            requestServerLogin = ::requestServerLogin,
-                            isServerLoggedIn = ::isServerLoggedIn,
-                            mediaRepo = mediaRepo,
-                            cachedMediaSummarySource = cachedMediaSummarySource,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                        )
-                    }
-                    entry<AppRoute.LibraryBrowse> { route ->
-                        LibraryBrowseEntryContent(
-                            route = route,
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            activeServerState = activeServerState,
-                            requestServerLogin = ::requestServerLogin,
-                            mediaRepo = mediaRepo,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                        )
-                    }
-                    entry<AppRoute.MediaList> { route ->
-                        MediaListEntryContent(
-                            route = route,
-                            loggedOutServersState = loggedOutServersState,
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            activeServerState = activeServerState,
-                            requestServerLogin = ::requestServerLogin,
-                            isServerLoggedIn = ::isServerLoggedIn,
-                            mediaRepo = mediaRepo,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                        )
-                    }
-                    entry<AppRoute.Settings> {
-                        SettingsEntryContent(
-                            logViewerDetachedState = logViewerDetachedState,
-                            logViewerFocusRequestState = logViewerFocusRequestState,
-                            nav = nav,
-                            padding = padding,
-                            settingsHolder = settingsHolder,
-                            uiFormFactor = uiFormFactor,
-                        )
-                    }
-                    entry<AppRoute.AppearanceSettings> {
-                        AppearanceSettingsEntryContent(
-                            frostedPreviewActiveState = frostedPreviewActiveState,
-                            frostedPreviewExitSignalState = frostedPreviewExitSignalState,
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            settingsRepository = settingsRepository,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            settingsWriteErrors = settingsWriteErrors,
-                            systemBackHandler = systemBackHandler,
                             syncSheetOpen = syncSheetOpen,
                             systemAccentArgb = globalTheme.systemAccentArgb,
-                        )
-                    }
-                    entry<AppRoute.AggregationSettings> {
-                        AggregationSettingsEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            settingsRepository = settingsRepository,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                        )
-                    }
-                    entry<AppRoute.MediaLibrarySettings> {
-                        MediaLibrarySettingsEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            settingsRepository = settingsRepository,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                        )
-                    }
-                    entry<AppRoute.Diagnostics> {
-                        DiagnosticsEntryContent(
-                            nav = nav,
+                            networkState = networkState,
+                        ),
+                        chrome = AppRouteHostChrome(
                             padding = padding,
                             strings = strings,
                             navigationLayout = navigationLayout,
                             windowContentTopPadding = windowContentTopPadding,
+                            libraryTopStartInset = libraryTopStartInset,
+                            libraryNavButtonTopAnchor = libraryNavButtonTopAnchor,
                             orientationUi = orientationUi,
                             uiFormFactor = uiFormFactor,
                             windowSizeClass = windowSizeClass,
@@ -1227,471 +872,69 @@ private fun AppShell(
                             inputProfile = inputProfile,
                             adaptiveLayoutSize = adaptiveLayoutSize,
                             isTv = isTv,
-                            platformServices = platformServices,
-                            platformDiagnosticsConfig = platformDiagnosticsConfig,
-                            dataDiagnosticsConfig = dataDiagnosticsConfig,
-                            networkState = networkState,
-                        )
-                    }
-                    // 关于页：只读信息子页，从设置页进入。版本号来自构建期生成的 YanamixAppVersion，
-                    // 平台 / 播放器后端 / 数据源复用本次装配已有的诊断配置，不新增数据来源。
-                    entry<AppRoute.About> {
-                        AboutEntryContent(
-                            nav = nav,
+                            onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
+                            pageTransitions = pageTransitions,
+                            navigationWorkObserver = navigationWorkObserver,
+                            systemBackHandler = systemBackHandler,
+                        ),
+                        actions = AppRouteHostActions(
+                            isServerLoggedIn = ::isServerLoggedIn,
+                            showBlockedServerPrompt = ::showBlockedServerPrompt,
+                            runBlockedAction = ::runBlockedAction,
+                        ),
+                        dependencies = routeHostDependencies,
+                    )
+                    AppPlayerOverlayHost(
+                        state = playerOverlay,
+                        presentation = AppPlayerOverlayPresentation(
+                            shellChrome = shellChrome,
+                            navigationLayout = navigationLayout,
                             padding = padding,
+                            windowContentTopPadding = windowContentTopPadding,
                             strings = strings,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            platformDiagnosticsConfig = platformDiagnosticsConfig,
-                            dataDiagnosticsConfig = dataDiagnosticsConfig,
-                        )
-                    }
-                    // 开源许可页：关于页 Licenses 入口 push 进入的静态列表子页，点击条目跳项目主页。
-                    entry<AppRoute.OpenSourceLicenses> {
-                        OpenSourceLicensesEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                        )
-                    }
-                    entry<AppRoute.IconManagement> { route ->
-                        IconManagementEntryContent(
-                            route = route,
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            serverManagementHolder = serverManagementHolder,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            iconPackRepo = iconPackRepo,
-                        )
-                    }
-                    // 播放器交互设置（try-mpv-overlay 引入）：作为可入栈子页登记，从设置页进入。
-                    entry<AppRoute.PlayerInteractionSettings> {
-                        PlayerInteractionSettingsEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            settingsWriteErrors = settingsWriteErrors,
-                            playerInteractionSettingsRepository = playerInteractionSettingsRepository,
-                        )
-                    }
-                    // 桌面 MediaMP 的播放缓冲与引擎设置。
-                    entry<AppRoute.PlayerSettings> {
-                        PlayerSettingsEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            uiFormFactor = uiFormFactor,
-                            settingsWriteErrors = settingsWriteErrors,
-                            playerCacheSettingsRepository = playerCacheSettingsRepository,
-                            playerCacheOptions = playerCacheOptions,
-                            playerEngineSettingsRepository = playerEngineSettingsRepository,
-                        )
-                    }
-                    entry<AppRoute.MpvOptionsSettings> {
-                        MpvOptionsSettingsEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            settingsWriteErrors = settingsWriteErrors,
-                            playerEngineSettingsRepository = playerEngineSettingsRepository,
-                            appScope = appScope,
-                        )
-                    }
-                    // 弹幕设置（ADR-0039）：从主设置页剥离为独立可入栈子页，从设置页进入。
-                    entry<AppRoute.DanmakuSettings> {
-                        DanmakuSettingsEntryContent(
-                            nav = nav,
-                            padding = padding,
-                            strings = strings,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            settingsWriteErrors = settingsWriteErrors,
-                            danmakuSettingsRepository = danmakuSettingsRepository,
-                            danmakuFontStore = danmakuFontStore,
-                            tokenStore = tokenStore,
-                        )
-                    }
-                    // 日志查看器：从主设置页进入,查看应用日志历史记录，以及 mpv 后端日志（若该端有）。
-                    entry<AppRoute.LogViewer> {
-                        LogViewerEntryContent(
-                            logViewerDetachedState = logViewerDetachedState,
-                            nav = nav,
-                            padding = padding,
-                            navigationLayout = navigationLayout,
-                            windowContentTopPadding = windowContentTopPadding,
-                            platformServices = platformServices,
-                            logStorage = logStorage,
-                            mpvLogStore = mpvLogStore,
-                            currentRouteState = currentRouteState,
-                            detachedWindowRenderer = detachedWindowRenderer,
-                        )
-                    }
+                            playerColorScheme = sceneTheme.playerColorScheme,
+                            isTv = isTv,
+                            sidebarSorting = sidebarServers.sorting,
+                            syncSheetOpen = syncSheetOpen,
+                        ),
+                        dependencies = playerDependencies,
+                        nav = nav,
+                        runBlockedAction = ::runBlockedAction,
+                        systemBackHandler = systemBackHandler,
+                    )
                 }
-
-                // 标签互切 = 淡入淡出（ADR-0032 §3 TabSwitch）；每个标签独立 NavDisplay，其栈内 push/pop 由
-                // NavDisplay 自身横向滑动动画驱动。活动标签为 null = Splash 前置态。tabSaveableStateHolder 按标签
-                // 保存离屏子树 rememberSaveable（含 NavDisplay 内建 SaveableStateHolder 持有的条目滚动/翻页位置），
-                // 叠加 appScope/entryHolder 存活的数据 Holder = 切走再切回「数据 + 界面位置」全保留（ADR-0033 D2）。
-                tabTransition.AnimatedContent(
-                    transitionSpec = { fadeIn(tween()) togetherWith fadeOut(tween()) },
-                    modifier = Modifier.fillMaxSize(),
-                ) { tab ->
-                    if (tab == null) {
-                        SplashContent()
-                    } else {
-                        tabSaveableStateHolder.SaveableStateProvider(tab) {
-                            NavDisplay(
-                                backStack = nav.backStackFor(tab),
-                                onBack = { nav.goBack() },
-                                // 按**条目自身路由**提供图片日志页面标识，而不是读全局 currentRoute。
-                                //
-                                // 为什么必须如此：currentRoute 是全局单值，进播放器后即变为 Player；而播放
-                                // 覆盖层盖在标签内容之上、底层页面**并未卸载**（仍在组合）。底层卡片一旦因
-                                // 滚动复用 / 服务器切换 / identityRevision 变化而刷新 identity，就会重新读取
-                                // 该值并捕获到 Player——日志遂出现「播放器 · Images/Primary」这种不可能的组合
-                                //（播放器只有一张 logo，且那些 URL 来自多台不同服务器的列表卡片）。
-                                //
-                                // 改按组合树位置提供后，页面归属由「这段 UI 属于哪个路由」决定，与时间无关，
-                                // 故任何时刻重新捕获都拿到同一个值，窗口期彻底消失（ADR-0048 决策 17）。
-                                entryProvider = { key ->
-                                    val delegate = appNavigationEntry(key, appEntryProvider)
-                                    val pageScope = key.route::class.simpleName ?: ImageLogScope.UnknownPage
-                                    // NavEntry 的「包装」构造器（entry, content）专为此设计：沿用原 entry 的
-                                    // key / contentKey / metadata（NavDisplay 依赖它们做动画与状态保存），
-                                    // 只替换内容。显式标注类型参数以消除与 4 参构造器的重载歧义。
-                                    //
-                                    // 不用 NavDisplay 的 entryDecorators：那需要连默认装饰器列表一并复现
-                                    // （含 rememberSaveableStateHolderNavEntryDecorator 等状态保存装饰器），
-                                    // 漏一个就静默丢掉既有行为；包装 entry 只加一层 Provider，风险最小。
-                                    NavEntry<AppNavigationEntry>(delegate) {
-                                        if (navigationWorkObserver != null) {
-                                            ObserveNavigationComposition(navigationWorkObserver, NavigationWorkStage.Entry)
-                                        }
-                                        // 本条目的栈内 enter/exit 过渡是否在跑，就地登记进壳层的页面过渡表：
-                                        // 整窗毛玻璃背景据此把换图推迟到滑动结束。Nav3 在每个条目内容外层
-                                        // 提供 LocalNavAnimatedContentScope，故这里读到的正是驱动本条目滑动的
-                                        // 那个 Transition——与顶层 tabTransition 同口径直接问真实动画状态，
-                                        // 不用 delay / 超时 / 轮询推测动画结束。
-                                        val entryTransition = LocalNavAnimatedContentScope.current.transition
-                                        pageTransitions.Register(
-                                            entryTransition.isRunning ||
-                                                entryTransition.currentState != entryTransition.targetState,
-                                        )
-                                        // 本次访问令牌：图片日志树的硬边界（ADR-0048 决策 24）。
-                                        // remember 无 key，故它随本条目的组合实例存活；条目出栈再入栈
-                                        // 会重新组合 → 新令牌 → 新一批图片另开一棵日志树，而不是追加进
-                                        // 上次那棵（那棵的排序时间钉在首次出现的时刻、早已沉到列表底部）。
-                                        val pageVisit = remember { nextImagePageVisitToken(pageScope) }
-                                        CompositionLocalProvider(
-                                            LocalImagePageScope provides pageScope,
-                                            LocalImagePageVisit provides pageVisit,
-                                        ) {
-                                            if (navigationWorkObserver == null) {
-                                                delegate.Content()
-                                            } else {
-                                                Box(Modifier.fillMaxSize().observeNavigationWork(navigationWorkObserver, NavigationWorkStage.Entry)) {
-                                                    delegate.Content()
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                                transitionSpec = {
-                                    slideInHorizontally(initialOffsetX = { it }) togetherWith
-                                        slideOutHorizontally(targetOffsetX = { -it })
-                                },
-                                popTransitionSpec = {
-                                    slideInHorizontally(initialOffsetX = { -it }) togetherWith
-                                        slideOutHorizontally(targetOffsetX = { it })
-                                },
-                                predictivePopTransitionSpec = {
-                                    slideInHorizontally(initialOffsetX = { -it }) togetherWith
-                                        slideOutHorizontally(targetOffsetX = { it })
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                }
-                // 播放覆盖层（对齐 try-mpv-overlay 合并前）：渲染在 scaffold 内容区**内部**，盖在当前标签
-                // NavDisplay 之上、侧边栏之内——窗口态下侧边栏/返回入口仍可见，播放画面只占内容区。全屏态由
-                // showNavigation=false 收起导航骨架、windowOverlay 隐藏标题栏，画面铺满客户区（桌面端另经
-                // onPlayerFullscreenChanged 切换主窗口全屏）。playerOverlay 状态不变，换集仍原地换源
-                //（ADR-0029）。系统返回在 NavDisplay 之后组合，LIFO 优先消费用于退出播放；退出后交回 NavDisplay。
-                // 播放覆盖层的进出过渡动画：进入横向滑入；退出按渲染能力分流。ComposeCanvas 视频与 UI
-                // 同属 Compose 场景，保留 route snapshot 到退出动画结束，并先 pause 保持最后帧。
-                // Android 的 PlayerView 由平台管理，退出时立即卸载，只让不透明黑色容器滑出。
-                //
-                // contentKey 语义：AnimatedVisibility 只看布尔 visible，换集（replaceCurrent 换新 Player 实例，route
-                // 仍非空 → visible 恒 true）与全屏切换（仅改 playerFullscreen，route 引用不变 → visible 恒 true）
-                // 均**不触发过渡**，PlayerRoute 留原 slot 不重建——ADR-0029 原地换源与 ADR-0033 v1.4 单一稳定调用点
-                // 约束均不破。动画为纯 UI 呈现，时长为呈现参数、非功能限制/超时（与 ADR-0031/§4 定性一致）。
-                AnimatedVisibility(
-                    visibleState = playerOverlayVisibility,
-                    // 进入：从右滑入（与栈内 push 同向）；退出：向右滑出（与 pop 同向）。
-                    enter = slideInHorizontally(tween()) { it },
-                    exit = slideOutHorizontally(tween()) { it },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    // 播放器主体：**单一稳定调用点**。窗口态/全屏态/锁态切换时，PlayerRoute 始终处于同一组合树
-                    // 位置（PlayerOverlayChromeLayout 内容槽的首子节点），只变**修饰符取值**（背景铺色开关、
-                    // 嵌入区 padding / 返回避让），并只在窗口态非锁定**追加/移除尾部兄弟节点** PageBackButton。
-                    // 切勿按 fullscreen/locked 分成两个结构不同的调用点——那会让切换时 Compose 从一分支销毁
-                    // PlayerRoute、在另一分支重建，导致 mpv 播放器 / surface 绑定 / 全屏控制器整体拆毁重建。
-                    // 返回避让顶距无条件计算（含 WindowInsets 读取），与 PageBackAction 同口径（pageBackAvoidanceTop）。
-                    val avoidanceTop = pageBackAvoidanceTop(navigationLayout, windowContentTopPadding)
-                    PlayerOverlayChromeLayout(
-                        locked = playerLockState.isLocked,
-                        fullscreenActive = fullscreenActive,
-                        contentPadding = padding,
-                        backAvoidanceTop = avoidanceTop,
-                        // 窗口态铺不透明页面色盖住底下详情；全屏态不铺色，让视频画布铺满客户区。
-                        // ComposeCanvas 退出期 snapshot 仍在，保持播放器背景；native route 卸载后使用黑色块滑出。
-                        pageColor = MaterialTheme.colorScheme.background,
-                        playerContentPresent = playerRoute != null,
-                        overlay = {
-                            // 窗口态返回浮层：与其他次级页面同位同式（内容区左上角，横屏避开侧边栏与桌面标题
-                            // 拖拽带）。作为**尾部条件兄弟节点**追加/移除，不改前面 PlayerRoute 的组合位置；
-                            // 锁定/全屏时一并卸载。退出滑动期一并卸载。
-                            val backRoute = playerRoute
-                            if (backRoute != null && shellChrome.pageBackButton) {
-                                PageBackButton(
-                                    backLabel = backRoute.backLabel(strings) ?: strings.back,
-                                    onBack = { activePlayerRoute?.let(requestPlayerExit) },
-                                    layout = navigationLayout,
-                                    contentPadding = padding,
-                                    contentTopInset = windowContentTopPadding,
-                                    modifier = Modifier.align(Alignment.TopStart),
-                                )
-                            }
-                        },
-                    ) {
-                        // playerRoute 是 active route 或 ComposeCanvas 退出 snapshot；native 路径不会生成 snapshot。
-                        playerRoute?.let { route ->
-                            CompositionLocalProvider(LocalPlayerDiagnosticScenario provides playerDiagnosticScenario) {
-                            PlayerRoute(
-                                mediaRef = route.mediaRef,
-                                resume = route.resume,
-                                startPosition = route.startPosition,
-                                playbackUseCase = playbackUseCase,
-                                playerFactory = playerFactory,
-                                trackSelectionRepository = trackSelectionRepository,
-                                danmakuUseCase = danmakuUseCase,
-                                danmakuSettingsRepository = danmakuSettingsRepository,
-                                danmakuFontStore = danmakuFontStore,
-                                playerInteractionSettingsRepository = playerInteractionSettingsRepository,
-                                playerEngineSettingsRepository = playerEngineSettingsRepository,
-                                appLogger = appLogger,
-                                onDanmakuSettingsWriteFailure = { operation, error ->
-                                    reportPlayerDanmakuSettingsWriteFailure(
-                                        operation = operation,
-                                        error = error,
-                                        settingsWriteErrors = settingsWriteErrors,
-                                        appLogger = appLogger,
-                                        onShowSafeSnackbar = { text ->
-                                            appScope.launch {
-                                                snackbarManager.show(
-                                                    AppSnackbarMessage(
-                                                        text = text,
-                                                        severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
-                                                    ),
-                                                )
-                                            }
-                                        },
-                                    )
-                                },
-                                onExit = { activePlayerRoute?.let(requestPlayerExit) },
-                                isExiting = playerExitInProgress,
-                                colorScheme = playerColorScheme,
-                                isFullscreen = fullscreenActive,
-                                // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
-                                onToggleFullscreen = if (isTv) {
-                                    null
-                                } else {
-                                    { playerFullscreen = !playerFullscreen }
-                                },
-                                onPlayEpisode = { episodeRef ->
-                                    runBlockedAction(episodeRef.serverId) {
-                                        nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
-                                    }
-                                },
-                                videoSurface = playerVideoSurface,
-                                seekPreviewProvider = seekPreviewProvider,
-                                // 页面会话锁态：壳层持有唯一实例，路由只读它；换集/全屏不重建本调用点。
-                                pageLock = playerLockState,
-                            )
-                            }
-                        }
-                        // 系统返回：仅在播放态注册（NavDisplay 之后组合，LIFO 优先消费用于退出播放）；退出滑动期
-                        // route 已 null → 不再拦截，交回 NavDisplay。位置固定，不随 PageBackButton 增删漂移。
-                        // `!syncSheetOpen`：sheet 盖在播放器之上时，一次返回应先关 sheet（顶层槽位），
-                        // 而不是退出播放——深层槽位注册更晚，LIFO 下会压过顶层，故显式让位（同 `!sidebarSorting`）。
-                        // 锁定期间仍注册（消费系统返回），但动作是空操作：一次返回既不退出播放也不解锁，
-                        // 只有解除按钮能离开锁定态。不注册会让返回穿透到底层导航。
-                        systemBackHandler(activePlayerRoute != null && !sidebarSorting && !syncSheetOpen) {
-                            if (!playerLockState.isLocked) {
-                                activePlayerRoute?.let(requestPlayerExit)
-                            }
-                        }
-                    }
-                }
-            }
-            // 登录弹窗（重新登录）的呈现门控：锁定播放页时不呈现（登录状态本身不变，仅不显示）。
-            val inlineServer = if (shellChrome.appDialog) {
-                inlineLoginServerId?.let { requestedId ->
-                    (serverManagementState as? ServerManagementUiState.Content)
-                        ?.servers
-                        ?.firstOrNull { it.id == requestedId }
-                }
-            } else {
-                null
-            }
-            inlineServer?.let { server ->
-                ServerLoginDialog(
-                    title = strings.relogin,
-                    initialServerUrl = server.baseUrl,
-                    initialServerName = server.name,
-                    initialAlternateLines = server.alternateLines,
-                    operation = (serverManagementState as? ServerManagementUiState.Content)
-                        ?.operation
-                        ?: me.paxton.yanamix.feature.servermanagement.ServerManagementOperation.Idle,
-                    message = (serverManagementState as? ServerManagementUiState.Content)?.dialogMessage,
-                    confirmText = strings.relogin,
-                    onDismiss = {
-                        inlineLoginServerId = null
-                        serverManagementHolder.clearDialogMessage()
-                    },
-                    onDialogMessageCleared = serverManagementHolder::clearDialogMessage,
-                    onTestConnection = serverManagementHolder::testConnection,
-                    onLogin = { serverName, url, alternateLines, username, password ->
-                        serverManagementHolder.login(
-                            serverName = serverName,
-                            serverUrl = url,
-                            alternateLines = alternateLines,
-                            username = username,
-                            password = password,
-                        ) { authenticated ->
-                            inlineLoginServerId = null
-                            loggedOutServers = loggedOutServers - authenticated.id
-                            if (activeServer?.id == authenticated.id) {
-                                nav.setActiveServer(authenticated)
-                            }
-                            requestSidebarServersRefresh()
-                        }
-                    },
+                AppInlineReloginDialog(
+                    showDialog = shellChrome.appDialog,
+                    inlineLoginServerIdState = sidebarServers.inlineLoginServerIdState,
+                    loggedOutServersState = sidebarServers.loggedOutServersState,
+                    activeServerState = activeServerState,
+                    serverManagementHolder = serverManagementHolder,
+                    serverManagementState = serverManagementState,
+                    nav = nav,
+                    strings = strings,
+                    requestSidebarServersRefresh = sidebarServers::requestRefresh,
                 )
             }
-        }
-        // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区；播放页锁定时同样隐藏
-        // （含标题栏让位的那段空白），锁定不改变窗口 placement，只收起应用 chrome。
-        if (shellChrome.windowTitleBar) {
-            windowOverlay?.invoke()
-        }
-    }
-
-    // 独立日志窗口（ADR-0049）：在主窗口组合树内 compose 第二个原生窗口，故其内容继承同一 Koin 容器。
-    // 位置刻意放在图片 CompositionLocalProvider **之内**（Box 之外）：日志查看器今天不渲染图片，但该契约是
-    // 通用的，下一个放进独立窗口的页面若拿到默认 LocalImageLoader=null / 未认证的 identity resolver，会静默
-    // 降级成图片不显示或 401，且其请求日志丢失页面归属。放在 Provider 内则与主窗口内页面同源。
-    // 主题与 adaptive local 仍须自补（见 DetachedWindowSpec KDoc）：前者由具体 YanamixTheme 调用提供，
-    // 后者按承载窗口宽度算出，沿用主窗口的值会得到错误尺寸类。
-    if (logViewerDetached && detachedWindowRenderer != null && detachedLogViewerHolder != null) {
-        val detachedHolder = detachedLogViewerHolder.value
-        val detachedTitle = appStringResource(AppStrings.app_shell_log_viewer_window_title)
-        // remember 住 spec：DetachedWindowSpec 是 data class，同一份状态下重组产生相等实例即可让平台渲染器
-        // 跳过重组。主题过渡期间 AppShell 会按帧重组，若不跳过，第二个窗口整棵内容树跟着每帧重建。
-        //
-        // 关键：key 用**派生 globalScheme 的那几个输入**，不能直接用 globalScheme 本身。
-        // `ColorScheme` 未声明 equals（identity 比较）；即使当前按输入记忆，也继续以解析输入表达窗口主题
-        // 的依赖，避免对象重建影响 spec 的保留语义。
-        // 这几个输入都是稳定值（枚举 / 布尔 / Color value class），故同一主题状态下 key 集恒定。
-        val detachedSpec = remember(
-            detachedTitle,
-            logViewerAlwaysOnTop,
-            logViewerFocusRequest,
-            detachedHolder,
-            globalTheme.themeMode,
-            globalTheme.systemInDark,
-            globalTheme.seed,
-            globalTheme.amoledBlack,
-            uiFormFactor,
-        ) {
-            DetachedWindowSpec(
-                title = detachedTitle,
-                alwaysOnTop = logViewerAlwaysOnTop,
-                focusRequest = logViewerFocusRequest,
-                // 关闭独立窗口 = 收回。不自动跳回日志页：用户关窗的意图是「看完了」，
-                // 而非「把它放回主窗口继续看」；下次从设置进入仍是主窗口内页面。
-                onCloseRequest = { logViewerDetached = false },
-            ) {
-                YanamixTheme(colorScheme = globalScheme) {
-                    AdaptiveScaffold(
-                        inputMode = LocalInputMode.current,
-                        uiFormFactor = uiFormFactor,
-                    ) {
-                        DetachedLogViewerContent(
-                            holder = detachedHolder.app,
-                            alwaysOnTop = logViewerAlwaysOnTop,
-                            onToggleAlwaysOnTop = { logViewerAlwaysOnTop = !logViewerAlwaysOnTop },
-                            mpvHolder = detachedHolder.mpv,
-                        )
-                    }
-                }
+            // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区；播放页锁定时同样隐藏
+            // （含标题栏让位的那段空白），锁定不改变窗口 placement，只收起应用 chrome。
+            if (shellChrome.windowTitleBar) {
+                windowOverlay?.invoke()
             }
         }
-        detachedWindowRenderer(detachedSpec)
+
+        // 独立日志窗口（ADR-0049）：在主窗口组合树内 compose 第二个原生窗口，故其内容继承同一 Koin 容器。
+        // 位置刻意放在图片 CompositionLocalProvider **之内**（Box 之外）：日志查看器今天不渲染图片，但该契约是
+        // 通用的，下一个放进独立窗口的页面若拿到默认 LocalImageLoader=null / 未认证的 identity resolver，会静默
+        // 降级成图片不显示或 401，且其请求日志丢失页面归属。放在 Provider 内则与主窗口内页面同源。
+        // 主题与 adaptive local 仍须自补（见 DetachedWindowSpec KDoc）：前者由具体 YanamixTheme 调用提供，
+        // 后者按承载窗口宽度算出，沿用主窗口的值会得到错误尺寸类。
+        AppDetachedLogViewerHost(
+            state = detachedLogViewer,
+            detachedWindowRenderer = detachedWindowRenderer,
+            globalTheme = globalTheme,
+            uiFormFactor = uiFormFactor,
+        )
     }
-    }
-}
-
-/**
- * 日志查看器一处入口所需的两个数据源 Holder。
- *
- * 打包成一个对象是因为 `entryHolder` 按路由键唯一（一个条目只能存一个 Holder），而这两者本就同生命周期
- * ——同一条目作用域创建、随本页出栈一并释放。独立日志窗口沿用同一形态。
- *
- * [mpv] 为 null＝当前端没有 mpv 日志源（Android / TV，或宿主未接入采集），页面退化为纯应用日志视图。
- */
-internal class LogViewerHolders(
-    val app: LogViewerStateHolder,
-    val mpv: MpvLogViewerStateHolder?,
-)
-
-internal class PlayerExitPresentationState {    private var exitingRoute by mutableStateOf<AppRoute.Player?>(null)
-
-    val isRetainingRoute: Boolean
-        get() = exitingRoute != null
-
-    fun beginExit(route: AppRoute.Player, retainPlayerContent: Boolean) {
-        exitingRoute = route.takeIf { retainPlayerContent }
-    }
-
-    fun presentedRoute(activeRoute: AppRoute.Player?): AppRoute.Player? = activeRoute ?: exitingRoute
-
-    fun finishExit() {
-        exitingRoute = null
-    }
-}
-
-/** 播放覆盖层的三态背景：全屏透明、有播放器内容时页面色、native route 卸载后为黑色。 */
-internal fun playerOverlayContainerColor(
-    fullscreenActive: Boolean,
-    playerContentPresent: Boolean,
-    pageColor: Color,
-): Color? = when {
-    fullscreenActive -> null
-    playerContentPresent -> pageColor
-    else -> Color.Black
 }
 
 internal fun handleServerIconSelectionDone(

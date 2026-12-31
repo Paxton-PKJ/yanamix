@@ -2,20 +2,142 @@ package me.paxton.yanamix.appshell
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.ServerRepository
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
-import androidx.compose.runtime.State
-import androidx.compose.runtime.MutableState
-import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.image.ImageSourceResolutionCache
+
+internal class AppSidebarServersState(
+    val serversState: MutableState<List<YanamixNavigationServerItem>>,
+    val loadingState: MutableState<Boolean>,
+    val errorState: MutableState<String?>,
+    private val revisionState: MutableState<Int>,
+    val pendingServerLoginIdState: MutableState<ServerId?>,
+    val inlineLoginServerIdState: MutableState<ServerId?>,
+    val loggedOutServersState: MutableState<Map<ServerId, String>>,
+    val sortingState: MutableState<Boolean>,
+    val sortingExitSignalState: MutableState<Int>,
+    val mutations: SidebarServerMutationQueue,
+) {
+    val servers: List<YanamixNavigationServerItem>
+        get() = serversState.value
+
+    val loading: Boolean
+        get() = loadingState.value
+
+    val error: String?
+        get() = errorState.value
+
+    val revision: Int
+        get() = revisionState.value
+
+    var sorting: Boolean
+        get() = sortingState.value
+        set(value) {
+            sortingState.value = value
+        }
+
+    val sortingExitSignal: Int
+        get() = sortingExitSignalState.value
+
+    fun requestRefresh() {
+        revisionState.value += 1
+    }
+
+    fun retryRefresh() {
+        errorState.value = null
+        requestRefresh()
+    }
+
+    fun requestLogin(serverId: ServerId) {
+        inlineLoginServerIdState.value = serverId
+    }
+
+    fun exitSorting() {
+        sortingExitSignalState.value += 1
+    }
+
+    fun isServerLoggedIn(activeServer: ServerProfile?, serverId: ServerId): Boolean =
+        activeServer?.takeIf { it.id == serverId }?.loggedIn ?: (serverId !in loggedOutServersState.value)
+
+    fun serverDisplayName(serverId: ServerId): String =
+        serversState.value.firstOrNull { it.id == serverId.value }?.name
+            ?: loggedOutServersState.value[serverId]
+            ?: serverId.value
+}
+
+@Composable
+internal fun rememberAppSidebarServersState(
+    serverRepo: ServerRepository,
+    appScope: CoroutineScope,
+    activeServerState: State<ServerProfile?>,
+    imageSourceResolutionCache: ImageSourceResolutionCache,
+): AppSidebarServersState {
+    // 侧边栏服务器由仓库中的显式有序钉选列表驱动。首次失败保留 Error；已有成功快照后的失败
+    // 保留最后快照并叠加错误，绝不回退旧频率算法或服务器管理卡片顺序（ADR-0044 v2.0）。
+    val serversState = remember { mutableStateOf<List<YanamixNavigationServerItem>>(emptyList()) }
+    val loadedState = remember { mutableStateOf(false) }
+    val loadingState = remember { mutableStateOf(true) }
+    val errorState = remember { mutableStateOf<String?>(null) }
+    val revisionState = remember { mutableStateOf(0) }
+    val pendingServerLoginIdState = remember { mutableStateOf<ServerId?>(null) }
+    val inlineLoginServerIdState = remember { mutableStateOf<ServerId?>(null) }
+    val loggedOutServersState = remember { mutableStateOf<Map<ServerId, String>>(emptyMap()) }
+    val sortingState = remember { mutableStateOf(false) }
+    val sortingExitSignalState = remember { mutableStateOf(0) }
+    val mutations = remember(serverRepo, appScope) {
+        SidebarServerMutationQueue(appScope)
+    }
+    imageSourceResolutionCache.activateRevision(revisionState.value)
+    ObserveAppSidebarServers(
+        serverRepo = serverRepo,
+        activeServerState = activeServerState,
+        sidebarServersRevision = revisionState.value,
+        sidebarServersState = serversState,
+        sidebarServersLoadedState = loadedState,
+        sidebarServersLoadingState = loadingState,
+        sidebarServersErrorState = errorState,
+        loggedOutServersState = loggedOutServersState,
+    )
+    return remember(
+        serversState,
+        loadingState,
+        errorState,
+        revisionState,
+        pendingServerLoginIdState,
+        inlineLoginServerIdState,
+        loggedOutServersState,
+        sortingState,
+        sortingExitSignalState,
+        mutations,
+    ) {
+        AppSidebarServersState(
+            serversState = serversState,
+            loadingState = loadingState,
+            errorState = errorState,
+            revisionState = revisionState,
+            pendingServerLoginIdState = pendingServerLoginIdState,
+            inlineLoginServerIdState = inlineLoginServerIdState,
+            loggedOutServersState = loggedOutServersState,
+            sortingState = sortingState,
+            sortingExitSignalState = sortingExitSignalState,
+            mutations = mutations,
+        )
+    }
+}
 
 @Composable
 internal fun ObserveAppSidebarServers(
