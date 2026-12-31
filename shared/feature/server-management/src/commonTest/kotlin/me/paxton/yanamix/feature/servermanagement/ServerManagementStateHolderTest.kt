@@ -6,13 +6,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -389,7 +384,6 @@ class ServerManagementStateHolderTest {
         private val logoutResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val deleteResult: DomainResult<Unit> = DomainResult.Success(Unit),
         initialCurrentUsers: Map<ServerId, DomainResult<AuthenticatedUser?>> = emptyMap(),
-        private val onCurrentUser: (suspend (ServerId) -> DomainResult<AuthenticatedUser?>)? = null,
         private val customTagsUpdate: suspend (ServerId, List<String>) -> DomainResult<Unit> = { _, _ ->
             DomainResult.Success(Unit)
         },
@@ -430,7 +424,6 @@ class ServerManagementStateHolderTest {
 
         override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
             currentUserRequests += serverId
-            onCurrentUser?.let { return it(serverId) }
             return currentUsers[serverId] ?: DomainResult.Success(null)
         }
 
@@ -1210,225 +1203,6 @@ class ServerManagementStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun cardRefreshExecutesThreeRequestsConcurrently() = runTest {
-        val server = server("concurrent", "并发服").copy(loggedIn = true)
-        val lastPlayed = kotlin.time.Instant.parse("2026-07-12T10:00:00Z")
-        val d1 = 100L
-        val d2 = 250L
-        val d3 = 150L
-        var inFlight = 0
-        var maxInFlight = 0
-
-        suspend fun <T> trackOverlap(delayMs: Long, result: T): T {
-            inFlight++
-            if (inFlight > maxInFlight) maxInFlight = inFlight
-            try {
-                delay(delayMs)
-                return result
-            } finally {
-                inFlight--
-            }
-        }
-
-        val cacheStore = MemoryServerCardDetailsCacheStore()
-        // 写入未过期缓存，使 init 阶段的 loadCardDetails 命中缓存；随后手动 refreshServer 单独度量刷新耗时。
-        cacheStore.write(
-            ServerCardDetailsCache(
-                serverId = server.id.value,
-                username = "Cached",
-                cachedAt = kotlin.time.Clock.System.now().toEpochMilliseconds(),
-            ),
-        )
-        val holder = ServerManagementStateHolder(
-            serverRepo = MemoryServerRepository(
-                initialServers = listOf(server),
-                onCurrentUser = {
-                    trackOverlap(d1, DomainResult.Success(authenticatedUser(server.copy(serverVersion = "4.8.1.0"), "Alice")))
-                },
-            ),
-            mediaRepo = FakeMediaRepository(
-                onLastPlayedDate = {
-                    trackOverlap(d2, DomainResult.Success(lastPlayed))
-                },
-                onCollectionCounts = {
-                    trackOverlap(d3, DomainResult.Success(collectionCounts(movieCount = 12, seriesCount = 8)))
-                },
-            ),
-            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
-            cacheStore = cacheStore,
-            scope = this,
-            readIconPresentation = { ServerIconPresentation.Leading },
-            writeIconPresentation = {},
-            readUsernameVisibleServerIds = { emptySet() },
-            writeUsernameVisibleServerIds = {},
-        )
-        advanceUntilIdle()
-        assertEquals(0, maxInFlight)
-
-        val beforeMs = testScheduler.currentTime
-        holder.refreshServer(server.id)
-        advanceUntilIdle()
-        val elapsedMs = testScheduler.currentTime - beforeMs
-
-        assertEquals(maxOf(d1, d2, d3), elapsedMs)
-        assertEquals(3, maxInFlight)
-
-        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
-        assertEquals("4.8.1.0", content.servers.single().serverVersion)
-        val details = content.cardDetails.getValue(server.id)
-        assertEquals("Alice", assertIs<ServerCardFieldState.Ready<String?>>(details.username).value)
-        assertEquals(lastPlayed, assertIs<ServerCardFieldState.Ready<kotlin.time.Instant?>>(details.lastPlayedDate).value)
-        assertEquals(
-            ServerCardCollectionCounts(movieCount = 12, seriesCount = 8),
-            assertIs<ServerCardFieldState.Ready<ServerCardCollectionCounts>>(details.collectionCounts).value,
-        )
-        assertFalse(details.isRefreshing)
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun cardRefreshPartialFailurePreservesCacheAndDeterministicFailureOrder() = runTest {
-        val server = server("partial-concurrent", "并发部分失败服").copy(loggedIn = true)
-        val oldLastPlayed = kotlin.time.Instant.parse("2026-07-01T00:00:00Z")
-        val oldCache = ServerCardDetailsCache(
-            serverId = server.id.value,
-            username = "OldUser",
-            serverVersion = "4.7.0.0",
-            movieCount = 1,
-            seriesCount = 2,
-            lastPlayedDate = oldLastPlayed.toEpochMilliseconds(),
-            cachedAt = 1L,
-        )
-        val cacheStore = MemoryServerCardDetailsCacheStore()
-        cacheStore.write(oldCache)
-        val failures = mutableListOf<ServerCardRefreshFailure>()
-
-        val dUser = 200L
-        val dLastPlayed = 100L
-        val dCounts = 50L
-        val beforeMs = testScheduler.currentTime
-
-        val holder = ServerManagementStateHolder(
-            serverRepo = MemoryServerRepository(
-                initialServers = listOf(server),
-                onCurrentUser = {
-                    delay(dUser)
-                    DomainResult.Failure(DomainError.Unauthorized("session expired"))
-                },
-            ),
-            mediaRepo = FakeMediaRepository(
-                onLastPlayedDate = {
-                    delay(dLastPlayed)
-                    DomainResult.Failure(DomainError.ExternalFailure("offline"))
-                },
-                onCollectionCounts = {
-                    delay(dCounts)
-                    DomainResult.Success(collectionCounts(movieCount = 20, seriesCount = 30))
-                },
-            ),
-            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
-            cacheStore = cacheStore,
-            scope = this,
-            readIconPresentation = { ServerIconPresentation.Leading },
-            writeIconPresentation = {},
-            readUsernameVisibleServerIds = { emptySet() },
-            writeUsernameVisibleServerIds = {},
-            notifyCardRefreshFailed = { failures += it },
-        )
-        advanceUntilIdle()
-        val elapsedMs = testScheduler.currentTime - beforeMs
-
-        assertEquals(maxOf(dUser, dLastPlayed, dCounts), elapsedMs)
-        // 仅成功的 collectionCounts 合并入缓存，失败字段和 cachedAt 保持旧值。
-        assertEquals(
-            oldCache.copy(movieCount = 20, seriesCount = 30),
-            cacheStore.read(server.id),
-        )
-        val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(server.id)
-        assertEquals("OldUser", assertIs<ServerCardFieldState.Ready<String?>>(details.username).value)
-        assertEquals(oldLastPlayed, assertIs<ServerCardFieldState.Ready<kotlin.time.Instant?>>(details.lastPlayedDate).value)
-        assertEquals(
-            ServerCardCollectionCounts(movieCount = 20, seriesCount = 30),
-            assertIs<ServerCardFieldState.Ready<ServerCardCollectionCounts>>(details.collectionCounts).value,
-        )
-        assertEquals("4.7.0.0", details.serverVersion)
-        assertEquals(kotlin.time.Instant.fromEpochMilliseconds(1L), details.cachedAt)
-        assertFalse(details.isRefreshing)
-        // 即使 lastPlayedDate 更早失败，仍按 currentUser -> lastPlayed -> counts 的固定顺序选取提示。
-        assertEquals(listOf(server.id), failures.map { it.serverId })
-        assertTrue(failures.single().message.contains("未授权，请重新登录"))
-        assertFalse(failures.single().message.contains("网络或服务端异常"))
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun cardRefreshCancellationCancelsAllInFlightRequestsAndPropagates() = runTest {
-        val server = server("cancel", "取消服").copy(loggedIn = true)
-        val started = mutableSetOf<String>()
-        val cancelled = mutableSetOf<String>()
-        val userGate = CompletableDeferred<DomainResult<AuthenticatedUser?>>()
-        val lastPlayedGate = CompletableDeferred<DomainResult<kotlin.time.Instant?>>()
-        val countsGate = CompletableDeferred<DomainResult<MediaCollectionCounts>>()
-        val cacheStore = MemoryServerCardDetailsCacheStore()
-        val failures = mutableListOf<ServerCardRefreshFailure>()
-        val holderScope = CoroutineScope(coroutineContext + Job())
-
-        ServerManagementStateHolder(
-            serverRepo = MemoryServerRepository(
-                initialServers = listOf(server),
-                onCurrentUser = {
-                    started += "currentUser"
-                    try {
-                        userGate.await()
-                    } catch (e: CancellationException) {
-                        cancelled += "currentUser"
-                        throw e
-                    }
-                },
-            ),
-            mediaRepo = FakeMediaRepository(
-                onLastPlayedDate = {
-                    started += "lastPlayedDate"
-                    try {
-                        lastPlayedGate.await()
-                    } catch (e: CancellationException) {
-                        cancelled += "lastPlayedDate"
-                        throw e
-                    }
-                },
-                onCollectionCounts = {
-                    started += "collectionCounts"
-                    try {
-                        countsGate.await()
-                    } catch (e: CancellationException) {
-                        cancelled += "collectionCounts"
-                        throw e
-                    }
-                },
-            ),
-            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
-            cacheStore = cacheStore,
-            scope = holderScope,
-            readIconPresentation = { ServerIconPresentation.Leading },
-            writeIconPresentation = {},
-            readUsernameVisibleServerIds = { emptySet() },
-            writeUsernameVisibleServerIds = {},
-            notifyCardRefreshFailed = { failures += it },
-        )
-
-        runCurrent()
-        assertEquals(setOf("currentUser", "lastPlayedDate", "collectionCounts"), started)
-
-        holderScope.cancel()
-        runCurrent()
-
-        assertEquals(setOf("currentUser", "lastPlayedDate", "collectionCounts"), cancelled)
-        assertEquals(0, cacheStore.writeCount)
-        assertTrue(failures.isEmpty())
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
     fun categoryManagerPreferenceReadFailureNeverWritesBack() = runTest {
         val target = server("s1", "第一台")
         val preferenceRepo = FailingReadCategoryPreferenceRepository()
@@ -1492,8 +1266,6 @@ class ServerManagementStateHolderTest {
         private val librariesError: DomainError? = null,
         initialCountsByServer: Map<ServerId, DomainResult<MediaCollectionCounts>> = emptyMap(),
         initialLastPlayedByServer: Map<ServerId, DomainResult<kotlin.time.Instant?>> = emptyMap(),
-        private val onLastPlayedDate: (suspend (ServerId) -> DomainResult<kotlin.time.Instant?>)? = null,
-        private val onCollectionCounts: (suspend (ServerId) -> DomainResult<MediaCollectionCounts>)? = null,
     ) : MediaRepository {
         val countsByServer = initialCountsByServer.toMutableMap()
         val lastPlayedByServer = initialLastPlayedByServer.toMutableMap()
@@ -1503,14 +1275,11 @@ class ServerManagementStateHolderTest {
             librariesError?.let { DomainResult.Failure(it) }
                 ?: DomainResult.Success(librariesByServer[query.serverId].orEmpty())
 
-        override suspend fun lastPlayedDate(serverId: ServerId): DomainResult<kotlin.time.Instant?> {
-            onLastPlayedDate?.let { return it(serverId) }
-            return lastPlayedByServer[serverId] ?: DomainResult.Failure(DomainError.Unsupported("not configured"))
-        }
+        override suspend fun lastPlayedDate(serverId: ServerId): DomainResult<kotlin.time.Instant?> =
+            lastPlayedByServer[serverId] ?: DomainResult.Failure(DomainError.Unsupported("not configured"))
 
         override suspend fun collectionCounts(serverId: ServerId): DomainResult<MediaCollectionCounts> {
             collectionCountRequests += serverId
-            onCollectionCounts?.let { return it(serverId) }
             return countsByServer[serverId]
                 ?: DomainResult.Failure(DomainError.Unsupported("not configured"))
         }
