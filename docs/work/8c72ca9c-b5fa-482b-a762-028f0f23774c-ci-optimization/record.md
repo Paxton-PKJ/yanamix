@@ -139,3 +139,32 @@
 - 两端手机与 TV 的规范化合并清单均匹配。手机 APK 各含 421 个文件，TV 各含 422 个文件，每个 APK 的 8 个原生库均按路径及 SHA-256 匹配。在 21 个 DEX 中，仅 `classes2.dex` 至 `classes8.dex` 的文件编号发生循环移位。Windows 中的 2–7 依次对应 Ubuntu 的 3–8，8 对应 2，按此映射全部文件内容摘要一致。
 - [逐类核对工具](https://github.com/Paxton-PKJ/yanamix/blob/daf985b70b8c8ab7cceac3e2c8a0c902ff949438/tools/ci/AndroidDexProbe.java)使用各端 SDK 自带的 baksmali。每个 APK 中 #63 和 #68 各有 46,497 个类，#64 有 46,501 个类。每对有 3,010 个类的 DEX 编号不同，没有类增删，保留和剔除调试信息后按类比较均无内容摘要差异。没有证明 APK 整包逐字节相同，也未验证真机、发行签名或安装升级。
 - 四次运行的 27 份 ZIP 均按 GitHub SHA-256 核对。本机原始数据和逐作业时间存于工作树中忽略目录 `docs/.private-archives/ci/8c72ca9c-b5fa-482b-a762-028f0f23774c/20261231-android/<run_id>/`。修订后的各次还保留 `android-comparison.json`、`dex-summary.json` 和 `cache-conditions.json`。这些文件不随克隆交付。实验分支只作证据，不合入开发分支。
+
+## 2026-12-31 Android 同缓存条件对照
+
+**建议继续保留现有默认平台，优先保证依赖缓存可用。** 有缓存时两端都明显更快。Ubuntu 的三组合计用时较短，但 #63 和 #68 在两种条件下都是 Windows 更快。此前 Windows 命中缓存而 Ubuntu 未命中的结果只适用于当时的流水线，不能用来推断同缓存下 Ubuntu 一定更慢。
+
+### 试验设计
+
+北京时间 16:15–16:40，按维护者要求在[实验分支专项入口](https://github.com/Paxton-PKJ/yanamix/blob/7cb0ccef801a884402a619ba134d06ca7a000633/.github/workflows/diagnostics.yml)手动调度 3 次，每份业务树的 Windows 与 Ubuntu 并行。沿用 #63、#64、#68 的固定合并树，每组两端使用相同 SHA，三组使用相同[测量脚本](https://github.com/Paxton-PKJ/yanamix/blob/7cb0ccef801a884402a619ba134d06ca7a000633/tools/ci/android_cache_trial.py)。不运行桌面回归，不变更正式验证与缓存。只在独立分支的专项事件启用该入口。
+
+1. 两端都跳过 `setup-gradle` 的共享缓存读写。每台运行器创建空的 `GRADLE_USER_HOME`，首次在独立干净工作树在线构建，计入 wrapper 与依赖下载。
+2. 同一台运行器保留本轮 Gradle 用户目录，换用同一 SHA 的另一份干净工作树，加 `--offline` 重建。两轮均用 `--no-daemon -Pkotlin.compiler.execution.strategy=in-process --no-configuration-cache --rerun-tasks --no-build-cache --continue`，隔离常驻编译器、项目输出与任务结果缓存。
+3. 6 台运行器均从 0 个依赖文件、0 个 wrapper 启动库开始。冷构建后均有 1,594 个依赖文件和 1 个 Gradle 9.3.1 启动库。热构建前后清单与冷构建结束时完全相同。Windows 与 Ubuntu 之间有 1,593 个依赖文件的相对路径和大小一致，剩下的一个是各平台对应的 `aapt2-9.1.1-14792394`。热构建没有重新下载 wrapper。
+4. 两端使用 Corretto 21、Android SDK 37.0，Windows 与 Ubuntu 镜像分别为 `20261213.340.1` 和 `20261214.36.1`。从启动 wrapper 到进程退出以单调时钟计秒，不含作业排队、工作树准备、SDK 安装、检查及上传。表内先按原始纳秒汇总再四舍五入。
+
+### 对照结果（秒）
+
+| 样本与 GitHub 运行 | 提交 | 冷 Windows | 冷 Ubuntu | 热 Windows | 热 Ubuntu |
+|---|---|---:|---:|---:|---:|
+| [#63 · 52930786844](https://github.com/Paxton-PKJ/yanamix/actions/runs/52930786844) | `388d702a` | 319.7 | 393.6 | 174.1 | 187.9 |
+| [#64 · 52930928676](https://github.com/Paxton-PKJ/yanamix/actions/runs/52930928676) | `4aa6583e` | 564.6 | 338.1 | 268.3 | 163.2 |
+| [#68 · 52929658427](https://github.com/Paxton-PKJ/yanamix/actions/runs/52929658427) | `7cb0ccef` | 342.0 | 407.4 | 192.8 | 200.7 |
+| 合计 | | 1226.3 | 1139.1 | 635.3 | 551.7 |
+| 中位数 | | 342.0 | 393.6 | 192.8 | 187.9 |
+
+- 冷缓存下 Ubuntu 合计少用 87.2 秒（7.1%），热缓存下少用 83.6 秒（13.2%）。#64 单组 Ubuntu 分别快 226.5 秒和 105.2 秒，超过合计优势。#63、#68 的热构建则分别由 Windows 快 13.8 秒和 7.8 秒。保留 #64 的观测值，尚无证据将它归因于某个代码改动或系统特性。
+- 同平台从在线冷构建改为本机离线热构建，Windows 合计缩短 48.2%，Ubuntu 缩短 51.6%。这包含依赖下载、Gradle 用户目录内的工具与转换缓存、离线模式和先冷后热的顺序影响。每个样本每平台只有一次配对，无法单独隔离网络或托管机器差异。未测常规 Actions 跨作业远程缓存恢复成本，不将上述百分比当作上线收益。
+- 12 次构建均为 `GRADLE_EXIT=0`。每次 846 条任务状态一致，451 个可执行任务全部执行，无 `FROM-CACHE`。每次 8 份 XML 的 72 项主机测试均通过，无跳过。43 个模块的配置模型按宿主归一化 Compose 桌面依赖后无其他差异。
+- 手机和 TV 的合并清单、原生库及 APK 内文件摘要集合均一致。同平台冷、热两轮逐路径一致，跨平台仍只有前述 7 个 DEX 编号循环移位。未验证真机、安装升级和发行签名。
+- 6 个产物 ZIP 已按 GitHub SHA-256 核验，共 96 份 XML。本机原始证据保留在忽略目录 `docs/.private-archives/ci/8c72ca9c-b5fa-482b-a762-028f0f23774c/20261231-cache/<run_id>/`。其中 `artifacts.json` 保存编号和摘要，`jobs.json` 保存作业时间，`metrics.json` 保存测量与对照结果。各 ZIP 的 `cold/`、`warm/` 中有依赖清单、命令、检出身份、日志、原始测试与产物摘要。原件不随克隆交付，不含 APK 或依赖缓存本体。
