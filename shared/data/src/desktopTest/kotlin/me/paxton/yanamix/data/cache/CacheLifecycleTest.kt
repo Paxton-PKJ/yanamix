@@ -567,6 +567,7 @@ class CacheLifecycleTest {
         cache.cachedMediaDetailRefQueries.insertOrReplace(serverId, userId, "media-$suffix", "media-$suffix", "Self", 1L)
         cache.cachedPlaybackTracksQueries.insertOrReplace(serverId, userId, "media-$suffix", "source-$suffix", 0L, "{}", 2L, 1L)
         cache.cachedPersonDetailQueries.insertOrReplace(serverId, userId, "person-$suffix", "{}", 1L, 1L)
+        cache.cachedPersonDetailRefQueries.insertOrReplace(serverId, userId, "person-$suffix", "", "Indexed", 1L)
         cache.cachedPersonListQueries.insertOrReplace(serverId, userId, "people:$suffix", "{}", 1L, 1L)
     }
 
@@ -605,7 +606,7 @@ class CacheLifecycleTest {
             "CachedQueryResult", "CacheMetadata", "ItemLibraryAttribution",
             // 不参与引用清理、只能显式清的四张表（ADR-0056 / 0057 / 0059）。
             // 漏掉任一张，「退出服务器 / 清空缓存要清它」这条就没有测试守着。
-            "CachedMediaDetail", "CachedMediaDetailRef", "CachedPlaybackTracks", "CachedPersonDetail", "CachedPersonList",
+            "CachedMediaDetail", "CachedMediaDetailRef", "CachedPlaybackTracks", "CachedPersonDetail", "CachedPersonDetailRef", "CachedPersonList",
         )
     }
 }
