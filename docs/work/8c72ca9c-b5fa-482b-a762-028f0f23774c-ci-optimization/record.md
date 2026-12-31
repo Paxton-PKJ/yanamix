@@ -168,3 +168,22 @@
 - 12 次构建均为 `GRADLE_EXIT=0`。每次 846 条任务状态一致，451 个可执行任务全部执行，无 `FROM-CACHE`。每次 8 份 XML 的 72 项主机测试均通过，无跳过。43 个模块的配置模型按宿主归一化 Compose 桌面依赖后无其他差异。
 - 手机和 TV 的合并清单、原生库及 APK 内文件摘要集合均一致。同平台冷、热两轮逐路径一致，跨平台仍只有前述 7 个 DEX 编号循环移位。未验证真机、安装升级和发行签名。
 - 6 个产物 ZIP 已按 GitHub SHA-256 核验，共 96 份 XML。本机原始证据保留在忽略目录 `docs/.private-archives/ci/8c72ca9c-b5fa-482b-a762-028f0f23774c/20261231-cache/<run_id>/`。其中 `artifacts.json` 保存编号和摘要，`jobs.json` 保存作业时间，`metrics.json` 保存测量与对照结果。各 ZIP 的 `cold/`、`warm/` 中有依赖清单、命令、检出身份、日志、原始测试与产物摘要。原件不随克隆交付，不含 APK 或依赖缓存本体。
+
+## 2026-12-31 保留 Windows，减少缓存重复保存和过期作业
+
+维护者决定暂缓 Python、文档及报告迁移。此前的 Ubuntu 辅助作业试验仅保留历史结论。[本轮实现](https://github.com/Paxton-PKJ/yanamix/commit/16409e72bbf3095335f378191f38908c439c144f)移除按 PR 切换辅助作业的入口。验证所有作业继续使用 Windows 2025，既有发布流程不变。同一 PR 再次触发打包时取消原打包运行，手动请求互不影响。取消后不再启动报告比较，回归失败仍须比较和留证。保留草稿预检、正式代码双端回归与每次 dev 推送验证。
+
+### 缓存依据与实施
+
+北京时间 17:04，[仓库缓存清单](https://api.github.com/repos/Paxton-PKJ/yanamix/actions/caches?per_page=100)有 93 条、11,062,759,891 字节，其中 33 条 Gradle 转换缓存占 9,472,974,122 字节（85.6%）。按键类型汇总，不能假设各条内容完全重复。本次没有删除缓存，也没有更改缓存配额。
+
+[缓存工具](../../../tools/ci/gradle_cache.py)使用检出树中构建输入的模式、对象 ID 和路径确定键后缀，保留系统、作业与矩阵维度。固定 Gradle Action v5.0.2，依据其[生成键](https://github.com/gradle/actions/blob/0723195856401067f7a2779048b490ace7a47d7c/sources/src/caching/cache-key.ts)和[完整命中不重复保存](https://github.com/gradle/actions/blob/0723195856401067f7a2779048b490ace7a47d7c/sources/src/caching/gradle-user-home-cache.ts#L95-L125)的行为。维护和回退方式见 [CI 说明](../../../tools/ci/README.md)。
+
+对 `git rev-list --first-parent d8cd7c44..5db96c1a` 的每个提交读取 `git ls-tree -r -z`，调用 `execution_key`。在单一平台、工作流、作业和矩阵目标下，45 个提交对应 9 组构建输入。此项只说明历史键的种类，不能换算成实际命中率、节省空间或运行时间。
+
+### 验证与局限
+
+- Windows Python 3.11.9 上 112 项 CI 工具测试、42 项文档工具测试、国际化检查通过。5 组离线工作流测试及 actionlint 通过，覆盖构建输入与普通业务修改的区分、重命名、运行器、只读策略和取消条件。
+- [独立分支手动运行 52936117869](https://github.com/Paxton-PKJ/yanamix/actions/runs/52936117869) 的 6 个 Windows 作业均成功，耗时 545 秒。核对 5 份产物及 481 份 XML。桌面 3,648 项通过、17 项跳过，Android 72 项通过。两端退出码均为 0，与 [dev 基线](https://github.com/Paxton-PKJ/yanamix/actions/runs/52896367461) 的用例身份和结果一致。
+- [Android](https://github.com/Paxton-PKJ/yanamix/actions/runs/52936117869/job/163891141354) 和[桌面](https://github.com/Paxton-PKJ/yanamix/actions/runs/52936117869/job/163891141393)实际请求键均使用 `inputs-5cd21778f1fa…` 后缀，矩阵前缀不同。两端按原前缀恢复 `dev@5db96c1a` 的依赖、转换缓存与 wrapper。手动运行只读，尚未证明 dev 首次写入后的完整键命中和重复保存抑制，也没有制造连续 PR 测试取消。
+- 工作树内忽略目录 `docs/.private-archives/ci/8c72ca9c-b5fa-482b-a762-028f0f23774c/20261231-input-key/` 的 `cache-summary.json` 保存缓存清单与历史回放，运行编号子目录保存产物、作业、摘要和缓存日志摘录。原件不随克隆交付。
