@@ -8,7 +8,7 @@
 
 2026-12-29 用户要求编译、测试优先使用项目远端 Actions。本机仅补验远端缺少硬件、受控素材或其他确需本地条件的项目。清理限本项目已确认可再生的产物，先核实工作树归属、实际路径和独有证据，保留原始资料与其他项目的缓存。
 
-[验证入口](../../.github/workflows/verify.yml) 对 PR、公开 `dev` 推送和手动触发调用[共享验证](../../.github/workflows/_verify.yml)。草稿只运行预检并返回 `draft-preview`，转正式时按当前差异重新验证。正式 PR 仅对保守文档白名单免跑 Gradle，结果由 `verify` 汇总。单端路径预测仅供观察。推送到 `dev`、手动完整验证和发布均运行双端回归。
+[验证入口](../../.github/workflows/verify.yml) 对 PR、公开 `dev` 推送和手动触发调用[共享验证](../../.github/workflows/_verify.yml)。按[半自动验证决定](../adr/553e3429-6e32-4e05-9c3a-9b9a78374672-semi-automatic-pr-verification.md)，草稿和正式代码 PR 自动轻检分别返回 `draft-preview` 和 `pr-preview`。向已转正式的 PR 新增 `ci:full` 才触发当前版本的双端回归与按需打包。正式 PR 仅在整个差异符合现有文档白名单时可自动免跑并取得 `verify`。单端预测仅供观察。推送到 `dev`、手动完整验证和发布均运行双端回归。
 
 验证流程的预检、回归、报告比较和汇总均使用托管 Windows 2025。Gradle 使用 Corretto 21 和 `gradlew.bat`，按[构建输入](../../tools/ci/gradle_cache.py)复用依赖缓存。完整回归仍强制执行任务，只有公开 `dev` 推送可写入缓存。桌面运行 `desktopTest :app:desktop:test` 和独立的图集冷启动测试。Android 运行平台与 MediaMP 的 `testAndroidHostTest`，编译并检查手机和 TV 的 Debug APK、清单和依赖。已移除独立 mpv 工程及其本地 ZIP 输入。
 

@@ -72,6 +72,15 @@ class Scope:
     paths: tuple[str, ...] = ()
 
     @property
+    def package_required(self):
+        # Preserve the former build.yml PR path filter, including deleted files.
+        return self.mode == "full" and any(
+            path in (".github/workflows/build.yml", ".github/workflows/_package.yml")
+            or re.fullmatch(r"tools/ci/package_[^/]*", path)
+            for path in self.paths
+        )
+
+    @property
     def prediction(self):
         if docs_only(self.paths):
             return "none"
@@ -102,7 +111,11 @@ def classify(allow, event):
         return Scope("draft", "Draft PR, preview only", paths)
     if docs_only(paths):
         return Scope("docs", "Only allowlisted prose files changed", paths)
-    return Scope("full", "Changes require both regression targets", paths)
+    # A label is a one-shot request. Existing labels on a synchronize event
+    # must never authorize the next commit or start another full regression.
+    if action == "labeled" and event["label"]["name"].casefold() == "ci:full":
+        return Scope("full", "ci:full requested for this PR revision", paths)
+    return Scope("preview", "Preflight only. Add ci:full to a ready PR for full verification", paths)
 
 
 def publish_scope(scope):
@@ -111,9 +124,13 @@ def publish_scope(scope):
         print("Changed path:", quote(path))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         stream.write(f"mode={scope.mode}\nreason={scope.reason}\n")
+        stream.write(f"package_required={str(scope.package_required).lower()}\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
             stream.write(f"Verification: **{scope.mode}** — {scope.reason}.\n\n")
+            if scope.mode in ("draft", "preview"):
+                stream.write("Mark the PR ready before adding `ci:full`. If already present, remove and add it "
+                             "again. Wait for `verify` on the latest revision before merging.\n\n")
             if scope.paths:
                 stream.write(f"Prediction only: {scope.prediction} ({len(scope.paths)} paths). "
                              "This does not change the regression matrix. See the scope log for paths.\n")

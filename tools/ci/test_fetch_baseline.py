@@ -190,17 +190,21 @@ class BaselineTests(unittest.TestCase):
             with self.subTest(paths=paths):
                 self.assertFalse(baseline.docs_only(paths))
 
-    def test_draft_to_ready_reclassifies_same_checkout(self):
+    def test_only_a_new_full_label_event_promotes_a_ready_code_pr(self):
+        self.event["pull_request"]["labels"] = [{"name": "ci:full"}]
         with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": OTHER}), \
                 patch.object(baseline, "git", return_value=OTHER), \
                 patch.object(baseline.subprocess, "check_output", return_value=b"shared/foo.kt\0"):
-            for action, draft, mode in [
-                ("opened", True, "draft"), ("synchronize", True, "draft"),
-                ("ready_for_review", False, "full"), ("synchronize", False, "full"),
-                ("reopened", False, "full"), ("converted_to_draft", True, "draft"),
+            for action, draft, label, mode in [
+                ("opened", True, None, "draft"), ("synchronize", True, None, "draft"),
+                ("labeled", True, "ci:full", "draft"), ("converted_to_draft", True, None, "draft"),
+                ("opened", False, None, "preview"), ("ready_for_review", False, None, "preview"),
+                ("reopened", False, None, "preview"), ("labeled", False, "ci:full", "full"),
+                ("synchronize", False, "ci:full", "preview"), ("labeled", False, "bug", "preview"),
             ]:
-                with self.subTest(action=action, draft=draft):
+                with self.subTest(action=action, draft=draft, label=label):
                     self.event["action"] = action
+                    self.event["label"] = {"name": label}
                     self.event["pull_request"]["draft"] = draft
                     self.assertEqual(baseline.classify(True, self.event).mode, mode)
 
@@ -220,6 +224,16 @@ class BaselineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Checkout HEAD"):
                 baseline.classify(True, self.event)
 
+    def test_packaging_paths_are_checked_only_in_the_requested_full_pr_run(self):
+        for path in (".github/workflows/build.yml", ".github/workflows/_package.yml",
+                     "tools/ci/package_msi.ps1", "tools/ci/package_artifacts.py"):
+            with self.subTest(path=path):
+                self.assertTrue(baseline.Scope("full", "requested", ("app/test.kt", path)).package_required)
+                for mode in ("preview", "draft", "docs"):
+                    self.assertFalse(baseline.Scope(mode, "preflight", (path,)).package_required)
+        for paths in ((), ("app/test.kt",), ("tools/ci/package_util/nested.py",), ("tools/ci/test_package_artifacts.py",)):
+            self.assertFalse(baseline.Scope("full", "requested", paths).package_required)
+
     def test_docs_scope_applies_only_to_allowed_pr_and_diff_uses_no_renames(self):
         for event_name in ("push", "workflow_dispatch", "workflow_call"):
             with patch.dict(os.environ, {"GITHUB_EVENT_NAME": event_name}):
@@ -232,9 +246,13 @@ class BaselineTests(unittest.TestCase):
             self.assertEqual(baseline.classify(False, {}).mode, "full")
             self.assertEqual(baseline.classify(True, self.event).mode, "docs")
             command.assert_called_once_with(["git", "diff", "--no-renames", "--name-only", "-z", COMMIT, COMMIT])
+            self.event.update(action="labeled", label={"name": "ci:full"})
+            self.assertEqual(baseline.classify(True, self.event).mode, "docs")
+            command.return_value = b""
+            self.assertEqual(baseline.classify(True, self.event).mode, "full")
 
     def test_single_platform_is_an_observation_never_a_skip(self):
-        self.event["action"] = "synchronize"
+        self.event.update(action="labeled", label={"name": "ci:full"})
         self.event["pull_request"]["draft"] = False
         desktop = "shared/data/src/desktopTest/kotlin/Test.kt"
         android = "shared/platform/android/src/androidMain/kotlin/Example.kt"
@@ -284,7 +302,9 @@ class BaselineTests(unittest.TestCase):
             command = [sys.executable, baseline.__file__, "classify", "--allow-pr-shortcuts"]
             result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(output.read_text().splitlines(), ["mode=full", "reason=Changes require both regression targets"])
+            self.assertEqual(output.read_text().splitlines()[0], "mode=preview")
+            self.assertIn("package_required=false", output.read_text().splitlines())
+            self.assertIn("ci:full", summary.read_text(encoding="utf-8"))
             self.assertIn("input.kt", result.stdout)
             self.assertIn("docs/adr/%5Buntrusted%5D%20file.md", result.stdout)
             self.assertIn("Prediction only: both", summary.read_text(encoding="utf-8"))
