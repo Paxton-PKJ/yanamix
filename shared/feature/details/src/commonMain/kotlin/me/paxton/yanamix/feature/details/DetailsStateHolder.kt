@@ -24,6 +24,8 @@ import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate
+import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.ServerPartition
@@ -31,6 +33,7 @@ import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.aggregation.replacePartition
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
@@ -96,8 +99,13 @@ class DetailsStateHolder(
     // Cancels an in-flight track preview when the season changes again before it completes.
     private var resolveTracksJob: Job? = null
 
-    // 单集质量评估与播放预览互相独立。切换比较集时取消旧任务，并在应用结果前再次核对 source ref。
+    // 单集质量评估与播放预览互相独立。按 (crossServerMatchesGeneration, sourceEpisodeRef) 纪元
+    // 为每台命中的服务器独立追踪评估任务，并在应用结果前再次核对纪元与目标 ref。
     private var crossServerEpisodeEvaluationJob: Job? = null
+    private var crossServerEvaluationEpoch: CrossServerEvaluationEpoch? = null
+    private val crossServerServerEvaluationJobs = mutableMapOf<ServerId, Job>()
+    private val crossServerEvaluatedCandidates = mutableMapOf<ServerId, CrossServerEpisodeCandidate>()
+    private val crossServerCheckingMatchRefs = mutableMapOf<ServerId, MediaRef>()
     private var crossServerMatchesJob: Job? = null
     private var crossServerMatchesGeneration: Long = 0L
 
@@ -284,14 +292,20 @@ class DetailsStateHolder(
             val useCase = evaluateCrossServerEpisodeCopiesUseCase ?: return@collect
             val current = _state.value as? DetailsUiState.Content ?: return@collect
             val ready = current.crossServer as? CrossServerMatchState.Ready ?: return@collect
-            val evaluation = (ready.episodeEvaluation as? CrossServerEpisodeEvaluationState.Ready)?.evaluation
-                ?: return@collect
+            val nextEvaluation = when (val existing = ready.episodeEvaluation) {
+                is CrossServerEpisodeEvaluationState.Ready -> CrossServerEpisodeEvaluationState.Ready(
+                    useCase.rerank(existing.evaluation, preferences),
+                )
+                is CrossServerEpisodeEvaluationState.Checking -> {
+                    val evaluation = existing.evaluation ?: return@collect
+                    existing.copy(evaluation = useCase.rerank(evaluation, preferences))
+                }
+                CrossServerEpisodeEvaluationState.NotApplicable,
+                is CrossServerEpisodeEvaluationState.Failed,
+                -> return@collect
+            }
             _state.value = current.copy(
-                crossServer = ready.copy(
-                    episodeEvaluation = CrossServerEpisodeEvaluationState.Ready(
-                        useCase.rerank(evaluation, preferences),
-                    ),
-                ),
+                crossServer = ready.copy(episodeEvaluation = nextEvaluation),
             )
         }
     }
@@ -303,7 +317,7 @@ class DetailsStateHolder(
             val current = _state.value as? DetailsUiState.Content ?: return@collect
             if (!enabled) {
                 crossServerMatchesJob?.cancel()
-                crossServerEpisodeEvaluationJob?.cancel()
+                cancelCrossServerEpisodeEvaluations()
                 crossServerPartitionRetries.cancelAll()
                 crossServerMatchesGeneration++
                 _state.value = current.copy(crossServer = CrossServerMatchState.Hidden)
@@ -410,6 +424,10 @@ class DetailsStateHolder(
         val episodes = current.detail.episodesForSeason(seasonNumber)
         val targetEpisode = episodes.previewTargetEpisode()
         val targetRef = targetEpisode?.let { MediaRef(ref.serverId, it.id) }
+        cancelCrossServerEpisodeEvaluations()
+        val resetCrossServer = (current.crossServer as? CrossServerMatchState.Ready)
+            ?.copy(episodeEvaluation = CrossServerEpisodeEvaluationState.NotApplicable)
+            ?: current.crossServer
         _state.value = current.copy(
             selectedSeasonNumber = seasonNumber,
             seasonEpisodes = episodes,
@@ -423,6 +441,7 @@ class DetailsStateHolder(
             persistedTrackSelection = null,
             trackPreviewState = if (targetRef == null) TrackPreviewState.Idle else TrackPreviewState.Loading,
             tracksError = null,
+            crossServer = resetCrossServer,
         )
         resolveTracksFor(targetRef)
         resolveCrossServerEpisodeForCurrentTarget()
@@ -432,6 +451,10 @@ class DetailsStateHolder(
         val current = _state.value as? DetailsUiState.Content ?: return
         val episode = current.detail.episodes.firstOrNull { it.id == episodeRef.mediaId } ?: return
         val episodes = current.detail.episodesForSeason(episode.seasonNumber)
+        cancelCrossServerEpisodeEvaluations()
+        val resetCrossServer = (current.crossServer as? CrossServerMatchState.Ready)
+            ?.copy(episodeEvaluation = CrossServerEpisodeEvaluationState.NotApplicable)
+            ?: current.crossServer
         _state.value = current.copy(
             selectedSeasonNumber = episode.seasonNumber,
             seasonEpisodes = episodes,
@@ -445,6 +468,7 @@ class DetailsStateHolder(
             persistedTrackSelection = null,
             trackPreviewState = TrackPreviewState.Loading,
             tracksError = null,
+            crossServer = resetCrossServer,
         )
         resolveTracksFor(episodeRef)
         resolveCrossServerEpisodeForCurrentTarget()
@@ -665,6 +689,7 @@ class DetailsStateHolder(
         var activePreserveOnError = preserveOnError
         var renegotiateOnNextTerminalDetail = renegotiateTracks
         if (preserveOnError == null) {
+            cancelCrossServerEpisodeEvaluations()
             _state.value = DetailsUiState.Loading
         }
         val missingSummary = Resource<me.paxton.yanamix.domain.media.MediaItem>(
@@ -733,6 +758,9 @@ class DetailsStateHolder(
                 isRefreshing = preserveOnError != null && detailResource.isRevalidating,
             )
             _state.value = content
+            if (content.crossServer !is CrossServerMatchState.Ready) {
+                cancelCrossServerEpisodeEvaluations()
+            }
             pendingOperationStore?.let { refreshFailedOperations(it) }
             if (renegotiateTracks || shouldResolveTracks(content)) resolveTracksFor(content.playbackTargetRef)
             if (crossServerLookupRequested &&
@@ -915,6 +943,7 @@ class DetailsStateHolder(
     private fun resolveCrossServerMatches() {
         val useCase = findSameMediaAcrossServersUseCase ?: return
         crossServerMatchesJob?.cancel()
+        cancelCrossServerEpisodeEvaluations()
         crossServerPartitionRetries.cancelAll()
         val generation = ++crossServerMatchesGeneration
         crossServerMatchesJob = scope.launch {
@@ -1004,18 +1033,64 @@ class DetailsStateHolder(
         val current = _state.value as? DetailsUiState.Content ?: return
         if (current.detail.ref != detail.ref) return
         val ready = current.crossServer as? CrossServerMatchState.Ready ?: return
-        val previousMatches = ready.matches.map { it.ref }
+        val useCase = evaluateCrossServerEpisodeCopiesUseCase
         val updated = ready.partitioned.replacePartition(partition)
-        val nextReady = ready.copy(
-            partitioned = updated,
-            episodeEvaluation = if (updated.successMatches().map { it.ref } == previousMatches) {
-                ready.episodeEvaluation
-            } else {
-                CrossServerEpisodeEvaluationState.NotApplicable
-            },
+        if (useCase?.supportsIncrementalEvaluation != true) {
+            val previousMatches = ready.matches.map { it.ref }
+            val nextReady = ready.copy(
+                partitioned = updated,
+                episodeEvaluation = if (updated.successMatches().map { it.ref } == previousMatches) {
+                    ready.episodeEvaluation
+                } else {
+                    CrossServerEpisodeEvaluationState.NotApplicable
+                },
+            )
+            _state.value = current.copy(crossServer = nextReady)
+            if (nextReady.episodeEvaluation == CrossServerEpisodeEvaluationState.NotApplicable) {
+                resolveCrossServerEpisodeForCurrentTarget()
+            }
+            return
+        }
+
+        val serverId = partition.server.id
+        val previousMatchRef = ready.partitioned.partitions
+            .firstOrNull { it.server.id == serverId }
+            ?.takeIf { it.status == PartitionStatus.Success }
+            ?.items
+            ?.firstOrNull()
+            ?.ref
+        val newMatchRef = partition
+            .takeIf { it.status == PartitionStatus.Success }
+            ?.items
+            ?.firstOrNull()
+            ?.ref
+        if (partition.status != PartitionStatus.Success || newMatchRef != previousMatchRef) {
+            cancelCrossServerEvaluationForServer(serverId)
+        }
+
+        val sourceEpisodeRef = current.comparisonEpisodeRef()
+        val activeEpoch = crossServerEvaluationEpoch
+        val nextEvaluation = if (
+            sourceEpisodeRef != null &&
+            activeEpoch == CrossServerEvaluationEpoch(generation, sourceEpisodeRef) &&
+            ready.episodeEvaluation !is CrossServerEpisodeEvaluationState.Failed
+        ) {
+            buildIncrementalEvaluationState(
+                detail = current.detail,
+                sourceEpisodeRef = sourceEpisodeRef,
+                partitioned = updated,
+                useCase = useCase,
+            )
+        } else {
+            ready.episodeEvaluation
+        }
+        _state.value = current.copy(
+            crossServer = ready.copy(
+                partitioned = updated,
+                episodeEvaluation = nextEvaluation,
+            ),
         )
-        _state.value = current.copy(crossServer = nextReady)
-        if (nextReady.episodeEvaluation == CrossServerEpisodeEvaluationState.NotApplicable) {
+        if (partition.status == PartitionStatus.Success && newMatchRef != null) {
             resolveCrossServerEpisodeForCurrentTarget()
         }
     }
@@ -1023,6 +1098,61 @@ class DetailsStateHolder(
     private fun isCurrentCrossServerRequest(generation: Long): Boolean =
         aggregationActive && generation == crossServerMatchesGeneration
 
+    private fun cancelCrossServerEpisodeEvaluations() {
+        crossServerEpisodeEvaluationJob?.cancel()
+        crossServerEpisodeEvaluationJob = null
+        crossServerServerEvaluationJobs.values.forEach { it.cancel() }
+        crossServerServerEvaluationJobs.clear()
+        crossServerEvaluatedCandidates.clear()
+        crossServerCheckingMatchRefs.clear()
+        crossServerEvaluationEpoch = null
+    }
+
+    private fun cancelCrossServerEvaluationForServer(serverId: ServerId) {
+        crossServerServerEvaluationJobs.remove(serverId)?.cancel()
+        crossServerCheckingMatchRefs.remove(serverId)
+        crossServerEvaluatedCandidates.remove(serverId)
+    }
+
+    private fun buildIncrementalEvaluationState(
+        detail: MediaDetail,
+        sourceEpisodeRef: MediaRef,
+        partitioned: ServerPartitioned<MediaMatch>,
+        useCase: EvaluateCrossServerEpisodeCopiesUseCase,
+    ): CrossServerEpisodeEvaluationState {
+        val orderedCandidates = partitioned.partitions.mapNotNull { partition ->
+            if (partition.status != PartitionStatus.Success) return@mapNotNull null
+            val partitionMatch = partition.items.firstOrNull() ?: return@mapNotNull null
+            crossServerEvaluatedCandidates[partition.server.id]
+                ?.takeIf { it.match.ref == partitionMatch.ref }
+        }
+        val ranked = if (orderedCandidates.isNotEmpty()) {
+            useCase.rerank(
+                evaluation = CrossServerEpisodeEvaluation(
+                    sourceEpisodeRef = sourceEpisodeRef,
+                    candidates = orderedCandidates,
+                ),
+                preferences = currentRecommendationPreferences,
+            )
+        } else {
+            null
+        }
+        val checkingRefs = crossServerCheckingMatchRefs.values.toSet()
+        return when {
+            checkingRefs.isNotEmpty() -> {
+                val sourceEpisode = detail.episodes.firstOrNull { it.id == sourceEpisodeRef.mediaId }
+                CrossServerEpisodeEvaluationState.Checking(
+                    sourceEpisodeRef = sourceEpisodeRef,
+                    seasonNumber = sourceEpisode?.seasonNumber,
+                    episodeNumber = sourceEpisode?.episodeNumber,
+                    checkingMatchRefs = checkingRefs,
+                    evaluation = ranked,
+                )
+            }
+            ranked != null -> CrossServerEpisodeEvaluationState.Ready(ranked)
+            else -> CrossServerEpisodeEvaluationState.NotApplicable
+        }
+    }
 
     /**
      * 在既有 series matches 上评估当前比较集。用户显式选集使用 selectedEpisodeRef；未显式选集时
@@ -1033,10 +1163,15 @@ class DetailsStateHolder(
         val ready = current.crossServer as? CrossServerMatchState.Ready ?: return
         val useCase = evaluateCrossServerEpisodeCopiesUseCase ?: return
         if (current.trackPreviewState == TrackPreviewState.Loading) return
-        val sourceEpisodeRef = when (current.detail.type) {
-            MediaType.Series -> current.selectedEpisodeRef ?: current.playbackTargetRef
-            MediaType.Movie, MediaType.Episode -> current.playbackTargetRef ?: ref
-            else -> null
+        val sourceEpisodeRef = current.comparisonEpisodeRef()
+        if (useCase.supportsIncrementalEvaluation) {
+            resolveCrossServerEpisodeIncrementally(
+                current = current,
+                ready = ready,
+                useCase = useCase,
+                sourceEpisodeRef = sourceEpisodeRef,
+            )
+            return
         }
         crossServerEpisodeEvaluationJob?.cancel()
         if (sourceEpisodeRef == null) {
@@ -1095,6 +1230,126 @@ class DetailsStateHolder(
                 crossServer = latestReady.copy(episodeEvaluation = evaluationState),
             )
         }
+    }
+
+    private fun resolveCrossServerEpisodeIncrementally(
+        current: DetailsUiState.Content,
+        ready: CrossServerMatchState.Ready,
+        useCase: EvaluateCrossServerEpisodeCopiesUseCase,
+        sourceEpisodeRef: MediaRef?,
+    ) {
+        if (sourceEpisodeRef == null) {
+            cancelCrossServerEpisodeEvaluations()
+            _state.value = current.copy(
+                crossServer = ready.copy(episodeEvaluation = CrossServerEpisodeEvaluationState.NotApplicable),
+            )
+            return
+        }
+        val generation = crossServerMatchesGeneration
+        val epoch = CrossServerEvaluationEpoch(generation, sourceEpisodeRef)
+        if (crossServerEvaluationEpoch != epoch) {
+            cancelCrossServerEpisodeEvaluations()
+            crossServerEvaluationEpoch = epoch
+        } else if (
+            ready.episodeEvaluation is CrossServerEpisodeEvaluationState.Failed &&
+            ready.episodeEvaluation.sourceEpisodeRef == sourceEpisodeRef
+        ) {
+            return
+        }
+
+        val detail = current.detail
+        val detailRef = detail.ref
+        val currentSources = current.sources
+        val currentUserSelection = current.persistedTrackSelection
+        val jobsToStart = mutableListOf<Job>()
+
+        for (match in ready.matches) {
+            val serverId = match.server.id
+            if (crossServerEvaluatedCandidates[serverId]?.match?.ref == match.ref) continue
+            if (
+                crossServerCheckingMatchRefs[serverId] == match.ref &&
+                crossServerServerEvaluationJobs[serverId]?.isActive == true
+            ) {
+                continue
+            }
+            cancelCrossServerEvaluationForServer(serverId)
+            crossServerCheckingMatchRefs[serverId] = match.ref
+            lateinit var job: Job
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                val result = useCase.evaluateMatch(
+                    sourceDetail = detail,
+                    selectedEpisodeRef = sourceEpisodeRef,
+                    match = match,
+                    currentSources = currentSources,
+                    currentUserSelection = currentUserSelection,
+                )
+                if (!isCurrentCrossServerRequest(generation)) return@launch
+                if (crossServerEvaluationEpoch != epoch) return@launch
+                if (crossServerServerEvaluationJobs[serverId] !== job) return@launch
+                if (crossServerCheckingMatchRefs[serverId] != match.ref) return@launch
+                val latest = _state.value as? DetailsUiState.Content ?: return@launch
+                if (latest.detail.ref != detailRef || latest.comparisonEpisodeRef() != sourceEpisodeRef) {
+                    return@launch
+                }
+                val latestReady = latest.crossServer as? CrossServerMatchState.Ready ?: return@launch
+                val latestPartitionMatchRef = latestReady.partitioned.partitions
+                    .firstOrNull { it.server.id == serverId }
+                    ?.takeIf { it.status == PartitionStatus.Success }
+                    ?.items
+                    ?.firstOrNull()
+                    ?.ref
+                if (latestPartitionMatchRef != match.ref) return@launch
+
+                crossServerServerEvaluationJobs.remove(serverId)
+                crossServerCheckingMatchRefs.remove(serverId)
+                when (result) {
+                    is DomainResult.Success -> {
+                        crossServerEvaluatedCandidates[serverId] = result.value
+                        val nextEvaluation = buildIncrementalEvaluationState(
+                            detail = latest.detail,
+                            sourceEpisodeRef = sourceEpisodeRef,
+                            partitioned = latestReady.partitioned,
+                            useCase = useCase,
+                        )
+                        _state.value = latest.copy(
+                            crossServer = latestReady.copy(episodeEvaluation = nextEvaluation),
+                        )
+                    }
+                    is DomainResult.Failure -> {
+                        crossServerServerEvaluationJobs.values.forEach { it.cancel() }
+                        crossServerServerEvaluationJobs.clear()
+                        crossServerCheckingMatchRefs.clear()
+                        crossServerEvaluatedCandidates.clear()
+                        val sourceEpisode = latest.detail.episodes.firstOrNull { it.id == sourceEpisodeRef.mediaId }
+                        _state.value = latest.copy(
+                            crossServer = latestReady.copy(
+                                episodeEvaluation = CrossServerEpisodeEvaluationState.Failed(
+                                    sourceEpisodeRef = sourceEpisodeRef,
+                                    seasonNumber = sourceEpisode?.seasonNumber,
+                                    episodeNumber = sourceEpisode?.episodeNumber,
+                                    message = result.error.message,
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
+            crossServerServerEvaluationJobs[serverId] = job
+            jobsToStart += job
+        }
+
+        val nextEvaluation = buildIncrementalEvaluationState(
+            detail = detail,
+            sourceEpisodeRef = sourceEpisodeRef,
+            partitioned = ready.partitioned,
+            useCase = useCase,
+        )
+        if (nextEvaluation != ready.episodeEvaluation) {
+            _state.value = current.copy(
+                crossServer = ready.copy(episodeEvaluation = nextEvaluation),
+            )
+        }
+        jobsToStart.forEach { it.start() }
     }
 
     private fun DetailsUiState.Content.comparisonEpisodeRef(): MediaRef? = when (detail.type) {
@@ -1357,6 +1612,11 @@ class DetailsStateHolder(
     private data class InitialPlaybackTarget(
         val playbackTargetRef: MediaRef?,
         val selectedEpisodeRef: MediaRef?,
+    )
+
+    private data class CrossServerEvaluationEpoch(
+        val matchesGeneration: Long,
+        val sourceEpisodeRef: MediaRef,
     )
 }
 
