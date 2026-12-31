@@ -119,14 +119,14 @@
     <string name="app_shell_sidebar_pinned_servers">Pinned servers</string>
     <string name="app_shell_splash_starting">Starting…</string>
     <string name="app_shell_subpage_about">About</string>
-    <string name="app_shell_subpage_aggregation">Aggregation</string>
+    <string name="app_shell_subpage_aggregation">Aggregation &amp; preference</string>
     <string name="app_shell_subpage_appearance">Appearance</string>
     <string name="app_shell_subpage_danmaku">Danmaku</string>
     <string name="app_shell_subpage_diagnostics">Diagnostics</string>
     <string name="app_shell_subpage_media_library">Media library</string>
     <string name="app_shell_subpage_open_source_licenses">Open source licenses</string>
     <string name="app_shell_subpage_player">Player</string>
-    <string name="app_shell_subpage_player_interaction">Interaction</string>
+    <string name="app_shell_subpage_player_interaction">Interaction &amp; interface</string>
     <string name="app_shell_sync_banner_dismiss">Dismiss</string>
     <string name="app_shell_sync_banner_view_details">View details</string>
     <string name="appearance_amoled_summary">Pure-black pixels stay unlit; dark mode only</string>
@@ -621,7 +621,8 @@
     <string name="media_type_series">Series</string>
     <string name="media_type_unknown">Unknown</string>
     <string name="media_year_present">Present</string>
-    <string name="mpv_options_editor_hint">The editor saves plain text without validating it. Whether an option exists, its value is valid, or it can be set at the current stage is decided when the backend calls mpv.</string>
+    <string name="mpv_options_editor_hint">This editor saves plain-text mpv parameters without format validation. Acceptance is decided by the player backend when it calls mpv.</string>
+    <string name="app_shell_mpv_options_hint">The editor saves plain text without validating it. Whether an option exists, its value is valid, or it can be set at the current stage is decided when the backend calls mpv.</string>
     <string name="navigation_close">Close navigation</string>
     <string name="navigation_open">Open navigation</string>
     <string name="person_details_external_links">External links</string>

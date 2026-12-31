@@ -191,7 +191,7 @@ internal fun MpvOptionsSettingsEntryContent(
                 )
             },
         ) {
-            Text(appStringResource(AppStrings.mpv_options_editor_hint))
+            Text(appStringResource(AppStrings.app_shell_mpv_options_hint))
         }
     }
 }

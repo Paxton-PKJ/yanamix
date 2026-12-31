@@ -19,6 +19,38 @@ enum class AppDisplayLanguage(
     Portuguese("pt"),
     Russian("ru"),
     Italian("it"),
+    ;
+
+    companion object {
+        val DefaultFallback: AppDisplayLanguage = English
+
+        fun fromTag(tag: String?): AppDisplayLanguage? {
+            if (tag.isNullOrBlank()) return null
+            val normalized = tag.trim().replace('_', '-')
+            return entries.firstOrNull { it.tag.equals(normalized, ignoreCase = true) }
+        }
+
+        /**
+         * Maps a BCP-47 system language tag (for example `zh-CN`, `zh-Hant-TW`, `en-US`, `pt-BR`)
+         * to the closest supported [AppDisplayLanguage], falling back deterministically to [fallback].
+         */
+        fun resolveFromLanguageTag(
+            tag: String?,
+            fallback: AppDisplayLanguage = DefaultFallback,
+        ): AppDisplayLanguage {
+            if (tag.isNullOrBlank()) return fallback
+            val normalized = tag.trim().replace('_', '-')
+            val primary = normalized.substringBefore('-')
+            if (!primary.equals("zh", ignoreCase = true)) return fromTag(primary) ?: fallback
+
+            // 显式书写系统优先。仅在没有 Hans/Hant 时用紧随语言的地区推断简繁。
+            return when (normalized.substringAfter('-', "").substringBefore('-').lowercase()) {
+                "hans" -> SimplifiedChinese
+                "hant", "tw", "hk", "mo" -> TraditionalChinese
+                else -> SimplifiedChinese
+            }
+        }
+    }
 }
 
 object AppLanguageSettings {

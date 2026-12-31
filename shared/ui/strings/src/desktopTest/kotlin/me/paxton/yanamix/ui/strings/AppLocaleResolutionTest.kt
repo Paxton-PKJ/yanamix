@@ -22,6 +22,24 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 class AppLocaleResolutionTest {
 
     @Test
+    fun settingsTitlesAndMpvHintsRetainTheirOriginalWording() {
+        val language = AppDisplayLanguage.SimplifiedChinese
+        assertEquals("外观", resolveAppString(language, AppStrings.app_shell_subpage_appearance))
+        assertEquals("聚合与优选", resolveAppString(language, AppStrings.app_shell_subpage_aggregation))
+        assertEquals("媒体库", resolveAppString(language, AppStrings.app_shell_subpage_media_library))
+        assertEquals("弹幕", resolveAppString(language, AppStrings.app_shell_subpage_danmaku))
+        assertEquals("交互与界面选项", resolveAppString(language, AppStrings.app_shell_subpage_player_interaction))
+        assertEquals(
+            "编辑器按纯文本保存，不校验参数格式；参数是否存在、值是否有效以及是否能在当前阶段设置，由播放器 backend 调用 mpv 时决定。",
+            resolveAppString(language, AppStrings.app_shell_mpv_options_hint),
+        )
+        assertEquals(
+            "这里按纯文本保存 mpv 参数，不做格式检查。参数是否被接受由播放器 backend 调用 mpv 时决定。",
+            resolveAppString(language, AppStrings.mpv_options_editor_hint),
+        )
+    }
+
+    @Test
     fun resolvesThreeTranslatedLanguagesAndNeverMutatesProcessLocale() {
         val initialLocale = Locale.getDefault()
 

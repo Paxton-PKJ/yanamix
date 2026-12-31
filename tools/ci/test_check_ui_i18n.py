@@ -110,15 +110,9 @@ class CheckUiI18nResourceValidationTest(unittest.TestCase):
             self.assertIn("Missing Compose resources directory", violations[0].message)
             self.assertEqual(check_ui_i18n.main(["--root", str(root)]), 1)
 
-    def test_current_repo_without_strings_module_does_not_report_false_success(self) -> None:
-        strings_dir = REPO_ROOT / check_ui_i18n.RESOURCES_DIR
-        if strings_dir.exists():
-            self.skipTest("shared/ui/strings composeResources already exists in repository")
+    def test_repository_catalogs_are_present_and_consistent(self) -> None:
         violations = check_ui_i18n.validate_string_resources(REPO_ROOT)
-        self.assertTrue(
-            any("Missing Compose resources directory" in v.message for v in violations),
-            [v.format() for v in violations],
-        )
+        self.assertEqual([], [v.format() for v in violations])
 
     def test_detects_empty_resource_directories_and_missing_locale_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
