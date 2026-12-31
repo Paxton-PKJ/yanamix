@@ -1,26 +1,26 @@
--- 清理历史非快照写入残留的 CachedQueryResult 与 CacheMetadata 行（schema 13 → 14）。
+-- 为 CachedPersonDetail 补独立持久化保护引用索引表（schema 13 → 14）。
 --
--- 背景：synchronizeLibraryMembership（membership:<server>:<user>:user）与
--- materializeEpisodeSummaryFromCachedSeries（detail-episodes:<server>:<user>:<seriesId>）
--- 此前在 replaceSnapshot = false 路径下仍写入 CachedQueryResult 与 CacheMetadata，
--- 而 SharedScopeMediaGc 将所有 CachedQueryResult 行视为存活 GC 根，导致已退出收藏/续播
--- 清单或已脱离详情的条目永久钉死在 SQLite 缓存中。
---
--- 本迁移按行所属 (server_id, user_id) 精确匹配这两类非快照历史键，不动普通查询快照、
--- 无额外 :user 后缀的 membership:<server>:<user>（含 user_id = 'user' 的情形）、
--- 非当前行 scope 前缀的键、成员表或待同步队列；后续常规 GC 即可回收不再被其他根引用的媒体行。
-DELETE FROM CachedQueryResult
-WHERE cache_key = 'membership:' || server_id || ':' || user_id || ':user'
-   OR (
-       substr(cache_key, 1, length('detail-episodes:' || server_id || ':' || user_id || ':')) =
-           'detail-episodes:' || server_id || ':' || user_id || ':'
-       AND length(cache_key) > length('detail-episodes:' || server_id || ':' || user_id || ':')
-   );
+-- 本迁移仅以增量方式建表、建索引与建兼容删除触发器（兼容 SQLite 3.9.2+ / Android API 24+，
+-- 不使用 JSON1 或 ON CONFLICT DO NOTHING），不改写既有 CachedPersonDetail 行；
+-- 存量人物详情行的引用在 MediaCacheWrites 的按 scope 惰性反连接回填中一次性补齐。
+CREATE TABLE CachedPersonDetailRef (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    ref_media_id TEXT NOT NULL,
+    ref_kind TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, person_id, ref_media_id, ref_kind, payload_version)
+);
 
-DELETE FROM CacheMetadata
-WHERE cache_key = 'membership:' || server_id || ':' || user_id || ':user'
-   OR (
-       substr(cache_key, 1, length('detail-episodes:' || server_id || ':' || user_id || ':')) =
-           'detail-episodes:' || server_id || ':' || user_id || ':'
-       AND length(cache_key) > length('detail-episodes:' || server_id || ':' || user_id || ':')
-   );
+CREATE INDEX CachedPersonDetailRef_scope_version_kind_ref_idx
+ON CachedPersonDetailRef(server_id, user_id, payload_version, ref_kind, ref_media_id);
+
+CREATE TRIGGER CachedPersonDetail_after_delete_cleanup_refs
+AFTER DELETE ON CachedPersonDetail
+BEGIN
+    DELETE FROM CachedPersonDetailRef
+    WHERE server_id = old.server_id
+      AND user_id = old.user_id
+      AND person_id = old.person_id;
+END;

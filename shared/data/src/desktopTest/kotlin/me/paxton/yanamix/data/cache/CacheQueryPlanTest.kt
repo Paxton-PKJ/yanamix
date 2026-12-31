@@ -176,7 +176,7 @@ class CacheQueryPlanTest {
             driver.execute(null, "PRAGMA user_version = 12", 0, null)
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(14L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
             val existingIndexes = driver.executeQuery(
                 identifier = null,
                 sql = "SELECT name FROM sqlite_master WHERE type = 'index'",
@@ -192,11 +192,12 @@ class CacheQueryPlanTest {
             assertTrue("CachedQueryResult_scope_key_pos_idx" in existingIndexes)
             assertTrue("CachedMediaImage_scope_source_idx" in existingIndexes)
             assertTrue("CachedMediaDetailRef_scope_version_ref_idx" in existingIndexes)
+            assertTrue("CachedPersonDetailRef_scope_version_kind_ref_idx" in existingIndexes)
 
-            // Verify PR #29's composite indexes and effective user state query plans on the upgraded schema-13 DB.
+            // Verify PR #29's composite indexes and effective user state query plans on the upgraded DB.
             assertQueryResultImageAndEffectiveUserStateQueryPlans(driver)
 
-            // Verify PR #36's CachedMediaDetailRef secondary index query plans on the upgraded schema-13 DB.
+            // Verify PR #36's CachedMediaDetailRef secondary index query plans on the upgraded DB.
             val distinctRefPlan = driver.queryPlan(
                 "SELECT DISTINCT ref_media_id FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ?",
                 listOf("server-0", "user-0", CachedMediaDetailPayload.VERSION.toString()),
@@ -216,6 +217,48 @@ class CacheQueryPlanTest {
                 "selectDetailMediaIdsByRef on upgraded DB must use index SEARCH: $reverseRefPlan",
             )
             assertFalse(reverseRefPlan.any { it.contains("SCAN CachedMediaDetailRef") }, "$reverseRefPlan")
+
+            // Verify PR #43's CachedPersonDetailRef secondary index and anti-join backfill query plans.
+            val personDistinctRefPlan = driver.queryPlan(
+                "SELECT DISTINCT ref_media_id FROM CachedPersonDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_kind IN ('Movie', 'Series')",
+                listOf("server-0", "user-0", CachedPersonDetailPayload.VERSION.toString()),
+            )
+            assertTrue(
+                personDistinctRefPlan.any { it.contains("CachedPersonDetailRef_scope_version_kind_ref_idx") },
+                "CachedPersonDetailRef selectDistinctRefMediaIdsByScopeAndVersion must use secondary index: $personDistinctRefPlan",
+            )
+            assertFalse(personDistinctRefPlan.any { it.contains("SCAN CachedPersonDetailRef") }, "$personDistinctRefPlan")
+
+            val personBackfillPlan = driver.queryPlan(
+                """
+                    SELECT d.person_id, d.payload, d.payload_version
+                    FROM CachedPersonDetail AS d
+                    WHERE d.server_id = ? AND d.user_id = ? AND d.payload_version = ?
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM CachedPersonDetailRef AS r
+                          WHERE r.server_id = d.server_id
+                            AND r.user_id = d.user_id
+                            AND r.person_id = d.person_id
+                            AND r.ref_media_id = ''
+                            AND r.ref_kind IN ('Indexed', 'Corrupt')
+                            AND r.payload_version = d.payload_version
+                      )
+                """.trimIndent(),
+                listOf("server-0", "user-0", CachedPersonDetailPayload.VERSION.toString()),
+            )
+            assertTrue(
+                personBackfillPlan.any { it.contains("SEARCH d") },
+                "Person backfill outer query must use primary key SEARCH: $personBackfillPlan",
+            )
+            assertTrue(
+                personBackfillPlan.any { it.contains("SEARCH r") },
+                "Person backfill anti-join subquery must use index SEARCH: $personBackfillPlan",
+            )
+            assertFalse(
+                personBackfillPlan.any { it.contains("SCAN CachedPersonDetail") || it.contains("SCAN d") || it.contains("SCAN r") },
+                "Person backfill must not table-scan: $personBackfillPlan",
+            )
         } finally {
             driver.close()
         }

@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.settings
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -254,11 +255,13 @@ class SettingsRepository(
         }
 
     private suspend fun readCrossServerRecommendationPreferences(): CrossServerRecommendationPreferences {
-        val raw = store.readString(KeyCrossServerRecommendationPreferences)
-            ?: return CrossServerRecommendationPreferences()
-        // 损坏或字段漂移的推荐偏好 JSON 不得中断启动阶段 loadFromStore()，否则后续 mediaImageQuality 等设置无法加载。
+        // 损坏、字段漂移或读取失败的推荐偏好不得中断启动阶段 loadFromStore()，否则后续 mediaImageQuality 等设置无法加载。
         return try {
+            val raw = store.readString(KeyCrossServerRecommendationPreferences)
+                ?: return CrossServerRecommendationPreferences()
             json.decodeFromString(CrossServerRecommendationPreferencesDto.serializer(), raw).toDomain()
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: SerializationException) {
             logger?.log(
                 LogLevel.Warning,
@@ -272,6 +275,14 @@ class SettingsRepository(
                 LogLevel.Warning,
                 TAG,
                 "跨服推荐偏好枚举值无效，回退默认配置",
+                cause = error,
+            )
+            CrossServerRecommendationPreferences()
+        } catch (error: Exception) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "跨服推荐偏好读取失败，回退默认配置",
                 cause = error,
             )
             CrossServerRecommendationPreferences()

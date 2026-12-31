@@ -223,20 +223,37 @@ internal class MediaCacheWrites(
                         return@runObservedCacheWriteLock CacheWriteOutcome.Rejected
                     }
                     val committedAtEpochMs = cache.transactionWithResult {
+                        val serverId = scope.serverId.value
+                        val userId = scope.userId.value
+                        val personId = ref.personId.value
+                        val payloadVersion = CachedPersonDetailPayload.VERSION
                         val existingCachedAtEpochMs = cache.cachedPersonDetailQueries
-                            .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
+                            .selectById(serverId, userId, personId)
                             .executeAsOneOrNull()
                             ?.cached_at_epoch_ms
                         val committedAt = existingCachedAtEpochMs
                             ?.let { existing -> maxOf(responseReceivedAtEpochMs, existing + 1L) }
                             ?: responseReceivedAtEpochMs
                         cache.cachedPersonDetailQueries.insertOrReplace(
-                            server_id = scope.serverId.value,
-                            user_id = scope.userId.value,
-                            person_id = ref.personId.value,
+                            server_id = serverId,
+                            user_id = userId,
+                            person_id = personId,
                             payload = payload,
-                            payload_version = CachedPersonDetailPayload.VERSION,
+                            payload_version = payloadVersion,
                             cached_at_epoch_ms = committedAt,
+                        )
+                        cache.cachedPersonDetailRefQueries.deleteByPerson(
+                            server_id = serverId,
+                            user_id = userId,
+                            person_id = personId,
+                        )
+                        insertPersonDetailRefs(
+                            serverId = serverId,
+                            userId = userId,
+                            personId = personId,
+                            movieIds = detail.movies.map { it.ref.mediaId.value },
+                            seriesIds = detail.series.map { it.ref.mediaId.value },
+                            payloadVersion = payloadVersion,
                         )
                         writeCachedUserStates(
                             scope = scope,
@@ -746,14 +763,7 @@ internal class MediaCacheWrites(
                 }
             }
             if (runScopeGc) {
-                timing.measureOrRun(CommitTimingPhase.GcScopeTotal) {
-                    deleteUnreferencedMediaItemsAndImages(scope, timing)
-                }
-                // 这一条是事务体内那次全局 commits 清理；retireOlderQueryVersions 内部那条同名的
-                // 计入 body_retire_versions，不在这里重复计。
-                timing.measureOrRun(CommitTimingPhase.GcCommits) {
-                    cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
-                }
+                runScopeMediaGc(scope, timing)
             }
             if (replaceSnapshot) {
                 timing.measureOrRun(CommitTimingPhase.BodyMetadata) {
@@ -769,15 +779,19 @@ internal class MediaCacheWrites(
         }
     }
 
-    /** Caller owns the active transaction; runs shared-root scope GC and global commit cleanup. */
+    /**
+     * 必须在同一事务内、[writeCachedItems] 的行写入之后调用。即使新成员为空，
+     * [detailProtectedMediaIds] 也已回填媒体与人物详情引用。成员同步只将回收延后到
+     * 成员表替换完成，无需再次扫描两张详情表。
+     */
     internal fun runScopeMediaGc(
         scope: CacheScope,
         timing: CacheCommitTiming? = null,
     ) {
-        ensureDetailRefsBackfilled(scope)
         timing.measureOrRun(CommitTimingPhase.GcScopeTotal) {
             deleteUnreferencedMediaItemsAndImages(scope, timing)
         }
+        // retireOlderQueryVersions 内的提交清理已经计入 BodyRetireVersions。
         timing.measureOrRun(CommitTimingPhase.GcCommits) {
             cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
         }
@@ -957,7 +971,8 @@ internal class MediaCacheWrites(
     ) {
         // Media writes always use the protected form. The shared-root component builds all
         // database-side roots in SQL (CachedQueryResult + membership rows + Pending(Pending/InFlight)
-        // + CachedMediaDetailRef); ensureDetailRefsBackfilled has already run for this scope.
+        // + CachedMediaDetailRef + CachedPersonDetailRef); ensureDetailRefsBackfilled and
+        // ensurePersonDetailRefsBackfilled have already run for this scope.
         // CT.5d：保持的顺序仍是「三表删除 → 图片 GC → 外层 commit GC」，新增的只是 TEMP 根表的准备与
         // 销毁。三步删除的子阶段计时在组件内用同一个 timing 完成，这里不再重复外包；TEMP 准备/销毁的
         // 耗时不计入任何子项，落在 GcScopeTotal 的余项 gc_scope_other 里。
@@ -985,14 +1000,126 @@ internal class MediaCacheWrites(
 
     private fun detailProtectedMediaIds(scope: CacheScope): Set<String> {
         ensureDetailRefsBackfilled(scope)
-        return cache.cachedMediaDetailRefQueries
+        ensurePersonDetailRefsBackfilled(scope)
+        val serverId = scope.serverId.value
+        val userId = scope.userId.value
+        val protectedIds = cache.cachedMediaDetailRefQueries
             .selectDistinctRefMediaIdsByScopeAndVersion(
-                server_id = scope.serverId.value,
-                user_id = scope.userId.value,
+                server_id = serverId,
+                user_id = userId,
                 payload_version = CachedMediaDetailPayload.VERSION,
             )
             .executeAsList()
             .toHashSet()
+        protectedIds.addAll(
+            cache.cachedPersonDetailRefQueries
+                .selectDistinctRefMediaIdsByScopeAndVersion(
+                    server_id = serverId,
+                    user_id = userId,
+                    payload_version = CachedPersonDetailPayload.VERSION,
+                )
+                .executeAsList(),
+        )
+        return protectedIds
+    }
+
+    private fun ensurePersonDetailRefsBackfilled(scope: CacheScope) {
+        val serverId = scope.serverId.value
+        val userId = scope.userId.value
+        val version = CachedPersonDetailPayload.VERSION
+        val unindexed = cache.cachedPersonDetailRefQueries
+            .selectUnindexedPersonsByScopeAndVersion(serverId, userId, version)
+            .executeAsList()
+        if (unindexed.isEmpty()) return
+        unindexed.forEach { row ->
+            val payload = try {
+                json.decodeFromString<CachedPersonDetailPayload>(row.payload)
+            } catch (error: SerializationException) {
+                logger?.log(
+                    LogLevel.Warning,
+                    cacheLogTag,
+                    "人物详情缓存根解码失败: ${row.person_id}",
+                    error,
+                )
+                markPersonDetailRefCorrupt(serverId, userId, row.person_id, row.payload_version)
+                return@forEach
+            } catch (error: IllegalArgumentException) {
+                logger?.log(
+                    LogLevel.Warning,
+                    cacheLogTag,
+                    "人物详情缓存根格式无效: ${row.person_id}",
+                    error,
+                )
+                markPersonDetailRefCorrupt(serverId, userId, row.person_id, row.payload_version)
+                return@forEach
+            }
+            cache.cachedPersonDetailRefQueries.deleteByPerson(serverId, userId, row.person_id)
+            insertPersonDetailRefs(
+                serverId = serverId,
+                userId = userId,
+                personId = row.person_id,
+                movieIds = payload.movies.map { it.mediaId },
+                seriesIds = payload.series.map { it.mediaId },
+                payloadVersion = row.payload_version,
+            )
+        }
+    }
+
+    private fun markPersonDetailRefCorrupt(
+        serverId: String,
+        userId: String,
+        personId: String,
+        payloadVersion: Long,
+    ) {
+        val queries = cache.cachedPersonDetailRefQueries
+        queries.deleteByPerson(serverId, userId, personId)
+        queries.insertOrReplace(
+            server_id = serverId,
+            user_id = userId,
+            person_id = personId,
+            ref_media_id = "",
+            ref_kind = CachedPersonDetailRefKind.Corrupt.name,
+            payload_version = payloadVersion,
+        )
+    }
+
+    private fun insertPersonDetailRefs(
+        serverId: String,
+        userId: String,
+        personId: String,
+        movieIds: List<String>,
+        seriesIds: List<String>,
+        payloadVersion: Long,
+    ) {
+        val queries = cache.cachedPersonDetailRefQueries
+        queries.insertOrReplace(
+            server_id = serverId,
+            user_id = userId,
+            person_id = personId,
+            ref_media_id = "",
+            ref_kind = CachedPersonDetailRefKind.Indexed.name,
+            payload_version = payloadVersion,
+        )
+        movieIds.forEach { movieId ->
+            queries.insertOrReplace(
+                server_id = serverId,
+                user_id = userId,
+                person_id = personId,
+                ref_media_id = movieId,
+                ref_kind = CachedPersonDetailRefKind.Movie.name,
+                payload_version = payloadVersion,
+            )
+        }
+        seriesIds.forEach { seriesId ->
+            queries.insertOrReplace(
+                server_id = serverId,
+                user_id = userId,
+                person_id = personId,
+                ref_media_id = seriesId,
+                ref_kind = CachedPersonDetailRefKind.Series.name,
+                payload_version = payloadVersion,
+            )
+        }
     }
 
     private fun ensureDetailRefsBackfilled(scope: CacheScope) {
@@ -1100,6 +1227,13 @@ internal class MediaCacheWrites(
         Series,
         Season,
         Episode,
+    }
+
+    private enum class CachedPersonDetailRefKind {
+        Indexed,
+        Corrupt,
+        Movie,
+        Series,
     }
 
 }

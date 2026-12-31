@@ -1,0 +1,71 @@
+-- 人物详情保护引用索引表：将 CachedPersonDetail JSON 中的参演作品 media_id（Movie / Series）
+-- 持久化为关系行，避免列表写入与 scope GC 每次全量读取并解码 CachedPersonDetail JSON。
+--
+-- ref_kind 取值：
+-- - 'Movie' / 'Series'：参演作品媒体根，参与 GC 与快照退休保护；
+-- - 'Indexed'（ref_media_id = ''）：已索引哨兵，避免空作品人物在后续列表写入时反复触发惰性回填解码；
+-- - 'Corrupt'（ref_media_id = ''）：损坏载荷哨兵，避免损坏行在后续列表写入时反复解码与刷 Warning。
+-- 哨兵行与 person_id 自身均不得作为媒体根参与保护（查询与 GC 均显式限定 ref_kind IN ('Movie', 'Series')）。
+CREATE TABLE CachedPersonDetailRef (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    ref_media_id TEXT NOT NULL,
+    ref_kind TEXT NOT NULL,
+    payload_version INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, person_id, ref_media_id, ref_kind, payload_version)
+);
+
+CREATE INDEX CachedPersonDetailRef_scope_version_kind_ref_idx
+ON CachedPersonDetailRef(server_id, user_id, payload_version, ref_kind, ref_media_id);
+
+-- 兼容独立删除入口（CachedPersonDetail.deleteById）：按主键删除人物详情时同步清理其引用行，避免孤儿保护根。
+CREATE TRIGGER CachedPersonDetail_after_delete_cleanup_refs
+AFTER DELETE ON CachedPersonDetail
+BEGIN
+    DELETE FROM CachedPersonDetailRef
+    WHERE server_id = old.server_id
+      AND user_id = old.user_id
+      AND person_id = old.person_id;
+END;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedPersonDetailRef (
+    server_id, user_id, person_id, ref_media_id, ref_kind, payload_version
+) VALUES (?, ?, ?, ?, ?, ?);
+
+deleteByPerson:
+DELETE FROM CachedPersonDetailRef
+WHERE server_id = ? AND user_id = ? AND person_id = ?;
+
+deleteByServer:
+DELETE FROM CachedPersonDetailRef WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CachedPersonDetailRef WHERE server_id = ? AND user_id = ?;
+
+deleteAll:
+DELETE FROM CachedPersonDetailRef;
+
+selectDistinctRefMediaIdsByScopeAndVersion:
+SELECT DISTINCT ref_media_id
+FROM CachedPersonDetailRef
+WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_kind IN ('Movie', 'Series');
+
+selectUnindexedPersonsByScopeAndVersion:
+SELECT d.person_id, d.payload, d.payload_version
+FROM CachedPersonDetail AS d
+WHERE d.server_id = ? AND d.user_id = ? AND d.payload_version = ?
+  AND NOT EXISTS (
+      SELECT 1
+      FROM CachedPersonDetailRef AS r
+      WHERE r.server_id = d.server_id
+        AND r.user_id = d.user_id
+        AND r.person_id = d.person_id
+        AND r.ref_media_id = ''
+        AND r.ref_kind IN ('Indexed', 'Corrupt')
+        AND r.payload_version = d.payload_version
+  );
+
+countAll:
+SELECT COUNT(*) FROM CachedPersonDetailRef;

@@ -149,6 +149,8 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.PersonSearchItem
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SortDirection
@@ -14199,6 +14201,414 @@ class CachingMediaRepositoryTest {
         assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedPersonDetail(person.ref)))
     }
 
+    @Test
+    fun personDetailFilmographyUserStatesSurviveUnrelatedListGcAndStayReadable() = runTest {
+        val person = fullPersonDetail()
+        val filmographyIds = (person.movies + person.series).map { it.ref.mediaId.value }
+        val datasource = CountingMediaDatasource(
+            personDetailResult = person,
+            browseItems = listOf(mediaItem("unrelated", "Unrelated")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertEquals(
+            filmographyIds.toSet(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, filmographyIds)
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+        )
+
+        assertSuccess(
+            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+
+        assertEquals(
+            filmographyIds.toSet(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, filmographyIds)
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+            "常规列表写入触发 scope GC 后，人物参演作品的 user state 必须保留",
+        )
+        assertEquals(
+            person,
+            assertSuccess(fixture.repository.cachedPersonDetail(person.ref)),
+            "scope GC 后离线读取缓存的人物详情不得损坏",
+        )
+    }
+
+    @Test
+    fun corruptAndOldVersionPersonDetailRowsAreSkippedDuringListGcWithoutFailingWrites() = runTest {
+        val validPerson = fullPersonDetail()
+        val validFilmographyIds = (validPerson.movies + validPerson.series).map { it.ref.mediaId.value }
+        val oldVersionPerson = validPerson.copy(
+            ref = PersonRef(serverId, PersonId("person-old-version"), "Old Version Actor"),
+            name = "Old Version Actor",
+            movies = listOf(mediaItem("old-version-movie", "Old Version Movie")),
+            series = emptyList(),
+        )
+        val logger = RecordingAppLogger()
+        val datasource = CountingMediaDatasource(
+            personDetailResult = validPerson,
+            browseItems = listOf(mediaItem("unrelated", "Unrelated")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
+
+        assertSuccess(fixture.repository.personDetails(validPerson.ref))
+        datasource.personDetailResult = oldVersionPerson
+        assertSuccess(fixture.repository.personDetails(oldVersionPerson.ref))
+
+        val oldVersionRow = fixture.cache.cachedPersonDetailQueries
+            .selectById(serverId.value, userId.value, oldVersionPerson.ref.personId.value)
+            .executeAsOne()
+        fixture.cache.cachedPersonDetailQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            person_id = oldVersionPerson.ref.personId.value,
+            payload = oldVersionRow.payload,
+            payload_version = CachedPersonDetailPayload.VERSION - 1,
+            cached_at_epoch_ms = oldVersionRow.cached_at_epoch_ms,
+        )
+        // 模拟跨版本升级后残留的旧版本索引行（payload_version = VERSION - 1）。
+        fixture.cache.cachedPersonDetailRefQueries.deleteByPerson(
+            server_id = serverId.value,
+            user_id = userId.value,
+            person_id = oldVersionPerson.ref.personId.value,
+        )
+        fixture.cache.cachedPersonDetailRefQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            person_id = oldVersionPerson.ref.personId.value,
+            ref_media_id = "old-version-movie",
+            ref_kind = "Movie",
+            payload_version = CachedPersonDetailPayload.VERSION - 1,
+        )
+        fixture.cache.cachedPersonDetailQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            person_id = "person-corrupt",
+            payload = "{ not valid json",
+            payload_version = CachedPersonDetailPayload.VERSION,
+            cached_at_epoch_ms = 1L,
+        )
+
+        val browseResult = assertSuccess(
+            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+        assertEquals(datasource.browseItems, browseResult)
+
+        assertTrue(
+            logger.entries.any { entry ->
+                entry.level == LogLevel.Warning &&
+                    entry.tag == cacheLogTag &&
+                    entry.message.contains("person-corrupt")
+            },
+            "损坏的人物详情快照应记录 Warning 并跳过，日志: ${logger.entries.map { "${it.level} ${it.tag} ${it.message}" }}",
+        )
+        assertEquals(
+            validFilmographyIds.toSet(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, validFilmographyIds)
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+        )
+        assertEquals(validPerson, assertSuccess(fixture.repository.cachedPersonDetail(validPerson.ref)))
+        assertEquals(
+            emptyList(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, listOf("old-version-movie"))
+                .executeAsList(),
+            "旧版本人物详情快照不得继续保护未被引用的参演作品 user state",
+        )
+    }
+
+    @Test
+    fun personDetailFilmographyUserStatesAreReclaimedAfterPersonDetailRemoval() = runTest {
+        val person = fullPersonDetail()
+        val filmographyIds = (person.movies + person.series).map { it.ref.mediaId.value }
+        val datasource = CountingMediaDatasource(
+            personDetailResult = person,
+            browseItems = listOf(mediaItem("unrelated", "Unrelated")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertSuccess(
+            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+        assertEquals(
+            filmographyIds.toSet(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, filmographyIds)
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+        )
+
+        fixture.cache.cachedPersonDetailQueries.deleteById(
+            serverId.value,
+            userId.value,
+            person.ref.personId.value,
+        )
+        datasource.browseItems = listOf(mediaItem("unrelated-2", "Unrelated 2"))
+        assertSuccess(
+            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
+        )
+
+        assertEquals(
+            emptyList(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, filmographyIds)
+                .executeAsList(),
+            "人物详情快照移除后，其不再被引用的参演作品 user state 应在下次 scope GC 中被回收",
+        )
+    }
+
+    @Test
+    fun sharedFilmographyWorkSurvivesUntilLastPersonReferenceIsRemoved() = runTest {
+        val sharedMovie = mediaItem("shared-movie", "Shared Movie")
+        val onlyAMovie = mediaItem("only-a-movie", "Only A Movie")
+        val onlyBMovie = mediaItem("only-b-movie", "Only B Movie")
+        val personA = fullPersonDetail().copy(
+            ref = PersonRef(serverId, PersonId("person-a"), "Actor A"),
+            name = "Actor A",
+            movies = listOf(sharedMovie, onlyAMovie),
+            series = emptyList(),
+        )
+        val personB = fullPersonDetail().copy(
+            ref = PersonRef(serverId, PersonId("person-b"), "Actor B"),
+            name = "Actor B",
+            movies = listOf(sharedMovie, onlyBMovie),
+            series = emptyList(),
+        )
+        val datasource = CountingMediaDatasource(
+            personDetailResult = personA,
+            browseItems = listOf(mediaItem("unrelated-1", "Unrelated 1")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.personDetails(personA.ref))
+        datasource.personDetailResult = personB
+        assertSuccess(fixture.repository.personDetails(personB.ref))
+
+        // 替换 Person A 收缩掉 shared-movie 与 only-a-movie：only-a-movie 被回收，shared-movie 仍由 Person B 保护。
+        datasource.personDetailResult = personA.copy(movies = emptyList())
+        assertSuccess(fixture.repository.personDetails(personA.ref))
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertEquals(
+            setOf("shared-movie", "only-b-movie"),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, listOf("shared-movie", "only-a-movie", "only-b-movie"))
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+            "Person A 移除引用后，仅属于 A 的作品回收，与 Person B 共享的作品继续存活",
+        )
+
+        // 删除最后一份引用（Person B）后触发 GC：shared-movie 与 only-b-movie 全部回收。
+        fixture.cache.cachedPersonDetailQueries.deleteById(serverId.value, userId.value, personB.ref.personId.value)
+        datasource.browseItems = listOf(mediaItem("unrelated-2", "Unrelated 2"))
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertEquals(
+            emptyList(),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, listOf("shared-movie", "only-a-movie", "only-b-movie"))
+                .executeAsList(),
+            "最后一份人物引用消失后，共享作品 user state 必须被回收",
+        )
+    }
+
+    @Test
+    fun sharedWorkBetweenPersonDetailAndMediaDetailIsReclaimedOnlyAfterBothAreRemoved() = runTest {
+        val sharedWork = mediaItem("shared-ep-or-movie", "Shared Work")
+        val person = fullPersonDetail().copy(
+            ref = PersonRef(serverId, PersonId("person-shared"), "Shared Actor"),
+            name = "Shared Actor",
+            movies = listOf(sharedWork),
+            series = emptyList(),
+        )
+        val seriesDetail = fullDetail().copy(
+            ref = MediaRef(serverId, MediaId("series-shared")),
+            episodes = listOf(
+                EpisodeSummary(
+                    id = sharedWork.ref.mediaId,
+                    title = "Shared Episode",
+                    isFavorite = false,
+                ),
+            ),
+            seasons = emptyList(),
+        )
+
+        // 顺序 1：先删人物详情，再删媒体详情。
+        run {
+            val datasource = CountingMediaDatasource(
+                personDetailResult = person,
+                detailResult = seriesDetail,
+                browseItems = listOf(mediaItem("unrelated-order1-a", "Unrelated")),
+            )
+            val fixture = fixture(datasource = datasource, withSession = true)
+            assertSuccess(fixture.repository.personDetails(person.ref))
+            assertSuccess(fixture.repository.details(seriesDetail.ref))
+
+            fixture.cache.cachedPersonDetailQueries.deleteById(serverId.value, userId.value, person.ref.personId.value)
+            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+            assertEquals(
+                listOf(sharedWork.ref.mediaId.value),
+                fixture.cache.cachedMediaUserStateQueries
+                    .selectByMediaIds(serverId.value, userId.value, listOf(sharedWork.ref.mediaId.value))
+                    .executeAsList()
+                    .map { it.media_id },
+                "先删人物详情后，媒体详情引用仍应保护共享作品",
+            )
+
+            fixture.cache.cachedMediaDetailQueries.deleteById(serverId.value, userId.value, seriesDetail.ref.mediaId.value)
+            fixture.cache.cachedMediaDetailRefQueries.deleteByDetail(serverId.value, userId.value, seriesDetail.ref.mediaId.value)
+            datasource.browseItems = listOf(mediaItem("unrelated-order1-b", "Unrelated B"))
+            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+            assertEquals(
+                emptyList(),
+                fixture.cache.cachedMediaUserStateQueries
+                    .selectByMediaIds(serverId.value, userId.value, listOf(sharedWork.ref.mediaId.value))
+                    .executeAsList(),
+                "两份引用都移除后，共享作品必须被回收",
+            )
+        }
+
+        // 顺序 2：先删媒体详情，再删人物详情。
+        run {
+            val datasource = CountingMediaDatasource(
+                personDetailResult = person,
+                detailResult = seriesDetail,
+                browseItems = listOf(mediaItem("unrelated-order2-a", "Unrelated")),
+            )
+            val fixture = fixture(datasource = datasource, withSession = true)
+            assertSuccess(fixture.repository.personDetails(person.ref))
+            assertSuccess(fixture.repository.details(seriesDetail.ref))
+
+            fixture.cache.cachedMediaDetailQueries.deleteById(serverId.value, userId.value, seriesDetail.ref.mediaId.value)
+            fixture.cache.cachedMediaDetailRefQueries.deleteByDetail(serverId.value, userId.value, seriesDetail.ref.mediaId.value)
+            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+            assertEquals(
+                listOf(sharedWork.ref.mediaId.value),
+                fixture.cache.cachedMediaUserStateQueries
+                    .selectByMediaIds(serverId.value, userId.value, listOf(sharedWork.ref.mediaId.value))
+                    .executeAsList()
+                    .map { it.media_id },
+                "先删媒体详情后，人物详情引用仍应保护共享作品",
+            )
+
+            fixture.cache.cachedPersonDetailQueries.deleteById(serverId.value, userId.value, person.ref.personId.value)
+            datasource.browseItems = listOf(mediaItem("unrelated-order2-b", "Unrelated B"))
+            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+            assertEquals(
+                emptyList(),
+                fixture.cache.cachedMediaUserStateQueries
+                    .selectByMediaIds(serverId.value, userId.value, listOf(sharedWork.ref.mediaId.value))
+                    .executeAsList(),
+                "人物详情也移除后，共享作品必须被回收",
+            )
+        }
+    }
+
+    @Test
+    fun personIdCollidingWithMediaIdDoesNotInterfereOrActAsMediaRoot() = runTest {
+        val collidingId = "1001"
+        val personMovie = mediaItem("person-work-1", "Person Work 1")
+        val collidingPerson = fullPersonDetail().copy(
+            ref = PersonRef(serverId, PersonId(collidingId), "Colliding Person"),
+            name = "Colliding Person",
+            movies = listOf(personMovie),
+            series = emptyList(),
+        )
+        val datasource = CountingMediaDatasource(
+            personDetailResult = collidingPerson,
+            browseItems = listOf(mediaItem(collidingId, "Unreferenced Media 1001")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertSuccess(fixture.repository.personDetails(collidingPerson.ref))
+
+        // 刷掉 browse 中的 "1001"：person_id = "1001" 自身绝不能充当媒体根，因此 media_id = "1001" 必须被回收。
+        datasource.browseItems = listOf(mediaItem("other-browse", "Other"))
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertEquals(
+            setOf("person-work-1"),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, listOf(collidingId, "person-work-1"))
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+            "person_id 自身不得成为媒体 GC 根，碰巧同 ID 的无引用媒体必须正常回收",
+        )
+
+        // 再缓存同 ID 的媒体详情（media_id = "1001"），删除 person_id = "1001" 不得影响媒体详情 "1001" 的引用。
+        val collidingMediaDetail = fullDetail().copy(
+            ref = MediaRef(serverId, MediaId(collidingId)),
+            seasons = emptyList(),
+            episodes = listOf(
+                EpisodeSummary(
+                    id = MediaId("media-1001-ep"),
+                    title = "Media 1001 Ep",
+                    isFavorite = false,
+                ),
+            ),
+        )
+        datasource.detailResult = collidingMediaDetail
+        assertSuccess(fixture.repository.details(collidingMediaDetail.ref))
+        fixture.cache.cachedPersonDetailQueries.deleteById(serverId.value, userId.value, collidingId)
+
+        datasource.browseItems = listOf(mediaItem("other-browse-2", "Other 2"))
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertEquals(
+            setOf(collidingId, "media-1001-ep"),
+            fixture.cache.cachedMediaUserStateQueries
+                .selectByMediaIds(serverId.value, userId.value, listOf(collidingId, "media-1001-ep", "person-work-1"))
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+            "删除同 ID 人物详情不得影响 CachedMediaDetailRef 的保护根",
+        )
+    }
+
+    @Test
+    fun personDetailFilmographyProtectsMediaFromWatchHistorySnapshotRetirement() = runTest {
+        val protectedMovie = mediaItem("wh-person-protected", "Person Protected Movie")
+        val retiredMovie = mediaItem("wh-retired", "Retired Movie")
+        val person = fullPersonDetail().copy(
+            ref = PersonRef(serverId, PersonId("person-wh"), "WatchHistory Actor"),
+            name = "WatchHistory Actor",
+            movies = listOf(protectedMovie),
+            series = emptyList(),
+        )
+        val datasource = CountingMediaDatasource(
+            personDetailResult = person,
+            watchHistoryItems = listOf(protectedMovie, retiredMovie),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+
+        datasource.watchHistoryItems = listOf(mediaItem("wh-current", "Current"))
+        assertSuccess(fixture.repository.watchHistoryOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+
+        assertEquals(
+            setOf("wh-person-protected", "wh-current"),
+            fixture.cache.cachedMediaItemQueries
+                .selectByIds(serverId.value, userId.value, listOf("wh-person-protected", "wh-retired", "wh-current"))
+                .executeAsList()
+                .map { it.media_id }
+                .toSet(),
+            "WatchHistory 快照退休路径必须保护人物参演作品并回收无引用的已退休条目",
+        )
+    }
+
     // endregion
 
     @Test
@@ -21061,6 +21471,179 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun searchFilterOptionsCachesWithinTtlAndRefetchesAfterExpiration() = runTest {
+        var now = 1_000L
+        val firstOptions = SearchFilterOptions(genres = listOf("Drama"), years = listOf(2024))
+        val secondOptions = SearchFilterOptions(genres = listOf("Drama", "Sci-Fi"), years = listOf(2025, 2024))
+        val datasource = CountingMediaDatasource(searchFilterOptionsResult = firstOptions)
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            cacheMaxAgeMs = 10_000L,
+        )
+        try {
+            val query = SearchFilterOptionsQuery(serverId)
+            assertEquals(firstOptions, assertSuccess(fixture.repository.searchFilterOptions(query)))
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+
+            now += 9_999L
+            datasource.searchFilterOptionsResult = secondOptions
+            assertEquals(firstOptions, assertSuccess(fixture.repository.searchFilterOptions(query)))
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+
+            now += 1L
+            assertEquals(secondOptions, assertSuccess(fixture.repository.searchFilterOptions(query)))
+            assertEquals(2, datasource.searchFilterOptionsCalls)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun searchFilterOptionsCoalescesConcurrentCallsIntoSingleFetch() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val expected = SearchFilterOptions(genres = listOf("Sci-Fi"), tags = listOf("Space"))
+        val datasource = CountingMediaDatasource(
+            searchFilterOptionsHandler = { _, _ ->
+                gate.await()
+                DatasourceResult.Success(expected)
+            },
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        try {
+            val query = SearchFilterOptionsQuery(serverId)
+            val first = async { fixture.repository.searchFilterOptions(query) }
+            val second = async { fixture.repository.searchFilterOptions(query) }
+            val third = async { fixture.repository.searchFilterOptions(query) }
+            runCurrent()
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+
+            gate.complete(Unit)
+            val results = awaitAll(first, second, third)
+            results.forEach { assertEquals(expected, assertSuccess(it)) }
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun searchFilterOptionsEvictsServerEntriesOnSessionUpdatedWithoutAffectingOtherServers() = runTest {
+        val secondServerId = ServerId("server-2")
+        val datasource = CountingMediaDatasource(
+            searchFilterOptionsHandler = { _, query ->
+                DatasourceResult.Success(SearchFilterOptions(genres = listOf("genre-${query.serverId.value}")))
+            },
+        )
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        settingsStore.writeString(
+            "emby.servers",
+            """
+            {"servers":[
+              {"id":"${serverId.value}","name":"Demo 1","baseUrl":"https://example-1.test","type":"Emby","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}},
+              {"id":"${secondServerId.value}","name":"Demo 2","baseUrl":"https://example-2.test","type":"Emby","session":{"sessionId":"session-2","userId":"user-1","userName":"Demo"}}
+            ]}
+            """.trimIndent(),
+        )
+        tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
+        tokenStore.write(RealServerRepository.tokenKey(secondServerId), "token-2")
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = false,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+        try {
+            assertSuccess(fixture.repository.searchFilterOptions(SearchFilterOptionsQuery(serverId)))
+            assertSuccess(fixture.repository.searchFilterOptions(SearchFilterOptionsQuery(secondServerId)))
+            assertEquals(2, datasource.searchFilterOptionsCalls)
+
+            fixture.repository.onSessionUpdated(serverId)
+
+            // server-2 remains cached (0 extra calls), while server-1 refetches.
+            assertSuccess(fixture.repository.searchFilterOptions(SearchFilterOptionsQuery(secondServerId)))
+            assertEquals(2, datasource.searchFilterOptionsCalls)
+
+            assertSuccess(fixture.repository.searchFilterOptions(SearchFilterOptionsQuery(serverId)))
+            assertEquals(3, datasource.searchFilterOptionsCalls)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun searchFilterOptionsDoesNotCacheFailuresAndIsolatesScopeAndFingerprint() = runTest {
+        val datasource = CountingMediaDatasource(
+            searchFilterOptionsFailure = DatasourceError.NetworkFailure("temporary outage"),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        try {
+            val query = SearchFilterOptionsQuery(serverId)
+            val failure = fixture.repository.searchFilterOptions(query)
+            assertIs<DomainResult.Failure>(failure)
+            assertEquals(1, datasource.searchFilterOptionsCalls)
+
+            // Failed response must not be cached.
+            datasource.searchFilterOptionsFailure = null
+            datasource.searchFilterOptionsResult = SearchFilterOptions(genres = listOf("User1"))
+            assertEquals(listOf("User1"), assertSuccess(fixture.repository.searchFilterOptions(query)).genres)
+            assertEquals(2, datasource.searchFilterOptionsCalls)
+
+            // Different user on same server must not share cached entry.
+            writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+            datasource.searchFilterOptionsResult = SearchFilterOptions(genres = listOf("User2"))
+            assertEquals(listOf("User2"), assertSuccess(fixture.repository.searchFilterOptions(query)).genres)
+            assertEquals(3, datasource.searchFilterOptionsCalls)
+
+            // Different session fingerprint (token change) for same user must not share cached entry.
+            fixture.tokenStore.write(RealServerRepository.tokenKey(serverId), "token-rotated")
+            datasource.searchFilterOptionsResult = SearchFilterOptions(genres = listOf("Rotated"))
+            assertEquals(listOf("Rotated"), assertSuccess(fixture.repository.searchFilterOptions(query)).genres)
+            assertEquals(4, datasource.searchFilterOptionsCalls)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun membershipGcBackfillsPersonRefsBeforeReclaimingRetiredMembers() = runTest {
+        var now = 1_000L
+        val person = fullPersonDetail()
+        val movie = person.movies.single()
+        val retired = mediaItem("retired", "Retired")
+        val datasource = CountingMediaDatasource(
+            personDetailResult = person,
+            favoriteResults = listOf(SearchResult.Media(movie), SearchResult.Media(retired)),
+            watchHistoryItems = emptyList(),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now })
+        try {
+            assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+            assertSuccess(fixture.repository.personDetails(person.ref))
+            // 模拟升级前已写入人物详情、尚未建立作品索引的缓存。
+            fixture.cache.cachedPersonDetailRefQueries.deleteByPerson(
+                serverId.value, userId.value, person.ref.personId.value,
+            )
+            // 对账仅覆盖早于本次完整清单的记录，第二次响应应晚于人物详情写入。
+            now += 1_000L
+            datasource.favoriteResults = emptyList()
+            assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = 'retired'"))
+            assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = 'retired'"))
+            assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = 'movie-1'"))
+            val cached = requireNotNull(assertSuccess(fixture.repository.cachedPersonDetail(person.ref)))
+            assertEquals(movie.ref, cached.movies.single().ref)
+            assertFalse(cached.movies.single().isFavorite)
+        } finally {
+            fixture.driver.close()
+        }
+    }
+
+    @Test
     fun synchronizeLibraryMembershipWritesNoQueryResultsAndReclaimsRetiredItems() = runTest {
         val retiredItem = mediaItem("member-retire", "Retired Member").copy(images = listOf(MediaImage(url = "https://example.test/member-retire.jpg", kind = MediaImageKind.Primary)))
         val keptItem = mediaItem("member-keep", "Kept Member").copy(images = listOf(MediaImage(url = "https://example.test/member-keep.jpg", kind = MediaImageKind.Primary)))
@@ -21269,6 +21852,9 @@ class CachingMediaRepositoryTest {
         // （genreId = null）行为不变。
         var secondaryBrowseItems: List<MediaItem> = emptyList(),
         val secondaryBrowseGenreId: GenreId = secondarySnapshotGenreId,
+        var searchFilterOptionsResult: SearchFilterOptions = SearchFilterOptions(),
+        var searchFilterOptionsFailure: DatasourceError? = null,
+        var searchFilterOptionsHandler: (suspend (DatasourceAuthSession, SearchFilterOptionsQuery) -> DatasourceResult<SearchFilterOptions>)? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("test"), DatasourceKind.MediaServer, "Test")
         override val capabilities = DatasourceCapabilities()
@@ -21302,6 +21888,8 @@ class CachingMediaRepositoryTest {
             private set
         val favoriteQueries = java.util.concurrent.CopyOnWriteArrayList<MediaQuery>()
         var favoriteCalls = 0
+            private set
+        var searchFilterOptionsCalls = 0
             private set
         var collectionCountUserId: String? = null
             private set
@@ -21441,7 +22029,6 @@ class CachingMediaRepositoryTest {
 
         var searchResultsHandler: (suspend (DatasourceAuthSession, SearchQuery) -> DatasourceResult<PagedResult<SearchResult>>)? = null
         var searchSuggestionsHandler: (suspend (DatasourceAuthSession, me.paxton.yanamix.domain.media.SearchSuggestionQuery) -> DatasourceResult<List<me.paxton.yanamix.domain.media.SearchSuggestion>>)? = null
-        var searchFilterOptionsHandler: (suspend (DatasourceAuthSession, me.paxton.yanamix.domain.media.SearchFilterOptionsQuery) -> DatasourceResult<me.paxton.yanamix.domain.media.SearchFilterOptions>)? = null
 
         override suspend fun search(
             session: DatasourceAuthSession,
@@ -21462,9 +22049,13 @@ class CachingMediaRepositoryTest {
 
         override suspend fun searchFilterOptions(
             session: DatasourceAuthSession,
-            query: me.paxton.yanamix.domain.media.SearchFilterOptionsQuery,
-        ): DatasourceResult<me.paxton.yanamix.domain.media.SearchFilterOptions> =
-            searchFilterOptionsHandler?.invoke(session, query) ?: super.searchFilterOptions(session, query)
+            query: SearchFilterOptionsQuery,
+        ): DatasourceResult<SearchFilterOptions> {
+            searchFilterOptionsCalls += 1
+            searchFilterOptionsHandler?.let { return it(session, query) }
+            return searchFilterOptionsFailure?.let { DatasourceResult.Failure(it) }
+                ?: DatasourceResult.Success(searchFilterOptionsResult)
+        }
 
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             detailsCalls++
@@ -21670,7 +22261,9 @@ class CachingMediaRepositoryTest {
                 "WHERE server_id = ? AND user_id = ? UNION SELECT entity_id FROM PendingOperation " +
                 "WHERE server_id = ? AND user_id = ? AND state IN ('Pending', 'InFlight') " +
                 "UNION SELECT ref_media_id FROM CachedMediaDetailRef " +
-                "WHERE server_id = ? AND user_id = ? AND payload_version = ?"
+                "WHERE server_id = ? AND user_id = ? AND payload_version = ? " +
+                "UNION SELECT ref_media_id FROM CachedPersonDetailRef " +
+                "WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_kind IN ('Movie', 'Series')"
         const val SHARED_GC_DELETE_CONTRIBUTIONS =
             "DELETE FROM CachedMediaItemContribution WHERE server_id = ? AND user_id = ? AND media_id NOT IN " +
                 "(SELECT media_id FROM temp.YanamixScopeGcRoots)"

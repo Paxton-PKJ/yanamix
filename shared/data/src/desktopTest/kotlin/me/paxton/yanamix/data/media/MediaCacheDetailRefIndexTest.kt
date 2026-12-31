@@ -15,6 +15,7 @@ import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.CachedImageOwnerKind
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.ItemCacheSource
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
@@ -24,6 +25,8 @@ import me.paxton.yanamix.data.cache.toPayload
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonId
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.EpisodeSummary
@@ -32,7 +35,12 @@ import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 
@@ -406,6 +414,113 @@ class MediaCacheDetailRefIndexTest {
         }
     }
 
+    @Test
+    fun writeCachedItemsWithManyPersonDetailsExecutesZeroFullPersonDetailReadsAndConstantGcSql() = runTest {
+        val directory = Files.createTempDirectory("person-detail-ref-reg-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val measured = MeasuringDriver(driver)
+            val cache = YanamixCache(measured)
+            val session = DatasourceAuthSession(
+                sessionId = "session-1",
+                serverId = SCOPE.serverId,
+                serverUrl = "https://example.test",
+                user = DatasourceUser(id = SCOPE.userId, displayName = "tester"),
+                authState = DatasourceAuthState.Authenticated,
+                accessToken = "token",
+            )
+            val sqlCacheLifecycle = SqlCacheLifecycle(cache)
+            val commits = MediaCacheCommitPipeline(
+                sqlCacheLifecycle = sqlCacheLifecycle,
+                inFlightCoordinator = CacheInFlightCoordinator(),
+                monotonicClock = ::currentMonotonicNanos,
+                logger = null,
+                readSession = { session },
+            )
+            val writes = MediaCacheWrites(
+                sqlCacheLifecycle = sqlCacheLifecycle,
+                sharedScopeMediaGc = SharedScopeMediaGc(measured),
+                clock = { 10_000L },
+                logger = null,
+                commits = commits,
+                readSession = { session },
+            )
+
+            // Seed 20 person details (including empty-filmography people) via writeCachedPersonDetail.
+            val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(SCOPE)
+            for (p in 0 until 20) {
+                val ref = PersonRef(SCOPE.serverId, PersonId("person-$p"), "Person $p")
+                val detail = PersonDetail(
+                    ref = ref,
+                    name = "Person $p",
+                    movies = if (p % 4 == 0) emptyList() else listOf(mediaItem("person-$p-movie", MediaType.Movie)),
+                    series = if (p % 4 == 0) emptyList() else listOf(mediaItem("person-$p-series", MediaType.Series)),
+                )
+                writes.writeCachedPersonDetail(SCOPE, session.fingerprint(), writeEpoch, ref, detail, 1_000L + p)
+            }
+
+            val browseKey = "browse:v8:${SCOPE.serverId.value}:${SCOPE.userId.value}:lib-1"
+            repeat(3) { round ->
+                measured.reset()
+                writes.writeCachedItems(
+                    scope = SCOPE,
+                    cacheKey = browseKey,
+                    items = listOf(mediaItem("browse-round-$round", MediaType.Movie)),
+                    source = ItemCacheSource.Browse,
+                    responseReceivedAtEpochMs = 2_000L + round,
+                    replaceSnapshot = true,
+                )
+
+                val fullPersonDetailSelects = measured.queries.filter { sql ->
+                    val normalized = sql.normalized()
+                    CACHED_PERSON_DETAIL_SELECT_REGEX.containsMatchIn(normalized) &&
+                        !normalized.contains("NOT EXISTS")
+                }
+                assertTrue(
+                    fullPersonDetailSelects.isEmpty(),
+                    "Round $round: writeCachedItems must execute zero full-scope CachedPersonDetail SELECTs, found: $fullPersonDetailSelects",
+                )
+
+                val gcStart = measured.executes.indexOfFirst { it.contains("CREATE TEMP TABLE YanamixScopeGcRoots") }
+                val gcEnd = measured.executes.indexOfFirst { it.contains("DROP TABLE temp.YanamixScopeGcRoots") }
+                assertTrue(gcStart >= 0 && gcEnd >= gcStart)
+                assertEquals(
+                    EXPECTED_CONSTANT_GC_STATEMENTS,
+                    gcEnd - gcStart + 1,
+                    "Round $round: SharedScopeMediaGc must execute constant 6 statements with cached person details",
+                )
+            }
+
+            // Filmography user states survive all 3 unrelated list GC rounds.
+            val protectedStates = cache.cachedMediaUserStateQueries
+                .selectByMediaIds(SCOPE.serverId.value, SCOPE.userId.value, listOf("person-1-movie", "person-1-series", "browse-round-0"))
+                .executeAsList()
+                .map { it.media_id }
+                .toSet()
+            assertEquals(setOf("person-1-movie", "person-1-series"), protectedStates)
+
+            // Verify CachedPersonDetailRef index plan.
+            val personDistinctPlan = driver.explainQueryPlan(
+                "SELECT DISTINCT ref_media_id FROM CachedPersonDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_kind IN ('Movie', 'Series')",
+                {
+                    bindString(0, SCOPE.serverId.value)
+                    bindString(1, SCOPE.userId.value)
+                    bindLong(2, CachedPersonDetailPayload.VERSION)
+                },
+                3,
+            )
+            assertTrue(
+                personDistinctPlan.any { it.contains("CachedPersonDetailRef_scope_version_kind_ref_idx") },
+                "CachedPersonDetailRef query must use secondary index: $personDistinctPlan",
+            )
+            assertFalse(personDistinctPlan.any { it.contains("SCAN CachedPersonDetailRef") }, "$personDistinctPlan")
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
     private fun SqlDriver.explainQueryPlan(
         sql: String,
         bind: SqlPreparedStatement.() -> Unit,
@@ -509,6 +624,7 @@ class MediaCacheDetailRefIndexTest {
         // CREATE TEMP TABLE + FILL_DATABASE_ROOTS + 3 DELETEs + DROP TABLE = 6 constant SQL statements.
         const val EXPECTED_CONSTANT_GC_STATEMENTS = 6
         val CACHED_MEDIA_DETAIL_SELECT_REGEX = Regex("""FROM\s+CachedMediaDetail\b""")
+        val CACHED_PERSON_DETAIL_SELECT_REGEX = Regex("""FROM\s+CachedPersonDetail\b""")
         val SCOPE = CacheScope(ServerId("reg-server"), UserId("reg-user"))
         val LIBRARY_ID = LibraryId("reg-lib")
     }
