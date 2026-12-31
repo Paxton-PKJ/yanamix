@@ -1381,7 +1381,8 @@ internal class DesktopMediampMediaPlayer(
         language: String?,
         select: Boolean,
     ): Boolean {
-        if (!isSameMediampHttpOrigin(candidateUrl = url, expectedOriginUrl = sourceUri)) {
+        val sourceTarget = parseDesktopMediampSourceTarget(sourceUri) ?: return false
+        if (!isAllowedDesktopExternalSubtitle(url = url, sourceTarget = sourceTarget)) {
             return false
         }
         val args = buildList {

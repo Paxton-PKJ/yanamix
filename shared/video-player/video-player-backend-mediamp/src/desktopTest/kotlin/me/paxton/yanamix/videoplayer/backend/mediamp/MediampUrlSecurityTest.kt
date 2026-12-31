@@ -65,7 +65,10 @@ class MediampUrlSecurityTest {
     fun buildMediampLoadSessionRejectsUnsafeSourceUris() {
         val unsafeUris = listOf(
             "",
-            "file:///etc/passwd",
+            "file://evil.example.test/share/video.mkv",
+            "file:///",
+            "av://lavfi:",
+            "av://other:source",
             "data://text/plain;base64,SGVsbG8=",
             "ftp://emby.example.test/video.mkv",
             "//evil.example.test/video.mkv",
@@ -141,7 +144,7 @@ class MediampUrlSecurityTest {
         val fake = SecurityFakeMediampPlayer()
         val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
         try {
-            val badSource = PlayerMediaSource(id = "bad", uri = "file:///etc/passwd")
+            val badSource = PlayerMediaSource(id = "bad", uri = "ftp://emby.example.test/video.mkv")
             val loadResult = player.load(PlayerMedia(id = "m-bad", sources = listOf(badSource)), startPosition = null)
             val failure = assertIs<PlayerResult.Failure>(loadResult)
             assertIs<PlayerError.MediaLoadFailed>(failure.error)
@@ -352,6 +355,98 @@ class MediampUrlSecurityTest {
         } finally {
             app.close()
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun desktopPlayerAllowsLocalFileAndLavfiSourcesWithoutHttpHeadersAndGuardsSubtitles() = runBlocking {
+        val fake = SecurityFakeMediampPlayer()
+        val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+        try {
+            // 1) Authenticated HTTP source followed by local file:// source clears headers and strips requiredHttpHeaders.
+            val httpSource = PlayerMediaSource(
+                id = "http-src",
+                uri = "https://emby.example.test/Videos/1/stream.mp4",
+                requiredHttpHeaders = mapOf("X-Emby-Token" to "secret-token"),
+            )
+            val fileSource = PlayerMediaSource(
+                id = "file-src",
+                uri = "file:///C:/fixtures/sample.mp4",
+                requiredHttpHeaders = mapOf("X-Emby-Token" to "must-be-stripped"),
+            )
+            val mixed = PlayerMedia(id = "mixed", sources = listOf(httpSource, fileSource))
+
+            assertIs<PlayerResult.Success<Unit>>(player.load(mixed, startPosition = null))
+            val clearsBeforeFile = fake.fakeHandle.headerFieldClearCount()
+
+            assertIs<PlayerResult.Success<Unit>>(player.selectSource("file-src"))
+            assertTrue(
+                fake.fakeHandle.headerFieldClearCount() > clearsBeforeFile,
+                "Switching from HTTP to file:// must clear http-header-fields",
+            )
+            val fileMediaData = fake.setMediaDataCalls.last()
+            assertEquals("file:///C:/fixtures/sample.mp4", fileMediaData.uri)
+            assertTrue(fileMediaData.headers.isEmpty(), "Local file:// source must never carry HTTP headers")
+
+            // 2) Synthetic av://lavfi: source with local external subtitle path (Windows & POSIX) succeeds,
+            //    while network/unsafe subtitle URLs on a synthetic source are rejected.
+            val localWinSub = PlayerSubtitleTrack(
+                id = "sub-win",
+                language = "zho",
+                url = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\probe.srt",
+                isExternal = true,
+            )
+            val networkSub = PlayerSubtitleTrack(
+                id = "sub-net",
+                language = "eng",
+                url = "https://evil.example.test/sub.srt",
+                isExternal = true,
+            )
+            val lavfiSource = PlayerMediaSource(
+                id = "lavfi-src",
+                uri = "av://lavfi:testsrc2=duration=30:size=640x360:rate=30",
+                tracks = PlayerTracks(subtitles = listOf(localWinSub, networkSub)),
+                selectedTracks = SelectedTrackState(sourceId = "lavfi-src", subtitleTrackId = "sub-win"),
+                requiredHttpHeaders = mapOf("Authorization" to "Bearer must-be-stripped"),
+            )
+            val lavfiMedia = PlayerMedia(id = "lavfi", sources = listOf(lavfiSource))
+            val lavfiSession = buildMediampLoadSession(lavfiMedia, lavfiSource, startPosition = null)
+            assertTrue(lavfiSession.httpHeaders.isEmpty(), "av://lavfi: source must never carry HTTP headers")
+            assertEquals(listOf(localWinSub), lavfiSession.externalSubtitles)
+            assertEquals("sub-win", lavfiSession.selectedTracks.subtitleTrackId)
+            assertIs<PlayerResult.Success<Unit>>(player.load(lavfiMedia, startPosition = null))
+
+            assertTrue(
+                player.addExternalSubtitle(
+                    url = localWinSub.url!!,
+                    sourceUri = lavfiSource.uri,
+                    title = "probe",
+                    language = "zho",
+                    select = true,
+                ),
+            )
+            assertFalse(
+                player.addExternalSubtitle(
+                    url = "https://evil.example.test/sub.srt",
+                    sourceUri = lavfiSource.uri,
+                    title = "evil",
+                    language = "eng",
+                    select = true,
+                ),
+            )
+            assertFalse(
+                player.addExternalSubtitle(
+                    url = localWinSub.url!!,
+                    sourceUri = httpSource.uri,
+                    title = "local-on-http",
+                    language = "zho",
+                    select = true,
+                ),
+                "HTTP source must never load a local filesystem subtitle path",
+            )
+        } finally {
+            player.release()
+            fake.shutdown()
         }
     }
 }
