@@ -420,14 +420,17 @@ class CachingMediaRepository internal constructor(
                 fingerprint = session.fingerprint(),
             )
             val cacheKey = query.genresCacheKey(snapshot.scope)
-            val identity = CacheIdentity(
-                serverId = query.serverId.value,
-                userId = snapshot.scope.userId.value,
-                kind = CachedContentKind.Genres.name,
-                cacheKey = cacheKey,
-            )
             sqlCacheLifecycle.observeReadGeneration(snapshot.scope).flatMapLatest { generation ->
                 if (generation.isClearing) return@flatMapLatest emptyFlow()
+                val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+                val identity = CacheIdentity(
+                    serverId = query.serverId.value,
+                    userId = snapshot.scope.userId.value,
+                    kind = CachedContentKind.Genres.name,
+                    cacheKey = cacheKey,
+                    sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
+                    writeEpoch = WriteEpochCoordinationKey.of(writeEpoch),
+                )
                 channelFlow {
                     val snapshots = cache.cachedGenreQueries.selectSnapshotByLibrary(
                         libraryId = query.libraryId.value,
@@ -503,7 +506,6 @@ class CachingMediaRepository internal constructor(
                     if (intent != null) launch(refreshTraceContext, start = CoroutineStart.ATOMIC) {
                         val result = try {
                             commits.measuredExecute(CacheParticipationSite.GenresObserve, identity, intent) { commitIfCurrent, participation ->
-                                val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
                                 refreshGenres(
                                     query,
                                     CacheRefreshContext(
@@ -1162,17 +1164,20 @@ class CachingMediaRepository internal constructor(
                     fingerprint = session.fingerprint(),
                 )
                 val key = cacheKey(snapshot.scope)
-                val identity = CacheIdentity(
-                    serverId = serverId.value,
-                    userId = snapshot.scope.userId.value,
-                    kind = kind.name,
-                    cacheKey = key,
-                )
                 // ADR-0069 §4.2: a live page must reselect its SQL source after its scope is cleared.
                 // Pause while DELETE runs, then recompute the ordinary policy from persisted state.
                 // CacheOnly still reports a real miss without launching any network work.
                 sqlCacheLifecycle.observeReadGeneration(snapshot.scope).flatMapLatest { generation ->
                     if (generation.isClearing) return@flatMapLatest emptyFlow()
+                    val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+                    val identity = CacheIdentity(
+                        serverId = serverId.value,
+                        userId = snapshot.scope.userId.value,
+                        kind = kind.name,
+                        cacheKey = key,
+                        sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
+                        writeEpoch = WriteEpochCoordinationKey.of(writeEpoch),
+                    )
                     channelFlow {
                         // ADR-0069 §4.7：让**已存活**的订阅在投影就绪后重选 SQL 上游。这一层刻意
                         // 套在 observeCached 求值之外、而在 intent / revalidation / 下面那个
@@ -1249,7 +1254,6 @@ class CachingMediaRepository internal constructor(
                         if (intent != null) launch(refreshTraceContext, start = CoroutineStart.ATOMIC) {
                             val result = try {
                                 commits.measuredExecute(CacheParticipationSite.ResourceObserve, identity, intent) { commitIfCurrent, participation ->
-                                    val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
                                     refresh(
                                         CacheRefreshContext(
                                             snapshot = snapshot,
@@ -2132,15 +2136,17 @@ class CachingMediaRepository internal constructor(
             fingerprint = session.fingerprint(),
         )
         val key = cacheKey(snapshot.scope)
-        val identity = CacheIdentity(
-            serverId = serverId.value,
-            userId = snapshot.scope.userId.value,
-            kind = kind.name,
-            cacheKey = key,
-        )
-        suspend fun coordinatedRefresh(intent: CacheRefreshIntent): DomainResult<T> =
-            commits.measuredExecute(CacheParticipationSite.Load, identity, intent) { commitIfCurrent, participation ->
-                val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+        suspend fun coordinatedRefresh(intent: CacheRefreshIntent): DomainResult<T> {
+            val writeEpoch = sqlCacheLifecycle.currentWriteEpoch(snapshot.scope)
+            val identity = CacheIdentity(
+                serverId = serverId.value,
+                userId = snapshot.scope.userId.value,
+                kind = kind.name,
+                cacheKey = key,
+                sessionScope = SessionCoordinationKey.of(snapshot.fingerprint),
+                writeEpoch = WriteEpochCoordinationKey.of(writeEpoch),
+            )
+            return commits.measuredExecute(CacheParticipationSite.Load, identity, intent) { commitIfCurrent, participation ->
                 refresh(
                     CacheRefreshContext(
                         snapshot = snapshot,
@@ -2153,6 +2159,7 @@ class CachingMediaRepository internal constructor(
                     ),
                 )
             }
+        }
         if (cachePolicy == CachePolicy.ForceRefresh) {
             logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS, forceRefresh = true)
             return@withNewTrace coordinatedRefresh(CacheRefreshIntent.ForceRefresh)
