@@ -17,6 +17,20 @@ CREATE TABLE CachedMediaUserState (
 selectByMediaIds:
 SELECT * FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
+hasActivePendingOperations:
+SELECT 1 FROM PendingOperation
+WHERE state IN ('Pending', 'InFlight')
+LIMIT 1;
+
+selectActivePendingUserStateOperationsByMediaIds:
+SELECT id, entity_id, op_kind, payload, created_at_epoch_ms
+FROM PendingOperation
+WHERE server_id = ?
+  AND user_id = ?
+  AND entity_id IN ?
+  AND op_kind IN ('SetFavorite', 'SetWatched', 'SetProgress', 'ReportStop')
+  AND state IN ('Pending', 'InFlight');
+
 selectEffectiveByMediaIds:
 WITH candidate_outer AS (
     SELECT server_id, user_id, media_id

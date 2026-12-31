@@ -1109,7 +1109,7 @@ class CachingMediaRepositoryTest {
         //   1 CachedMediaSyncWatermark 水位（derivedLastLoadedAt）+ 1 selectAllMediaIds +
         //   批量摘要 3 条（selectByIds + selectByOwnerIds + selectEffectiveUserStates）。
         //   就绪门查询不出现：observeCachedResource 在此之前已有一次 suspend favorites 读把 memo 灌好。
-        assertEquals(5, recorder.statements.count { it.isQuery }, "Derived favorites read: watermark + member IDs + 3 batched summary queries")
+        assertEquals(6, recorder.statements.count { it.isQuery }, "Derived favorites read: watermark + member IDs + 4 batched summary queries")
         assertEquals(1, recorder.statements.count { it.isQuery && "CachedMediaSyncWatermark" in it.sql })
 
         fixture.sqlCacheLifecycle.clearAll()
@@ -1129,7 +1129,7 @@ class CachingMediaRepositoryTest {
         assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
         recorder.reset()
         assertEquals(listOf(item.ref), fixture.repository.observeFavorites(query).first().value?.map { (it as SearchResult.Media).item.ref })
-        assertEquals(5, recorder.statements.count { it.isQuery }, "The restored projection keeps the derived favorites read contract")
+        assertEquals(6, recorder.statements.count { it.isQuery }, "The restored projection keeps the derived favorites read contract")
         println("P5o.2 SQL: derived favorites N=1: 5; first cleared Miss: 2; repeated Miss: 1; restored projection: 5")
     }
 
@@ -3482,14 +3482,14 @@ class CachingMediaRepositoryTest {
 
         assertEquals(listOf(expected), resource.value)
         val selects = recorder.statements.filter { it.isQuery }
-        assertEquals(3, selects.size, "Reuse the item row already joined by the snapshot query")
+        assertEquals(4, selects.size, "Reuse the item row already joined by the snapshot query")
         val snapshotSql = selects.first().sql
         assertTrue("CacheMetadata" in snapshotSql)
         assertTrue("CachedQueryResult" in snapshotSql)
         assertTrue("CachedMediaItem" in snapshotSql)
         assertTrue("CachedMediaUserState" in snapshotSql)
         assertTrue("CachedMediaImage" in snapshotSql)
-        assertTrue(selects.any { "PendingOperation" in it.sql && "LEFT JOIN" in it.sql })
+        assertTrue(selects.any { "PendingOperation" in it.sql })
         assertEquals(1, selects.count { "CacheMetadata" in it.sql })
         assertFalse(selects.any { "SELECT * FROM CachedMediaItem WHERE" in it.sql })
     }
@@ -4879,7 +4879,7 @@ class CachingMediaRepositoryTest {
             assertEquals(1_801, results.size)
             val queries = statements.statements.filter { it.isQuery }
             assertEquals(
-                3 * ceilDiv(1_801, MediaSummaryBatchSize),
+                4 * ceilDiv(1_801, MediaSummaryBatchSize),
                 queries.size,
                 "批量读语句数必须是 3⌈N/B⌉（B=${MediaSummaryBatchSize}），不得退化成 N 次",
             )
@@ -4910,7 +4910,7 @@ class CachingMediaRepositoryTest {
                 }
                 val queries = statements.statements.filter { it.isQuery }
                 assertEquals(
-                    3 * ceilDiv(n, MediaSummaryBatchSize), queries.size,
+                    4 * ceilDiv(n, MediaSummaryBatchSize), queries.size,
                     "N=$n：语句数应为 3⌈N/B⌉",
                 )
             }
@@ -6238,7 +6238,7 @@ class CachingMediaRepositoryTest {
         testScheduler.runCurrent()
         recorder.reset()
         assertEquals(1, assertSuccess(fixture.repository.cachedDetail(detail.ref)).seasons.single().unplayedItemCount)
-        assertEquals(2, recorder.statements.count { it.isQuery }, "The count must reuse the already-read episode states")
+        assertEquals(4, recorder.statements.count { it.isQuery }, "The count must reuse the already-read episode states")
         assertEquals(1, emissions.last().value?.seasons?.single()?.unplayedItemCount)
         assertEquals(2, datasource.detailResult!!.seasons.single().unplayedItemCount)
         assertEquals(calls, datasource.totalCacheableCalls + datasource.detailsCalls + datasource.watchHistoryCalls + datasource.favoritesCalls)
@@ -9492,7 +9492,7 @@ class CachingMediaRepositoryTest {
         assertEquals(callsAfterSeeding, datasource.browseCalls, "条目级读必须零网络")
         assertEquals(0, datasource.detailsCalls, "条目级读不得触发 details 回源")
         val summaryQueries = recorder.statements.filter { it.isQuery }
-        assertEquals(3, summaryQueries.size, "摘要命中必须保持条目/图片/用户态三条 SQL")
+        assertEquals(4, summaryQueries.size, "摘要命中必须保持条目/图片/用户态与队列检查四条索引 SQL")
         assertTrue(summaryQueries.any { it.sql.contains("FROM CachedMediaItem") })
         assertTrue(summaryQueries.any { it.sql.contains("FROM CachedMediaImage") })
         assertTrue(summaryQueries.any { it.sql.contains("FROM CachedMediaUserState") })
@@ -9894,7 +9894,7 @@ class CachingMediaRepositoryTest {
 
         assertEquals(expected, cached.value)
         val queries = recorder.statements.filter { it.isQuery }
-        assertEquals(2, queries.size)
+        assertEquals(3, queries.size)
         assertTrue(queries.any { it.sql.contains("FROM CachedMediaDetail") })
         assertTrue(queries.any { it.sql.contains("FROM CachedMediaUserState") && it.sql.contains("media_id IN") })
     }
@@ -10428,7 +10428,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             onQuery = { sql ->
-                if (failOverlayRead && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (failOverlayRead && sql.contains("FROM CachedMediaUserState") && sql.contains("media_id IN")) {
                     error("Simulated effective user state read failure")
                 }
             },
@@ -10833,7 +10833,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             afterQuery = { sql ->
-                if (armed && commitObserved && !injectedAfterReadBack && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (armed && commitObserved && !injectedAfterReadBack && sql.contains("FROM PendingOperation") && sql.contains("LIMIT 1")) {
                     effectiveStateQueriesAfterCommit += 1
                     if (effectiveStateQueriesAfterCommit == 2) {
                         injectedAfterReadBack = true
@@ -11388,7 +11388,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             afterQuery = { sql ->
-                if (armed && commitObserved && !staleHitDeferred && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (armed && commitObserved && !staleHitDeferred && sql.contains("FROM CachedMediaUserState") && sql.contains("media_id IN")) {
                     staleHitDeferred = true
                     dispatcher.deferDispatches = true
                 }
@@ -11584,10 +11584,10 @@ class CachingMediaRepositoryTest {
         assertSuccess(fixture.repository.cachedDetail(ref))
 
         val queries = statementRecorder.statements.filter { it.isQuery }
-        assertEquals(2, queries.size)
+        assertEquals(3, queries.size)
         assertTrue(queries.any { it.sql.contains("FROM CachedMediaDetail") })
         assertTrue(queries.any { it.sql.contains("FROM CachedMediaUserState") && it.sql.contains("media_id IN") })
-        assertTrue(queries.any { it.sql.contains("PendingOperation") && it.sql.contains("LEFT JOIN") })
+        assertTrue(queries.any { it.sql.contains("PendingOperation") })
     }
 
     @Test
@@ -13011,7 +13011,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             onQuery = { sql ->
-                if (failOverlayRead && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (failOverlayRead && sql.contains("FROM CachedMediaUserState") && sql.contains("media_id IN")) {
                     error("Simulated effective user state read failure")
                 }
             },
@@ -13424,7 +13424,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             afterQuery = { sql ->
-                if (armed && commitObserved && !injectedAfterReadBack && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (armed && commitObserved && !injectedAfterReadBack && sql.contains("FROM PendingOperation") && sql.contains("LIMIT 1")) {
                     effectiveStateQueriesAfterCommit += 1
                     if (effectiveStateQueriesAfterCommit == 2) {
                         injectedAfterReadBack = true
@@ -13980,7 +13980,7 @@ class CachingMediaRepositoryTest {
                 }
             },
             afterQuery = { sql ->
-                if (armed && commitObserved && !staleHitDeferred && sql.contains("FROM CachedMediaUserState") && sql.contains("PendingOperation")) {
+                if (armed && commitObserved && !staleHitDeferred && sql.contains("FROM CachedMediaUserState") && sql.contains("media_id IN")) {
                     staleHitDeferred = true
                     dispatcher.deferDispatches = true
                 }

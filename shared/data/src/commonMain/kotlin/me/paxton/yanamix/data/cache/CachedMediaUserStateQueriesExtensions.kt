@@ -1,84 +1,240 @@
 package me.paxton.yanamix.data.cache
 
 import app.cash.sqldelight.Query
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.decodePendingProgressPayload
 import me.paxton.yanamix.data.sync.decodePendingStopPayload
 
 /**
  * Reads the effective user state: the confirmed row with Pending/InFlight favorite, watched, and
- * playback progress/stop overlays. The single effective SELECT (and its one logical overlay join)
- * lives in CachedMediaUserState.sq; every media read path uses this helper.
+ * playback progress/stop overlays. Executes indexed reads on `CachedMediaUserState` and
+ * `PendingOperation` inside a single SQLite read transaction and merges overlays in Kotlin,
+ * skipping the `PendingOperation` batch query when `mediaIds` is empty or no active
+ * `Pending`/`InFlight` rows exist.
+ *
+ * Reactive `asFlow()` subscriptions observe both `CachedMediaUserState` and `PendingOperation`
+ * without executing SQL on subscribe.
  */
 internal fun CachedMediaUserStateQueries.selectEffectiveUserStates(
     serverId: String,
     userId: String,
     mediaIds: Collection<String>,
-): Query<CachedMediaUserState> = this.selectEffectiveByMediaIds(
-    server_id = serverId,
-    user_id = userId,
-    media_id = mediaIds,
-    mapper = { dbServerId,
-        dbUserId,
-        dbMediaId,
-        watchedStatus,
-        playbackPositionMs,
-        playbackDurationMs,
-        lastPlayedEpochMs,
-        favorite,
-        unplayedItemCount,
-        cachedAtEpochMs,
-        watchedId,
-        progressId,
-        progressKind,
-        progressPayload,
-        ->
-        val progress = if (progressId != null && (watchedId == null || progressId > watchedId)) {
-            val rawPayload = requireNotNull(progressPayload) { "Playback progress/stop payload is missing." }
-            when (progressKind) {
-                PendingOperationKind.ReportStop.name -> {
-                    val stop = decodePendingStopPayload(rawPayload)
-                    require(stop.positionMs != null || stop.durationMs != null || stop.lastPlayedEpochMs != null) {
-                        "ReportStop payload must contain at least one playback value."
-                    }
-                    EffectivePlaybackOverlay(
-                        positionMs = stop.positionMs,
-                        durationMs = stop.durationMs,
-                        lastPlayedEpochMs = stop.lastPlayedEpochMs,
-                    )
-                }
-                else -> {
-                    val prog = decodePendingProgressPayload(rawPayload)
-                    require(prog.positionMs != null || prog.durationMs != null || prog.lastPlayedEpochMs != null) {
-                        "SetProgress payload must contain at least one playback value."
-                    }
-                    EffectivePlaybackOverlay(
-                        positionMs = prog.positionMs,
-                        durationMs = prog.durationMs,
-                        lastPlayedEpochMs = prog.lastPlayedEpochMs,
+): Query<CachedMediaUserState> = EffectiveUserStateQuery(
+    queries = this,
+    serverId = serverId,
+    userId = userId,
+    mediaIds = mediaIds,
+)
+
+private class EffectiveUserStateQuery(
+    private val queries: CachedMediaUserStateQueries,
+    private val serverId: String,
+    private val userId: String,
+    private val mediaIds: Collection<String>,
+) : Query<CachedMediaUserState>(mapper = { cursor -> (cursor as ListSqlCursor).current }) {
+    private val confirmedTriggerQuery = queries.selectByMediaIds(serverId, userId, emptyList())
+    private val pendingTriggerQuery = queries.hasActivePendingOperations()
+
+    override fun addListener(listener: Listener) {
+        confirmedTriggerQuery.addListener(listener)
+        pendingTriggerQuery.addListener(listener)
+    }
+
+    override fun removeListener(listener: Listener) {
+        confirmedTriggerQuery.removeListener(listener)
+        pendingTriggerQuery.removeListener(listener)
+    }
+
+    override fun <R> execute(mapper: (SqlCursor) -> QueryResult<R>): QueryResult<R> {
+        val rows = if (mediaIds.isEmpty()) {
+            emptyList()
+        } else {
+            queries.transactionWithResult {
+                val confirmed = queries
+                    .selectByMediaIds(serverId, userId, mediaIds)
+                    .executeAsList()
+                val hasActivePending = queries
+                    .hasActivePendingOperations()
+                    .executeAsOneOrNull() != null
+                if (!hasActivePending) {
+                    confirmed
+                } else {
+                    val pendingOps = queries
+                        .selectActivePendingUserStateOperationsByMediaIds(serverId, userId, mediaIds)
+                        .executeAsList()
+                    mergeEffectiveUserStates(
+                        serverId = serverId,
+                        userId = userId,
+                        confirmedRows = confirmed,
+                        pendingOperations = pendingOps,
                     )
                 }
             }
-        } else {
-            null
         }
-        CachedMediaUserState(
-            server_id = dbServerId,
-            user_id = dbUserId,
-            media_id = dbMediaId,
-            watched_status = watchedStatus,
-            playback_position_ms = if (progress != null) progress.positionMs else playbackPositionMs,
-            playback_duration_ms = if (progress != null) progress.durationMs else playbackDurationMs,
-            last_played_epoch_ms = if (progress != null) progress.lastPlayedEpochMs else lastPlayedEpochMs,
-            is_favorite = favorite,
-            unplayed_item_count = unplayedItemCount,
-            cached_at_epoch_ms = requireNotNull(cachedAtEpochMs),
+        return mapper(ListSqlCursor(rows))
+    }
+
+    override fun toString(): String = "CachedMediaUserState.sq:selectEffectiveUserStates"
+}
+
+internal fun mergeEffectiveUserStates(
+    serverId: String,
+    userId: String,
+    confirmedRows: List<CachedMediaUserState>,
+    pendingOperations: List<SelectActivePendingUserStateOperationsByMediaIds>,
+): List<CachedMediaUserState> {
+    if (pendingOperations.isEmpty()) return confirmedRows
+
+    val pendingByMediaId = LinkedHashMap<String, PendingOverlayBucket>()
+    for (op in pendingOperations) {
+        val bucket = pendingByMediaId.getOrPut(op.entity_id) { PendingOverlayBucket() }
+        if (bucket.latestOp == null || op.id > bucket.latestOp!!.id) {
+            bucket.latestOp = op
+        }
+        when (op.op_kind) {
+            PendingOperationKind.SetFavorite.name -> {
+                if (bucket.favoriteOp == null || op.id > bucket.favoriteOp!!.id) {
+                    bucket.favoriteOp = op
+                }
+            }
+            PendingOperationKind.SetWatched.name -> {
+                if (bucket.watchedOp == null || op.id > bucket.watchedOp!!.id) {
+                    bucket.watchedOp = op
+                }
+            }
+            PendingOperationKind.SetProgress.name,
+            PendingOperationKind.ReportStop.name,
+            -> {
+                if (bucket.progressOp == null || op.id > bucket.progressOp!!.id) {
+                    bucket.progressOp = op
+                }
+            }
+        }
+    }
+
+    val results = ArrayList<CachedMediaUserState>(confirmedRows.size + pendingByMediaId.size)
+    for (confirmed in confirmedRows) {
+        val pending = pendingByMediaId.remove(confirmed.media_id)
+        if (pending == null) {
+            results.add(confirmed)
+        } else {
+            results.add(applyPendingOverlay(serverId, userId, confirmed.media_id, confirmed, pending))
+        }
+    }
+    for ((mediaId, pending) in pendingByMediaId) {
+        results.add(applyPendingOverlay(serverId, userId, mediaId, confirmed = null, pending = pending))
+    }
+    return results
+}
+
+private fun applyPendingOverlay(
+    serverId: String,
+    userId: String,
+    mediaId: String,
+    confirmed: CachedMediaUserState?,
+    pending: PendingOverlayBucket,
+): CachedMediaUserState {
+    val watchedOp = pending.watchedOp
+    val watchedStatus = when (watchedOp?.payload) {
+        "Watched" -> "Watched"
+        "Unwatched" -> "Unwatched"
+        else -> confirmed?.watched_status
+    }
+    val clearsPlayback = watchedOp?.payload == "Watched" || watchedOp?.payload == "Unwatched"
+    val basePositionMs = if (clearsPlayback) null else confirmed?.playback_position_ms
+    val baseDurationMs = if (clearsPlayback) null else confirmed?.playback_duration_ms
+    val baseLastPlayedEpochMs = if (clearsPlayback) null else confirmed?.last_played_epoch_ms
+
+    val watchedId = watchedOp?.id
+    val progressOp = pending.progressOp
+    val progress = if (progressOp != null && (watchedId == null || progressOp.id > watchedId)) {
+        decodeEffectivePlaybackOverlay(progressOp.op_kind, progressOp.payload)
+    } else {
+        null
+    }
+
+    val favorite = when (pending.favoriteOp?.payload) {
+        "true" -> 1L
+        "false" -> 0L
+        else -> confirmed?.is_favorite
+    }
+
+    val cachedAtEpochMs = confirmed?.cached_at_epoch_ms
+        ?: requireNotNull(pending.latestOp).created_at_epoch_ms
+
+    return CachedMediaUserState(
+        server_id = confirmed?.server_id ?: serverId,
+        user_id = confirmed?.user_id ?: userId,
+        media_id = mediaId,
+        watched_status = watchedStatus,
+        playback_position_ms = if (progress != null) progress.positionMs else basePositionMs,
+        playback_duration_ms = if (progress != null) progress.durationMs else baseDurationMs,
+        last_played_epoch_ms = if (progress != null) progress.lastPlayedEpochMs else baseLastPlayedEpochMs,
+        is_favorite = favorite,
+        unplayed_item_count = confirmed?.unplayed_item_count,
+        cached_at_epoch_ms = cachedAtEpochMs,
+    )
+}
+
+private fun decodeEffectivePlaybackOverlay(
+    progressKind: String,
+    rawPayload: String,
+): EffectivePlaybackOverlay = when (progressKind) {
+    PendingOperationKind.ReportStop.name -> {
+        val stop = decodePendingStopPayload(rawPayload)
+        require(stop.positionMs != null || stop.durationMs != null || stop.lastPlayedEpochMs != null) {
+            "ReportStop payload must contain at least one playback value."
+        }
+        EffectivePlaybackOverlay(
+            positionMs = stop.positionMs,
+            durationMs = stop.durationMs,
+            lastPlayedEpochMs = stop.lastPlayedEpochMs,
         )
-    },
-)
+    }
+    else -> {
+        val prog = decodePendingProgressPayload(rawPayload)
+        require(prog.positionMs != null || prog.durationMs != null || prog.lastPlayedEpochMs != null) {
+            "SetProgress payload must contain at least one playback value."
+        }
+        EffectivePlaybackOverlay(
+            positionMs = prog.positionMs,
+            durationMs = prog.durationMs,
+            lastPlayedEpochMs = prog.lastPlayedEpochMs,
+        )
+    }
+}
+
+private class PendingOverlayBucket {
+    var favoriteOp: SelectActivePendingUserStateOperationsByMediaIds? = null
+    var watchedOp: SelectActivePendingUserStateOperationsByMediaIds? = null
+    var progressOp: SelectActivePendingUserStateOperationsByMediaIds? = null
+    var latestOp: SelectActivePendingUserStateOperationsByMediaIds? = null
+}
 
 private data class EffectivePlaybackOverlay(
     val positionMs: Long?,
     val durationMs: Long?,
     val lastPlayedEpochMs: Long?,
 )
+
+private class ListSqlCursor(
+    private val rows: List<CachedMediaUserState>,
+) : SqlCursor {
+    private var index = -1
+
+    val current: CachedMediaUserState
+        get() = rows[index]
+
+    override fun next(): QueryResult<Boolean> {
+        index += 1
+        return QueryResult.Value(index < rows.size)
+    }
+
+    override fun getString(index: Int): String? = throw UnsupportedOperationException()
+    override fun getLong(index: Int): Long? = throw UnsupportedOperationException()
+    override fun getBytes(index: Int): ByteArray? = throw UnsupportedOperationException()
+    override fun getDouble(index: Int): Double? = throw UnsupportedOperationException()
+    override fun getBoolean(index: Int): Boolean? = throw UnsupportedOperationException()
+}
