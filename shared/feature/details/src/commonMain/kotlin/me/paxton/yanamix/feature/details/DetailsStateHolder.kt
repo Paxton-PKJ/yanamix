@@ -53,6 +53,7 @@ import me.paxton.yanamix.data.retry.retryContentLoad
 import me.paxton.yanamix.domain.retry.RetrySpec
 import me.paxton.yanamix.domain.retry.hasRetryableContentFailure
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 
 class DetailsStateHolder(
     private val mediaRepo: MediaRepository,
@@ -104,8 +105,8 @@ class DetailsStateHolder(
     private var crossServerEpisodeEvaluationJob: Job? = null
     private var crossServerEvaluationEpoch: CrossServerEvaluationEpoch? = null
     private val crossServerServerEvaluationJobs = mutableMapOf<ServerId, Job>()
-    private val crossServerEvaluatedCandidates = mutableMapOf<ServerId, CrossServerEpisodeCandidate>()
-    private val crossServerCheckingMatchRefs = mutableMapOf<ServerId, MediaRef>()
+    private val crossServerEvaluatedCandidates = mutableMapOf<ServerId, EvaluatedServerCandidate>()
+    private val crossServerCheckingKeys = mutableMapOf<ServerId, ServerEvaluationKey>()
     private var crossServerMatchesJob: Job? = null
     private var crossServerMatchesGeneration: Long = 0L
 
@@ -282,6 +283,9 @@ class DetailsStateHolder(
                         selectedTracks = merged,
                         persistedTrackSelection = stored,
                     )
+                    if (stored != current.persistedTrackSelection) {
+                        resolveCrossServerEpisodeForCurrentTarget()
+                    }
                 }
             }
     }
@@ -1104,13 +1108,13 @@ class DetailsStateHolder(
         crossServerServerEvaluationJobs.values.forEach { it.cancel() }
         crossServerServerEvaluationJobs.clear()
         crossServerEvaluatedCandidates.clear()
-        crossServerCheckingMatchRefs.clear()
+        crossServerCheckingKeys.clear()
         crossServerEvaluationEpoch = null
     }
 
     private fun cancelCrossServerEvaluationForServer(serverId: ServerId) {
         crossServerServerEvaluationJobs.remove(serverId)?.cancel()
-        crossServerCheckingMatchRefs.remove(serverId)
+        crossServerCheckingKeys.remove(serverId)
         crossServerEvaluatedCandidates.remove(serverId)
     }
 
@@ -1124,7 +1128,8 @@ class DetailsStateHolder(
             if (partition.status != PartitionStatus.Success) return@mapNotNull null
             val partitionMatch = partition.items.firstOrNull() ?: return@mapNotNull null
             crossServerEvaluatedCandidates[partition.server.id]
-                ?.takeIf { it.match.ref == partitionMatch.ref }
+                ?.takeIf { it.key.matchRef == partitionMatch.ref }
+                ?.candidate
         }
         val ranked = if (orderedCandidates.isNotEmpty()) {
             useCase.rerank(
@@ -1137,7 +1142,7 @@ class DetailsStateHolder(
         } else {
             null
         }
-        val checkingRefs = crossServerCheckingMatchRefs.values.toSet()
+        val checkingRefs = crossServerCheckingKeys.values.map { it.matchRef }.toSet()
         return when {
             checkingRefs.isNotEmpty() -> {
                 val sourceEpisode = detail.episodes.firstOrNull { it.id == sourceEpisodeRef.mediaId }
@@ -1261,19 +1266,24 @@ class DetailsStateHolder(
         val detailRef = detail.ref
         val currentSources = current.sources
         val currentUserSelection = current.persistedTrackSelection
+        val currentServerInput = current.currentServerEvaluationInput()
         val jobsToStart = mutableListOf<Job>()
 
         for (match in ready.matches) {
             val serverId = match.server.id
-            if (crossServerEvaluatedCandidates[serverId]?.match?.ref == match.ref) continue
+            val evalKey = ServerEvaluationKey(
+                matchRef = match.ref,
+                currentServerInput = if (match.isCurrentServer) currentServerInput else null,
+            )
+            if (crossServerEvaluatedCandidates[serverId]?.key == evalKey) continue
             if (
-                crossServerCheckingMatchRefs[serverId] == match.ref &&
+                crossServerCheckingKeys[serverId] == evalKey &&
                 crossServerServerEvaluationJobs[serverId]?.isActive == true
             ) {
                 continue
             }
             cancelCrossServerEvaluationForServer(serverId)
-            crossServerCheckingMatchRefs[serverId] = match.ref
+            crossServerCheckingKeys[serverId] = evalKey
             lateinit var job: Job
             job = scope.launch(start = CoroutineStart.LAZY) {
                 val result = useCase.evaluateMatch(
@@ -1286,9 +1296,12 @@ class DetailsStateHolder(
                 if (!isCurrentCrossServerRequest(generation)) return@launch
                 if (crossServerEvaluationEpoch != epoch) return@launch
                 if (crossServerServerEvaluationJobs[serverId] !== job) return@launch
-                if (crossServerCheckingMatchRefs[serverId] != match.ref) return@launch
+                if (crossServerCheckingKeys[serverId] != evalKey) return@launch
                 val latest = _state.value as? DetailsUiState.Content ?: return@launch
                 if (latest.detail.ref != detailRef || latest.comparisonEpisodeRef() != sourceEpisodeRef) {
+                    return@launch
+                }
+                if (match.isCurrentServer && latest.currentServerEvaluationInput() != evalKey.currentServerInput) {
                     return@launch
                 }
                 val latestReady = latest.crossServer as? CrossServerMatchState.Ready ?: return@launch
@@ -1301,10 +1314,13 @@ class DetailsStateHolder(
                 if (latestPartitionMatchRef != match.ref) return@launch
 
                 crossServerServerEvaluationJobs.remove(serverId)
-                crossServerCheckingMatchRefs.remove(serverId)
+                crossServerCheckingKeys.remove(serverId)
                 when (result) {
                     is DomainResult.Success -> {
-                        crossServerEvaluatedCandidates[serverId] = result.value
+                        crossServerEvaluatedCandidates[serverId] = EvaluatedServerCandidate(
+                            key = evalKey,
+                            candidate = result.value,
+                        )
                         val nextEvaluation = buildIncrementalEvaluationState(
                             detail = latest.detail,
                             sourceEpisodeRef = sourceEpisodeRef,
@@ -1318,7 +1334,7 @@ class DetailsStateHolder(
                     is DomainResult.Failure -> {
                         crossServerServerEvaluationJobs.values.forEach { it.cancel() }
                         crossServerServerEvaluationJobs.clear()
-                        crossServerCheckingMatchRefs.clear()
+                        crossServerCheckingKeys.clear()
                         crossServerEvaluatedCandidates.clear()
                         val sourceEpisode = latest.detail.episodes.firstOrNull { it.id == sourceEpisodeRef.mediaId }
                         _state.value = latest.copy(
@@ -1351,6 +1367,12 @@ class DetailsStateHolder(
         }
         jobsToStart.forEach { it.start() }
     }
+
+    private fun DetailsUiState.Content.currentServerEvaluationInput(): CurrentServerEvaluationInput =
+        CurrentServerEvaluationInput(
+            sources = sources,
+            userSelection = persistedTrackSelection,
+        )
 
     private fun DetailsUiState.Content.comparisonEpisodeRef(): MediaRef? = when (detail.type) {
         MediaType.Series -> selectedEpisodeRef ?: playbackTargetRef
@@ -1617,6 +1639,21 @@ class DetailsStateHolder(
     private data class CrossServerEvaluationEpoch(
         val matchesGeneration: Long,
         val sourceEpisodeRef: MediaRef,
+    )
+
+    private data class CurrentServerEvaluationInput(
+        val sources: List<PlayerMediaSource>,
+        val userSelection: UserTrackSelection?,
+    )
+
+    private data class ServerEvaluationKey(
+        val matchRef: MediaRef,
+        val currentServerInput: CurrentServerEvaluationInput? = null,
+    )
+
+    private data class EvaluatedServerCandidate(
+        val key: ServerEvaluationKey,
+        val candidate: CrossServerEpisodeCandidate,
     )
 }
 
