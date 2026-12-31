@@ -12,19 +12,11 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.productionYears
 import me.paxton.yanamix.domain.media.seriesEpisodeCount
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.applyPlatformLocale
-import me.paxton.yanamix.ui.strings.media_type_collection
-import me.paxton.yanamix.ui.strings.media_type_episode
-import me.paxton.yanamix.ui.strings.media_type_folder
-import me.paxton.yanamix.ui.strings.media_type_movie
-import me.paxton.yanamix.ui.strings.media_type_season
-import me.paxton.yanamix.ui.strings.media_type_series
-import me.paxton.yanamix.ui.strings.media_type_unknown
-import me.paxton.yanamix.ui.strings.media_year_present
-import org.jetbrains.compose.resources.StringResource
-import org.jetbrains.compose.resources.getString
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStringKey
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 媒体库横向 rail / 媒体库详情网格共用的卡片副标题口径：
@@ -38,10 +30,11 @@ fun MediaItem.libraryMediaCardSubtitle(): String {
     return yearLabel?.let { "$typeName · $it" } ?: typeName
 }
 
-suspend fun MediaItem.resolveLibraryMediaCardSubtitle(language: AppDisplayLanguage? = null): String {
-    if (language != null) applyPlatformLocale(language)
-    val typeName = getString(type.toMediaCardTypeLabelRes())
-    val yearLabel = resolveProductionYearRangeLabel()
+fun MediaItem.resolveLibraryMediaCardSubtitle(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String {
+    val typeName = resolveAppString(language, type.toMediaCardTypeLabelRes())
+    val yearLabel = resolveProductionYearRangeLabel(language)
     return yearLabel?.let { "$typeName · $it" } ?: typeName
 }
 
@@ -58,12 +51,14 @@ fun MediaItem.imageUrl(kind: MediaImageKind): String? =
 
 @Composable
 fun MediaItem.productionYearRangeLabel(): String? =
-    formatProductionYearRange(productionYears(), stringResource(Res.string.media_year_present))
+    formatProductionYearRange(productionYears(), appStringResource(AppStrings.media_year_present))
 
-suspend fun MediaItem.resolveProductionYearRangeLabel(language: AppDisplayLanguage? = null): String? {
-    if (language != null) applyPlatformLocale(language)
-    return formatProductionYearRange(productionYears(), getString(Res.string.media_year_present))
-}
+fun MediaItem.resolveProductionYearRangeLabel(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String? = formatProductionYearRange(
+    productionYears(),
+    resolveAppString(language, AppStrings.media_year_present),
+)
 
 /** 媒体年份范围文案，复用 [formatProductionYearRange] 统一口径。 */
 fun MediaItem.yearRangeLabel(ongoingPresent: String): String? =
@@ -126,15 +121,15 @@ fun SearchResult.open(
     }
 }
 
-fun MediaType.toMediaCardTypeLabelRes(): StringResource = when (this) {
-    MediaType.Movie -> Res.string.media_type_movie
-    MediaType.Series -> Res.string.media_type_series
-    MediaType.Episode -> Res.string.media_type_episode
-    MediaType.Season -> Res.string.media_type_season
-    MediaType.Collection -> Res.string.media_type_collection
-    MediaType.Folder -> Res.string.media_type_folder
-    MediaType.Unknown -> Res.string.media_type_unknown
+fun MediaType.toMediaCardTypeLabelRes(): AppStringKey = when (this) {
+    MediaType.Movie -> AppStrings.media_type_movie
+    MediaType.Series -> AppStrings.media_type_series
+    MediaType.Episode -> AppStrings.media_type_episode
+    MediaType.Season -> AppStrings.media_type_season
+    MediaType.Collection -> AppStrings.media_type_collection
+    MediaType.Folder -> AppStrings.media_type_folder
+    MediaType.Unknown -> AppStrings.media_type_unknown
 }
 
 @Composable
-fun MediaType.toMediaCardTypeLabel(): String = stringResource(toMediaCardTypeLabelRes())
+fun MediaType.toMediaCardTypeLabel(): String = appStringResource(toMediaCardTypeLabelRes())

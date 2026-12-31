@@ -2,58 +2,42 @@ package me.paxton.yanamix.ui.strings
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.key
-import kotlin.concurrent.Volatile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
-@Volatile
-private var activeAppDisplayLanguage: AppDisplayLanguage = AppLanguageSettings.defaultDisplayLanguage
-
-/** Returns the most recently applied [AppDisplayLanguage] for non-Composable helpers. */
-fun currentAppDisplayLanguage(): AppDisplayLanguage = activeAppDisplayLanguage
-
-/** Current active display language in the Compose tree. */
-val LocalAppDisplayLanguage = compositionLocalOf { AppLanguageSettings.defaultDisplayLanguage }
-
-/** Tracks whether an enclosing [ProvideAppLocale] has already installed the locale environment. */
-val LocalAppLocaleProvided = compositionLocalOf { false }
-
-/**
- * Applies [language] to the platform default locale so non-Composable resource lookups
- * (`getString`, `getPluralString`) resolve the same locale as the Compose tree.
- */
-expect fun applyPlatformLocale(language: AppDisplayLanguage)
-
-@Composable
-internal expect fun ProvidePlatformLocale(
-    language: AppDisplayLanguage,
-    content: @Composable () -> Unit,
+/** Languages with actual checked-in translation catalogs in `:shared:ui:strings`. */
+val AvailableAppStringLanguages: Set<AppDisplayLanguage> = setOf(
+    AppDisplayLanguage.English,
+    AppDisplayLanguage.SimplifiedChinese,
+    AppDisplayLanguage.TraditionalChinese,
 )
 
 /**
- * Wires [language] into the platform locale environment so Compose Multiplatform
- * `stringResource()` and `pluralStringResource()` resolve the selected locale dynamically
- * across Android mobile, Android TV, and Desktop.
+ * Resolves [requested] to an actually translated language in [AvailableAppStringLanguages].
+ * Untranslated languages deterministically fall back to [AppDisplayLanguage.English]
+ * for both string lookup and plural rule selection.
+ */
+fun resolveAvailableStringLanguage(requested: AppDisplayLanguage): AppDisplayLanguage =
+    if (requested in AvailableAppStringLanguages) requested else AppDisplayLanguage.English
+
+/**
+ * Single read-only local display language provider for UI composition.
+ * Defaults to [AppLanguageSettings.lockedDisplayLanguage] (Simplified Chinese) and never
+ * mutates process-global JVM/Android Locale.
+ */
+val LocalAppDisplayLanguage: ProvidableCompositionLocal<AppDisplayLanguage> =
+    compositionLocalOf { AppLanguageSettings.lockedDisplayLanguage }
+
+/**
+ * Provides [language] to the composition subtree without mutating process-global Locale
+ * and without `key(language)` subtree recreation.
  */
 @Composable
-fun ProvideAppLocale(
-    language: AppDisplayLanguage,
+fun ProvideAppDisplayLanguage(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     content: @Composable () -> Unit,
 ) {
-    activeAppDisplayLanguage = language
-    applyPlatformLocale(language)
-    ProvidePlatformLocale(language) {
-        CompositionLocalProvider(
-            LocalAppDisplayLanguage provides language,
-            LocalAppLocaleProvided provides true,
-        ) {
-            // Re-key the subtree when the language changes so remembered resource environments
-            // re-read the updated platform locale immediately without restarting the app.
-            key(language) {
-                content()
-            }
-        }
-    }
+    CompositionLocalProvider(LocalAppDisplayLanguage provides language, content = content)
 }

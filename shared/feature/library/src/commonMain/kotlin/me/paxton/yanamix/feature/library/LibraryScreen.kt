@@ -111,25 +111,6 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_close
-import me.paxton.yanamix.ui.strings.common_list_separator
-import me.paxton.yanamix.ui.strings.common_retry
-import me.paxton.yanamix.ui.strings.library_carousel_go_to_page
-import me.paxton.yanamix.ui.strings.library_carousel_next_page
-import me.paxton.yanamix.ui.strings.library_carousel_previous_page
-import me.paxton.yanamix.ui.strings.library_category_open_manager
-import me.paxton.yanamix.ui.strings.library_empty
-import me.paxton.yanamix.ui.strings.library_loading
-import me.paxton.yanamix.ui.strings.library_partial_failure_notice
-import me.paxton.yanamix.ui.strings.library_rail_section_empty
-import me.paxton.yanamix.ui.strings.library_rail_section_failed
-import me.paxton.yanamix.ui.strings.library_rail_watch_history_failed
-import me.paxton.yanamix.ui.strings.library_recommendations_empty
-import me.paxton.yanamix.ui.strings.library_section_title
-import me.paxton.yanamix.ui.strings.server_category_manager_empty
-import me.paxton.yanamix.ui.strings.server_category_manager_title
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
@@ -183,6 +164,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.strings.asString
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
 // 命中本地缓存（SQLite，零网络），首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
@@ -289,11 +272,11 @@ fun LibraryScreen(
         } else {
             when (state) {
                 is LibraryUiState.Loading -> LoadingState(
-                    message = stringResource(Res.string.library_loading),
+                    message = appStringResource(AppStrings.library_loading),
                     visibilityDelay = PageEntryLoadingIndicatorDelay,
                 )
                 is LibraryUiState.Error -> ErrorState(message = state.messageText?.asString() ?: state.message, onRetry = onRetry)
-                is LibraryUiState.Empty -> EmptyState(message = stringResource(Res.string.library_empty))
+                is LibraryUiState.Empty -> EmptyState(message = appStringResource(AppStrings.library_empty))
                 // Content / Partial 已由上面的单点分支处理，不会走到这里。
                 is LibraryUiState.Content, is LibraryUiState.Partial -> Unit
             }
@@ -375,10 +358,10 @@ private data class LibraryRailPlaceholderStrings(
 @Composable
 private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
     LibraryRailPlaceholderStrings(
-        sectionEmpty = stringResource(Res.string.library_rail_section_empty),
-        sectionFailed = stringResource(Res.string.library_rail_section_failed),
-        watchHistoryFailed = stringResource(Res.string.library_rail_watch_history_failed),
-        retry = stringResource(Res.string.common_retry),
+        sectionEmpty = appStringResource(AppStrings.library_rail_section_empty),
+        sectionFailed = appStringResource(AppStrings.library_rail_section_failed),
+        watchHistoryFailed = appStringResource(AppStrings.library_rail_watch_history_failed),
+        retry = appStringResource(AppStrings.common_retry),
     )
 
 /**
@@ -388,7 +371,7 @@ private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
  */
 @Composable
 private fun libraryPartialFailureNotice(): String =
-    stringResource(Res.string.library_partial_failure_notice)
+    appStringResource(AppStrings.library_partial_failure_notice)
 
 @Composable
 private fun LibraryContent(
@@ -620,7 +603,7 @@ private fun LibraryContent(
                 Column {
                     // 分类 rail 标题可点 + `>` chevron 提示：点击打开分类管理弹窗（与服务器胶囊左分区同路径）。
                     SectionHeader(
-                        title = stringResource(Res.string.library_section_title),
+                        title = appStringResource(AppStrings.library_section_title),
                         titleStyle = sectionTitleStyle,
                         titleColor = sectionTitleColor,
                         onTitleClick = onManageCategories,
@@ -943,10 +926,10 @@ private data class LibraryCategoryEntryStrings(
 @Composable
 private fun libraryCategoryEntryStrings(): LibraryCategoryEntryStrings =
     LibraryCategoryEntryStrings(
-        openManager = stringResource(Res.string.library_category_open_manager),
-        managerTitle = stringResource(Res.string.server_category_manager_title),
-        emptyCategories = stringResource(Res.string.server_category_manager_empty),
-        close = stringResource(Res.string.common_close),
+        openManager = appStringResource(AppStrings.library_category_open_manager),
+        managerTitle = appStringResource(AppStrings.server_category_manager_title),
+        emptyCategories = appStringResource(AppStrings.server_category_manager_empty),
+        close = appStringResource(AppStrings.common_close),
     )
 
 
@@ -1071,7 +1054,7 @@ private fun RecommendationEmptyPlaceholder(
     verticalParallaxScrollPx: Float = 0f,
     frostedPageBackgroundEnabled: Boolean = true,
 ) {
-    val message = stringResource(Res.string.library_recommendations_empty)
+    val message = appStringResource(AppStrings.library_recommendations_empty)
     val bgTranslationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
     val gradientColor = MaterialTheme.colorScheme.background
     Box(modifier = modifier.clip(RectangleShape)) {
@@ -2293,7 +2276,7 @@ internal fun recommendationSettleDurationMillis(
 internal fun recommendationMetaLine(media: MediaItem): String = formatRecommendationMetaLine(
     media = media,
     typeLabel = if (media.type != MediaType.Unknown) media.type.toMediaCardTypeLabel() else null,
-    genreSeparator = stringResource(Res.string.common_list_separator),
+    genreSeparator = appStringResource(AppStrings.common_list_separator),
 )
 
 internal fun formatRecommendationMetaLine(
@@ -2386,7 +2369,7 @@ private fun PagerIndicator(
                 selected = i == current,
                 activeColor = activeColor,
                 inactiveAlpha = inactiveAlpha,
-                contentDescription = stringResource(Res.string.library_carousel_go_to_page, i + 1),
+                contentDescription = appStringResource(AppStrings.library_carousel_go_to_page, i + 1),
                 onClick = onDotClick?.let { handler -> { handler(i) } },
             )
         }
@@ -2470,8 +2453,8 @@ private fun CarouselArrowButton(
         CarouselDirection.RIGHT -> Icons.Filled.ChevronRight
     }
     val contentDesc = when (direction) {
-        CarouselDirection.LEFT -> stringResource(Res.string.library_carousel_previous_page)
-        CarouselDirection.RIGHT -> stringResource(Res.string.library_carousel_next_page)
+        CarouselDirection.LEFT -> appStringResource(AppStrings.library_carousel_previous_page)
+        CarouselDirection.RIGHT -> appStringResource(AppStrings.library_carousel_next_page)
     }
 
     Box(

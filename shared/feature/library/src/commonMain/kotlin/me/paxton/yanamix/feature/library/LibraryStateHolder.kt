@@ -35,12 +35,10 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.repository.SessionIdentity
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.UiText
-import me.paxton.yanamix.ui.strings.error_session_changed
-import me.paxton.yanamix.ui.strings.error_session_identity_read_failed
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
+import me.paxton.yanamix.ui.strings.AppStrings
 
 // 推荐区页数硬上限（用户明确要求 2026-07-19）：RecommendationPager 一条目 = 一页，页数过多影响浏览体验。
 // 同时用作本地合成/出口截断的目标，保证「任何情况下推荐区页数 ≤ 10」。
@@ -205,11 +203,11 @@ class LibraryStateHolder(
 
     private fun sessionChangedMessage(): String = "Session changed. Please try again."
 
-    private fun sessionChangedUiText(): UiText = UiText.Resource(Res.string.error_session_changed)
+    private fun sessionChangedUiText(): UiText = UiText.Resource(AppStrings.error_session_changed)
 
     private fun sessionIdentityReadFailedMessage(): String = "Failed to read current session. Please try again."
 
-    private fun sessionIdentityReadFailedUiText(): UiText = UiText.Resource(Res.string.error_session_identity_read_failed)
+    private fun sessionIdentityReadFailedUiText(): UiText = UiText.Resource(AppStrings.error_session_identity_read_failed)
 
     private fun clearInMemorySessionState() {
         cachedLibraries = emptyList()

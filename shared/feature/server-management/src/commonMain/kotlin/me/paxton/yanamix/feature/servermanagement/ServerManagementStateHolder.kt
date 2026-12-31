@@ -18,26 +18,16 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.server_card_cache_delete_failed
-import me.paxton.yanamix.ui.strings.server_card_refresh_failed
-import me.paxton.yanamix.ui.strings.server_custom_tags_save_failed
-import me.paxton.yanamix.ui.strings.server_last_played_visibility_load_failed
-import me.paxton.yanamix.ui.strings.server_last_played_visibility_save_failed
-import me.paxton.yanamix.ui.strings.server_order_save_failed
-import me.paxton.yanamix.ui.strings.server_sidebar_pin_save_failed
-import me.paxton.yanamix.ui.strings.server_signed_out_message
-import me.paxton.yanamix.ui.strings.server_test_connection_success
-import me.paxton.yanamix.ui.strings.server_username_visibility_load_failed
-import me.paxton.yanamix.ui.strings.server_username_visibility_save_failed
-import org.jetbrains.compose.resources.getString
 import kotlin.time.Clock
 import kotlin.time.Instant
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 class ServerManagementStateHolder(
     private val serverRepo: ServerRepository,
@@ -120,7 +110,7 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.testConnection(serverUrl)) {
                 is DomainResult.Success -> {
-                    val successText = getString(Res.string.server_test_connection_success)
+                    val successText = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_test_connection_success)
                     val latest = currentContent() ?: previous
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
@@ -226,7 +216,7 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.logout(server.id)) {
                 is DomainResult.Success -> {
-                    load(message = getString(Res.string.server_signed_out_message))
+                    load(message = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_signed_out_message))
                     onLoggedOut()
                 }
                 is DomainResult.Failure -> {
@@ -1030,7 +1020,7 @@ class ServerManagementStateHolder(
 
     private fun currentContent(): ServerManagementUiState.Content? = _state.value as? ServerManagementUiState.Content
 
-    private suspend fun applyReorderFailure(
+    private fun applyReorderFailure(
         previous: ServerManagementUiState.Content,
         attemptedServerIds: List<ServerId>,
         error: DomainError,
@@ -1055,43 +1045,29 @@ private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
 private fun logoutFailedMessage(error: DomainError): String = presentDomainError(error)
 
-private suspend fun serverOrderSaveFailedMessage(error: DomainError): String =
-    getString(Res.string.server_order_save_failed, error.toDisplayMessage())
+private fun serverOrderSaveFailedMessage(error: DomainError): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_order_save_failed, error.toDisplayMessage())
 
-private suspend fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
-    getString(Res.string.server_username_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_username_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private suspend fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
-    getString(Res.string.server_username_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_username_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private suspend fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
-    getString(Res.string.server_last_played_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_last_played_visibility_load_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private suspend fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
-    getString(Res.string.server_last_played_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
+private fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_last_played_visibility_save_failed, error.message ?: error::class.simpleName.orEmpty())
 
-private suspend fun serverCustomTagsSaveFailedMessage(error: DomainError): String =
-    getString(Res.string.server_custom_tags_save_failed, error.toDisplayMessage())
+private fun serverCustomTagsSaveFailedMessage(error: DomainError): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_custom_tags_save_failed, error.toDisplayMessage())
 
-private suspend fun cardRefreshFailedMessage(serverName: String, error: DomainError): String =
-    getString(Res.string.server_card_refresh_failed, serverName, error.toDisplayMessage())
+private fun cardRefreshFailedMessage(serverName: String, error: DomainError): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_card_refresh_failed, serverName, error.toDisplayMessage())
 
-private suspend fun sidebarPinSaveFailedMessage(error: DomainError): String =
-    getString(Res.string.server_sidebar_pin_save_failed, error.toDisplayMessage())
+private fun sidebarPinSaveFailedMessage(error: DomainError): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_sidebar_pin_save_failed, error.toDisplayMessage())
 
-private suspend fun serverCardCacheDeleteFailedMessage(error: Throwable): String =
-    getString(Res.string.server_card_cache_delete_failed, error.message ?: error::class.simpleName.orEmpty())
-
-internal suspend fun warmServerManagementStrings() {
-    getString(Res.string.server_test_connection_success)
-    getString(Res.string.server_signed_out_message)
-    getString(Res.string.server_order_save_failed, "")
-    getString(Res.string.server_username_visibility_load_failed, "")
-    getString(Res.string.server_username_visibility_save_failed, "")
-    getString(Res.string.server_last_played_visibility_load_failed, "")
-    getString(Res.string.server_last_played_visibility_save_failed, "")
-    getString(Res.string.server_custom_tags_save_failed, "")
-    getString(Res.string.server_card_refresh_failed, "", "")
-    getString(Res.string.server_sidebar_pin_save_failed, "")
-    getString(Res.string.server_card_cache_delete_failed, "")
-}
+private fun serverCardCacheDeleteFailedMessage(error: Throwable): String =
+    resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_card_cache_delete_failed, error.message ?: error::class.simpleName.orEmpty())

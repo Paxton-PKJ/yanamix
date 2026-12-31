@@ -44,10 +44,8 @@
 
 ## 国际化与质量
 
-- 所有用户可见文本（UI 标签、按钮文案、占位提示、错误信息、复数文案等）必须统一定义在 `:shared:ui:strings` 的 Compose Multiplatform 字符串资源目录（`shared/ui/strings/src/commonMain/composeResources/values*/strings.xml`）中，并在 UI 层通过 `stringResource(Res.string.*)` / `pluralStringResource(Res.plurals.*)` 或 `UiText` 读取。
-- 禁止在生产代码中新增硬编码单语用户文案，也禁止通过 `when (AppDisplayLanguage)` 等内联语言分支拼装 UI 文案。
-- `:shared:domain` 与 `:shared:data` 保持纯 KMP（不引入 Compose 依赖），仅向上层传递结构化错误码或稳定 key，由 UI/Feature 层映射为 `Res.string.*` / `Res.plurals.*`。
-- 新增字符串或复数资源时，必须同步维护 `values/strings.xml`（英文默认回退）、`values-zh-rCN/strings.xml`（简体中文）与 `values-zh-rTW/strings.xml`（繁体中文）的 key 一致性。
+- 项目中已编写的用户可见文本暂不修改。
+- 新增用户可见文本必须遵守 `AppLanguageSettings.lockedDisplayLanguage`，通过 `AppDisplayLanguage` 分支提供；即使当前只锁定简体中文，也不硬编码单一语言入口。
 - 禁止无依据的超时、长度/条数/重试上限、截断、静默降级或兜底。确需限制须有需求、平台、已有约定或实验证据，记录原因、触发条件、影响和验证。
 - 流式输出不因耗时较长擅自判失败；区分取消、断网、状态码和真实服务端错误。
 - 涉及验证、错误处理前读取 [质量规范](docs/development/quality.md)，其中完整要求继续有效。

@@ -9,9 +9,8 @@ import androidx.compose.ui.Modifier
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.mpv_options_editor_hint
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun MpvOptionsEditorScreen(text: String, onTextChanged: (String) -> Unit) {
@@ -20,7 +19,7 @@ fun MpvOptionsEditorScreen(text: String, onTextChanged: (String) -> Unit) {
             modifier = Modifier.fillMaxSize().formContentWidth().padding(spacingM),
         ) {
             Text(
-                text = stringResource(Res.string.mpv_options_editor_hint),
+                text = appStringResource(AppStrings.mpv_options_editor_hint),
                 modifier = Modifier.padding(bottom = spacingM),
             )
             OutlinedTextField(

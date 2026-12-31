@@ -34,25 +34,8 @@ import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_cancel
-import me.paxton.yanamix.ui.strings.log_viewer_clear_confirm
-import me.paxton.yanamix.ui.strings.log_viewer_clear_logs
-import me.paxton.yanamix.ui.strings.log_viewer_clear_message
-import me.paxton.yanamix.ui.strings.log_viewer_detach_window
-import me.paxton.yanamix.ui.strings.log_viewer_filter_all
-import me.paxton.yanamix.ui.strings.log_viewer_filter_level_cd
-import me.paxton.yanamix.ui.strings.log_viewer_level_debug
-import me.paxton.yanamix.ui.strings.log_viewer_level_error
-import me.paxton.yanamix.ui.strings.log_viewer_level_info
-import me.paxton.yanamix.ui.strings.log_viewer_level_verbose
-import me.paxton.yanamix.ui.strings.log_viewer_level_warning
-import me.paxton.yanamix.ui.strings.log_viewer_open_folder
-import me.paxton.yanamix.ui.strings.log_viewer_pause_refresh
-import me.paxton.yanamix.ui.strings.log_viewer_resume_refresh
-import me.paxton.yanamix.ui.strings.log_viewer_source_app
-import me.paxton.yanamix.ui.strings.log_viewer_source_mpv
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 日志查看器页面主体。
@@ -149,10 +132,10 @@ private fun LogViewerSourceTabs(
 
 private val LogViewerSource.label: String
     @Composable get() = when (this) {
-        LogViewerSource.App -> stringResource(Res.string.log_viewer_source_app)
+        LogViewerSource.App -> appStringResource(AppStrings.log_viewer_source_app)
         // 不叫「后端日志」：当前项目里「后端」一词已被「播放器后端选择（mpv / MediaMP）」占用，
         // 直接写 mpv 才能一眼看出这里是哪一路日志。
-        LogViewerSource.Mpv -> stringResource(Res.string.log_viewer_source_mpv)
+        LogViewerSource.Mpv -> appStringResource(AppStrings.log_viewer_source_mpv)
     }
 
 /**
@@ -186,7 +169,7 @@ fun LogViewerTrailingActions(
             IconButton(onClick = onDetachToWindow) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = stringResource(Res.string.log_viewer_detach_window),
+                    contentDescription = appStringResource(AppStrings.log_viewer_detach_window),
                 )
             }
         }
@@ -196,7 +179,7 @@ fun LogViewerTrailingActions(
             IconButton(onClick = onRevealLogDirectory) {
                 Icon(
                     imageVector = Icons.Outlined.FolderOpen,
-                    contentDescription = stringResource(Res.string.log_viewer_open_folder),
+                    contentDescription = appStringResource(AppStrings.log_viewer_open_folder),
                 )
             }
         }
@@ -205,11 +188,11 @@ fun LogViewerTrailingActions(
         IconButton(onClick = onToggleAutoRefresh) {
             Icon(
                 imageVector = if (autoRefreshEnabled) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = stringResource(
+                contentDescription = appStringResource(
                     if (autoRefreshEnabled) {
-                        Res.string.log_viewer_pause_refresh
+                        AppStrings.log_viewer_pause_refresh
                     } else {
-                        Res.string.log_viewer_resume_refresh
+                        AppStrings.log_viewer_resume_refresh
                     },
                 ),
             )
@@ -221,7 +204,7 @@ fun LogViewerTrailingActions(
                 IconButton(onClick = { showFilterMenu = true }) {
                     Icon(
                         imageVector = Icons.Default.FilterList,
-                        contentDescription = stringResource(Res.string.log_viewer_filter_level_cd),
+                        contentDescription = appStringResource(AppStrings.log_viewer_filter_level_cd),
                     )
                 }
 
@@ -230,7 +213,7 @@ fun LogViewerTrailingActions(
                     onDismissRequest = { showFilterMenu = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(Res.string.log_viewer_filter_all)) },
+                        text = { Text(appStringResource(AppStrings.log_viewer_filter_all)) },
                         onClick = {
                             onFilterLevelSelected(null)
                             showFilterMenu = false
@@ -260,7 +243,7 @@ fun LogViewerTrailingActions(
         IconButton(onClick = { showClearDialog = true }) {
             Icon(
                 imageVector = Icons.Default.Delete,
-                contentDescription = stringResource(Res.string.log_viewer_clear_logs),
+                contentDescription = appStringResource(AppStrings.log_viewer_clear_logs),
             )
         }
     }
@@ -268,31 +251,31 @@ fun LogViewerTrailingActions(
     if (showClearDialog) {
         YanamixDialog(
             onDismissRequest = { showClearDialog = false },
-            title = stringResource(Res.string.log_viewer_clear_logs),
+            title = appStringResource(AppStrings.log_viewer_clear_logs),
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = stringResource(Res.string.log_viewer_clear_confirm),
+                    primaryText = appStringResource(AppStrings.log_viewer_clear_confirm),
                     onPrimaryClick = {
                         showClearDialog = false
                         onClearLogs()
                     },
-                    dismissText = stringResource(Res.string.common_cancel),
+                    dismissText = appStringResource(AppStrings.common_cancel),
                     onDismissClick = { showClearDialog = false },
                 )
             },
         ) {
-            Text(stringResource(Res.string.log_viewer_clear_message))
+            Text(appStringResource(AppStrings.log_viewer_clear_message))
         }
     }
 }
 
 private val LogLevel.displayName: String
     @Composable get() = when (this) {
-        LogLevel.Verbose -> stringResource(Res.string.log_viewer_level_verbose)
-        LogLevel.Debug -> stringResource(Res.string.log_viewer_level_debug)
-        LogLevel.Info -> stringResource(Res.string.log_viewer_level_info)
-        LogLevel.Warning -> stringResource(Res.string.log_viewer_level_warning)
-        LogLevel.Error -> stringResource(Res.string.log_viewer_level_error)
+        LogLevel.Verbose -> appStringResource(AppStrings.log_viewer_level_verbose)
+        LogLevel.Debug -> appStringResource(AppStrings.log_viewer_level_debug)
+        LogLevel.Info -> appStringResource(AppStrings.log_viewer_level_info)
+        LogLevel.Warning -> appStringResource(AppStrings.log_viewer_level_warning)
+        LogLevel.Error -> appStringResource(AppStrings.log_viewer_level_error)
     }
 
 private val LogLevel.icon: androidx.compose.ui.graphics.vector.ImageVector

@@ -46,15 +46,9 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.app_shell_custom_mpv_title
-import me.paxton.yanamix.ui.strings.app_shell_discard_changes_title
-import me.paxton.yanamix.ui.strings.app_shell_keep_editing
-import me.paxton.yanamix.ui.strings.common_discard
-import me.paxton.yanamix.ui.strings.common_save
-import me.paxton.yanamix.ui.strings.mpv_options_editor_hint
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 internal fun PlayerInteractionSettingsEntryContent(
@@ -152,7 +146,7 @@ internal fun MpvOptionsSettingsEntryContent(
         layout = navigationLayout,
         contentPadding = padding,
         contentTopInset = windowContentTopPadding,
-        title = stringResource(Res.string.app_shell_custom_mpv_title),
+        title = appStringResource(AppStrings.app_shell_custom_mpv_title),
         trailingAction = { tint ->
             Button(
                 onClick = {
@@ -171,9 +165,9 @@ internal fun MpvOptionsSettingsEntryContent(
                     disabledContentColor = Color.DarkGray,
                 ),
             ) {
-                androidx.compose.material3.Icon(Icons.Filled.Save, contentDescription = stringResource(Res.string.common_save))
+                androidx.compose.material3.Icon(Icons.Filled.Save, contentDescription = appStringResource(AppStrings.common_save))
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(Res.string.common_save))
+                Text(appStringResource(AppStrings.common_save))
             }
         },
     ) { backAwarePadding ->
@@ -187,17 +181,17 @@ internal fun MpvOptionsSettingsEntryContent(
     if (showDiscardDialog) {
         YanamixDialog(
             onDismissRequest = { showDiscardDialog = false },
-            title = stringResource(Res.string.app_shell_discard_changes_title),
+            title = appStringResource(AppStrings.app_shell_discard_changes_title),
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = stringResource(Res.string.common_discard),
+                    primaryText = appStringResource(AppStrings.common_discard),
                     onPrimaryClick = { showDiscardDialog = false; nav.goBack() },
-                    dismissText = stringResource(Res.string.app_shell_keep_editing),
+                    dismissText = appStringResource(AppStrings.app_shell_keep_editing),
                     onDismissClick = { showDiscardDialog = false },
                 )
             },
         ) {
-            Text(stringResource(Res.string.mpv_options_editor_hint))
+            Text(appStringResource(AppStrings.mpv_options_editor_hint))
         }
     }
 }

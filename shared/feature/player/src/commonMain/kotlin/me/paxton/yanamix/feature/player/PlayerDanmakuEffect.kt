@@ -28,6 +28,7 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -35,24 +36,14 @@ import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.danmaku_manual_search_error_auth
-import me.paxton.yanamix.ui.strings.danmaku_manual_search_error_generic
-import me.paxton.yanamix.ui.strings.danmaku_manual_search_error_network
-import me.paxton.yanamix.ui.strings.danmaku_manual_search_error_not_found
-import me.paxton.yanamix.ui.strings.danmaku_manual_search_error_response
-import me.paxton.yanamix.ui.strings.danmaku_manual_search_error_response_status
-import me.paxton.yanamix.ui.strings.danmaku_manual_search_error_storage
-import me.paxton.yanamix.ui.strings.danmaku_manual_search_error_unsupported
-import me.paxton.yanamix.ui.strings.danmaku_settings_load_error
-import me.paxton.yanamix.ui.strings.player_danmaku_loaded_notice
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.matchesSessionEpoch
-import org.jetbrains.compose.resources.getString
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 private const val TAG = "PlayerDanmakuEffect"
 
@@ -99,7 +90,7 @@ internal fun rememberPlayerDanmakuController(
     val reportReadFailure: (String, Throwable) -> Unit = remember(logger) {
         { operation, error -> reportDanmakuSettingsReadFailure(logger, latestReadFailure, operation, error) }
     }
-    val settingsLoadErrorText = stringResource(Res.string.danmaku_settings_load_error)
+    val settingsLoadErrorText = appStringResource(AppStrings.danmaku_settings_load_error)
     val latestSettingsLoadErrorText by rememberUpdatedState(settingsLoadErrorText)
     val reloadGeneration = panelState.settingsReloadGeneration
 
@@ -152,14 +143,6 @@ internal fun rememberPlayerDanmakuController(
     val coroutineScope = remember(playerPageScope) {
         CoroutineScope(playerPageScope.coroutineContext + pageScopeContextElement(PlayerPageScope))
     }
-    val loadedNoticeTemplate = stringResource(
-        Res.string.player_danmaku_loaded_notice,
-        DanmakuNoticeCountPlaceholder,
-    )
-    val latestLoadedNoticeTemplate by rememberUpdatedState(loadedNoticeTemplate)
-    val formatLoadedNotice: (Int) -> String = remember {
-        { count -> formatDanmakuLoadedNotice(latestLoadedNoticeTemplate, count) }
-    }
 
     // 弹幕装载归属协调器：把自动匹配 / 手动绑定 / 重新匹配 / 手动选集统一成单一「当前有效请求」，用媒体身份
     // + 请求令牌保证异步结果只归属其发起时的媒体与请求（见 [PlayerDanmakuLoader]）。身份 = media + mediaRef，
@@ -176,7 +159,6 @@ internal fun rememberPlayerDanmakuController(
             logger = logger,
             currentPlaybackPositionMs = { playbackClock.latestPositionMs },
             onSettingsWriteFailure = reportWriteFailure,
-            formatLoadedNotice = formatLoadedNotice,
         )
     }
     // 媒体身份进入/变化、或弹幕总开关 enabled 变化时触发装载。key 含 enabled：false→true 会为**当前媒体**
@@ -474,19 +456,22 @@ internal fun danmakuUiLogContext(): LogContext = LogContext(domain = LogDomain.D
  * 将手动搜索的 [DomainError] 映射为安全本地化的用户可见文案，不透传原始异常/地址文本，
  * 且按类型区分设置读取失败（[DomainError.StorageFailure]）与网络/响应/外部失败。
  */
-internal suspend fun presentManualSearchFailure(error: DomainError): String = when (error) {
-    is DomainError.StorageFailure -> getString(Res.string.danmaku_manual_search_error_storage)
-    is DomainError.NetworkFailure -> getString(Res.string.danmaku_manual_search_error_network)
-    is DomainError.ResponseFailure -> {
-        val status = error.statusCode
-        if (status != null) {
-            getString(Res.string.danmaku_manual_search_error_response_status, status)
-        } else {
-            getString(Res.string.danmaku_manual_search_error_response)
+internal fun presentManualSearchFailure(error: DomainError): String {
+    val language = AppLanguageSettings.lockedDisplayLanguage
+    return when (error) {
+        is DomainError.StorageFailure -> resolveAppString(language, AppStrings.danmaku_manual_search_error_storage)
+        is DomainError.NetworkFailure -> resolveAppString(language, AppStrings.danmaku_manual_search_error_network)
+        is DomainError.ResponseFailure -> {
+            val status = error.statusCode
+            if (status != null) {
+                resolveAppString(language, AppStrings.danmaku_manual_search_error_response_status, status)
+            } else {
+                resolveAppString(language, AppStrings.danmaku_manual_search_error_response)
+            }
         }
+        is DomainError.Unauthorized, is DomainError.PermissionDenied -> resolveAppString(language, AppStrings.danmaku_manual_search_error_auth)
+        is DomainError.NotFound -> resolveAppString(language, AppStrings.danmaku_manual_search_error_not_found)
+        is DomainError.Unsupported, is DomainError.Validation -> resolveAppString(language, AppStrings.danmaku_manual_search_error_unsupported)
+        is DomainError.ExternalFailure, is PlaybackError -> resolveAppString(language, AppStrings.danmaku_manual_search_error_generic)
     }
-    is DomainError.Unauthorized, is DomainError.PermissionDenied -> getString(Res.string.danmaku_manual_search_error_auth)
-    is DomainError.NotFound -> getString(Res.string.danmaku_manual_search_error_not_found)
-    is DomainError.Unsupported, is DomainError.Validation -> getString(Res.string.danmaku_manual_search_error_unsupported)
-    is DomainError.ExternalFailure, is PlaybackError -> getString(Res.string.danmaku_manual_search_error_generic)
 }

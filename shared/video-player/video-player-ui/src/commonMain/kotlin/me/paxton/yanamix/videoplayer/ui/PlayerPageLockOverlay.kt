@@ -30,10 +30,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import me.paxton.yanamix.ui.foundation.theme.spacingL
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_unlock
 import kotlinx.coroutines.delay
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 全页锁定时叠加在播放页上的**唯一**应用内操作层：一块吞掉指针事件的全屏透明遮罩 + 一颗「解除」按钮。
@@ -64,7 +63,7 @@ fun PlayerPageLockOverlay(
     lockState: PlayerPageLockState,
     modifier: Modifier = Modifier,
 ) {
-    val unlockLabel = stringResource(Res.string.player_unlock)
+    val unlockLabel = appStringResource(AppStrings.player_unlock)
     val focusRequester = remember { FocusRequester() }
 
     // 可见性状态机：入锁先可见；静止 3 秒 → 淡出 300ms → 隐藏。任何真实指针活动经 interactionVersion 复位。

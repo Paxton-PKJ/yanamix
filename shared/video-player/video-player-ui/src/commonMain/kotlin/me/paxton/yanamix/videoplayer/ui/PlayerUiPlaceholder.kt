@@ -28,13 +28,6 @@ import kotlinx.coroutines.launch
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_anime4k_enhancement
-import me.paxton.yanamix.ui.strings.player_enhancement_off
-import me.paxton.yanamix.ui.strings.player_enhancement_performance
-import me.paxton.yanamix.ui.strings.player_enhancement_quality
-import me.paxton.yanamix.ui.strings.player_exit
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -49,6 +42,8 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
 import me.paxton.yanamix.videoplayer.api.matchesSessionEpoch
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 平台特定的播放器 Surface 内容实现
@@ -348,7 +343,7 @@ fun VideoPlayerUi(
                 playerState == PlayerState.Error && !pageLock.isLocked && !loadingOverride -> ErrorState(
                     message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
                     onRetry = onRetry,
-                    secondaryActionText = stringResource(Res.string.player_exit),
+                    secondaryActionText = appStringResource(AppStrings.player_exit),
                     onSecondaryAction = onExit,
                 )
                 else -> PlatformPlayerSurfaceContent(
@@ -473,7 +468,7 @@ private fun Anime4kModeMenu(
         ) {
             Icon(
                 imageVector = Icons.Filled.AutoAwesome,
-                contentDescription = stringResource(Res.string.player_anime4k_enhancement),
+                contentDescription = appStringResource(AppStrings.player_anime4k_enhancement),
                 tint = MaterialTheme.colorScheme.onSurface,
             )
         }
@@ -483,9 +478,9 @@ private fun Anime4kModeMenu(
                     text = {
                         Text(
                             when (mode) {
-                                VideoEnhancementMode.Off -> stringResource(Res.string.player_enhancement_off)
-                                VideoEnhancementMode.Performance -> stringResource(Res.string.player_enhancement_performance)
-                                VideoEnhancementMode.Quality -> stringResource(Res.string.player_enhancement_quality)
+                                VideoEnhancementMode.Off -> appStringResource(AppStrings.player_enhancement_off)
+                                VideoEnhancementMode.Performance -> appStringResource(AppStrings.player_enhancement_performance)
+                                VideoEnhancementMode.Quality -> appStringResource(AppStrings.player_enhancement_quality)
                             },
                         )
                     },

@@ -19,16 +19,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_dismiss
-import me.paxton.yanamix.ui.strings.media_library_quality_high
-import me.paxton.yanamix.ui.strings.media_library_quality_low
-import me.paxton.yanamix.ui.strings.media_library_quality_medium
-import me.paxton.yanamix.ui.strings.media_library_quality_summary
-import me.paxton.yanamix.ui.strings.settings_media_library_summary
-import me.paxton.yanamix.ui.strings.settings_media_library_title
-import me.paxton.yanamix.ui.strings.settings_save_failed
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun MediaLibrarySettingsScreen(
@@ -108,12 +100,12 @@ internal data class MediaLibrarySettingsStrings(
 @Composable
 internal fun mediaLibrarySettingsStrings(): MediaLibrarySettingsStrings =
     MediaLibrarySettingsStrings(
-        title = stringResource(Res.string.settings_media_library_title),
-        imageQuality = stringResource(Res.string.settings_media_library_summary),
-        high = stringResource(Res.string.media_library_quality_high),
-        medium = stringResource(Res.string.media_library_quality_medium),
-        low = stringResource(Res.string.media_library_quality_low),
-        qualitySummary = stringResource(Res.string.media_library_quality_summary),
-        saveFailed = stringResource(Res.string.settings_save_failed),
-        dismiss = stringResource(Res.string.common_dismiss),
+        title = appStringResource(AppStrings.settings_media_library_title),
+        imageQuality = appStringResource(AppStrings.settings_media_library_summary),
+        high = appStringResource(AppStrings.media_library_quality_high),
+        medium = appStringResource(AppStrings.media_library_quality_medium),
+        low = appStringResource(AppStrings.media_library_quality_low),
+        qualitySummary = appStringResource(AppStrings.media_library_quality_summary),
+        saveFailed = appStringResource(AppStrings.settings_save_failed),
+        dismiss = appStringResource(AppStrings.common_dismiss),
     )

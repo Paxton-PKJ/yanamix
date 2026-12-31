@@ -1,5 +1,7 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDp
@@ -396,13 +398,15 @@ private fun SideNavigationToggle(
     SideNavigationActionSurface(
         selected = false,
         enabled = true,
-        contentDescription = if (expanded) "收起侧边栏" else "展开侧边栏",
+        contentDescription = appStringResource(
+            if (expanded) AppStrings.app_shell_sidebar_collapse else AppStrings.app_shell_sidebar_expand,
+        ),
         onClick = { onExpandedChange(!expanded) },
         currentWidth = currentWidth,
         itemHeight = itemHeight,
         labelAlpha = labelAlpha,
         contentOverlap = contentOverlap,
-        label = { NavigationSingleLineText(text = "收起") },
+        label = { NavigationSingleLineText(text = appStringResource(AppStrings.log_viewer_collapse)) },
         icon = {
             Crossfade(
                 targetState = expanded,

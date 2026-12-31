@@ -25,32 +25,8 @@ import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownSelectRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
 import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_settings_anime4k_title
-import me.paxton.yanamix.ui.strings.player_settings_back_buffer
-import me.paxton.yanamix.ui.strings.player_settings_back_buffer_summary
-import me.paxton.yanamix.ui.strings.player_settings_buffer_hint
-import me.paxton.yanamix.ui.strings.player_settings_buffer_section
-import me.paxton.yanamix.ui.strings.player_settings_buffer_storage
-import me.paxton.yanamix.ui.strings.player_settings_buffer_storage_memory_summary
-import me.paxton.yanamix.ui.strings.player_settings_buffer_storage_temp_summary
-import me.paxton.yanamix.ui.strings.player_settings_custom_mpv_summary
-import me.paxton.yanamix.ui.strings.player_settings_custom_mpv_title
-import me.paxton.yanamix.ui.strings.player_settings_default_badge
-import me.paxton.yanamix.ui.strings.player_settings_engine_hint
-import me.paxton.yanamix.ui.strings.player_settings_engine_section
-import me.paxton.yanamix.ui.strings.player_settings_enhancement_off
-import me.paxton.yanamix.ui.strings.player_settings_enhancement_performance
-import me.paxton.yanamix.ui.strings.player_settings_enhancement_quality
-import me.paxton.yanamix.ui.strings.player_settings_forward_duration
-import me.paxton.yanamix.ui.strings.player_settings_forward_duration_summary
-import me.paxton.yanamix.ui.strings.player_settings_forward_limit
-import me.paxton.yanamix.ui.strings.player_settings_forward_limit_summary
-import me.paxton.yanamix.ui.strings.player_settings_local_limit
-import me.paxton.yanamix.ui.strings.player_settings_local_limit_summary
-import me.paxton.yanamix.ui.strings.player_settings_storage_local
-import me.paxton.yanamix.ui.strings.player_settings_storage_memory
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 「播放器」子页：桌面 MediaMP 的播放缓冲与引擎配置。
@@ -108,24 +84,24 @@ fun PlayerSettingsScreen(
             // 「何时生效」是各项共有语义，放在分组级说一次。
             if (cacheConfig != null) {
                 SettingsSectionHeader(
-                    title = stringResource(Res.string.player_settings_buffer_section),
+                    title = appStringResource(AppStrings.player_settings_buffer_section),
                 )
                 SectionHint(
-                    stringResource(Res.string.player_settings_buffer_hint),
+                    appStringResource(AppStrings.player_settings_buffer_hint),
                 )
                 // 本地化文案在此处取一次再传进纯 lambda：label / optionSummary 不是 @Composable，
                 // 不能在其内部调用 stringResource。
-                val defaultLabel = stringResource(Res.string.player_settings_default_badge)
-                val memoryLabel = stringResource(Res.string.player_settings_storage_memory)
-                val localStorageLabel = stringResource(Res.string.player_settings_storage_local)
+                val defaultLabel = appStringResource(AppStrings.player_settings_default_badge)
+                val memoryLabel = appStringResource(AppStrings.player_settings_storage_memory)
+                val localStorageLabel = appStringResource(AppStrings.player_settings_storage_local)
                 val defaults = cacheOptions.defaults
                 SettingsGroup {
                     entry { pad ->
                         YanamixDropdownSelectRow(
-                            title = stringResource(Res.string.player_settings_buffer_storage),
+                            title = appStringResource(AppStrings.player_settings_buffer_storage),
                             summary = when (cacheConfig.storage) {
-                                PlayerCacheStorageChoice.Memory -> stringResource(Res.string.player_settings_buffer_storage_memory_summary)
-                                PlayerCacheStorageChoice.TempFile -> stringResource(Res.string.player_settings_buffer_storage_temp_summary)
+                                PlayerCacheStorageChoice.Memory -> appStringResource(AppStrings.player_settings_buffer_storage_memory_summary)
+                                PlayerCacheStorageChoice.TempFile -> appStringResource(AppStrings.player_settings_buffer_storage_temp_summary)
                             },
                             options = PlayerCacheStorageChoice.entries,
                             selected = cacheConfig.storage,
@@ -138,8 +114,8 @@ fun PlayerSettingsScreen(
                     }
                     entry { pad ->
                         YanamixDropdownSelectRow(
-                            title = stringResource(Res.string.player_settings_forward_duration),
-                            summary = stringResource(Res.string.player_settings_forward_duration_summary),
+                            title = appStringResource(AppStrings.player_settings_forward_duration),
+                            summary = appStringResource(AppStrings.player_settings_forward_duration_summary),
                             options = ForwardCacheDuration.entries,
                             selected = cacheConfig.forwardDuration,
                             label = { it.displayLabel() },
@@ -156,8 +132,8 @@ fun PlayerSettingsScreen(
                     if (cacheConfig.storage == PlayerCacheStorageChoice.Memory) {
                         entry { pad ->
                             YanamixDropdownSelectRow(
-                                title = stringResource(Res.string.player_settings_forward_limit),
-                                summary = stringResource(Res.string.player_settings_forward_limit_summary),
+                                title = appStringResource(AppStrings.player_settings_forward_limit),
+                                summary = appStringResource(AppStrings.player_settings_forward_limit_summary),
                                 options = ForwardCacheCapacity.entries,
                                 selected = cacheConfig.forwardCapacity,
                                 label = { it.displayLabel() },
@@ -169,8 +145,8 @@ fun PlayerSettingsScreen(
                         }
                         entry { pad ->
                             YanamixDropdownSelectRow(
-                                title = stringResource(Res.string.player_settings_back_buffer),
-                                summary = stringResource(Res.string.player_settings_back_buffer_summary),
+                                title = appStringResource(AppStrings.player_settings_back_buffer),
+                                summary = appStringResource(AppStrings.player_settings_back_buffer_summary),
                                 options = BackwardCacheCapacity.entries,
                                 selected = cacheConfig.backwardCapacity,
                                 label = { it.displayLabel() },
@@ -186,8 +162,8 @@ fun PlayerSettingsScreen(
                     if (cacheConfig.storage == PlayerCacheStorageChoice.TempFile) {
                         entry { pad ->
                             YanamixDropdownSelectRow(
-                                title = stringResource(Res.string.player_settings_local_limit),
-                                summary = stringResource(Res.string.player_settings_local_limit_summary),
+                                title = appStringResource(AppStrings.player_settings_local_limit),
+                                summary = appStringResource(AppStrings.player_settings_local_limit_summary),
                                 options = TempFileCacheLimit.entries,
                                 selected = cacheConfig.tempFileLimit,
                                 label = { it.displayLabel() },
@@ -203,16 +179,16 @@ fun PlayerSettingsScreen(
 
             if (engineSettings != null) {
                 SettingsSectionHeader(
-                    title = stringResource(Res.string.player_settings_engine_section),
+                    title = appStringResource(AppStrings.player_settings_engine_section),
                 )
-                SectionHint(stringResource(Res.string.player_settings_engine_hint))
-                val offLabel = stringResource(Res.string.player_settings_enhancement_off)
-                val performanceLabel = stringResource(Res.string.player_settings_enhancement_performance)
-                val qualityLabel = stringResource(Res.string.player_settings_enhancement_quality)
+                SectionHint(appStringResource(AppStrings.player_settings_engine_hint))
+                val offLabel = appStringResource(AppStrings.player_settings_enhancement_off)
+                val performanceLabel = appStringResource(AppStrings.player_settings_enhancement_performance)
+                val qualityLabel = appStringResource(AppStrings.player_settings_enhancement_quality)
                 SettingsGroup {
                     entry { pad ->
                         YanamixDropdownSelectRow(
-                            title = stringResource(Res.string.player_settings_anime4k_title),
+                            title = appStringResource(AppStrings.player_settings_anime4k_title),
                             summary = when (engineSettings.videoEnhancementMode) {
                                 VideoEnhancementMode.Off -> offLabel
                                 VideoEnhancementMode.Performance -> performanceLabel
@@ -232,8 +208,8 @@ fun PlayerSettingsScreen(
                     }
                     entry { pad ->
                         YanamixSettingsRow(
-                            title = stringResource(Res.string.player_settings_custom_mpv_title),
-                            summary = stringResource(Res.string.player_settings_custom_mpv_summary),
+                            title = appStringResource(AppStrings.player_settings_custom_mpv_title),
+                            summary = appStringResource(AppStrings.player_settings_custom_mpv_summary),
                             onClick = onMpvOptionsClick,
                             containerColor = Color.Transparent,
                             contentPadding = pad,

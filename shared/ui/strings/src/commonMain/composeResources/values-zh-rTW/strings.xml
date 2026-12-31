@@ -267,7 +267,6 @@
     <string name="danmaku_source_manager_hint">使用開關啟用或停用彈幕來源，點擊刪除按鈕移除自訂來源。</string>
     <string name="danmaku_source_name_empty">名稱不能為空</string>
     <string name="danmaku_sources_section">彈幕來源</string>
-    <string name="danmaku_sources_summary">%1$d 個來源 · %2$d 個啟用</string>
     <string name="details_chapter_fallback_title">第 %1$d 章</string>
     <string name="details_chapter_no_image">無章節圖</string>
     <string name="details_chapter_section_title">章節</string>
@@ -943,4 +942,30 @@
     <string name="error_session_changed">工作階段已切換，請重試。</string>
     <string name="error_session_changed_refresh">工作階段已切換，請重新整理重試。</string>
     <string name="error_session_identity_read_failed">讀取目前工作階段失敗，請重試。</string>
+    <string name="app_shell_page_failed">頁面載入失敗: %1$s</string>
+    <string name="app_shell_server_requires_login">伺服器「%1$s」已登出，請重新登入後繼續。</string>
+    <string name="app_shell_settings_save_failed">儲存設定失敗: %1$s</string>
+    <string name="app_shell_sidebar_remove_failed">無法從側邊欄移除伺服器：%1$s</string>
+    <string name="app_shell_sidebar_reorder_failed">無法儲存側邊欄伺服器順序：%1$s</string>
+    <string name="app_shell_sync_blocked_server">伺服器「%1$s」因登入已過期而暫停同步</string>
+    <string name="diagnostics_emby_stage_combined">正式入口接入真實 Emby 資料來源、播放業務 facade 與目前播放器後端。%1$s</string>
+    <string name="diagnostics_fake_data_stage_combined">預覽/測試裝配使用假資料。%1$s</string>
+    <string name="diagnostics_platform_android_tv">Android TV 實作 (shared/platform/android)</string>
+    <string name="mpv_session_summary">%1$s · %2$s</string>
+    <string name="settings_app_language_locked_hint">目前鎖定為簡體中文</string>
+    <plurals name="danmaku_sources_summary">
+        <item quantity="other">%1$d 個彈幕源 · %2$d 已啟用</item>
+    </plurals>
+    <plurals name="icon_pack_occupied_by_servers">
+        <item quantity="other">該圖示包正被 %1$d 個伺服器使用。</item>
+    </plurals>
+    <plurals name="log_entry_count">
+        <item quantity="other">%1$d 條日誌</item>
+    </plurals>
+    <plurals name="mpv_module_count">
+        <item quantity="other">%1$d 個模組</item>
+    </plurals>
+    <plurals name="sync_failed_changes_count">
+        <item quantity="other">%1$d 項同步失敗</item>
+    </plurals>
 </resources>

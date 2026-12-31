@@ -91,21 +91,9 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.asString
-import me.paxton.yanamix.ui.strings.common_retry
-import me.paxton.yanamix.ui.strings.details_cross_server_checking_server
-import me.paxton.yanamix.ui.strings.details_cross_server_error
-import me.paxton.yanamix.ui.strings.details_cross_server_find
-import me.paxton.yanamix.ui.strings.details_cross_server_idle_hint
-import me.paxton.yanamix.ui.strings.details_cross_server_loading
-import me.paxton.yanamix.ui.strings.details_cross_server_loading_server
-import me.paxton.yanamix.ui.strings.details_cross_server_maybe_match
-import me.paxton.yanamix.ui.strings.details_cross_server_not_found
-import me.paxton.yanamix.ui.strings.details_cross_server_partition_error
-import me.paxton.yanamix.ui.strings.details_cross_server_single_server_fallback
-import me.paxton.yanamix.ui.strings.details_cross_server_title
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 「其他服务器上的同一部」卡片区（ADR-0042 聚合模式 surface 4）。
@@ -154,7 +142,7 @@ internal fun CrossServerSection(
             )
             Column(modifier = titleModifier) {
                 Text(
-                    text = stringResource(Res.string.details_cross_server_error, state.message),
+                    text = appStringResource(AppStrings.details_cross_server_error, state.message),
                     style = MaterialTheme.typography.bodySmall,
                     color = errorColor,
                 )
@@ -383,12 +371,12 @@ private fun crossServerStatusMessage(
     CrossServerCardState.Missing -> crossServerMissingEpisodeLabel().asString()
     CrossServerCardState.NotFound -> strings.notFound
     CrossServerCardState.Degraded -> when (val status = partition.status) {
-        is PartitionStatus.Degraded -> stringResource(Res.string.details_cross_server_partition_error, status.error.message)
+        is PartitionStatus.Degraded -> appStringResource(AppStrings.details_cross_server_partition_error, status.error.message)
         // 重试进行中：live status 已回到 Loading，旧的 Degraded 帧回退到加载文案，不崩溃。
         PartitionStatus.Loading -> partition.crossServerTransitionMessage(strings)
         PartitionStatus.Success -> when (evaluationState) {
             is CrossServerEpisodeEvaluationState.Failed ->
-                stringResource(Res.string.details_cross_server_partition_error, evaluationState.message)
+                appStringResource(AppStrings.details_cross_server_partition_error, evaluationState.message)
             else -> partition.items.firstOrNull()?.let { match ->
                 crossServerCardPresentation(match, evaluationState).status?.asString()
             }
@@ -809,14 +797,14 @@ private fun CrossServerLookupButton(
 
 @Composable
 private fun crossServerStrings(): CrossServerStrings = CrossServerStrings(
-    sectionTitle = stringResource(Res.string.details_cross_server_title),
-    loading = stringResource(Res.string.details_cross_server_loading),
-    loadingServer = stringResource(Res.string.details_cross_server_loading_server),
-    checkingServer = stringResource(Res.string.details_cross_server_checking_server),
-    notFound = stringResource(Res.string.details_cross_server_not_found),
-    retry = stringResource(Res.string.common_retry),
-    maybeMatch = stringResource(Res.string.details_cross_server_maybe_match),
-    singleServerFallback = stringResource(Res.string.details_cross_server_single_server_fallback),
-    idleHint = stringResource(Res.string.details_cross_server_idle_hint),
-    findAcrossServers = stringResource(Res.string.details_cross_server_find),
+    sectionTitle = appStringResource(AppStrings.details_cross_server_title),
+    loading = appStringResource(AppStrings.details_cross_server_loading),
+    loadingServer = appStringResource(AppStrings.details_cross_server_loading_server),
+    checkingServer = appStringResource(AppStrings.details_cross_server_checking_server),
+    notFound = appStringResource(AppStrings.details_cross_server_not_found),
+    retry = appStringResource(AppStrings.common_retry),
+    maybeMatch = appStringResource(AppStrings.details_cross_server_maybe_match),
+    singleServerFallback = appStringResource(AppStrings.details_cross_server_single_server_fallback),
+    idleHint = appStringResource(AppStrings.details_cross_server_idle_hint),
+    findAcrossServers = appStringResource(AppStrings.details_cross_server_find),
 )

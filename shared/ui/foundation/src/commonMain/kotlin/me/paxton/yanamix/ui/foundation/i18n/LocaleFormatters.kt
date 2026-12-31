@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import kotlin.time.Duration
 import kotlin.time.Instant
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.strings.currentAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 /**
  * 跨平台、线程安全的区域敏感格式化门面（`:shared:ui:foundation`）。
@@ -20,7 +20,7 @@ object LocaleFormatters {
      */
     fun formatDateTime(
         instant: Instant,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String? = platformFormatDateTime(
         epochMillis = instant.toEpochMilliseconds(),
         languageTag = language.tag,
@@ -48,7 +48,7 @@ object LocaleFormatters {
     ): String = platformFormatWallClock(
         epochMillis = epochMillis,
         is24Hour = is24Hour,
-        languageTag = currentAppDisplayLanguage().tag,
+        languageTag = AppLanguageSettings.lockedDisplayLanguage.tag,
     )
 
     fun formatWallClockForTag(
@@ -67,7 +67,7 @@ object LocaleFormatters {
      */
     fun formatRelativeDays(
         days: Long,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String {
         val coercedDays = days.coerceAtLeast(0L)
         if (coercedDays == 0L) {
@@ -125,7 +125,7 @@ object LocaleFormatters {
         fractionDigits: Int,
         minFractionDigits: Int = fractionDigits,
         groupingUsed: Boolean = false,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String {
         val normalized = if (value == 0.0) 0.0 else value
         return platformFormatDecimal(
@@ -142,7 +142,7 @@ object LocaleFormatters {
      */
     fun formatInteger(
         value: Long,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String = platformFormatInteger(
         value = value,
         languageTag = language.tag,
@@ -150,7 +150,7 @@ object LocaleFormatters {
 
     fun formatInteger(
         value: Int,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String = formatInteger(value.toLong(), language)
 
     /**
@@ -159,7 +159,7 @@ object LocaleFormatters {
     fun formatPercent(
         fraction: Double,
         fractionDigits: Int = 0,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String {
         val normalized = if (fraction == 0.0) 0.0 else fraction
         return platformFormatPercent(
@@ -176,7 +176,7 @@ object LocaleFormatters {
         value: Double,
         minFractionDigits: Int = 0,
         maxFractionDigits: Int = 2,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String = "${
         formatDecimal(
             value = value,
@@ -192,7 +192,7 @@ object LocaleFormatters {
      */
     fun formatFileSize(
         bytes: Long,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String {
         val coerced = bytes.coerceAtLeast(0L)
         return when {
@@ -219,14 +219,14 @@ object LocaleFormatters {
     }
 
     fun formatDownloadRate(bytesPerSec: Long): String =
-        formatDownloadRate(bytesPerSec, currentAppDisplayLanguage())
+        formatDownloadRate(bytesPerSec, AppLanguageSettings.lockedDisplayLanguage)
 
     /**
      * 媒体评分统一格式化：固定 1 位小数（HALF_UP 四舍五入），小数点遵循 [language]。
      */
     fun formatRating(
         value: Double,
-        language: AppDisplayLanguage = currentAppDisplayLanguage(),
+        language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
     ): String = formatDecimal(
         value = value,
         fractionDigits = 1,

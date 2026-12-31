@@ -11,14 +11,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.UiText
-import me.paxton.yanamix.ui.strings.player_lock_suppress_failed
-import me.paxton.yanamix.ui.strings.player_unlock_restore_failed
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerStatsOverlayVisibilitySupport
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
+import me.paxton.yanamix.ui.strings.AppStrings
 
 /**
  * 播放页全页锁定的**生产所有者**：把「锁定 / 解除」这一对页面会话动作与它们的跨层前置收敛在一处，
@@ -238,7 +236,7 @@ private fun Throwable.lockLogDescription(): String =
 internal const val PlayerPageLockLogTag = "PlayerRoute"
 
 internal fun lockSuppressFailedText(): UiText =
-    UiText.Resource(Res.string.player_lock_suppress_failed)
+    UiText.Resource(AppStrings.player_lock_suppress_failed)
 
 internal fun unlockRestoreFailedText(): UiText =
-    UiText.Resource(Res.string.player_unlock_restore_failed)
+    UiText.Resource(AppStrings.player_unlock_restore_failed)

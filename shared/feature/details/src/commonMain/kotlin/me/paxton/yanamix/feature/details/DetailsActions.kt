@@ -49,15 +49,11 @@ import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.asString
-import me.paxton.yanamix.ui.strings.details_favorite
-import me.paxton.yanamix.ui.strings.details_favorite_active
-import me.paxton.yanamix.ui.strings.details_watched_toggle_clear
-import me.paxton.yanamix.ui.strings.details_watched_toggle_mark
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 private val DetailsPlayButtonWidth = 144.dp
 
@@ -254,8 +250,8 @@ internal fun FavoriteButton(
     val isFavorite = state.detail.isFavorite
     YanamixIconButton(
         onClick = onToggleFavorite,
-        contentDescription = stringResource(
-            if (isFavorite) Res.string.details_favorite_active else Res.string.details_favorite,
+        contentDescription = appStringResource(
+            if (isFavorite) AppStrings.details_favorite_active else AppStrings.details_favorite,
         ),
     ) {
         Icon(
@@ -283,8 +279,8 @@ internal fun MarkWatchedButton(
 ) {
     YanamixIconButton(
         onClick = onToggle,
-        contentDescription = stringResource(
-            if (isWatched) Res.string.details_watched_toggle_clear else Res.string.details_watched_toggle_mark,
+        contentDescription = appStringResource(
+            if (isWatched) AppStrings.details_watched_toggle_clear else AppStrings.details_watched_toggle_mark,
         ),
     ) {
         Icon(

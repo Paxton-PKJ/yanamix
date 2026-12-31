@@ -49,9 +49,6 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.file.FileRef
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_source
-import org.jetbrains.compose.resources.getString
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
@@ -77,6 +74,9 @@ import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 /**
  * 真实 `PlayerRoute` + `PlayerPlaybackEventQueue` + `PlayerPlaybackEventBridge` 跨会话快照交接与
@@ -342,7 +342,7 @@ class PlayerRouteSessionHandoverTest {
 
     @Test
     fun exitHandoverAfterSameEpisodeSourceSwitchBindsNewSnapshotEpochAndPersistsNewSourceState() = runComposeUiTest {
-        val sourceMenuLabel = runBlocking { getString(Res.string.player_source) }
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val fixture = HandoverFixture(medias, startRef = ref("ep1"))
         setContent {
@@ -399,7 +399,7 @@ class PlayerRouteSessionHandoverTest {
 
     @Test
     fun sourceSwitchPrecheckFailurePreservesOldSourceSnapshotEpochForExitHandover() = runComposeUiTest {
-        val sourceMenuLabel = runBlocking { getString(Res.string.player_source) }
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val fixture = HandoverFixture(medias, startRef = ref("ep1"))
         setContent {
@@ -453,7 +453,7 @@ class PlayerRouteSessionHandoverTest {
 
     @Test
     fun sourceSwitchReloadFailureOnSnapshotBackendRoutesToRecoveryBoundary() = runComposeUiTest {
-        val sourceMenuLabel = runBlocking { getString(Res.string.player_source) }
+        val sourceMenuLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_source)
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val fixture = HandoverFixture(medias, startRef = ref("ep1"))
         setContent {

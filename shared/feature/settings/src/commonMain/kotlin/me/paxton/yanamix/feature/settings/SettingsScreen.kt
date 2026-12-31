@@ -57,51 +57,13 @@ import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_cancel
-import me.paxton.yanamix.ui.strings.common_close
-import me.paxton.yanamix.ui.strings.settings_about_summary
-import me.paxton.yanamix.ui.strings.settings_about_title
-import me.paxton.yanamix.ui.strings.settings_aggregation_off
-import me.paxton.yanamix.ui.strings.settings_aggregation_on
-import me.paxton.yanamix.ui.strings.settings_aggregation_title
-import me.paxton.yanamix.ui.strings.settings_app_language
-import me.paxton.yanamix.ui.strings.settings_audio_language
-import me.paxton.yanamix.ui.strings.settings_auto_recommendation_off
-import me.paxton.yanamix.ui.strings.settings_auto_recommendation_on
-import me.paxton.yanamix.ui.strings.settings_cache_clear_failed
-import me.paxton.yanamix.ui.strings.settings_cache_clearable
-import me.paxton.yanamix.ui.strings.settings_cache_cleared_by_action
-import me.paxton.yanamix.ui.strings.settings_cache_excluded_note
-import me.paxton.yanamix.ui.strings.settings_cache_user_content
-import me.paxton.yanamix.ui.strings.settings_cache_user_content_note
-import me.paxton.yanamix.ui.strings.settings_clear_cache_confirm
-import me.paxton.yanamix.ui.strings.settings_clear_cache_message
-import me.paxton.yanamix.ui.strings.settings_clear_cache_title
-import me.paxton.yanamix.ui.strings.settings_clearing_cache
-import me.paxton.yanamix.ui.strings.settings_current_cache
-import me.paxton.yanamix.ui.strings.settings_danmaku_summary
-import me.paxton.yanamix.ui.strings.settings_danmaku_title
-import me.paxton.yanamix.ui.strings.settings_diagnostics_summary
-import me.paxton.yanamix.ui.strings.settings_diagnostics_title
-import me.paxton.yanamix.ui.strings.settings_follow_system_language
-import me.paxton.yanamix.ui.strings.settings_interaction_summary
-import me.paxton.yanamix.ui.strings.settings_interaction_title
-import me.paxton.yanamix.ui.strings.settings_log_viewer_summary
-import me.paxton.yanamix.ui.strings.settings_log_viewer_title
-import me.paxton.yanamix.ui.strings.settings_media_library_summary
-import me.paxton.yanamix.ui.strings.settings_media_library_title
-import me.paxton.yanamix.ui.strings.settings_player_summary
-import me.paxton.yanamix.ui.strings.settings_player_title
-import me.paxton.yanamix.ui.strings.settings_subtitle_language
-import me.paxton.yanamix.ui.strings.settings_title
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun SettingsScreen(
     state: SettingsUiState,
     onNavigateToAppearance: () -> Unit,
-    onAppDisplayLanguageSelected: (AppDisplayLanguage) -> Unit = {},
     onPreferredAudioLanguageSelected: (String?) -> Unit,
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
@@ -144,7 +106,7 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = stringResource(Res.string.settings_title),
+                text = appStringResource(AppStrings.settings_title),
                 style = MaterialTheme.typography.headlineMedium,
             )
         }
@@ -177,7 +139,7 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.AppLanguage,
-                    title = stringResource(Res.string.settings_app_language),
+                    title = appStringResource(AppStrings.settings_app_language),
                     summary = appDisplayLanguageSummary(content.appDisplayLanguage),
                     onClick = { languageDialog = LanguageDialogTarget.AppDisplay },
                     contentPadding = pad,
@@ -187,7 +149,7 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.AudioLanguage,
-                    title = stringResource(Res.string.settings_audio_language),
+                    title = appStringResource(AppStrings.settings_audio_language),
                     summary = playbackLanguageSummary(content.preferredAudioLanguage),
                     onClick = { languageDialog = LanguageDialogTarget.Audio },
                     contentPadding = pad,
@@ -197,7 +159,7 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.SubtitleLanguage,
-                    title = stringResource(Res.string.settings_subtitle_language),
+                    title = appStringResource(AppStrings.settings_subtitle_language),
                     summary = playbackLanguageSummary(content.preferredSubtitleLanguage),
                     onClick = { languageDialog = LanguageDialogTarget.Subtitle },
                     contentPadding = pad,
@@ -209,8 +171,8 @@ fun SettingsScreen(
                 entry { pad ->
                     SettingsHomeEntryRow(
                         entry = SettingsHomeEntry.Player,
-                        title = stringResource(Res.string.settings_player_title),
-                        summary = stringResource(Res.string.settings_player_summary),
+                        title = appStringResource(AppStrings.settings_player_title),
+                        summary = appStringResource(AppStrings.settings_player_summary),
                         onClick = onNavigateToPlayerSettings,
                         contentPadding = pad,
                     )
@@ -220,8 +182,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Interaction,
-                    title = stringResource(Res.string.settings_interaction_title),
-                    summary = stringResource(Res.string.settings_interaction_summary),
+                    title = appStringResource(AppStrings.settings_interaction_title),
+                    summary = appStringResource(AppStrings.settings_interaction_summary),
                     onClick = onNavigateToInteraction,
                     contentPadding = pad,
                 )
@@ -230,8 +192,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Danmaku,
-                    title = stringResource(Res.string.settings_danmaku_title),
-                    summary = stringResource(Res.string.settings_danmaku_summary),
+                    title = appStringResource(AppStrings.settings_danmaku_title),
+                    summary = appStringResource(AppStrings.settings_danmaku_summary),
                     onClick = onNavigateToDanmaku,
                     contentPadding = pad,
                 )
@@ -240,7 +202,7 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Aggregation,
-                    title = stringResource(Res.string.settings_aggregation_title),
+                    title = appStringResource(AppStrings.settings_aggregation_title),
                     summary = aggregationSettingsSummary(content),
                     onClick = onNavigateToAggregation,
                     contentPadding = pad,
@@ -250,8 +212,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.MediaLibrary,
-                    title = stringResource(Res.string.settings_media_library_title),
-                    summary = stringResource(Res.string.settings_media_library_summary),
+                    title = appStringResource(AppStrings.settings_media_library_title),
+                    summary = appStringResource(AppStrings.settings_media_library_summary),
                     onClick = onNavigateToMediaLibrary,
                     contentPadding = pad,
                 )
@@ -260,12 +222,12 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Cache,
-                    title = stringResource(Res.string.settings_clear_cache_title),
-                    summary = if (content.isClearingCache) stringResource(Res.string.settings_clearing_cache)
-                    else stringResource(Res.string.settings_current_cache, formatSizeBytes(content.cacheSize.totalBytes)),
+                    title = appStringResource(AppStrings.settings_clear_cache_title),
+                    summary = if (content.isClearingCache) appStringResource(AppStrings.settings_clearing_cache)
+                    else appStringResource(AppStrings.settings_current_cache, formatSizeBytes(content.cacheSize.totalBytes)),
                     enabled = !content.isClearingCache,
                     error = content.cacheClearError?.let { error ->
-                        stringResource(Res.string.settings_cache_clear_failed, error)
+                        appStringResource(AppStrings.settings_cache_clear_failed, error)
                     },
                     onClick = { showClearCacheDialog = true },
                     contentPadding = pad,
@@ -275,8 +237,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.LogViewer,
-                    title = stringResource(Res.string.settings_log_viewer_title),
-                    summary = stringResource(Res.string.settings_log_viewer_summary),
+                    title = appStringResource(AppStrings.settings_log_viewer_title),
+                    summary = appStringResource(AppStrings.settings_log_viewer_summary),
                     onClick = onNavigateToLogViewer,
                     contentPadding = pad,
                 )
@@ -285,8 +247,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.Diagnostics,
-                    title = stringResource(Res.string.settings_diagnostics_title),
-                    summary = stringResource(Res.string.settings_diagnostics_summary),
+                    title = appStringResource(AppStrings.settings_diagnostics_title),
+                    summary = appStringResource(AppStrings.settings_diagnostics_summary),
                     onClick = onNavigateToDiagnostics,
                     contentPadding = pad,
                 )
@@ -295,8 +257,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.About,
-                    title = stringResource(Res.string.settings_about_title),
-                    summary = stringResource(Res.string.settings_about_summary),
+                    title = appStringResource(AppStrings.settings_about_title),
+                    summary = appStringResource(AppStrings.settings_about_summary),
                     onClick = onNavigateToAbout,
                     contentPadding = pad,
                 )
@@ -310,51 +272,51 @@ fun SettingsScreen(
     if (showClearCacheDialog) {
         YanamixDialog(
             onDismissRequest = { showClearCacheDialog = false },
-            title = stringResource(Res.string.settings_clear_cache_title),
+            title = appStringResource(AppStrings.settings_clear_cache_title),
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = stringResource(Res.string.settings_clear_cache_confirm),
+                    primaryText = appStringResource(AppStrings.settings_clear_cache_confirm),
                     onPrimaryClick = {
                         showClearCacheDialog = false
                         onClearCache()
                     },
-                    dismissText = stringResource(Res.string.common_cancel),
+                    dismissText = appStringResource(AppStrings.common_cancel),
                     onDismissClick = { showClearCacheDialog = false },
                 )
             },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(spacingM)) {
                 Text(
-                    stringResource(
-                        Res.string.settings_clear_cache_message,
+                    appStringResource(
+                        AppStrings.settings_clear_cache_message,
                         formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes),
                     ),
                 )
                 Text(
-                    stringResource(
-                        Res.string.settings_cache_clearable,
+                    appStringResource(
+                        AppStrings.settings_cache_clearable,
                         formatSizeBytes(content.cacheSize.clearable.totalBytes),
                     ),
                 )
                 Text(
-                    stringResource(
-                        Res.string.settings_cache_cleared_by_action,
+                    appStringResource(
+                        AppStrings.settings_cache_cleared_by_action,
                         formatSizeBytes(content.cacheSize.clearable.currentClearActionBytes),
                     ),
                 )
                 Text(
-                    stringResource(
-                        Res.string.settings_cache_user_content,
+                    appStringResource(
+                        AppStrings.settings_cache_user_content,
                         formatSizeBytes(content.cacheSize.userContent.totalBytes),
                     ),
                 )
                 Text(
-                    text = stringResource(Res.string.settings_cache_user_content_note),
+                    text = appStringResource(AppStrings.settings_cache_user_content_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = stringResource(Res.string.settings_cache_excluded_note),
+                    text = appStringResource(AppStrings.settings_cache_excluded_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -365,9 +327,9 @@ fun SettingsScreen(
     languageDialog?.let { target ->
         LanguagePreferenceDialog(
             title = when (target) {
-                LanguageDialogTarget.AppDisplay -> stringResource(Res.string.settings_app_language)
-                LanguageDialogTarget.Audio -> stringResource(Res.string.settings_audio_language)
-                LanguageDialogTarget.Subtitle -> stringResource(Res.string.settings_subtitle_language)
+                LanguageDialogTarget.AppDisplay -> appStringResource(AppStrings.settings_app_language)
+                LanguageDialogTarget.Audio -> appStringResource(AppStrings.settings_audio_language)
+                LanguageDialogTarget.Subtitle -> appStringResource(AppStrings.settings_subtitle_language)
             },
             target = target,
             appDisplayLanguage = content.appDisplayLanguage,
@@ -377,10 +339,6 @@ fun SettingsScreen(
                 LanguageDialogTarget.Subtitle -> content.preferredSubtitleLanguage
             },
             onDismiss = { languageDialog = null },
-            onAppDisplayLanguageSelected = { language ->
-                onAppDisplayLanguageSelected(language)
-                languageDialog = null
-            },
             onPlaybackSelected = { code ->
                 when (target) {
                     LanguageDialogTarget.AppDisplay -> Unit
@@ -445,7 +403,6 @@ private fun LanguagePreferenceDialog(
     appDisplayLanguage: AppDisplayLanguage,
     selectedPlaybackCode: String?,
     onDismiss: () -> Unit,
-    onAppDisplayLanguageSelected: (AppDisplayLanguage) -> Unit,
     onPlaybackSelected: (String?) -> Unit,
 ) {
     YanamixDialog(
@@ -453,7 +410,7 @@ private fun LanguagePreferenceDialog(
         title = title,
         confirmButton = {
             YanamixDialogActions(
-                primaryText = stringResource(Res.string.common_close),
+                primaryText = appStringResource(AppStrings.common_close),
                 onPrimaryClick = onDismiss,
             )
         },
@@ -463,18 +420,23 @@ private fun LanguagePreferenceDialog(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (target == LanguageDialogTarget.AppDisplay) {
+                Text(
+                    text = appStringResource(AppStrings.settings_app_language_locked_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
                     YanamixSelectionRow(
                         title = option.label,
                         selected = appDisplayLanguage == option.language,
-                        enabled = true,
-                        onClick = { onAppDisplayLanguageSelected(option.language) },
+                        enabled = false,
+                        onClick = {},
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
                 }
             } else {
                 YanamixSelectionRow(
-                    title = stringResource(Res.string.settings_follow_system_language),
+                    title = appStringResource(AppStrings.settings_follow_system_language),
                     selected = selectedPlaybackCode == null,
                     onClick = { onPlaybackSelected(null) },
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -499,7 +461,7 @@ private fun formatSizeBytes(bytes: Long): String =
 private fun playbackLanguageSummary(value: String?): String =
     value?.let { code ->
         PlaybackLanguageSettings.commonLanguageOptions.firstOrNull { it.code == code }?.label ?: code
-    } ?: stringResource(Res.string.settings_follow_system_language)
+    } ?: appStringResource(AppStrings.settings_follow_system_language)
 
 private fun appDisplayLanguageSummary(value: AppDisplayLanguage): String =
     AppLanguageSettings.commonDisplayLanguageOptions.firstOrNull { it.language == value }?.label ?: value.tag
@@ -549,14 +511,14 @@ internal val SettingsHomeEntry.icon: ImageVector
 private fun aggregationSettingsSummary(content: SettingsUiState.Content): String {
     val preferences = content.crossServerRecommendationPreferences
     val enabled = if (content.aggregationEnabled) {
-        stringResource(Res.string.settings_aggregation_on)
+        appStringResource(AppStrings.settings_aggregation_on)
     } else {
-        stringResource(Res.string.settings_aggregation_off)
+        appStringResource(AppStrings.settings_aggregation_off)
     }
     val recommendation = if (preferences.automaticServerRecommendationEnabled) {
-        stringResource(Res.string.settings_auto_recommendation_on)
+        appStringResource(AppStrings.settings_auto_recommendation_on)
     } else {
-        stringResource(Res.string.settings_auto_recommendation_off)
+        appStringResource(AppStrings.settings_auto_recommendation_off)
     }
     return "$enabled · $recommendation"
 }

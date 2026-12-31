@@ -66,35 +66,12 @@ import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_add
-import me.paxton.yanamix.ui.strings.common_cancel
-import me.paxton.yanamix.ui.strings.common_delete
-import me.paxton.yanamix.ui.strings.common_save
-import me.paxton.yanamix.ui.strings.server_aggregation_manager_title
-import me.paxton.yanamix.ui.strings.server_category_manager_title
-import me.paxton.yanamix.ui.strings.server_management_add
-import me.paxton.yanamix.ui.strings.server_management_custom_icon
-import me.paxton.yanamix.ui.strings.server_management_delete_message
-import me.paxton.yanamix.ui.strings.server_management_delete_title
-import me.paxton.yanamix.ui.strings.server_management_edit
-import me.paxton.yanamix.ui.strings.server_management_edit_tags
-import me.paxton.yanamix.ui.strings.server_management_empty
-import me.paxton.yanamix.ui.strings.server_management_icon_management
-import me.paxton.yanamix.ui.strings.server_management_loading
-import me.paxton.yanamix.ui.strings.server_management_options_menu
-import me.paxton.yanamix.ui.strings.server_management_pin_to_sidebar
-import me.paxton.yanamix.ui.strings.server_management_refresh_all
-import me.paxton.yanamix.ui.strings.server_management_switch_to_background_icon
-import me.paxton.yanamix.ui.strings.server_management_switch_to_grid
-import me.paxton.yanamix.ui.strings.server_management_switch_to_leading_icon
-import me.paxton.yanamix.ui.strings.server_management_switch_to_list
-import me.paxton.yanamix.ui.strings.server_management_title
-import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // Product requirement: short server-management loads should not flash a loading indicator
 // during tab switches. This only delays the visual spinner; data loading and errors remain unchanged.
@@ -158,7 +135,7 @@ fun ServerManagementScreen(
 ) {
     when (state) {
         is ServerManagementUiState.Loading -> LoadingState(
-            message = stringResource(Res.string.server_management_loading),
+            message = appStringResource(AppStrings.server_management_loading),
             visibilityDelay = ServerManagementLoadingIndicatorDelay,
         )
         is ServerManagementUiState.Error -> ErrorState(
@@ -326,7 +303,7 @@ private fun ServerListContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(Res.string.server_management_title),
+                    text = appStringResource(AppStrings.server_management_title),
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.weight(1f),
                 )
@@ -354,7 +331,7 @@ private fun ServerListContent(
             }
 
             if (servers.isEmpty()) {
-                EmptyState(message = stringResource(Res.string.server_management_empty))
+                EmptyState(message = appStringResource(AppStrings.server_management_empty))
                 return@Column
             }
 
@@ -515,7 +492,7 @@ private fun ServerListContent(
         ) {
             Icon(
                 imageVector = Icons.Filled.Add,
-                contentDescription = stringResource(Res.string.server_management_add),
+                contentDescription = appStringResource(AppStrings.server_management_add),
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
@@ -524,22 +501,22 @@ private fun ServerListContent(
     // Delete confirmation dialog
     deleteConfirmTarget?.let { server ->
         YanamixDialog(
-            title = stringResource(Res.string.server_management_delete_title),
+            title = appStringResource(AppStrings.server_management_delete_title),
             onDismissRequest = { deleteConfirmTarget = null },
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = stringResource(Res.string.common_delete),
+                    primaryText = appStringResource(AppStrings.common_delete),
                     onPrimaryClick = {
                         onDeleteServer(server)
                         deleteConfirmTarget = null
                     },
-                    dismissText = stringResource(Res.string.common_cancel),
+                    dismissText = appStringResource(AppStrings.common_cancel),
                     onDismissClick = { deleteConfirmTarget = null },
                 )
             },
         ) {
             Text(
-                text = stringResource(Res.string.server_management_delete_message, server.name),
+                text = appStringResource(AppStrings.server_management_delete_message, server.name),
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -547,12 +524,12 @@ private fun ServerListContent(
 
     if (showAddDialog) {
         ServerLoginDialog(
-            title = stringResource(Res.string.server_management_add),
+            title = appStringResource(AppStrings.server_management_add),
             initialServerUrl = "",
             initialServerName = "",
             operation = operation,
             message = dialogMessage,
-            confirmText = stringResource(Res.string.common_add),
+            confirmText = appStringResource(AppStrings.common_add),
             onDismiss = {
                 showAddDialog = false
                 onDialogMessageCleared()
@@ -567,13 +544,13 @@ private fun ServerListContent(
 
     editTarget?.let { server ->
         ServerLoginDialog(
-            title = stringResource(Res.string.server_management_edit),
+            title = appStringResource(AppStrings.server_management_edit),
             initialServerUrl = server.baseUrl,
             initialServerName = server.name,
             initialAlternateLines = server.alternateLines,
             operation = operation,
             message = dialogMessage,
-            confirmText = stringResource(Res.string.common_save),
+            confirmText = appStringResource(AppStrings.common_save),
             onDismiss = {
                 editTarget = null
                 onDialogMessageCleared()
@@ -642,7 +619,7 @@ private fun ServerMenuButton(
         ServerIconPresentation.Background -> ServerIconPresentation.Leading
     }
 
-    val optionsMenuDescription = stringResource(Res.string.server_management_options_menu)
+    val optionsMenuDescription = appStringResource(AppStrings.server_management_options_menu)
 
     Box {
         YanamixIconButton(
@@ -659,7 +636,7 @@ private fun ServerMenuButton(
             onDismissRequest = { expanded = false },
         ) {
             YanamixDropdownMenuItem(
-                text = stringResource(Res.string.server_management_refresh_all),
+                text = appStringResource(AppStrings.server_management_refresh_all),
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Filled.Refresh,
@@ -718,8 +695,8 @@ private fun ServerMenuButton(
             )
             YanamixDropdownMenuItem(
                 text = when (displayMode) {
-                    ServerDisplayMode.List -> stringResource(Res.string.server_management_switch_to_grid)
-                    ServerDisplayMode.Grid -> stringResource(Res.string.server_management_switch_to_list)
+                    ServerDisplayMode.List -> appStringResource(AppStrings.server_management_switch_to_grid)
+                    ServerDisplayMode.Grid -> appStringResource(AppStrings.server_management_switch_to_list)
                 },
                 leadingIcon = {
                     Icon(
@@ -775,13 +752,13 @@ internal fun serverDisplayModeContentTestTag(displayMode: ServerDisplayMode): St
 @Composable
 private fun serverManagementIconStrings(): ServerManagementIconStrings =
     ServerManagementIconStrings(
-        iconManagement = stringResource(Res.string.server_management_icon_management),
-        customIcon = stringResource(Res.string.server_management_custom_icon),
-        editTags = stringResource(Res.string.server_management_edit_tags),
-        switchToLeadingIconPresentation = stringResource(Res.string.server_management_switch_to_leading_icon),
-        switchToBackgroundIconPresentation = stringResource(Res.string.server_management_switch_to_background_icon),
-        manageLibraries = stringResource(Res.string.server_category_manager_title),
-        aggregationManagement = stringResource(Res.string.server_aggregation_manager_title),
+        iconManagement = appStringResource(AppStrings.server_management_icon_management),
+        customIcon = appStringResource(AppStrings.server_management_custom_icon),
+        editTags = appStringResource(AppStrings.server_management_edit_tags),
+        switchToLeadingIconPresentation = appStringResource(AppStrings.server_management_switch_to_leading_icon),
+        switchToBackgroundIconPresentation = appStringResource(AppStrings.server_management_switch_to_background_icon),
+        manageLibraries = appStringResource(AppStrings.server_category_manager_title),
+        aggregationManagement = appStringResource(AppStrings.server_aggregation_manager_title),
     )
 
 internal data class ServerManagementIconStrings(
@@ -800,4 +777,4 @@ internal data class ServerSidebarPinStrings(
 
 @Composable
 private fun serverSidebarPinStrings(): ServerSidebarPinStrings =
-    ServerSidebarPinStrings(pinToSidebar = stringResource(Res.string.server_management_pin_to_sidebar))
+    ServerSidebarPinStrings(pinToSidebar = appStringResource(AppStrings.server_management_pin_to_sidebar))

@@ -32,12 +32,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.runBlocking
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_audio_track
-import me.paxton.yanamix.ui.strings.player_exit
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
-import org.jetbrains.compose.resources.getString
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -59,6 +55,9 @@ import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 完整 [VideoPlayerUi] 装配下的页面锁定验证：
@@ -278,7 +277,7 @@ class VideoPlayerUiPageLockTest {
     fun standaloneErrorStateExposesExitActionEvenWithoutRetry() {
         val player = ComposeCanvasFakePlayer()
         val lock = PlayerPageLockState()
-        val exitLabel = runBlocking { getString(Res.string.player_exit) }
+        val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit)
         var exitCount = 0
         runComposeUiTest {
             setContent {
@@ -309,7 +308,7 @@ class VideoPlayerUiPageLockTest {
     fun standaloneErrorStateExposesBothRetryAndExitWhenRetryProvided() {
         val player = ComposeCanvasFakePlayer()
         val lock = PlayerPageLockState()
-        val exitLabel = runBlocking { getString(Res.string.player_exit) }
+        val exitLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_exit)
         var retryCount = 0
         var exitCount = 0
         runComposeUiTest {
@@ -375,7 +374,7 @@ class VideoPlayerUiPageLockTest {
     fun staleSessionPositionTracksSeekPauseAndLoadingEventsDoNotOverwriteNewEpisodeUi() {
         val player = ComposeCanvasFakePlayer(supportsMultipleAudioTracks = true)
         val lock = PlayerPageLockState()
-        val audioTrackLabel = runBlocking { getString(Res.string.player_audio_track) }
+        val audioTrackLabel = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_audio_track)
         val ep1 = PlayerMedia(
             id = "ep1",
             title = "第一集",

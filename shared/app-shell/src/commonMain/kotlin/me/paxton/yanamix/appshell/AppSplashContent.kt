@@ -20,9 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.app_shell_splash_starting
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 internal fun SplashContent() {
@@ -63,4 +62,4 @@ internal fun SplashContent() {
 }
 
 @Composable
-private fun splashStartingLabel(): String = stringResource(Res.string.app_shell_splash_starting)
+private fun splashStartingLabel(): String = appStringResource(AppStrings.app_shell_splash_starting)

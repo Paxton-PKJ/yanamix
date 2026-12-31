@@ -2,16 +2,15 @@ package me.paxton.yanamix.videoplayer.ui
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlinx.coroutines.test.runTest
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_android_missing_video_surface
-import org.jetbrains.compose.resources.getString
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 class AndroidMissingVideoSurfaceErrorMessageTest {
     @Test
-    fun missingVideoSurfaceErrorUsesLocalizedAppText() = runTest {
+    fun missingVideoSurfaceErrorUsesLocalizedAppText() {
         assertEquals(
-            getString(Res.string.player_android_missing_video_surface),
+            resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_android_missing_video_surface),
             androidMissingVideoSurfaceErrorMessage(),
         )
     }

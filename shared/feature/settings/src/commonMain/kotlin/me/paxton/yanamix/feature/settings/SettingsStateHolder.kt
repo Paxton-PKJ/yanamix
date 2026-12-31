@@ -13,7 +13,7 @@ import me.paxton.yanamix.data.cache.CacheMaintenance
 import me.paxton.yanamix.data.cache.CacheSizeMeasurement
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.data.settings.SettingsRepository
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class SettingsStateHolder(
@@ -36,7 +36,7 @@ class SettingsStateHolder(
             diagnosticsAvailable = true,
             aggregationEnabled = settingsRepository.aggregationEnabled.value,
             crossServerRecommendationPreferences = settingsRepository.crossServerRecommendationPreferences.value,
-            appDisplayLanguage = settingsRepository.appDisplayLanguage.value,
+            appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
             preferredAudioLanguage = null,
             preferredSubtitleLanguage = null,
         )
@@ -128,20 +128,6 @@ class SettingsStateHolder(
                 val current = _state.value as? SettingsUiState.Content ?: return@collect
                 _state.value = current.copy(crossServerRecommendationPreferences = preferences)
             }
-        }
-        scope.launch {
-            settingsRepository.appDisplayLanguage.collect { language ->
-                val current = _state.value as? SettingsUiState.Content ?: return@collect
-                _state.value = current.copy(appDisplayLanguage = language)
-            }
-        }
-    }
-
-    fun selectAppDisplayLanguage(language: AppDisplayLanguage) {
-        val current = _state.value as? SettingsUiState.Content ?: return
-        _state.value = current.copy(appDisplayLanguage = language)
-        scope.launchSettingsWrite(writeErrors, LogTag, "selectAppDisplayLanguage") {
-            settingsRepository.setAppDisplayLanguage(language)
         }
     }
 

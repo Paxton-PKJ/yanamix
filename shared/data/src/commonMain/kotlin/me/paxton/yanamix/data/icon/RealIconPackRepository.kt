@@ -33,6 +33,8 @@ import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -1136,7 +1138,10 @@ class RealIconPackRepository(
         logger?.log(
             level = level,
             tag = "RealIconPackRepository",
-            message = "Icon pack diagnostic: $event; $details",
+            message = when (AppLanguageSettings.lockedDisplayLanguage) {
+                AppDisplayLanguage.SimplifiedChinese -> "图标包诊断：$event; $details"
+                else -> "Icon pack diagnostic: $event; $details"
+            },
             context = LogContext(domain = LogDomain.Image),
         )
     }

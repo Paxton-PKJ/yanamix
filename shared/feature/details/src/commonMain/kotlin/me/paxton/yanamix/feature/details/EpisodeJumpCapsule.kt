@@ -100,16 +100,8 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.details_episode_jump_capsule
-import me.paxton.yanamix.ui.strings.details_episode_jump_current
-import me.paxton.yanamix.ui.strings.details_episode_jump_current_enter_input
-import me.paxton.yanamix.ui.strings.details_episode_jump_first
-import me.paxton.yanamix.ui.strings.details_episode_jump_input
-import me.paxton.yanamix.ui.strings.details_episode_jump_item
-import me.paxton.yanamix.ui.strings.details_episode_jump_last
-import me.paxton.yanamix.ui.strings.details_episode_jump_picker
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 剧集行标题后的三分区定位胶囊：`< | 当前集数 | >`。
@@ -330,8 +322,8 @@ private fun EpisodeJumpCapsuleRow(
             onClick = onMiddleClick,
             enabled = segmentsEnabled && !showInputField,
             contentDescription = when (mode) {
-                EpisodeJumpMode.Collapsed -> stringResource(Res.string.details_episode_jump_current, currentNumber)
-                EpisodeJumpMode.Picker -> stringResource(Res.string.details_episode_jump_current_enter_input, currentNumber)
+                EpisodeJumpMode.Collapsed -> appStringResource(AppStrings.details_episode_jump_current, currentNumber)
+                EpisodeJumpMode.Picker -> appStringResource(AppStrings.details_episode_jump_current_enter_input, currentNumber)
                 EpisodeJumpMode.Input -> strings.input
             },
             testTag = middleTag,
@@ -584,7 +576,7 @@ private fun EpisodeJumpPicker(
                     val number = episodeJumpNumber(episode, index)
                     val title = episode.episodeTitle()
                     val isCentered = index == centeredIndex
-                    val itemDescription = stringResource(Res.string.details_episode_jump_item, number, title)
+                    val itemDescription = appStringResource(AppStrings.details_episode_jump_item, number, title)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -724,9 +716,9 @@ private data class EpisodeJumpStrings(
 
 @Composable
 private fun episodeJumpStrings(): EpisodeJumpStrings = EpisodeJumpStrings(
-    capsule = stringResource(Res.string.details_episode_jump_capsule),
-    first = stringResource(Res.string.details_episode_jump_first),
-    last = stringResource(Res.string.details_episode_jump_last),
-    picker = stringResource(Res.string.details_episode_jump_picker),
-    input = stringResource(Res.string.details_episode_jump_input),
+    capsule = appStringResource(AppStrings.details_episode_jump_capsule),
+    first = appStringResource(AppStrings.details_episode_jump_first),
+    last = appStringResource(AppStrings.details_episode_jump_last),
+    picker = appStringResource(AppStrings.details_episode_jump_picker),
+    input = appStringResource(AppStrings.details_episode_jump_input),
 )

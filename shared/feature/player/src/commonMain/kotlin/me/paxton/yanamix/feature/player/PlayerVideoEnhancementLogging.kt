@@ -1,20 +1,15 @@
 package me.paxton.yanamix.feature.player
 
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_log_enhancement_changed
-import me.paxton.yanamix.ui.strings.player_log_enhancement_failed
-import me.paxton.yanamix.ui.strings.player_log_enhancement_off
-import me.paxton.yanamix.ui.strings.player_log_enhancement_op
-import me.paxton.yanamix.ui.strings.player_log_enhancement_performance
-import me.paxton.yanamix.ui.strings.player_log_enhancement_quality
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
-import org.jetbrains.compose.resources.getString
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 internal const val PlayerVideoEnhancementLogTag = "VideoPlayerUi"
 
@@ -24,21 +19,22 @@ internal suspend fun logVideoEnhancementChange(
     error: Throwable? = null,
 ) {
     val appLogger = logger ?: return
+    val language = AppLanguageSettings.lockedDisplayLanguage
     withNewTrace {
         withPageScope(PlayerPageScope) {
             val label = when (mode) {
-                VideoEnhancementMode.Off -> getString(Res.string.player_log_enhancement_off)
-                VideoEnhancementMode.Performance -> getString(Res.string.player_log_enhancement_performance)
-                VideoEnhancementMode.Quality -> getString(Res.string.player_log_enhancement_quality)
+                VideoEnhancementMode.Off -> resolveAppString(language, AppStrings.player_log_enhancement_off)
+                VideoEnhancementMode.Performance -> resolveAppString(language, AppStrings.player_log_enhancement_performance)
+                VideoEnhancementMode.Quality -> resolveAppString(language, AppStrings.player_log_enhancement_quality)
             }
-            val operation = getString(Res.string.player_log_enhancement_op)
+            val operation = resolveAppString(language, AppStrings.player_log_enhancement_op)
             appLogger.log(
                 level = if (error == null) LogLevel.Info else LogLevel.Warning,
                 tag = PlayerVideoEnhancementLogTag,
                 message = if (error == null) {
-                    getString(Res.string.player_log_enhancement_changed) + ": $label"
+                    resolveAppString(language, AppStrings.player_log_enhancement_changed) + ": $label"
                 } else {
-                    getString(Res.string.player_log_enhancement_failed) + ": $label — ${error.message}"
+                    resolveAppString(language, AppStrings.player_log_enhancement_failed) + ": $label — ${error.message}"
                 },
                 cause = error,
                 context = LogContext(

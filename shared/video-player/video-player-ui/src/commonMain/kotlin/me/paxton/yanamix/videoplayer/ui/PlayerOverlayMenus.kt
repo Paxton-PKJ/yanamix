@@ -51,9 +51,6 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_danmaku
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -69,6 +66,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
@@ -318,7 +317,7 @@ internal fun DanmakuPanelButton(
     Box {
         PlayerIconButton(
             icon = playerDanmakuIcon(iconState),
-            label = stringResource(Res.string.player_danmaku),
+            label = appStringResource(AppStrings.player_danmaku),
             contentColor = contentColor,
             onClick = { onExpandedChange(!expanded) },
         )

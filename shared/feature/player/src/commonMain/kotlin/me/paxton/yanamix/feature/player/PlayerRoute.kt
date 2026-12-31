@@ -61,16 +61,8 @@ import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.state.toUiText
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.asString
-import me.paxton.yanamix.ui.strings.player_creation_failed
-import me.paxton.yanamix.ui.strings.player_exit_action
-import me.paxton.yanamix.ui.strings.player_loading
-import me.paxton.yanamix.ui.strings.player_notice_dismiss
-import me.paxton.yanamix.ui.strings.player_session_load_failed
-import org.jetbrains.compose.resources.getString
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -90,6 +82,10 @@ import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockOverlay
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 @Composable
 fun PlayerRoute(
@@ -929,7 +925,7 @@ private fun PlayerScreenshotNotice(
             IconButton(onClick = onDismiss) {
                 Icon(
                     imageVector = Icons.Filled.Close,
-                    contentDescription = stringResource(Res.string.player_notice_dismiss),
+                    contentDescription = appStringResource(AppStrings.player_notice_dismiss),
                 )
             }
         }
@@ -939,21 +935,22 @@ private fun PlayerScreenshotNotice(
 private val PlayerScreenshotNoticeMaxWidth = 480.dp
 
 @Composable
-internal fun playerLoadingMessage(): String = stringResource(Res.string.player_loading)
+internal fun playerLoadingMessage(): String = appStringResource(AppStrings.player_loading)
 
 @Composable
-internal fun playerExitActionText(): String = stringResource(Res.string.player_exit_action)
+internal fun playerExitActionText(): String = appStringResource(AppStrings.player_exit_action)
 
 private fun Throwable.playerCreationErrorUiText(): UiText =
     message?.takeIf { it.isNotBlank() }?.let(UiText::Raw)
-        ?: UiText.Resource(Res.string.player_creation_failed)
+        ?: UiText.Resource(AppStrings.player_creation_failed)
 
 private fun Throwable.playbackSessionErrorUiText(): UiText =
     message?.takeIf { it.isNotBlank() }?.let(UiText::Raw)
-        ?: UiText.Resource(Res.string.player_session_load_failed)
+        ?: UiText.Resource(AppStrings.player_session_load_failed)
 
-private suspend fun Throwable.playbackSessionErrorMessage(): String =
-    message?.takeIf { it.isNotBlank() } ?: getString(Res.string.player_session_load_failed)
+private fun Throwable.playbackSessionErrorMessage(): String =
+    message?.takeIf { it.isNotBlank() }
+        ?: resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.player_session_load_failed)
 
 private suspend fun closeQueueSafely(
     queue: PlayerPlaybackEventQueue,

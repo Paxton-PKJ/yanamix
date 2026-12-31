@@ -95,7 +95,7 @@ class DetailsHeroPlaceholderDesktopTest {
      * 因此按本标签命中的必是主按钮。
      */
     private fun primaryWatchedContentDescription(isWatched: Boolean): String =
-        when (AppLanguageSettings.defaultDisplayLanguage) {
+        when (AppLanguageSettings.lockedDisplayLanguage) {
             AppDisplayLanguage.SimplifiedChinese ->
                 if (isWatched) "已看，点击取消标记" else "标记已看"
             else -> if (isWatched) "Watched — tap to clear" else "Mark as watched"

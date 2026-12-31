@@ -28,29 +28,16 @@ import kotlin.time.Instant
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.applyPlatformLocale
-import me.paxton.yanamix.ui.strings.currentAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.common_signed_out
-import me.paxton.yanamix.ui.strings.server_card_aggregation
-import me.paxton.yanamix.ui.strings.server_card_alternate_lines
-import me.paxton.yanamix.ui.strings.server_card_last_played_days
-import me.paxton.yanamix.ui.strings.server_card_login_expired
-import me.paxton.yanamix.ui.strings.server_card_movies
-import me.paxton.yanamix.ui.strings.server_card_pinned
-import me.paxton.yanamix.ui.strings.server_card_series
-import me.paxton.yanamix.ui.strings.server_card_show_last_played
-import me.paxton.yanamix.ui.strings.server_card_show_username
-import me.paxton.yanamix.ui.strings.server_type_local
-import me.paxton.yanamix.ui.strings.server_type_unknown
-import org.jetbrains.compose.resources.getPluralString
-import org.jetbrains.compose.resources.getString
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppPluralString
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 // Product requirement: List cards share one information-column slot so every tag column aligns.
 // The existing 65% responsive cap below only compresses this preferred width on narrow layouts.
@@ -345,7 +332,7 @@ internal fun serverCardLastPlayedText(
 
 internal fun serverCardMovieCountText(
     state: ServerCardFieldState<ServerCardCollectionCounts>,
-    language: AppDisplayLanguage = currentAppDisplayLanguage(),
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String =
     (state as? ServerCardFieldState.Ready)?.value?.movieCount?.let {
         LocaleFormatters.formatInteger(it, language)
@@ -353,7 +340,7 @@ internal fun serverCardMovieCountText(
 
 internal fun serverCardSeriesCountText(
     state: ServerCardFieldState<ServerCardCollectionCounts>,
-    language: AppDisplayLanguage = currentAppDisplayLanguage(),
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String =
     (state as? ServerCardFieldState.Ready)?.value?.seriesCount?.let {
         LocaleFormatters.formatInteger(it, language)
@@ -436,26 +423,24 @@ internal data class ServerCardStatusStrings(
 @Composable
 internal fun serverCardStatusStrings(): ServerCardStatusStrings {
     val language = LocalAppDisplayLanguage.current
-    val lastPlayedDaysTemplate = stringResource(Res.string.server_card_last_played_days, "__DAYS__")
-    val localLabel = stringResource(Res.string.server_type_local)
-    val unknownLabel = stringResource(Res.string.server_type_unknown)
-    val alternateLineOne = pluralStringResource(Res.plurals.server_card_alternate_lines, 1, "__COUNT__")
-    val alternateLineOther = pluralStringResource(Res.plurals.server_card_alternate_lines, 2, "__COUNT__")
+    val localLabel = appStringResource(AppStrings.server_type_local)
+    val unknownLabel = appStringResource(AppStrings.server_type_unknown)
     return ServerCardStatusStrings(
-        aggregation = stringResource(Res.string.server_card_aggregation),
-        pinned = stringResource(Res.string.server_card_pinned),
-        showUsername = stringResource(Res.string.server_card_show_username),
-        showLastPlayed = stringResource(Res.string.server_card_show_last_played),
-        signedOut = stringResource(Res.string.common_signed_out),
-        loginExpired = stringResource(Res.string.server_card_login_expired),
+        aggregation = appStringResource(AppStrings.server_card_aggregation),
+        pinned = appStringResource(AppStrings.server_card_pinned),
+        showUsername = appStringResource(AppStrings.server_card_show_username),
+        showLastPlayed = appStringResource(AppStrings.server_card_show_last_played),
+        signedOut = appStringResource(AppStrings.common_signed_out),
+        loginExpired = appStringResource(AppStrings.server_card_login_expired),
         lastPlayedDays = { days ->
-            lastPlayedDaysTemplate.replace(
-                "__DAYS__",
+            resolveAppString(
+                language,
+                AppStrings.server_card_last_played_days,
                 LocaleFormatters.formatInteger(days.coerceAtLeast(0L), language),
             )
         },
-        movies = stringResource(Res.string.server_card_movies),
-        series = stringResource(Res.string.server_card_series),
+        movies = appStringResource(AppStrings.server_card_movies),
+        series = appStringResource(AppStrings.server_card_series),
         type = { type ->
             when (type) {
                 ServerType.Emby -> "Emby"
@@ -466,41 +451,37 @@ internal fun serverCardStatusStrings(): ServerCardStatusStrings {
             }
         },
         alternateLines = { count ->
-            (if (count == 1) alternateLineOne else alternateLineOther).replace(
-                "__COUNT__",
+            resolveAppPluralString(
+                language,
+                AppPlurals.server_card_alternate_lines,
+                count,
                 LocaleFormatters.formatInteger(count, language),
             )
         },
     )
 }
 
-internal suspend fun resolveServerCardStatusStrings(
-    language: AppDisplayLanguage? = null,
+internal fun resolveServerCardStatusStrings(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): ServerCardStatusStrings {
-    if (language != null) {
-        applyPlatformLocale(language)
-    }
-    val resolvedLanguage = language ?: currentAppDisplayLanguage()
-    val lastPlayedDaysTemplate = getString(Res.string.server_card_last_played_days, "__DAYS__")
-    val localLabel = getString(Res.string.server_type_local)
-    val unknownLabel = getString(Res.string.server_type_unknown)
-    val alternateLineOne = getPluralString(Res.plurals.server_card_alternate_lines, 1, "__COUNT__")
-    val alternateLineOther = getPluralString(Res.plurals.server_card_alternate_lines, 2, "__COUNT__")
+    val localLabel = resolveAppString(language, AppStrings.server_type_local)
+    val unknownLabel = resolveAppString(language, AppStrings.server_type_unknown)
     return ServerCardStatusStrings(
-        aggregation = getString(Res.string.server_card_aggregation),
-        pinned = getString(Res.string.server_card_pinned),
-        showUsername = getString(Res.string.server_card_show_username),
-        showLastPlayed = getString(Res.string.server_card_show_last_played),
-        signedOut = getString(Res.string.common_signed_out),
-        loginExpired = getString(Res.string.server_card_login_expired),
+        aggregation = resolveAppString(language, AppStrings.server_card_aggregation),
+        pinned = resolveAppString(language, AppStrings.server_card_pinned),
+        showUsername = resolveAppString(language, AppStrings.server_card_show_username),
+        showLastPlayed = resolveAppString(language, AppStrings.server_card_show_last_played),
+        signedOut = resolveAppString(language, AppStrings.common_signed_out),
+        loginExpired = resolveAppString(language, AppStrings.server_card_login_expired),
         lastPlayedDays = { days ->
-            lastPlayedDaysTemplate.replace(
-                "__DAYS__",
-                LocaleFormatters.formatInteger(days.coerceAtLeast(0L), resolvedLanguage),
+            resolveAppString(
+                language,
+                AppStrings.server_card_last_played_days,
+                LocaleFormatters.formatInteger(days.coerceAtLeast(0L), language),
             )
         },
-        movies = getString(Res.string.server_card_movies),
-        series = getString(Res.string.server_card_series),
+        movies = resolveAppString(language, AppStrings.server_card_movies),
+        series = resolveAppString(language, AppStrings.server_card_series),
         type = { type ->
             when (type) {
                 ServerType.Emby -> "Emby"
@@ -511,9 +492,11 @@ internal suspend fun resolveServerCardStatusStrings(
             }
         },
         alternateLines = { count ->
-            (if (count == 1) alternateLineOne else alternateLineOther).replace(
-                "__COUNT__",
-                LocaleFormatters.formatInteger(count, resolvedLanguage),
+            resolveAppPluralString(
+                language,
+                AppPlurals.server_card_alternate_lines,
+                count,
+                LocaleFormatters.formatInteger(count, language),
             )
         },
     )

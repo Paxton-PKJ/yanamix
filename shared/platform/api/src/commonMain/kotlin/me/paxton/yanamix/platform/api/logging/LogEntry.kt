@@ -76,7 +76,7 @@ data class LogEntry(
 /**
  * 日志所属**业务域**：日志标签体系的分类主轴（ADR-0048）。
  *
- * 为什么是枚举而非字符串：域标签是用户可见文本，须走 `:shared:ui:strings` 的 Compose 字符串资源（`Res.string.*`）
+ * 为什么是枚举而非字符串：域标签是用户可见文本，须走 [me.paxton.yanamix.ui.foundation.i18n.localizedAppText]
  * 本地化，故数据层只能存稳定 key、由展示层映射文案。枚举同时使词表在编译期收敛——新增取值必须显式
  * 扩充此处与展示层的 exhaustive `when`，拼写漂移不可能发生（原先 `component: String` 累积出十种
  * 混着「实现类名 / 架构层 / 业务域」三种口径的取值，正是本次规整要消除的）。
@@ -341,7 +341,7 @@ data class LogContext(
          * 只能从路径里辨认（`/api/v2/bangumi/7038678` 之类几乎不可读）。一次弹幕自动匹配会并发十余条
          * 请求，逐条展开才能判断谁是谁——请求与其业务结果虽已配对在同一子节点内，观感上仍像「对不上」。
          *
-         * 取稳定 key 而非直接写文案：用途是用户可见文本，须走 `:shared:ui:strings` 的 Compose 字符串资源（AGENTS 全局 i18n 前提），
+         * 取稳定 key 而非直接写文案：用途是用户可见文本，须走 localizedAppText（AGENTS 全局 i18n 前提），
          * 故数据层只存 key、文案在展示侧解析（与 [EXTRA_IMAGE_KIND] / 页面标识同一范式）。
          * 未写入时查看器回退到原 URL 摘要，故对既有调用点零影响。
          */

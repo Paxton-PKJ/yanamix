@@ -67,28 +67,6 @@ import me.paxton.yanamix.domain.media.Tag
 import me.paxton.yanamix.domain.media.TagRef
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_all
-import me.paxton.yanamix.ui.strings.common_display
-import me.paxton.yanamix.ui.strings.common_filter
-import me.paxton.yanamix.ui.strings.library_browser_box_sets
-import me.paxton.yanamix.ui.strings.library_browser_continue_watching
-import me.paxton.yanamix.ui.strings.library_browser_empty_all
-import me.paxton.yanamix.ui.strings.library_browser_empty_box_sets
-import me.paxton.yanamix.ui.strings.library_browser_empty_continue
-import me.paxton.yanamix.ui.strings.library_browser_empty_favorites
-import me.paxton.yanamix.ui.strings.library_browser_empty_folders
-import me.paxton.yanamix.ui.strings.library_browser_empty_genres
-import me.paxton.yanamix.ui.strings.library_browser_empty_media_list
-import me.paxton.yanamix.ui.strings.library_browser_empty_tags
-import me.paxton.yanamix.ui.strings.library_browser_favorites
-import me.paxton.yanamix.ui.strings.library_browser_folders
-import me.paxton.yanamix.ui.strings.library_browser_genres
-import me.paxton.yanamix.ui.strings.library_browser_loading
-import me.paxton.yanamix.ui.strings.library_browser_result_count
-import me.paxton.yanamix.ui.strings.library_browser_tags
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -126,6 +104,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppPluralString
 
 // 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
 // 命中本地缓存（SQLite，零网络），首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
@@ -942,30 +924,30 @@ private fun BrowserPosterCardSlot(content: @Composable () -> Unit) {
 @Composable
 private fun libraryBrowserStrings(): LibraryBrowserStrings {
     val language = LocalAppDisplayLanguage.current
-    val resultCountOne = pluralStringResource(Res.plurals.library_browser_result_count, 1, "__COUNT__")
-    val resultCountOther = pluralStringResource(Res.plurals.library_browser_result_count, 2, "__COUNT__")
     return LibraryBrowserStrings(
-        loading = stringResource(Res.string.library_browser_loading),
-        all = stringResource(Res.string.common_all),
-        continueWatching = stringResource(Res.string.library_browser_continue_watching),
-        favorites = stringResource(Res.string.library_browser_favorites),
-        genres = stringResource(Res.string.library_browser_genres),
-        tags = stringResource(Res.string.library_browser_tags),
-        boxSets = stringResource(Res.string.library_browser_box_sets),
-        folders = stringResource(Res.string.library_browser_folders),
-        emptyAll = stringResource(Res.string.library_browser_empty_all),
-        emptyContinue = stringResource(Res.string.library_browser_empty_continue),
-        emptyFavorites = stringResource(Res.string.library_browser_empty_favorites),
-        emptyGenres = stringResource(Res.string.library_browser_empty_genres),
-        emptyTags = stringResource(Res.string.library_browser_empty_tags),
-        emptyBoxSets = stringResource(Res.string.library_browser_empty_box_sets),
-        emptyFolders = stringResource(Res.string.library_browser_empty_folders),
-        emptyMediaList = stringResource(Res.string.library_browser_empty_media_list),
-        filter = stringResource(Res.string.common_filter),
-        display = stringResource(Res.string.common_display),
+        loading = appStringResource(AppStrings.library_browser_loading),
+        all = appStringResource(AppStrings.common_all),
+        continueWatching = appStringResource(AppStrings.library_browser_continue_watching),
+        favorites = appStringResource(AppStrings.library_browser_favorites),
+        genres = appStringResource(AppStrings.library_browser_genres),
+        tags = appStringResource(AppStrings.library_browser_tags),
+        boxSets = appStringResource(AppStrings.library_browser_box_sets),
+        folders = appStringResource(AppStrings.library_browser_folders),
+        emptyAll = appStringResource(AppStrings.library_browser_empty_all),
+        emptyContinue = appStringResource(AppStrings.library_browser_empty_continue),
+        emptyFavorites = appStringResource(AppStrings.library_browser_empty_favorites),
+        emptyGenres = appStringResource(AppStrings.library_browser_empty_genres),
+        emptyTags = appStringResource(AppStrings.library_browser_empty_tags),
+        emptyBoxSets = appStringResource(AppStrings.library_browser_empty_box_sets),
+        emptyFolders = appStringResource(AppStrings.library_browser_empty_folders),
+        emptyMediaList = appStringResource(AppStrings.library_browser_empty_media_list),
+        filter = appStringResource(AppStrings.common_filter),
+        display = appStringResource(AppStrings.common_display),
         resultCountFormatter = { count ->
-            (if (count == 1) resultCountOne else resultCountOther).replace(
-                "__COUNT__",
+            resolveAppPluralString(
+                language,
+                AppPlurals.library_browser_result_count,
+                count,
                 LocaleFormatters.formatInteger(count, language),
             )
         },

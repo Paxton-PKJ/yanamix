@@ -50,31 +50,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.log_viewer_collapse
-import me.paxton.yanamix.ui.strings.log_viewer_entry_count
-import me.paxton.yanamix.ui.strings.log_viewer_expand
-import me.paxton.yanamix.ui.strings.log_viewer_level_debug
-import me.paxton.yanamix.ui.strings.log_viewer_level_error
-import me.paxton.yanamix.ui.strings.log_viewer_level_info
-import me.paxton.yanamix.ui.strings.log_viewer_level_verbose
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_all_levels
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_all_modules
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_clear_search
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_count_summary
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_empty_filtered
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_empty_none
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_level_fatal
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_level_trace
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_level_warn
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_search_placeholder
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_session_chip
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_session_init
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_session_playback
-import me.paxton.yanamix.ui.strings.log_viewer_mpv_session_stats
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogEntry
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevel
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appPluralStringResource
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * mpv 后端日志视图。
@@ -156,11 +137,11 @@ fun MpvLogViewerScreen(
                         Text(
                             // 两种空态语义不同，必须分开：一个是「还没开始播放」（正常，等着即可），
                             // 另一个是「有日志但被筛掉了」（用户需要知道该放宽筛选，否则会误以为没采集到）。
-                            text = stringResource(
+                            text = appStringResource(
                                 if (state.totalCount == 0) {
-                                    Res.string.log_viewer_mpv_empty_none
+                                    AppStrings.log_viewer_mpv_empty_none
                                 } else {
-                                    Res.string.log_viewer_mpv_empty_filtered
+                                    AppStrings.log_viewer_mpv_empty_filtered
                                 },
                             ),
                             style = MaterialTheme.typography.bodyLarge,
@@ -233,7 +214,7 @@ private fun MpvLogFilterBar(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = stringResource(Res.string.log_viewer_mpv_count_summary, state.totalCount, state.matchedCount),
+            text = appStringResource(AppStrings.log_viewer_mpv_count_summary, state.totalCount, state.matchedCount),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -251,7 +232,7 @@ private fun MpvLogFilterBar(
                     IconButton(onClick = { onQueryChange("") }) {
                         Icon(
                             imageVector = Icons.Default.Clear,
-                            contentDescription = stringResource(Res.string.log_viewer_mpv_clear_search),
+                            contentDescription = appStringResource(AppStrings.log_viewer_mpv_clear_search),
                         )
                     }
                 }
@@ -260,7 +241,7 @@ private fun MpvLogFilterBar(
             },
             placeholder = {
                 Text(
-                    text = stringResource(Res.string.log_viewer_mpv_search_placeholder),
+                    text = appStringResource(AppStrings.log_viewer_mpv_search_placeholder),
                 )
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -278,7 +259,7 @@ private fun MpvLogFilterBar(
             FilterChip(
                 selected = state.filter.minLevel == null,
                 onClick = { onMinLevelSelected(null) },
-                label = { Text(stringResource(Res.string.log_viewer_mpv_all_levels)) },
+                label = { Text(appStringResource(AppStrings.log_viewer_mpv_all_levels)) },
             )
             // 倒序展示（Fatal 在前）：严重的在左手边，与"先看错误"的排查顺序一致。
             MpvLogLevel.entries.reversed().forEach { level ->
@@ -303,7 +284,7 @@ private fun MpvLogFilterBar(
                 FilterChip(
                     selected = state.filter.modules.isEmpty(),
                     onClick = onClearModuleSelection,
-                    label = { Text(stringResource(Res.string.log_viewer_mpv_all_modules)) },
+                    label = { Text(appStringResource(AppStrings.log_viewer_mpv_all_modules)) },
                 )
                 state.availableModules.forEach { facet ->
                     FilterChip(
@@ -352,8 +333,8 @@ private fun MpvSessionCard(
                         } else {
                             Icons.AutoMirrored.Filled.KeyboardArrowRight
                         },
-                        contentDescription = stringResource(
-                            if (expanded) Res.string.log_viewer_collapse else Res.string.log_viewer_expand,
+                        contentDescription = appStringResource(
+                            if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
                         ),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
@@ -383,7 +364,7 @@ private fun MpvSessionCard(
                 ) {
                     // 首位 chip 用 primary，与应用日志的「页面归属」同色位：两者都回答「这是哪儿的日志」。
                     TintedChip(
-                        text = stringResource(Res.string.log_viewer_mpv_session_chip, node.sessionId),
+                        text = appStringResource(AppStrings.log_viewer_mpv_session_chip, node.sessionId),
                         color = MaterialTheme.colorScheme.primary,
                     )
                     // 最高等级只在值得注意时才挂 chip：正常播放整屏都是 Info/Verbose，逐节点挂一个
@@ -392,10 +373,10 @@ private fun MpvSessionCard(
                         TintedChip(text = node.maxLevel.label, color = node.maxLevel.color)
                     }
                     SubtleLabel(
-                        stringResource(
-                            Res.string.log_viewer_mpv_session_stats,
-                            node.modules.size,
-                            node.entryCount,
+                        appStringResource(
+                            AppStrings.mpv_session_summary,
+                            appPluralStringResource(AppPlurals.mpv_module_count, node.modules.size, node.modules.size),
+                            appPluralStringResource(AppPlurals.log_entry_count, node.entryCount, node.entryCount),
                         ),
                     )
                 }
@@ -450,8 +431,8 @@ private fun MpvModuleCard(
                     } else {
                         Icons.AutoMirrored.Filled.KeyboardArrowRight
                     },
-                    contentDescription = stringResource(
-                        if (expanded) Res.string.log_viewer_collapse else Res.string.log_viewer_expand,
+                    contentDescription = appStringResource(
+                        if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
                     ),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
@@ -473,7 +454,7 @@ private fun MpvModuleCard(
                     modifier = Modifier.weight(1f),
                 )
                 SubtleLabel(
-                    stringResource(Res.string.log_viewer_entry_count, node.entries.size),
+                    appPluralStringResource(AppPlurals.log_entry_count, node.entries.size, node.entries.size),
                 )
             }
 
@@ -522,9 +503,9 @@ private fun MpvLogRow(entry: MpvLogEntry, modifier: Modifier = Modifier) {
 @Composable
 private fun MpvSessionNode.sessionTitle(): String = label
     ?: if (sessionId == 0L) {
-        stringResource(Res.string.log_viewer_mpv_session_init)
+        appStringResource(AppStrings.log_viewer_mpv_session_init)
     } else {
-        stringResource(Res.string.log_viewer_mpv_session_playback, sessionId)
+        appStringResource(AppStrings.log_viewer_mpv_session_playback, sessionId)
     }
 
 /**
@@ -536,13 +517,13 @@ private fun MpvSessionNode.sessionTitle(): String = label
  */
 private val MpvLogLevel.label: String
     @Composable get() = when (this) {
-        MpvLogLevel.Trace -> stringResource(Res.string.log_viewer_mpv_level_trace)
-        MpvLogLevel.Debug -> stringResource(Res.string.log_viewer_level_debug)
-        MpvLogLevel.Verbose -> stringResource(Res.string.log_viewer_level_verbose)
-        MpvLogLevel.Info -> stringResource(Res.string.log_viewer_level_info)
-        MpvLogLevel.Warn -> stringResource(Res.string.log_viewer_mpv_level_warn)
-        MpvLogLevel.Error -> stringResource(Res.string.log_viewer_level_error)
-        MpvLogLevel.Fatal -> stringResource(Res.string.log_viewer_mpv_level_fatal)
+        MpvLogLevel.Trace -> appStringResource(AppStrings.log_viewer_mpv_level_trace)
+        MpvLogLevel.Debug -> appStringResource(AppStrings.log_viewer_level_debug)
+        MpvLogLevel.Verbose -> appStringResource(AppStrings.log_viewer_level_verbose)
+        MpvLogLevel.Info -> appStringResource(AppStrings.log_viewer_level_info)
+        MpvLogLevel.Warn -> appStringResource(AppStrings.log_viewer_mpv_level_warn)
+        MpvLogLevel.Error -> appStringResource(AppStrings.log_viewer_level_error)
+        MpvLogLevel.Fatal -> appStringResource(AppStrings.log_viewer_mpv_level_fatal)
     }
 
 /** 等级配色：与应用日志侧同一套色位口径（详细=中性、警告=橙、错误=error），使两个源的等级点可互读。 */

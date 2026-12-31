@@ -160,6 +160,6 @@ class AggregateHistoryPartitionHeaderDesktopTest {
     )
 
     private fun localized(chinese: String, english: String): String =
-        if (AppLanguageSettings.defaultDisplayLanguage == AppDisplayLanguage.SimplifiedChinese) chinese else english
+        if (AppLanguageSettings.lockedDisplayLanguage == AppDisplayLanguage.SimplifiedChinese) chinese else english
 
 }

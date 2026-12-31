@@ -38,7 +38,7 @@ import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
-import me.paxton.yanamix.ui.strings.ProvideAppLocale
+import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
@@ -226,7 +226,7 @@ class DetailsActionsAndTrackPickerDesktopTest {
             subtitles = listOf(PlayerSubtitleTrack(id = "sub-1", displayName = "English (SRT)")),
         )
         composeRule.setContent {
-            ProvideAppLocale(AppDisplayLanguage.SimplifiedChinese) {
+            ProvideAppDisplayLanguage(AppDisplayLanguage.SimplifiedChinese) {
                 MaterialTheme(colorScheme = DarkColorScheme) {
                     Surface(modifier = Modifier.width(360.dp).padding(16.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

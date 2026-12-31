@@ -53,12 +53,8 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.details_episode_favorite
-import me.paxton.yanamix.ui.strings.details_episode_favorited
-import me.paxton.yanamix.ui.strings.details_episode_mark_watched
-import me.paxton.yanamix.ui.strings.details_episode_watched
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 internal fun EpisodeCard(
@@ -122,8 +118,8 @@ internal fun EpisodeCard(
                 DetailsCardCornerButton(
                     onClick = onToggleFavorite,
                     focusReturnRequester = cardFocusRequester,
-                    contentDescription = stringResource(
-                        if (episode.isFavorite) Res.string.details_episode_favorited else Res.string.details_episode_favorite,
+                    contentDescription = appStringResource(
+                        if (episode.isFavorite) AppStrings.details_episode_favorited else AppStrings.details_episode_favorite,
                     ),
                     icon = if (episode.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     tint = if (episode.isFavorite) Color(0xFFE53935) else Color.White,
@@ -132,8 +128,8 @@ internal fun EpisodeCard(
                 DetailsCardCornerButton(
                     onClick = onToggleWatched,
                     focusReturnRequester = cardFocusRequester,
-                    contentDescription = stringResource(
-                        if (watched) Res.string.details_episode_watched else Res.string.details_episode_mark_watched,
+                    contentDescription = appStringResource(
+                        if (watched) AppStrings.details_episode_watched else AppStrings.details_episode_mark_watched,
                     ),
                     icon = if (watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
                     tint = if (watched) MaterialTheme.colorScheme.primary else Color.White,

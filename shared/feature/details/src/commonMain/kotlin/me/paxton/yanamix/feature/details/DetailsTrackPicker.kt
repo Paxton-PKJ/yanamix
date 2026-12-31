@@ -48,19 +48,12 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.details_track_audio
-import me.paxton.yanamix.ui.strings.details_track_default
-import me.paxton.yanamix.ui.strings.details_track_off
-import me.paxton.yanamix.ui.strings.details_track_segment_format
-import me.paxton.yanamix.ui.strings.details_track_subtitle
-import me.paxton.yanamix.ui.strings.details_track_unavailable
-import me.paxton.yanamix.ui.strings.details_track_version
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 import me.paxton.yanamix.ui.mediaselect.versionTags
 import me.paxton.yanamix.ui.mediaselect.versionTitle
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 选轨胶囊 / 版本标签底色的主题着色浓度：从中性 surface 向 secondaryContainer 插值的比例
@@ -135,11 +128,11 @@ internal fun TrackSegmentedPicker(
         )
     } ?: emptyList()
 
-    val versionLabel = stringResource(Res.string.details_track_version)
-    val audioLabel = stringResource(Res.string.details_track_audio)
-    val subtitleLabel = stringResource(Res.string.details_track_subtitle)
-    val defaultLabel = stringResource(Res.string.details_track_default)
-    val offLabel = stringResource(Res.string.details_track_off)
+    val versionLabel = appStringResource(AppStrings.details_track_version)
+    val audioLabel = appStringResource(AppStrings.details_track_audio)
+    val subtitleLabel = appStringResource(AppStrings.details_track_subtitle)
+    val defaultLabel = appStringResource(AppStrings.details_track_default)
+    val offLabel = appStringResource(AppStrings.details_track_off)
     val readySegmentCount = (if (sources.isNotEmpty() && selectedSource != null) 1 else 0) +
         (if (audioOptions.isNotEmpty()) 1 else 0) +
         (if (subtitleOptions.isNotEmpty()) 1 else 0)
@@ -224,7 +217,7 @@ internal fun TrackSegmentedPicker(
     // 保持三段结构不变，让 Loading→Ready 在同一 Row 内就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
     // CachedPreview 走真实分段是本轮的要点：缓存已经知道版本 / 音轨 / 字幕是什么，
     // 画占位等于把已知信息藏起来，用户仍旧对着三段转圈。
-    val unavailableLabel = stringResource(Res.string.details_track_unavailable)
+    val unavailableLabel = appStringResource(AppStrings.details_track_unavailable)
     val segments: List<@Composable RowScope.() -> Unit> = when (phase) {
         CapsulePhase.Ready, CapsulePhase.CachedPreview -> readySegments
         else -> listOf(versionLabel, audioLabel, subtitleLabel).map { label ->

@@ -33,20 +33,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.about_app_name
-import me.paxton.yanamix.ui.strings.about_app_version
-import me.paxton.yanamix.ui.strings.about_license_section
-import me.paxton.yanamix.ui.strings.about_licenses_entry
-import me.paxton.yanamix.ui.strings.about_licenses_entry_summary
-import me.paxton.yanamix.ui.strings.about_media_data_source
-import me.paxton.yanamix.ui.strings.about_platform
-import me.paxton.yanamix.ui.strings.about_player_backend
-import me.paxton.yanamix.ui.strings.about_tagline
-import me.paxton.yanamix.ui.strings.about_tech_stack_body
-import me.paxton.yanamix.ui.strings.about_tech_stack_section
-import me.paxton.yanamix.ui.strings.about_version_section
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 「关于」子页。四段：
@@ -237,16 +225,16 @@ internal data class AboutStrings(
 
 @Composable
 internal fun aboutStrings(): AboutStrings = AboutStrings(
-    appName = stringResource(Res.string.about_app_name),
-    tagline = stringResource(Res.string.about_tagline),
-    versionSection = stringResource(Res.string.about_version_section),
-    appVersion = stringResource(Res.string.about_app_version),
-    platform = stringResource(Res.string.about_platform),
-    playerBackend = stringResource(Res.string.about_player_backend),
-    mediaDataSource = stringResource(Res.string.about_media_data_source),
-    techStackSection = stringResource(Res.string.about_tech_stack_section),
-    techStackBody = stringResource(Res.string.about_tech_stack_body),
-    licenseSection = stringResource(Res.string.about_license_section),
-    licensesEntry = stringResource(Res.string.about_licenses_entry),
-    licensesEntrySummary = stringResource(Res.string.about_licenses_entry_summary),
+    appName = appStringResource(AppStrings.about_app_name),
+    tagline = appStringResource(AppStrings.about_tagline),
+    versionSection = appStringResource(AppStrings.about_version_section),
+    appVersion = appStringResource(AppStrings.about_app_version),
+    platform = appStringResource(AppStrings.about_platform),
+    playerBackend = appStringResource(AppStrings.about_player_backend),
+    mediaDataSource = appStringResource(AppStrings.about_media_data_source),
+    techStackSection = appStringResource(AppStrings.about_tech_stack_section),
+    techStackBody = appStringResource(AppStrings.about_tech_stack_body),
+    licenseSection = appStringResource(AppStrings.about_license_section),
+    licensesEntry = appStringResource(AppStrings.about_licenses_entry),
+    licensesEntrySummary = appStringResource(AppStrings.about_licenses_entry_summary),
 )

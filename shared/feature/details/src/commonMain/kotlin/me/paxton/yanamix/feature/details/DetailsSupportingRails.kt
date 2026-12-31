@@ -63,31 +63,18 @@ import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.details_chapter_fallback_title
-import me.paxton.yanamix.ui.strings.details_chapter_no_image
-import me.paxton.yanamix.ui.strings.details_chapter_section_title
-import me.paxton.yanamix.ui.strings.details_credit_actor
-import me.paxton.yanamix.ui.strings.details_credit_director
-import me.paxton.yanamix.ui.strings.details_credit_guest_star
-import me.paxton.yanamix.ui.strings.details_credit_no_image
-import me.paxton.yanamix.ui.strings.details_credit_producer
-import me.paxton.yanamix.ui.strings.details_credit_writer
-import me.paxton.yanamix.ui.strings.details_season_favorite
-import me.paxton.yanamix.ui.strings.details_season_favorited
-import me.paxton.yanamix.ui.strings.details_season_mark_watched
-import me.paxton.yanamix.ui.strings.details_season_unplayed_count
-import me.paxton.yanamix.ui.strings.details_season_watched
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.appPluralStringResource
 
 @Composable
 private fun String.toCreditCategoryLabel(): String = when (this) {
-    "Actor" -> stringResource(Res.string.details_credit_actor)
-    "Director" -> stringResource(Res.string.details_credit_director)
-    "Writer" -> stringResource(Res.string.details_credit_writer)
-    "Producer" -> stringResource(Res.string.details_credit_producer)
-    "GuestStar" -> stringResource(Res.string.details_credit_guest_star)
+    "Actor" -> appStringResource(AppStrings.details_credit_actor)
+    "Director" -> appStringResource(AppStrings.details_credit_director)
+    "Writer" -> appStringResource(AppStrings.details_credit_writer)
+    "Producer" -> appStringResource(AppStrings.details_credit_producer)
+    "GuestStar" -> appStringResource(AppStrings.details_credit_guest_star)
     else -> this
 }
 
@@ -120,7 +107,7 @@ private fun ChapterCard(
     onClick: () -> Unit,
 ) {
     val title = chapter.title?.takeIf { it.isNotBlank() }
-        ?: stringResource(Res.string.details_chapter_fallback_title, index + 1)
+        ?: appStringResource(AppStrings.details_chapter_fallback_title, index + 1)
     YanamixHighlightableCard(
         onClick = onClick,
         modifier = Modifier.width(200.dp),
@@ -167,7 +154,7 @@ private fun ChapterCard(
                     // 无章节图：居中渲染「无图」图标占位，明确表示该章节无缩略图（不留空白格）。
                     Icon(
                         imageVector = Icons.Filled.ImageNotSupported,
-                        contentDescription = stringResource(Res.string.details_chapter_no_image),
+                        contentDescription = appStringResource(AppStrings.details_chapter_no_image),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(iconSizeLarge),
                     )
@@ -266,7 +253,7 @@ private fun CreditCard(
                     )
                 } else {
                     Text(
-                        text = stringResource(Res.string.details_credit_no_image),
+                        text = appStringResource(AppStrings.details_credit_no_image),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -407,8 +394,8 @@ private fun SeasonCard(
                 DetailsCardCornerButton(
                     onClick = onToggleFavorite,
                     focusReturnRequester = cardFocusRequester,
-                    contentDescription = stringResource(
-                        if (season.isFavorite) Res.string.details_season_favorited else Res.string.details_season_favorite,
+                    contentDescription = appStringResource(
+                        if (season.isFavorite) AppStrings.details_season_favorited else AppStrings.details_season_favorite,
                         season.title,
                     ),
                     icon = if (season.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -418,8 +405,8 @@ private fun SeasonCard(
                 DetailsCardCornerButton(
                     onClick = onToggleWatched,
                     focusReturnRequester = cardFocusRequester,
-                    contentDescription = stringResource(
-                        if (watched) Res.string.details_season_watched else Res.string.details_season_mark_watched,
+                    contentDescription = appStringResource(
+                        if (watched) AppStrings.details_season_watched else AppStrings.details_season_mark_watched,
                         season.title,
                     ),
                     icon = if (watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
@@ -432,8 +419,8 @@ private fun SeasonCard(
                 if (explicitlyUnwatched && unplayedCount != null && unplayedCount > 0) {
                     SeasonUnplayedCountBadge(
                         count = unplayedCount,
-                        contentDescription = pluralStringResource(
-                            Res.plurals.details_season_unplayed_count,
+                        contentDescription = appPluralStringResource(
+                            AppPlurals.details_season_unplayed_count,
                             unplayedCount,
                             unplayedCount,
                         ),

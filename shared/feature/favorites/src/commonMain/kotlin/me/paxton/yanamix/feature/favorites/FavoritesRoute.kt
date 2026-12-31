@@ -78,39 +78,6 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_all
-import me.paxton.yanamix.ui.strings.common_any
-import me.paxton.yanamix.ui.strings.common_confirm
-import me.paxton.yanamix.ui.strings.common_display_style
-import me.paxton.yanamix.ui.strings.common_episode_count
-import me.paxton.yanamix.ui.strings.common_filter
-import me.paxton.yanamix.ui.strings.common_filter_decades
-import me.paxton.yanamix.ui.strings.common_filter_official_rating
-import me.paxton.yanamix.ui.strings.common_filter_playback_status
-import me.paxton.yanamix.ui.strings.common_filter_tags
-import me.paxton.yanamix.ui.strings.common_filter_type
-import me.paxton.yanamix.ui.strings.common_filter_years
-import me.paxton.yanamix.ui.strings.common_in_progress
-import me.paxton.yanamix.ui.strings.common_media_actors
-import me.paxton.yanamix.ui.strings.common_media_episodes
-import me.paxton.yanamix.ui.strings.common_media_movies
-import me.paxton.yanamix.ui.strings.common_media_seasons
-import me.paxton.yanamix.ui.strings.common_media_series
-import me.paxton.yanamix.ui.strings.common_ongoing_present
-import me.paxton.yanamix.ui.strings.common_reset_defaults
-import me.paxton.yanamix.ui.strings.common_style_backdrop_cards
-import me.paxton.yanamix.ui.strings.common_style_banner_cards
-import me.paxton.yanamix.ui.strings.common_style_list
-import me.paxton.yanamix.ui.strings.common_style_poster_grid
-import me.paxton.yanamix.ui.strings.common_unwatched
-import me.paxton.yanamix.ui.strings.common_watched
-import me.paxton.yanamix.ui.strings.favorites_empty
-import me.paxton.yanamix.ui.strings.favorites_loading
-import me.paxton.yanamix.ui.strings.favorites_title
-import me.paxton.yanamix.ui.strings.library_browser_result_count
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -154,6 +121,11 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppPluralString
 
 // 进页面时缓存命中的加载态抑制（ADR-0054，沿用 LibraryBrowserScreen 的同名常量与同一数值）：
 // Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部命中本地缓存（SQLite，零网络），
@@ -1473,42 +1445,39 @@ private fun BoxScope.posterBadges(result: SearchResult) {
 
 @Composable
 internal fun favoritesStrings(): FavoritesStrings {
-    val resultCountOne = pluralStringResource(Res.plurals.library_browser_result_count, 1, "__COUNT__")
-    val resultCountOther = pluralStringResource(Res.plurals.library_browser_result_count, 2, "__COUNT__")
-    val episodeCountOne = pluralStringResource(Res.plurals.common_episode_count, 1, "__COUNT__")
-    val episodeCountOther = pluralStringResource(Res.plurals.common_episode_count, 2, "__COUNT__")
+    val language = LocalAppDisplayLanguage.current
     return FavoritesStrings(
-        title = stringResource(Res.string.favorites_title),
-        loading = stringResource(Res.string.favorites_loading),
-        empty = stringResource(Res.string.favorites_empty),
-        filter = stringResource(Res.string.common_filter),
-        display = stringResource(Res.string.common_display_style),
-        confirm = stringResource(Res.string.common_confirm),
-        resetDefaults = stringResource(Res.string.common_reset_defaults),
-        type = stringResource(Res.string.common_filter_type),
-        tags = stringResource(Res.string.common_filter_tags),
-        years = stringResource(Res.string.common_filter_years),
-        decades = stringResource(Res.string.common_filter_decades),
-        officialRating = stringResource(Res.string.common_filter_official_rating),
-        playbackStatus = stringResource(Res.string.common_filter_playback_status),
-        watched = stringResource(Res.string.common_watched),
-        ongoingPresent = stringResource(Res.string.common_ongoing_present),
-        resultCount = { count -> (if (count == 1) resultCountOne else resultCountOther).replace("__COUNT__", count.toString()) },
-        episodeCountFormatter = { count -> (if (count == 1) episodeCountOne else episodeCountOther).replace("__COUNT__", count.toString()) },
-        tabMovies = stringResource(Res.string.common_media_movies),
-        tabSeries = stringResource(Res.string.common_media_series),
-        tabActors = stringResource(Res.string.common_media_actors),
-        tabEpisodes = stringResource(Res.string.common_media_episodes),
-        tabSeasons = stringResource(Res.string.common_media_seasons),
-        styleList = stringResource(Res.string.common_style_list),
-        stylePosterGrid = stringResource(Res.string.common_style_poster_grid),
-        styleBackdropCards = stringResource(Res.string.common_style_backdrop_cards),
-        styleBannerCards = stringResource(Res.string.common_style_banner_cards),
-        playbackAll = stringResource(Res.string.common_all),
-        playbackUnwatched = stringResource(Res.string.common_unwatched),
-        playbackInProgress = stringResource(Res.string.common_in_progress),
-        playbackWatched = stringResource(Res.string.common_watched),
-        playbackAny = stringResource(Res.string.common_any),
+        title = appStringResource(AppStrings.favorites_title),
+        loading = appStringResource(AppStrings.favorites_loading),
+        empty = appStringResource(AppStrings.favorites_empty),
+        filter = appStringResource(AppStrings.common_filter),
+        display = appStringResource(AppStrings.common_display_style),
+        confirm = appStringResource(AppStrings.common_confirm),
+        resetDefaults = appStringResource(AppStrings.common_reset_defaults),
+        type = appStringResource(AppStrings.common_filter_type),
+        tags = appStringResource(AppStrings.common_filter_tags),
+        years = appStringResource(AppStrings.common_filter_years),
+        decades = appStringResource(AppStrings.common_filter_decades),
+        officialRating = appStringResource(AppStrings.common_filter_official_rating),
+        playbackStatus = appStringResource(AppStrings.common_filter_playback_status),
+        watched = appStringResource(AppStrings.common_watched),
+        ongoingPresent = appStringResource(AppStrings.common_ongoing_present),
+        resultCount = { count -> resolveAppPluralString(language, AppPlurals.library_browser_result_count, count, count) },
+        episodeCountFormatter = { count -> resolveAppPluralString(language, AppPlurals.common_episode_count, count, count) },
+        tabMovies = appStringResource(AppStrings.common_media_movies),
+        tabSeries = appStringResource(AppStrings.common_media_series),
+        tabActors = appStringResource(AppStrings.common_media_actors),
+        tabEpisodes = appStringResource(AppStrings.common_media_episodes),
+        tabSeasons = appStringResource(AppStrings.common_media_seasons),
+        styleList = appStringResource(AppStrings.common_style_list),
+        stylePosterGrid = appStringResource(AppStrings.common_style_poster_grid),
+        styleBackdropCards = appStringResource(AppStrings.common_style_backdrop_cards),
+        styleBannerCards = appStringResource(AppStrings.common_style_banner_cards),
+        playbackAll = appStringResource(AppStrings.common_all),
+        playbackUnwatched = appStringResource(AppStrings.common_unwatched),
+        playbackInProgress = appStringResource(AppStrings.common_in_progress),
+        playbackWatched = appStringResource(AppStrings.common_watched),
+        playbackAny = appStringResource(AppStrings.common_any),
     )
 }
 

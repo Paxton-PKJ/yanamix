@@ -63,43 +63,11 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.details_media_info_field_aspect_ratio
-import me.paxton.yanamix.ui.strings.details_media_info_field_bit_depth
-import me.paxton.yanamix.ui.strings.details_media_info_field_bitrate
-import me.paxton.yanamix.ui.strings.details_media_info_field_channel_layout
-import me.paxton.yanamix.ui.strings.details_media_info_field_channels
-import me.paxton.yanamix.ui.strings.details_media_info_field_codec
-import me.paxton.yanamix.ui.strings.details_media_info_field_color_primaries
-import me.paxton.yanamix.ui.strings.details_media_info_field_color_space
-import me.paxton.yanamix.ui.strings.details_media_info_field_color_transfer
-import me.paxton.yanamix.ui.strings.details_media_info_field_default
-import me.paxton.yanamix.ui.strings.details_media_info_field_external
-import me.paxton.yanamix.ui.strings.details_media_info_field_forced
-import me.paxton.yanamix.ui.strings.details_media_info_field_frame_rate
-import me.paxton.yanamix.ui.strings.details_media_info_field_is_avc
-import me.paxton.yanamix.ui.strings.details_media_info_field_is_interlaced
-import me.paxton.yanamix.ui.strings.details_media_info_field_label
-import me.paxton.yanamix.ui.strings.details_media_info_field_language
-import me.paxton.yanamix.ui.strings.details_media_info_field_level
-import me.paxton.yanamix.ui.strings.details_media_info_field_name
-import me.paxton.yanamix.ui.strings.details_media_info_field_pixel_format
-import me.paxton.yanamix.ui.strings.details_media_info_field_profile
-import me.paxton.yanamix.ui.strings.details_media_info_field_ref_frames
-import me.paxton.yanamix.ui.strings.details_media_info_field_resolution
-import me.paxton.yanamix.ui.strings.details_media_info_field_sample_rate
-import me.paxton.yanamix.ui.strings.details_media_info_field_title
-import me.paxton.yanamix.ui.strings.details_media_info_field_video_range
-import me.paxton.yanamix.ui.strings.details_media_info_field_video_range_type
-import me.paxton.yanamix.ui.strings.details_media_info_title
-import me.paxton.yanamix.ui.strings.details_media_info_track_audio
-import me.paxton.yanamix.ui.strings.details_media_info_track_subtitle
-import me.paxton.yanamix.ui.strings.details_media_info_track_video
-import me.paxton.yanamix.ui.strings.details_media_info_value_yes
 import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.ui.mediaselect.versionTitle
-import org.jetbrains.compose.resources.StringResource
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.AppStringKey
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 媒体信息栏：列出选轨器中的全部版本。当前选中版本置顶，其余保持原相对顺序。
@@ -117,7 +85,7 @@ internal fun MediaInfoSection(
     val orderedSources = orderedMediaInfoSources(sources, selectedSourceId)
     if (orderedSources.isEmpty()) return
 
-    SectionTitle(stringResource(Res.string.details_media_info_title), modifier = titleModifier)
+    SectionTitle(appStringResource(AppStrings.details_media_info_title), modifier = titleModifier)
     Spacer(Modifier.height(spacingS))
 
     val language = LocalAppDisplayLanguage.current
@@ -190,17 +158,17 @@ private data class TrackInfoCard(
     val key: String,
     val type: TrackInfoCardType,
     val header: String,
-    val fields: List<Pair<StringResource, String>>,
+    val fields: List<Pair<AppStringKey, String>>,
 )
 
 @Composable
 private fun buildTrackCards(
     source: MediaSourceInfo,
 ): List<TrackInfoCard> {
-    val videoPrefix = stringResource(Res.string.details_media_info_track_video)
-    val audioPrefix = stringResource(Res.string.details_media_info_track_audio)
-    val subtitlePrefix = stringResource(Res.string.details_media_info_track_subtitle)
-    val yesLabel = stringResource(Res.string.details_media_info_value_yes)
+    val videoPrefix = appStringResource(AppStrings.details_media_info_track_video)
+    val audioPrefix = appStringResource(AppStrings.details_media_info_track_audio)
+    val subtitlePrefix = appStringResource(AppStrings.details_media_info_track_subtitle)
+    val yesLabel = appStringResource(AppStrings.details_media_info_value_yes)
     return buildList {
         source.tracks.video.forEachIndexed { index, track ->
             add(
@@ -209,28 +177,28 @@ private fun buildTrackCards(
                     type = TrackInfoCardType.Video,
                     header = "$videoPrefix #${index + 1}",
                     fields = buildTrackFields(yesLabel) {
-                        text(Res.string.details_media_info_field_title, track.title)
-                        text(Res.string.details_media_info_field_name, track.displayName)
-                        text(Res.string.details_media_info_field_codec, track.codec)
-                        text(Res.string.details_media_info_field_profile, track.profile)
-                        number(Res.string.details_media_info_field_level, track.level)
-                        text(Res.string.details_media_info_field_language, track.language)
+                        text(AppStrings.details_media_info_field_title, track.title)
+                        text(AppStrings.details_media_info_field_name, track.displayName)
+                        text(AppStrings.details_media_info_field_codec, track.codec)
+                        text(AppStrings.details_media_info_field_profile, track.profile)
+                        number(AppStrings.details_media_info_field_level, track.level)
+                        text(AppStrings.details_media_info_field_language, track.language)
                         if (track.width != null && track.height != null) {
-                            put(Res.string.details_media_info_field_resolution, "${track.width}x${track.height}")
+                            put(AppStrings.details_media_info_field_resolution, "${track.width}x${track.height}")
                         }
-                        text(Res.string.details_media_info_field_aspect_ratio, track.aspectRatio)
-                        text(Res.string.details_media_info_field_pixel_format, track.pixelFormat)
-                        int(Res.string.details_media_info_field_bit_depth, track.bitDepth)
-                        text(Res.string.details_media_info_field_video_range, track.videoRange)
-                        text(Res.string.details_media_info_field_video_range_type, track.videoRangeType)
-                        text(Res.string.details_media_info_field_color_space, track.colorSpace)
-                        text(Res.string.details_media_info_field_color_transfer, track.colorTransfer)
-                        text(Res.string.details_media_info_field_color_primaries, track.colorPrimaries)
-                        number(Res.string.details_media_info_field_frame_rate, track.frameRate)
-                        int(Res.string.details_media_info_field_ref_frames, track.refFrames)
-                        if (track.isAvc) flag(Res.string.details_media_info_field_is_avc)
-                        if (track.isInterlaced) flag(Res.string.details_media_info_field_is_interlaced)
-                        track.bitrate?.let { put(Res.string.details_media_info_field_bitrate, formatBitrate(it)) }
+                        text(AppStrings.details_media_info_field_aspect_ratio, track.aspectRatio)
+                        text(AppStrings.details_media_info_field_pixel_format, track.pixelFormat)
+                        int(AppStrings.details_media_info_field_bit_depth, track.bitDepth)
+                        text(AppStrings.details_media_info_field_video_range, track.videoRange)
+                        text(AppStrings.details_media_info_field_video_range_type, track.videoRangeType)
+                        text(AppStrings.details_media_info_field_color_space, track.colorSpace)
+                        text(AppStrings.details_media_info_field_color_transfer, track.colorTransfer)
+                        text(AppStrings.details_media_info_field_color_primaries, track.colorPrimaries)
+                        number(AppStrings.details_media_info_field_frame_rate, track.frameRate)
+                        int(AppStrings.details_media_info_field_ref_frames, track.refFrames)
+                        if (track.isAvc) flag(AppStrings.details_media_info_field_is_avc)
+                        if (track.isInterlaced) flag(AppStrings.details_media_info_field_is_interlaced)
+                        track.bitrate?.let { put(AppStrings.details_media_info_field_bitrate, formatBitrate(it)) }
                     },
                 ),
             )
@@ -242,17 +210,17 @@ private fun buildTrackCards(
                     type = TrackInfoCardType.Audio,
                     header = "$audioPrefix #${index + 1}",
                     fields = buildTrackFields(yesLabel) {
-                        text(Res.string.details_media_info_field_name, track.displayName)
-                        text(Res.string.details_media_info_field_codec, track.codec)
-                        text(Res.string.details_media_info_field_profile, track.profile)
-                        number(Res.string.details_media_info_field_level, track.level)
-                        int(Res.string.details_media_info_field_bit_depth, track.bitDepth)
-                        text(Res.string.details_media_info_field_language, track.language)
-                        int(Res.string.details_media_info_field_channels, track.channels)
-                        text(Res.string.details_media_info_field_channel_layout, track.channelLayout)
-                        int(Res.string.details_media_info_field_sample_rate, track.sampleRate)
-                        track.bitrate?.let { put(Res.string.details_media_info_field_bitrate, formatBitrate(it)) }
-                        if (track.isDefault) flag(Res.string.details_media_info_field_default)
+                        text(AppStrings.details_media_info_field_name, track.displayName)
+                        text(AppStrings.details_media_info_field_codec, track.codec)
+                        text(AppStrings.details_media_info_field_profile, track.profile)
+                        number(AppStrings.details_media_info_field_level, track.level)
+                        int(AppStrings.details_media_info_field_bit_depth, track.bitDepth)
+                        text(AppStrings.details_media_info_field_language, track.language)
+                        int(AppStrings.details_media_info_field_channels, track.channels)
+                        text(AppStrings.details_media_info_field_channel_layout, track.channelLayout)
+                        int(AppStrings.details_media_info_field_sample_rate, track.sampleRate)
+                        track.bitrate?.let { put(AppStrings.details_media_info_field_bitrate, formatBitrate(it)) }
+                        if (track.isDefault) flag(AppStrings.details_media_info_field_default)
                     },
                 ),
             )
@@ -264,13 +232,13 @@ private fun buildTrackCards(
                     type = TrackInfoCardType.Subtitle,
                     header = "$subtitlePrefix #${index + 1}",
                     fields = buildTrackFields(yesLabel) {
-                        text(Res.string.details_media_info_field_title, track.title)
-                        text(Res.string.details_media_info_field_name, track.displayName)
-                        text(Res.string.details_media_info_field_codec, track.codec)
-                        text(Res.string.details_media_info_field_language, track.language)
-                        if (track.isForced) flag(Res.string.details_media_info_field_forced)
-                        if (track.isExternal) flag(Res.string.details_media_info_field_external)
-                        if (track.isDefault) flag(Res.string.details_media_info_field_default)
+                        text(AppStrings.details_media_info_field_title, track.title)
+                        text(AppStrings.details_media_info_field_name, track.displayName)
+                        text(AppStrings.details_media_info_field_codec, track.codec)
+                        text(AppStrings.details_media_info_field_language, track.language)
+                        if (track.isForced) flag(AppStrings.details_media_info_field_forced)
+                        if (track.isExternal) flag(AppStrings.details_media_info_field_external)
+                        if (track.isDefault) flag(AppStrings.details_media_info_field_default)
                     },
                 ),
             )
@@ -279,20 +247,20 @@ private fun buildTrackCards(
 }
 
 private class TrackFieldBuilder(private val yesLabel: String) {
-    val fields = mutableListOf<Pair<StringResource, String>>()
-    fun put(key: StringResource, value: String) {
+    val fields = mutableListOf<Pair<AppStringKey, String>>()
+    fun put(key: AppStringKey, value: String) {
         fields.add(key to value)
     }
-    fun text(key: StringResource, value: String?) {
+    fun text(key: AppStringKey, value: String?) {
         value?.takeIf { it.isNotBlank() }?.let { put(key, it) }
     }
-    fun number(key: StringResource, value: Double?) {
+    fun number(key: AppStringKey, value: Double?) {
         value?.let { put(key, formatNumber(it)) }
     }
-    fun int(key: StringResource, value: Int?) {
+    fun int(key: AppStringKey, value: Int?) {
         value?.let { put(key, it.toString()) }
     }
-    fun flag(key: StringResource) {
+    fun flag(key: AppStringKey) {
         fields.add(key to yesLabel)
     }
 }
@@ -300,7 +268,7 @@ private class TrackFieldBuilder(private val yesLabel: String) {
 private fun buildTrackFields(
     yesLabel: String,
     block: TrackFieldBuilder.() -> Unit,
-): List<Pair<StringResource, String>> = TrackFieldBuilder(yesLabel).apply(block).fields
+): List<Pair<AppStringKey, String>> = TrackFieldBuilder(yesLabel).apply(block).fields
 
 /**
  * 逐轨信息卡片：纯展示，无点击。悬停/焦点时整卡缩放（graphicsLayer scale），带背景与描边。
@@ -368,7 +336,7 @@ private fun TrackInfoCard(card: TrackInfoCard, cardWidth: Dp) {
  */
 @Composable
 private fun TrackFieldTable(
-    fields: List<Pair<StringResource, String>>,
+    fields: List<Pair<AppStringKey, String>>,
     labelColor: Color,
     valueColor: Color,
     textStyle: TextStyle,
@@ -378,7 +346,7 @@ private fun TrackFieldTable(
         content = {
             fields.forEach { (labelRes, value) ->
                 Text(
-                    text = stringResource(Res.string.details_media_info_field_label, stringResource(labelRes)),
+                    text = appStringResource(AppStrings.details_media_info_field_label, appStringResource(labelRes)),
                     style = textStyle,
                     color = labelColor,
                     textAlign = TextAlign.End,

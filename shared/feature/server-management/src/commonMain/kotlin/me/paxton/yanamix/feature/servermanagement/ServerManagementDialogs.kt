@@ -20,14 +20,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_close
-import me.paxton.yanamix.ui.strings.server_aggregation_manager_empty
-import me.paxton.yanamix.ui.strings.server_aggregation_manager_title
-import me.paxton.yanamix.ui.strings.server_category_manager_empty
-import me.paxton.yanamix.ui.strings.server_category_manager_loading
-import me.paxton.yanamix.ui.strings.server_category_manager_title
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 服务器管理页「媒体库管理」弹窗（ADR-0034）：使用应用标准居中对话框列出该服务器全部媒体库分类，
@@ -105,10 +99,10 @@ private data class ServerCategoryManagerStrings(
 @Composable
 private fun serverCategoryManagerStrings(): ServerCategoryManagerStrings =
     ServerCategoryManagerStrings(
-        title = stringResource(Res.string.server_category_manager_title),
-        loading = stringResource(Res.string.server_category_manager_loading),
-        empty = stringResource(Res.string.server_category_manager_empty),
-        close = stringResource(Res.string.common_close),
+        title = appStringResource(AppStrings.server_category_manager_title),
+        loading = appStringResource(AppStrings.server_category_manager_loading),
+        empty = appStringResource(AppStrings.server_category_manager_empty),
+        close = appStringResource(AppStrings.common_close),
     )
 
 /**
@@ -170,7 +164,7 @@ private data class AggregationServerManagerStrings(
 @Composable
 private fun aggregationServerManagerStrings(): AggregationServerManagerStrings =
     AggregationServerManagerStrings(
-        title = stringResource(Res.string.server_aggregation_manager_title),
-        empty = stringResource(Res.string.server_aggregation_manager_empty),
-        close = stringResource(Res.string.common_close),
+        title = appStringResource(AppStrings.server_aggregation_manager_title),
+        empty = appStringResource(AppStrings.server_aggregation_manager_empty),
+        close = appStringResource(AppStrings.common_close),
     )

@@ -54,11 +54,10 @@ import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_seek_preview_frame
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // 缓冲段透明度：需低于 slider 的 active track（已播放）、高于其 inactive track（未缓冲），
 // 形成「已播放 > 已缓冲 > 未缓冲」三段递减的观感。
@@ -343,7 +342,7 @@ private fun BoxScope.SeekPreviewHoverCard(
         ) {
             AsyncMediaImage(
                 url = imageUrl,
-                contentDescription = stringResource(Res.string.player_seek_preview_frame),
+                contentDescription = appStringResource(AppStrings.player_seek_preview_frame),
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(SeekPreviewAspectRatio)

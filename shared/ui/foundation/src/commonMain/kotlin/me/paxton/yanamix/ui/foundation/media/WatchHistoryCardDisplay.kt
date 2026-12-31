@@ -10,9 +10,8 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.watchHistoryEpisode
 import me.paxton.yanamix.domain.media.watchHistoryTarget
 import me.paxton.yanamix.domain.media.watchHistoryTitle
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.media_continue_watching
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 继续观看卡的展示模型（原 library 私有，ADR-0042 上移为公共供聚合历史复用）。
@@ -59,7 +58,7 @@ fun MediaItem.toWatchHistoryCardDisplay(): WatchHistoryCardDisplay {
 }
 
 @Composable
-fun watchHistorySectionTitle(): String = stringResource(Res.string.media_continue_watching)
+fun watchHistorySectionTitle(): String = appStringResource(AppStrings.media_continue_watching)
 
 fun MediaItem.toWatchHistoryNavigation(): WatchHistoryNavigation {
     val target = watchHistoryTarget()

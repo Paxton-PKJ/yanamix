@@ -55,29 +55,6 @@ import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackIcon
 import me.paxton.yanamix.domain.icon.IconPackId
 import kotlinx.coroutines.flow.distinctUntilChanged
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_cancel
-import me.paxton.yanamix.ui.strings.common_delete
-import me.paxton.yanamix.ui.strings.icon_management_add_pack
-import me.paxton.yanamix.ui.strings.icon_management_delete_pack_message
-import me.paxton.yanamix.ui.strings.icon_management_delete_pack_title
-import me.paxton.yanamix.ui.strings.icon_management_deleting
-import me.paxton.yanamix.ui.strings.icon_management_import_action
-import me.paxton.yanamix.ui.strings.icon_management_import_pack
-import me.paxton.yanamix.ui.strings.icon_management_importing
-import me.paxton.yanamix.ui.strings.icon_management_loading
-import me.paxton.yanamix.ui.strings.icon_management_pack_options
-import me.paxton.yanamix.ui.strings.icon_management_pack_url
-import me.paxton.yanamix.ui.strings.icon_management_page_options
-import me.paxton.yanamix.ui.strings.icon_management_pick_title
-import me.paxton.yanamix.ui.strings.icon_management_picking
-import me.paxton.yanamix.ui.strings.icon_management_search_icon
-import me.paxton.yanamix.ui.strings.icon_management_title
-import me.paxton.yanamix.ui.strings.icon_management_update
-import me.paxton.yanamix.ui.strings.icon_management_update_all_packs
-import me.paxton.yanamix.ui.strings.icon_management_updating_all
-import me.paxton.yanamix.ui.strings.icon_management_updating_pack
-import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -97,6 +74,8 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // 「添加图标包 / 更新所有图标包」这两项页级操作已移到顶栏（IconManagementTopBarActions），
 // 故本组件不再接收 onImportPack / onUpdateAll。
@@ -722,28 +701,28 @@ private fun ImportIconPackDialog(
 
 @Composable
 private fun iconManagementStrings(): IconManagementStrings {
-    val deletePackMessageTemplate = stringResource(Res.string.icon_management_delete_pack_message, "__NAME__")
+    val deletePackMessageTemplate = appStringResource(AppStrings.icon_management_delete_pack_message, "__NAME__")
     return IconManagementStrings(
-        loading = stringResource(Res.string.icon_management_loading),
-        manageTitle = stringResource(Res.string.icon_management_title),
-        pickTitle = stringResource(Res.string.icon_management_pick_title),
-        pageOptions = stringResource(Res.string.icon_management_page_options),
-        addPack = stringResource(Res.string.icon_management_add_pack),
-        updateAllPacks = stringResource(Res.string.icon_management_update_all_packs),
-        searchIcon = stringResource(Res.string.icon_management_search_icon),
-        importPack = stringResource(Res.string.icon_management_import_pack),
-        deletePackTitle = stringResource(Res.string.icon_management_delete_pack_title),
-        delete = stringResource(Res.string.common_delete),
-        cancel = stringResource(Res.string.common_cancel),
-        packOptions = stringResource(Res.string.icon_management_pack_options),
-        update = stringResource(Res.string.icon_management_update),
-        importAction = stringResource(Res.string.icon_management_import_action),
-        importing = stringResource(Res.string.icon_management_importing),
-        updatingPack = stringResource(Res.string.icon_management_updating_pack),
-        updatingAll = stringResource(Res.string.icon_management_updating_all),
-        deleting = stringResource(Res.string.icon_management_deleting),
-        picking = stringResource(Res.string.icon_management_picking),
-        packUrl = stringResource(Res.string.icon_management_pack_url),
+        loading = appStringResource(AppStrings.icon_management_loading),
+        manageTitle = appStringResource(AppStrings.icon_management_title),
+        pickTitle = appStringResource(AppStrings.icon_management_pick_title),
+        pageOptions = appStringResource(AppStrings.icon_management_page_options),
+        addPack = appStringResource(AppStrings.icon_management_add_pack),
+        updateAllPacks = appStringResource(AppStrings.icon_management_update_all_packs),
+        searchIcon = appStringResource(AppStrings.icon_management_search_icon),
+        importPack = appStringResource(AppStrings.icon_management_import_pack),
+        deletePackTitle = appStringResource(AppStrings.icon_management_delete_pack_title),
+        delete = appStringResource(AppStrings.common_delete),
+        cancel = appStringResource(AppStrings.common_cancel),
+        packOptions = appStringResource(AppStrings.icon_management_pack_options),
+        update = appStringResource(AppStrings.icon_management_update),
+        importAction = appStringResource(AppStrings.icon_management_import_action),
+        importing = appStringResource(AppStrings.icon_management_importing),
+        updatingPack = appStringResource(AppStrings.icon_management_updating_pack),
+        updatingAll = appStringResource(AppStrings.icon_management_updating_all),
+        deleting = appStringResource(AppStrings.icon_management_deleting),
+        picking = appStringResource(AppStrings.icon_management_picking),
+        packUrl = appStringResource(AppStrings.icon_management_pack_url),
         deletePackMessage = { packName -> deletePackMessageTemplate.replace("__NAME__", packName) },
     )
 }

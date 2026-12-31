@@ -37,27 +37,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.browse_decades
-import me.paxton.yanamix.ui.strings.browse_genres
-import me.paxton.yanamix.ui.strings.browse_official_rating
-import me.paxton.yanamix.ui.strings.browse_playback_in_progress
-import me.paxton.yanamix.ui.strings.browse_playback_status
-import me.paxton.yanamix.ui.strings.browse_playback_unwatched
-import me.paxton.yanamix.ui.strings.browse_playback_watched
-import me.paxton.yanamix.ui.strings.browse_style_backdrop
-import me.paxton.yanamix.ui.strings.browse_style_banner
-import me.paxton.yanamix.ui.strings.browse_style_list
-import me.paxton.yanamix.ui.strings.browse_style_poster
-import me.paxton.yanamix.ui.strings.browse_tags
-import me.paxton.yanamix.ui.strings.browse_years
-import me.paxton.yanamix.ui.strings.common_all
-import me.paxton.yanamix.ui.strings.common_confirm
-import me.paxton.yanamix.ui.strings.common_display
-import me.paxton.yanamix.ui.strings.common_filter
-import me.paxton.yanamix.ui.strings.common_list_separator
-import me.paxton.yanamix.ui.strings.common_reset
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 媒体结果展示样式（收藏 / 搜索 / 库浏览共用口径）。
@@ -359,7 +340,7 @@ private fun MediaFilterPickerRow(
             }
             if (selectedLabels.isNotEmpty()) {
                 Text(
-                    text = selectedLabels.joinToString(stringResource(Res.string.common_list_separator)),
+                    text = selectedLabels.joinToString(appStringResource(AppStrings.common_list_separator)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -504,22 +485,22 @@ data class MediaBrowseSheetStrings(
 
 @Composable
 fun mediaBrowseSheetStrings(): MediaBrowseSheetStrings = MediaBrowseSheetStrings(
-    filter = stringResource(Res.string.common_filter),
-    display = stringResource(Res.string.common_display),
-    confirm = stringResource(Res.string.common_confirm),
-    resetDefaults = stringResource(Res.string.common_reset),
-    genres = stringResource(Res.string.browse_genres),
-    tags = stringResource(Res.string.browse_tags),
-    years = stringResource(Res.string.browse_years),
-    decades = stringResource(Res.string.browse_decades),
-    officialRating = stringResource(Res.string.browse_official_rating),
-    playbackStatus = stringResource(Res.string.browse_playback_status),
-    playbackAll = stringResource(Res.string.common_all),
-    playbackUnwatched = stringResource(Res.string.browse_playback_unwatched),
-    playbackInProgress = stringResource(Res.string.browse_playback_in_progress),
-    playbackWatched = stringResource(Res.string.browse_playback_watched),
-    styleList = stringResource(Res.string.browse_style_list),
-    stylePoster = stringResource(Res.string.browse_style_poster),
-    styleBackdrop = stringResource(Res.string.browse_style_backdrop),
-    styleBanner = stringResource(Res.string.browse_style_banner),
+    filter = appStringResource(AppStrings.common_filter),
+    display = appStringResource(AppStrings.common_display),
+    confirm = appStringResource(AppStrings.common_confirm),
+    resetDefaults = appStringResource(AppStrings.common_reset),
+    genres = appStringResource(AppStrings.browse_genres),
+    tags = appStringResource(AppStrings.browse_tags),
+    years = appStringResource(AppStrings.browse_years),
+    decades = appStringResource(AppStrings.browse_decades),
+    officialRating = appStringResource(AppStrings.browse_official_rating),
+    playbackStatus = appStringResource(AppStrings.browse_playback_status),
+    playbackAll = appStringResource(AppStrings.common_all),
+    playbackUnwatched = appStringResource(AppStrings.browse_playback_unwatched),
+    playbackInProgress = appStringResource(AppStrings.browse_playback_in_progress),
+    playbackWatched = appStringResource(AppStrings.browse_playback_watched),
+    styleList = appStringResource(AppStrings.browse_style_list),
+    stylePoster = appStringResource(AppStrings.browse_style_poster),
+    styleBackdrop = appStringResource(AppStrings.browse_style_backdrop),
+    styleBanner = appStringResource(AppStrings.browse_style_banner),
 )

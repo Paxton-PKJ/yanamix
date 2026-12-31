@@ -18,6 +18,9 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
@@ -93,7 +96,6 @@ internal class PlayerDanmakuLoader(
     private val logger: AppLogger?,
     private val currentPlaybackPositionMs: () -> Long = { host.currentPositionMs },
     private val onSettingsWriteFailure: ((String, Throwable) -> Unit)? = null,
-    private val formatLoadedNotice: (Int) -> String = { count -> count.toString() },
 ) {
     // 单调递增的请求令牌：每次 beginRequest 递增。装载结果提交前比对，过期即丢弃。
     private var requestToken = 0L
@@ -411,7 +413,7 @@ internal class PlayerDanmakuLoader(
         committedToken = token
         host.repopulate(outcome.danmaku, host.currentPositionMs, enterFromRightEdge = true)
         if (outcome.danmaku.isNotEmpty()) {
-            host.showNotice(formatLoadedNotice(outcome.danmaku.size))
+            host.showNotice(danmakuLoadedNoticeText(outcome.danmaku.size))
         }
         panelState.updateMatchInfo(sourceName, animeTitle, outcome.danmaku.size)
         // 记录「该身份已成功装载」：其后同类触发（关→开、无关配置变更后重进）保留数据、不重拉。
@@ -444,8 +446,12 @@ private fun suggestedSearchTitle(media: PlayerMedia): String? =
         ?: media.episodeContext?.current?.title
         ?: media.title
 
-internal const val DanmakuNoticeCountPlaceholder = "__DANMAKU_COUNT__"
-
-/** 使用从 Compose 资源解析出的模板同步格式化「已装载 N 条弹幕」提示，避免在提交点挂起。 */
-internal fun formatDanmakuLoadedNotice(template: String, count: Int): String =
-    template.replace(DanmakuNoticeCountPlaceholder, count.toString())
+/**
+ * 「已装载 N 条弹幕」提示横幅文案，通过 `:shared:ui:strings` 显式语言表解析。
+ */
+private fun danmakuLoadedNoticeText(count: Int): String =
+    resolveAppString(
+        AppLanguageSettings.lockedDisplayLanguage,
+        AppStrings.player_danmaku_loaded_notice,
+        count,
+    )

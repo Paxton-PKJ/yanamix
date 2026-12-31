@@ -280,7 +280,7 @@ class LibraryAppColdStartupTest {
                         assertTrue(sidebarBounds.width > 0 && sidebarBounds.height > 0)
                         assertTrue(contentBounds.width > 0 && contentBounds.height > 0)
                         println("[navigation-bounds] sidebar=$sidebarBounds library-content=$contentBounds")
-                        val labels = appNavigationItems(null, false, null, runBlocking { resolveAppShellStrings() }).associate { it.id to it.label }
+                        val labels = appNavigationItems(null, false, null, resolveAppShellStrings()).associate { it.id to it.label }
                         val settingsTarget = onNode(hasContentDescription(labels.getValue(NavId.Settings)) and hasClickAction())
                             .fetchSemanticsNode().boundsInRoot.center
                         val gate = LibraryInputTrace.UiGate()
@@ -410,7 +410,7 @@ class LibraryAppColdStartupTest {
                         }
                         println("[startup-root-init] before-visits=${pageReads()}")
                         assertTrue(pageReads().isEmpty(), "Unvisited root pages initialized during Library startup: ${pageReads()}")
-                        val labels = appNavigationItems(null, false, null, runBlocking { resolveAppShellStrings() }).associate { it.id to it.label }
+                        val labels = appNavigationItems(null, false, null, resolveAppShellStrings()).associate { it.id to it.label }
                         val libraryLabel = labels.getValue(NavId.Library)
                         val pages = listOf(
                             labels.getValue(NavId.Search) to "search.results.displayStyle",

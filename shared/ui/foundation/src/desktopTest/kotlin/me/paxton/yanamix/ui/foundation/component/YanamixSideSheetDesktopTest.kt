@@ -38,12 +38,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.navigation_close
-import me.paxton.yanamix.ui.strings.navigation_open
-import org.jetbrains.compose.resources.getString
 import org.junit.Rule
 import org.junit.Test
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 通用左侧覆盖层 [YanamixSideSheet] 的渲染与关闭。
@@ -374,9 +373,9 @@ class YanamixSideSheetDesktopTest {
 
         /** 导航壳内部既有的无障碍文案（foundation 自身的本地化文案）。 */
         val PortraitScrimDescription: String
-            get() = runBlocking { getString(Res.string.navigation_close) }
+            get() = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.navigation_close)
         val OpenNavigationDescription: String
-            get() = runBlocking { getString(Res.string.navigation_open) }
+            get() = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.navigation_open)
 
         /** 800×600 宿主下的相对采样点：面板在左缘 360dp（=0.45 宽）内。 */
         const val UnderPanelLeftX = 0.125f // 100dp：内容红段 + 面板

@@ -23,24 +23,10 @@ import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_cancel
-import me.paxton.yanamix.ui.strings.sync_center_blocked
-import me.paxton.yanamix.ui.strings.sync_center_clear
-import me.paxton.yanamix.ui.strings.sync_center_clear_confirm_body
-import me.paxton.yanamix.ui.strings.sync_center_clear_confirm_title
-import me.paxton.yanamix.ui.strings.sync_center_discard
-import me.paxton.yanamix.ui.strings.sync_center_empty
-import me.paxton.yanamix.ui.strings.sync_center_in_flight
-import me.paxton.yanamix.ui.strings.sync_center_loading
-import me.paxton.yanamix.ui.strings.sync_center_missing_summary
-import me.paxton.yanamix.ui.strings.sync_center_relogin
-import me.paxton.yanamix.ui.strings.sync_center_retained_in_flight
-import me.paxton.yanamix.ui.strings.sync_center_retry
-import me.paxton.yanamix.ui.strings.sync_center_title
-import me.paxton.yanamix.ui.strings.sync_center_waiting_retry
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.appPluralStringResource
 
 internal const val SyncCenterLoadingTestTag = "sync-empty-loading"
 internal const val SyncCenterEmptyTestTag = "sync-empty-none"
@@ -303,27 +289,27 @@ private fun ClearQueueDialog(inFlightCount: Int, onConfirm: () -> Unit, onDismis
 
 // ── 文案（全部来自共享 Compose 字符串资源） ──
 
-private val syncTitleText: String @Composable get() = stringResource(Res.string.sync_center_title)
-private val clearText: String @Composable get() = stringResource(Res.string.sync_center_clear)
-private val cancelText: String @Composable get() = stringResource(Res.string.common_cancel)
-private val retryText: String @Composable get() = stringResource(Res.string.sync_center_retry)
-private val discardText: String @Composable get() = stringResource(Res.string.sync_center_discard)
-private val reLoginText: String @Composable get() = stringResource(Res.string.sync_center_relogin)
-private val blockedServerText: String @Composable get() = stringResource(Res.string.sync_center_blocked)
-private val loadingText: String @Composable get() = stringResource(Res.string.sync_center_loading)
-private val emptyQueueText: String @Composable get() = stringResource(Res.string.sync_center_empty)
-private val missingSummaryText: String @Composable get() = stringResource(Res.string.sync_center_missing_summary)
-private val waitingRetryText: String @Composable get() = stringResource(Res.string.sync_center_waiting_retry)
-private val clearConfirmTitleText: String @Composable get() = stringResource(Res.string.sync_center_clear_confirm_title)
-private val clearConfirmBodyText: String @Composable get() = stringResource(Res.string.sync_center_clear_confirm_body)
+private val syncTitleText: String @Composable get() = appStringResource(AppStrings.sync_center_title)
+private val clearText: String @Composable get() = appStringResource(AppStrings.sync_center_clear)
+private val cancelText: String @Composable get() = appStringResource(AppStrings.common_cancel)
+private val retryText: String @Composable get() = appStringResource(AppStrings.sync_center_retry)
+private val discardText: String @Composable get() = appStringResource(AppStrings.sync_center_discard)
+private val reLoginText: String @Composable get() = appStringResource(AppStrings.sync_center_relogin)
+private val blockedServerText: String @Composable get() = appStringResource(AppStrings.sync_center_blocked)
+private val loadingText: String @Composable get() = appStringResource(AppStrings.sync_center_loading)
+private val emptyQueueText: String @Composable get() = appStringResource(AppStrings.sync_center_empty)
+private val missingSummaryText: String @Composable get() = appStringResource(AppStrings.sync_center_missing_summary)
+private val waitingRetryText: String @Composable get() = appStringResource(AppStrings.sync_center_waiting_retry)
+private val clearConfirmTitleText: String @Composable get() = appStringResource(AppStrings.sync_center_clear_confirm_title)
+private val clearConfirmBodyText: String @Composable get() = appStringResource(AppStrings.sync_center_clear_confirm_body)
 
 /** `InFlight` 的状态词。**清空确认框正文复用同一份**（见 [retainedInFlightText]），不写第二份。 */
-private val inFlightStatusText: String @Composable get() = stringResource(Res.string.sync_center_in_flight)
+private val inFlightStatusText: String @Composable get() = appStringResource(AppStrings.sync_center_in_flight)
 
 /** 确认框正文第二句：「N 项正在发送，不会被清除」。 */
 @Composable
 private fun retainedInFlightText(count: Int): String =
-    pluralStringResource(Res.plurals.sync_center_retained_in_flight, count, count, inFlightStatusText)
+    appPluralStringResource(AppPlurals.sync_center_retained_in_flight, count, count, inFlightStatusText)
 
 /** 集数标记：`S2E3`（季集齐全）/ `E3`（只有集号）/ 无（构不成标记）。 */
 private fun episodeMarker(seasonNumber: Long?, episodeNumber: Long?): String? = when {

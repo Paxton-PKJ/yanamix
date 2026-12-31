@@ -12,19 +12,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.UiText
-import me.paxton.yanamix.ui.strings.player_screenshot_failed
-import me.paxton.yanamix.ui.strings.player_screenshot_save_failed
-import me.paxton.yanamix.ui.strings.player_screenshot_saved
-import me.paxton.yanamix.ui.strings.player_screenshot_unavailable
-import me.paxton.yanamix.ui.strings.player_screenshot_unsupported
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshot
 import me.paxton.yanamix.videoplayer.api.PlayerScreenshotSupport
+import me.paxton.yanamix.ui.strings.AppStrings
 
 /**
  * 保存一张已捕获截图的平台结果。
@@ -256,7 +251,7 @@ internal class PlayerScreenshotActionController(
  * 原始原因按类别记进日志便于排查。
  */
 private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): UiText? = when (this) {
-    PlayerScreenshotOutcome.Saved -> UiText.Resource(Res.string.player_screenshot_saved)
+    PlayerScreenshotOutcome.Saved -> UiText.Resource(AppStrings.player_screenshot_saved)
     PlayerScreenshotOutcome.Cancelled -> null
     is PlayerScreenshotOutcome.CaptureFailed -> {
         logger?.log(
@@ -272,19 +267,19 @@ private fun PlayerScreenshotOutcome.toNotice(logger: AppLogger?): UiText? = when
             PlayerScreenshotLogTag,
             "截图保存失败: ${cause.logDescription()}",
         )
-        UiText.Resource(Res.string.player_screenshot_save_failed)
+        UiText.Resource(AppStrings.player_screenshot_save_failed)
     }
 }
 
 /** 捕获失败按错误类别映射到应用自定义的本地化文案；技术原因留在日志里。 */
 internal fun captureFailureText(error: PlayerError): UiText = when (error) {
-    is PlayerError.InvalidState -> UiText.Resource(Res.string.player_screenshot_unavailable)
+    is PlayerError.InvalidState -> UiText.Resource(AppStrings.player_screenshot_unavailable)
     is PlayerError.UnsupportedOperation ->
-        UiText.Resource(Res.string.player_screenshot_unsupported)
+        UiText.Resource(AppStrings.player_screenshot_unsupported)
     else -> screenshotFailureText()
 }
 
-private fun screenshotFailureText(): UiText = UiText.Resource(Res.string.player_screenshot_failed)
+private fun screenshotFailureText(): UiText = UiText.Resource(AppStrings.player_screenshot_failed)
 
 /** 供日志使用的技术描述。只含错误类型与 message，不刻意带媒体 URI/token（这些字段本就不在其 message 中）。 */
 private fun Throwable.logDescription(): String =

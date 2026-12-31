@@ -31,25 +31,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_cancel
-import me.paxton.yanamix.ui.strings.server_login_add_alternate_line
-import me.paxton.yanamix.ui.strings.server_login_address_label
-import me.paxton.yanamix.ui.strings.server_login_default_port_hint
-import me.paxton.yanamix.ui.strings.server_login_line_name_label
-import me.paxton.yanamix.ui.strings.server_login_logging_in
-import me.paxton.yanamix.ui.strings.server_login_name_label
-import me.paxton.yanamix.ui.strings.server_login_name_placeholder
-import me.paxton.yanamix.ui.strings.server_login_password_label
-import me.paxton.yanamix.ui.strings.server_login_path_label
-import me.paxton.yanamix.ui.strings.server_login_path_placeholder
-import me.paxton.yanamix.ui.strings.server_login_port_label
-import me.paxton.yanamix.ui.strings.server_login_remove_alternate_line
-import me.paxton.yanamix.ui.strings.server_login_required
-import me.paxton.yanamix.ui.strings.server_login_test_connection
-import me.paxton.yanamix.ui.strings.server_login_testing_connection
-import me.paxton.yanamix.ui.strings.server_login_username_label
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun ServerLoginDialog(
@@ -111,7 +94,7 @@ fun ServerLoginDialog(
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 YanamixTextButton(
-                    text = stringResource(Res.string.server_login_add_alternate_line),
+                    text = appStringResource(AppStrings.server_login_add_alternate_line),
                     onClick = {
                         alternateLines += ServerEndpointDraft(id = nextAlternateLineId)
                         nextAlternateLineId += 1
@@ -119,7 +102,7 @@ fun ServerLoginDialog(
                     enabled = !busy,
                 )
                 YanamixTextButton(
-                    text = stringResource(Res.string.common_cancel),
+                    text = appStringResource(AppStrings.common_cancel),
                     onClick = onDismiss,
                     enabled = !busy,
                 )
@@ -162,8 +145,8 @@ fun ServerLoginDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val statusMessage = when {
-                operation == ServerManagementOperation.TestingConnection -> stringResource(Res.string.server_login_testing_connection)
-                operation == ServerManagementOperation.LoggingIn -> stringResource(Res.string.server_login_logging_in)
+                operation == ServerManagementOperation.TestingConnection -> appStringResource(AppStrings.server_login_testing_connection)
+                operation == ServerManagementOperation.LoggingIn -> appStringResource(AppStrings.server_login_logging_in)
                 message != null -> message.text
                 else -> null
             }
@@ -181,10 +164,10 @@ fun ServerLoginDialog(
                 )
             }
             ServerEndpointFields(
-                nameLabel = stringResource(Res.string.server_login_name_label),
+                nameLabel = appStringResource(AppStrings.server_login_name_label),
                 name = serverName,
                 onNameChange = { serverName = it },
-                namePlaceholder = stringResource(Res.string.server_login_name_placeholder),
+                namePlaceholder = appStringResource(AppStrings.server_login_name_placeholder),
                 address = serverAddress,
                 onAddressChange = { value ->
                     serverAddress = value
@@ -215,7 +198,7 @@ fun ServerLoginDialog(
                 RequiredServerTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = stringResource(Res.string.server_login_username_label),
+                    label = appStringResource(AppStrings.server_login_username_label),
                     touched = usernameTouched,
                     onBlur = { usernameTouched = true },
                     submitAttempted = submitAttempted,
@@ -224,7 +207,7 @@ fun ServerLoginDialog(
                 RequiredServerTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = stringResource(Res.string.server_login_password_label),
+                    label = appStringResource(AppStrings.server_login_password_label),
                     touched = passwordTouched,
                     onBlur = { passwordTouched = true },
                     submitAttempted = submitAttempted,
@@ -244,7 +227,7 @@ fun ServerLoginDialog(
                         path = line.path,
                     )
                     ServerEndpointFields(
-                        nameLabel = stringResource(Res.string.server_login_line_name_label),
+                        nameLabel = appStringResource(AppStrings.server_login_line_name_label),
                         name = line.name,
                         onNameChange = { value ->
                             alternateLines[index] = alternateLines[index].copy(name = value)
@@ -349,19 +332,19 @@ private fun ServerEndpointFields(
             RequiredServerTextField(
                 value = address,
                 onValueChange = onAddressChange,
-                label = stringResource(Res.string.server_login_address_label),
+                label = appStringResource(AppStrings.server_login_address_label),
                 touched = addressTouched,
                 onBlur = onAddressBlur,
                 submitAttempted = submitAttempted,
                 // 默认端口提示复用地址框恒定保留的 supporting text 槽位（见 RequiredServerTextField 注释），
                 // 因此识别到 http / https 时提示只是在既有间隙里出现 / 消失，不会新增一行把弹窗撑高。
-                supportingHint = defaultPort?.let { stringResource(Res.string.server_login_default_port_hint, it) },
+                supportingHint = defaultPort?.let { appStringResource(AppStrings.server_login_default_port_hint, it) },
                 modifier = Modifier.weight(1f),
             )
             RequiredServerTextField(
                 value = port,
                 onValueChange = onPortChange,
-                label = stringResource(Res.string.server_login_port_label),
+                label = appStringResource(AppStrings.server_login_port_label),
                 touched = portTouched,
                 onBlur = onPortBlur,
                 placeholder = defaultPort,
@@ -372,13 +355,13 @@ private fun ServerEndpointFields(
         YanamixTextField(
             value = path,
             onValueChange = onPathChange,
-            label = stringResource(Res.string.server_login_path_label),
-            placeholder = stringResource(Res.string.server_login_path_placeholder),
+            label = appStringResource(AppStrings.server_login_path_label),
+            placeholder = appStringResource(AppStrings.server_login_path_placeholder),
             modifier = Modifier.fillMaxWidth().lockGrownHeight(),
         )
         if (showTestButton) {
             YanamixButton(
-                text = stringResource(Res.string.server_login_test_connection),
+                text = appStringResource(AppStrings.server_login_test_connection),
                 onClick = onTestConnection,
                 enabled = testButtonEnabled,
                 modifier = Modifier.fillMaxWidth(),
@@ -423,7 +406,7 @@ private fun RequiredServerTextField(
         // supportingHint，两者都没有时用占位空行顶住），使弹窗高度不随报错切换、失焦或提示出现 / 消失变化；
         // 尺寸变化只来自显式增删备选线路。
         supportingText = when {
-            showError -> stringResource(Res.string.server_login_required)
+            showError -> appStringResource(AppStrings.server_login_required)
             !supportingHint.isNullOrBlank() -> supportingHint
             else -> " "
         },
@@ -468,7 +451,7 @@ private fun AlternateLineDivider(
     ) {
         HorizontalDivider(modifier = Modifier.weight(1f))
         YanamixTextButton(
-            text = stringResource(Res.string.server_login_remove_alternate_line),
+            text = appStringResource(AppStrings.server_login_remove_alternate_line),
             onClick = onDelete,
         )
     }

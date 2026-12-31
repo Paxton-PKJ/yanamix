@@ -200,7 +200,7 @@ class AppImageRuntimeStartupTest {
             assertSame(built.get().imageLoader, consumed.get())
             assertEquals(fixture.serverId, resolvedServer.get())
             if (replaceAfterNavigation) {
-                val settingsLabel = appNavigationItems(null, false, null, runBlocking { resolveAppShellStrings() }).first { it.id == NavId.Settings }.label
+                val settingsLabel = appNavigationItems(null, false, null, resolveAppShellStrings()).first { it.id == NavId.Settings }.label
                 onNode(hasContentDescription(settingsLabel) and hasClickAction()).performClick()
                 onNode(hasText("关于")).performScrollTo().performClick()
                 waitUntil { routeScope.get() == "About" }

@@ -21,12 +21,7 @@ import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.UiText
-import me.paxton.yanamix.ui.strings.player_screenshot_failed
-import me.paxton.yanamix.ui.strings.player_screenshot_save_failed
-import me.paxton.yanamix.ui.strings.player_screenshot_saved
-import me.paxton.yanamix.ui.strings.player_screenshot_unavailable
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -37,6 +32,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerScreenshotSupport
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
+import me.paxton.yanamix.ui.strings.AppStrings
 
 /**
  * 「捕获 → 保存」事务的行为验证：顺序、失败分流、取消，以及入口能力门控与建议文件名。
@@ -248,7 +244,7 @@ class PlayerScreenshotActionControllerTest {
 
         assertEquals(listOf("capture", "save"), calls, "a second click while busy must not start a second action")
         assertFalse(controller.busy.value)
-        assertEquals(UiText.Resource(Res.string.player_screenshot_saved), controller.notice.value)
+        assertEquals(UiText.Resource(AppStrings.player_screenshot_saved), controller.notice.value)
     }
 
     @Test
@@ -311,7 +307,7 @@ class PlayerScreenshotActionControllerTest {
         advanceUntilIdle()
 
         val notice = controller.notice.value
-        assertEquals(UiText.Resource(Res.string.player_screenshot_unavailable), notice)
+        assertEquals(UiText.Resource(AppStrings.player_screenshot_unavailable), notice)
         assertFalse(
             notice.toString().contains("no video track"),
             "the raw backend message must not be spliced into the localized user notice",
@@ -337,7 +333,7 @@ class PlayerScreenshotActionControllerTest {
         advanceUntilIdle()
 
         val notice = controller.notice.value
-        assertEquals(UiText.Resource(Res.string.player_screenshot_save_failed), notice)
+        assertEquals(UiText.Resource(AppStrings.player_screenshot_save_failed), notice)
         assertFalse(notice.toString().contains("secret-target"), "technical detail belongs in the log, not the notice")
         assertTrue(logger.entries.any { it.contains("截图保存失败") })
     }
@@ -385,7 +381,7 @@ class PlayerScreenshotActionControllerTest {
         controller.start(player, saver, "one.png")
         advanceUntilIdle()
 
-        assertEquals(UiText.Resource(Res.string.player_screenshot_failed), controller.notice.value)
+        assertEquals(UiText.Resource(AppStrings.player_screenshot_failed), controller.notice.value)
         assertFalse(
             controller.notice.value.toString().contains("blew up"),
             "the raw exception message must not be spliced into the localized notice",

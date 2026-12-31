@@ -64,9 +64,8 @@ import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.rememberAnimatedBackdropColor
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.navigation_close
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 private val NavigationContentCornerRadius = 24.dp
 
@@ -467,7 +466,7 @@ fun YanamixNavigationScaffold(
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                val closeNavigationDescription = stringResource(Res.string.navigation_close)
+                val closeNavigationDescription = appStringResource(AppStrings.navigation_close)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

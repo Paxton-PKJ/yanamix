@@ -11,8 +11,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.serialization.DataJson
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
 import me.paxton.yanamix.domain.settings.CrossServerHdrType
@@ -89,9 +87,6 @@ class SettingsRepository(
     private val _mediaImageQuality = MutableStateFlow(MediaImageQuality.Default)
     val mediaImageQuality: StateFlow<MediaImageQuality> = _mediaImageQuality.asStateFlow()
 
-    private val _appDisplayLanguage = MutableStateFlow(AppLanguageSettings.defaultDisplayLanguage)
-    val appDisplayLanguage: StateFlow<AppDisplayLanguage> = _appDisplayLanguage.asStateFlow()
-
     private val writeMutex = Mutex()
 
     init {
@@ -116,7 +111,6 @@ class SettingsRepository(
         _aggregationEnabled.value = store.readBoolean(KeyAggregationEnabled) ?: false
         _crossServerRecommendationPreferences.value = readCrossServerRecommendationPreferences()
         _mediaImageQuality.value = readMediaImageQuality()
-        _appDisplayLanguage.value = AppDisplayLanguage.fromTag(store.readString(KeyAppDisplayLanguage))
     }
 
     private suspend fun readThemeMode(): ThemeMode {
@@ -165,11 +159,6 @@ class SettingsRepository(
     suspend fun setMediaImageQuality(quality: MediaImageQuality) = writeMutex.withLock {
         store.writeString(KeyMediaImageQuality, quality.name)
         _mediaImageQuality.value = quality
-    }
-
-    suspend fun setAppDisplayLanguage(language: AppDisplayLanguage) = writeMutex.withLock {
-        store.writeString(KeyAppDisplayLanguage, language.tag)
-        _appDisplayLanguage.value = language
     }
 
     // Q6-b 互斥语义：点某个调色板 → 自动关掉动态色彩开关并写入选中项。
@@ -303,7 +292,6 @@ class SettingsRepository(
         const val KeyAggregationEnabled = "aggregation_enabled"
         const val KeyCrossServerRecommendationPreferences = "cross_server_recommendation_preferences"
         const val KeyMediaImageQuality = "media_image_quality"
-        const val KeyAppDisplayLanguage = "app_display_language"
         const val LegacyKeyDarkTheme = "dark_theme"
 
         // 毛玻璃遮罩不透明度默认值与既有呈现常量一致（内容区 0.52 较通透 / 侧边栏额外叠加 0.55 更厚）。

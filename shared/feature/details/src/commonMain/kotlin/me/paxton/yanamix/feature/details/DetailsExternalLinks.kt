@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
-import org.jetbrains.compose.resources.stringResource
 import yanamix.shared.feature.details.generated.resources.Res
 import yanamix.shared.feature.details.generated.resources.logo_imdb
 import yanamix.shared.feature.details.generated.resources.logo_musicbrainz
@@ -47,12 +46,10 @@ import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.strings.Res as StringsRes
+import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.asString
-import me.paxton.yanamix.ui.strings.details_external_links_empty
-import me.paxton.yanamix.ui.strings.details_external_links_open_failed
-import me.paxton.yanamix.ui.strings.details_external_links_title
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 外部链接栏：当前目标（电影/选中集/选中季，层级跟随简介）的 Emby ExternalUrls，
@@ -65,12 +62,12 @@ internal fun ExternalLinksSection(
     links: List<ExternalLink>,
     modifier: Modifier = Modifier,
 ) {
-    SectionTitle(stringResource(StringsRes.string.details_external_links_title), modifier = modifier)
+    SectionTitle(appStringResource(AppStrings.details_external_links_title), modifier = modifier)
     Spacer(Modifier.height(spacingS))
 
     if (links.isEmpty()) {
         Text(
-            text = stringResource(StringsRes.string.details_external_links_empty),
+            text = appStringResource(AppStrings.details_external_links_empty),
             style = MaterialTheme.typography.bodySmall,
             // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
             color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
@@ -235,5 +232,5 @@ private fun openExternalUri(
     null
 } catch (error: Throwable) {
     val reason = error.message ?: url
-    UiText.Resource(StringsRes.string.details_external_links_open_failed, reason)
+    UiText.Resource(AppStrings.details_external_links_open_failed, reason)
 }

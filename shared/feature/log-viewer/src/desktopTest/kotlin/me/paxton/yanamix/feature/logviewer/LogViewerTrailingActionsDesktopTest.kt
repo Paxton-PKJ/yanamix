@@ -5,14 +5,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.runBlocking
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.log_viewer_clear_logs
-import me.paxton.yanamix.ui.strings.log_viewer_filter_level_cd
-import me.paxton.yanamix.ui.strings.log_viewer_open_folder
-import org.jetbrains.compose.resources.getString
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 class LogViewerTrailingActionsDesktopTest {
     @get:Rule
@@ -31,7 +29,7 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription(runBlocking { getString(Res.string.log_viewer_open_folder) })
+        composeRule.onNodeWithContentDescription(resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_open_folder))
             .assertExists()
             .performClick()
         assertEquals(1, clicked)
@@ -49,9 +47,9 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription(runBlocking { getString(Res.string.log_viewer_open_folder) })
+        composeRule.onNodeWithContentDescription(resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_open_folder))
             .assertDoesNotExist()
-        composeRule.onNodeWithContentDescription(runBlocking { getString(Res.string.log_viewer_filter_level_cd) })
+        composeRule.onNodeWithContentDescription(resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_filter_level_cd))
             .assertExists()
     }
 
@@ -73,7 +71,7 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        val clearLogsDescription = runBlocking { getString(Res.string.log_viewer_clear_logs) }
+        val clearLogsDescription = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.log_viewer_clear_logs)
         composeRule.onNodeWithContentDescription(clearLogsDescription).performClick()
         composeRule.waitForIdle()
         assertEquals(0, cleared, "点清空按钮只应弹出确认，不应直接清空")

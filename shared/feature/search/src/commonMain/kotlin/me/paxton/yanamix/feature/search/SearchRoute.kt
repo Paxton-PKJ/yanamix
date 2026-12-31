@@ -94,53 +94,8 @@ import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.SessionIdentity
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.asString
-import me.paxton.yanamix.ui.strings.common_all
-import me.paxton.yanamix.ui.strings.common_any
-import me.paxton.yanamix.ui.strings.common_confirm
-import me.paxton.yanamix.ui.strings.common_display_style
-import me.paxton.yanamix.ui.strings.common_episode_count
-import me.paxton.yanamix.ui.strings.common_filter
-import me.paxton.yanamix.ui.strings.common_filter_decades
-import me.paxton.yanamix.ui.strings.common_filter_official_rating
-import me.paxton.yanamix.ui.strings.common_filter_playback_status
-import me.paxton.yanamix.ui.strings.common_filter_tags
-import me.paxton.yanamix.ui.strings.common_filter_type
-import me.paxton.yanamix.ui.strings.common_filter_years
-import me.paxton.yanamix.ui.strings.common_in_progress
-import me.paxton.yanamix.ui.strings.common_media_actors
-import me.paxton.yanamix.ui.strings.common_media_movies
-import me.paxton.yanamix.ui.strings.common_media_series
-import me.paxton.yanamix.ui.strings.common_ongoing_present
-import me.paxton.yanamix.ui.strings.common_reset_defaults
-import me.paxton.yanamix.ui.strings.common_sort
-import me.paxton.yanamix.ui.strings.common_sort_ascending
-import me.paxton.yanamix.ui.strings.common_sort_descending
-import me.paxton.yanamix.ui.strings.common_sort_direction
-import me.paxton.yanamix.ui.strings.common_style_backdrop_cards
-import me.paxton.yanamix.ui.strings.common_style_banner_cards
-import me.paxton.yanamix.ui.strings.common_style_list
-import me.paxton.yanamix.ui.strings.common_style_poster_grid
-import me.paxton.yanamix.ui.strings.common_unwatched
-import me.paxton.yanamix.ui.strings.common_watched
-import me.paxton.yanamix.ui.strings.error_session_changed_refresh
-import me.paxton.yanamix.ui.strings.error_session_identity_read_failed
-import me.paxton.yanamix.ui.strings.search_empty_for_query
-import me.paxton.yanamix.ui.strings.search_favorite_only
-import me.paxton.yanamix.ui.strings.search_filtered_empty
-import me.paxton.yanamix.ui.strings.search_idle
-import me.paxton.yanamix.ui.strings.search_keyword
-import me.paxton.yanamix.ui.strings.search_loading
-import me.paxton.yanamix.ui.strings.search_loading_filter_options
-import me.paxton.yanamix.ui.strings.search_loading_suggestions
-import me.paxton.yanamix.ui.strings.search_result_count
-import me.paxton.yanamix.ui.strings.search_sort_relevance
-import me.paxton.yanamix.ui.strings.search_sort_title
-import me.paxton.yanamix.ui.strings.search_title
-import org.jetbrains.compose.resources.pluralStringResource
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -181,6 +136,12 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppPluralString
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 @Composable
 fun SearchRoute(
@@ -462,11 +423,11 @@ class SearchStateHolder(
 
     private fun sessionChangedMessage(): String = "Session changed. Please refresh to retry."
 
-    private fun sessionChangedUiText(): UiText = UiText.Resource(Res.string.error_session_changed_refresh)
+    private fun sessionChangedUiText(): UiText = UiText.Resource(AppStrings.error_session_changed_refresh)
 
     private fun sessionIdentityReadFailedMessage(): String = "Failed to read current session. Please try again."
 
-    private fun sessionIdentityReadFailedUiText(): UiText = UiText.Resource(Res.string.error_session_identity_read_failed)
+    private fun sessionIdentityReadFailedUiText(): UiText = UiText.Resource(AppStrings.error_session_identity_read_failed)
 
     /**
      * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重跑期间不闪 Loading（由 isRefreshing
@@ -2438,55 +2399,51 @@ private fun SearchUiState.withSuggestions(suggestions: SearchSuggestionUiState):
 
 @Composable
 internal fun searchStrings(): SearchStrings {
-    val emptyTemplate = stringResource(Res.string.search_empty_for_query, "__QUERY__")
-    val resultCountOne = pluralStringResource(Res.plurals.search_result_count, 1, "__COUNT__")
-    val resultCountOther = pluralStringResource(Res.plurals.search_result_count, 2, "__COUNT__")
-    val episodeCountOne = pluralStringResource(Res.plurals.common_episode_count, 1, "__COUNT__")
-    val episodeCountOther = pluralStringResource(Res.plurals.common_episode_count, 2, "__COUNT__")
+    val language = LocalAppDisplayLanguage.current
     return SearchStrings(
-        title = stringResource(Res.string.search_title),
-        keyword = stringResource(Res.string.search_keyword),
-        loading = stringResource(Res.string.search_loading),
-        loadingSuggestions = stringResource(Res.string.search_loading_suggestions),
-        idle = stringResource(Res.string.search_idle),
-        filter = stringResource(Res.string.common_filter),
-        sort = stringResource(Res.string.common_sort),
-        display = stringResource(Res.string.common_display_style),
-        confirm = stringResource(Res.string.common_confirm),
-        movies = stringResource(Res.string.common_media_movies),
-        series = stringResource(Res.string.common_media_series),
-        actors = stringResource(Res.string.common_media_actors),
-        type = stringResource(Res.string.common_filter_type),
-        tags = stringResource(Res.string.common_filter_tags),
-        years = stringResource(Res.string.common_filter_years),
-        decades = stringResource(Res.string.common_filter_decades),
-        officialRating = stringResource(Res.string.common_filter_official_rating),
-        playbackStatus = stringResource(Res.string.common_filter_playback_status),
-        favoriteOnly = stringResource(Res.string.search_favorite_only),
-        resetDefaults = stringResource(Res.string.common_reset_defaults),
-        sortDirection = stringResource(Res.string.common_sort_direction),
-        filteredEmpty = stringResource(Res.string.search_filtered_empty),
-        loadingFilterOptions = stringResource(Res.string.search_loading_filter_options),
-        actorResult = stringResource(Res.string.common_media_actors),
-        ongoingPresent = stringResource(Res.string.common_ongoing_present),
-        empty = { query -> emptyTemplate.replace("__QUERY__", query) },
-        resultCount = { count -> (if (count == 1) resultCountOne else resultCountOther).replace("__COUNT__", count.toString()) },
-        episodeCount = { count -> (if (count == 1) episodeCountOne else episodeCountOther).replace("__COUNT__", count.toString()) },
-        playbackAll = stringResource(Res.string.common_all),
-        playbackUnwatched = stringResource(Res.string.common_unwatched),
-        playbackInProgress = stringResource(Res.string.common_in_progress),
-        playbackWatched = stringResource(Res.string.common_watched),
-        playbackAny = stringResource(Res.string.common_any),
-        sortRelevance = stringResource(Res.string.search_sort_relevance),
-        sortTitle = stringResource(Res.string.search_sort_title),
-        sortYear = stringResource(Res.string.common_filter_years),
-        sortPlayback = stringResource(Res.string.common_filter_playback_status),
-        sortAscending = stringResource(Res.string.common_sort_ascending),
-        sortDescending = stringResource(Res.string.common_sort_descending),
-        styleList = stringResource(Res.string.common_style_list),
-        stylePosterGrid = stringResource(Res.string.common_style_poster_grid),
-        styleBackdropCards = stringResource(Res.string.common_style_backdrop_cards),
-        styleBannerCards = stringResource(Res.string.common_style_banner_cards),
+        title = appStringResource(AppStrings.search_title),
+        keyword = appStringResource(AppStrings.search_keyword),
+        loading = appStringResource(AppStrings.search_loading),
+        loadingSuggestions = appStringResource(AppStrings.search_loading_suggestions),
+        idle = appStringResource(AppStrings.search_idle),
+        filter = appStringResource(AppStrings.common_filter),
+        sort = appStringResource(AppStrings.common_sort),
+        display = appStringResource(AppStrings.common_display_style),
+        confirm = appStringResource(AppStrings.common_confirm),
+        movies = appStringResource(AppStrings.common_media_movies),
+        series = appStringResource(AppStrings.common_media_series),
+        actors = appStringResource(AppStrings.common_media_actors),
+        type = appStringResource(AppStrings.common_filter_type),
+        tags = appStringResource(AppStrings.common_filter_tags),
+        years = appStringResource(AppStrings.common_filter_years),
+        decades = appStringResource(AppStrings.common_filter_decades),
+        officialRating = appStringResource(AppStrings.common_filter_official_rating),
+        playbackStatus = appStringResource(AppStrings.common_filter_playback_status),
+        favoriteOnly = appStringResource(AppStrings.search_favorite_only),
+        resetDefaults = appStringResource(AppStrings.common_reset_defaults),
+        sortDirection = appStringResource(AppStrings.common_sort_direction),
+        filteredEmpty = appStringResource(AppStrings.search_filtered_empty),
+        loadingFilterOptions = appStringResource(AppStrings.search_loading_filter_options),
+        actorResult = appStringResource(AppStrings.common_media_actors),
+        ongoingPresent = appStringResource(AppStrings.common_ongoing_present),
+        empty = { query -> resolveAppString(language, AppStrings.search_empty_for_query, query) },
+        resultCount = { count -> resolveAppPluralString(language, AppPlurals.search_result_count, count, count) },
+        episodeCount = { count -> resolveAppPluralString(language, AppPlurals.common_episode_count, count, count) },
+        playbackAll = appStringResource(AppStrings.common_all),
+        playbackUnwatched = appStringResource(AppStrings.common_unwatched),
+        playbackInProgress = appStringResource(AppStrings.common_in_progress),
+        playbackWatched = appStringResource(AppStrings.common_watched),
+        playbackAny = appStringResource(AppStrings.common_any),
+        sortRelevance = appStringResource(AppStrings.search_sort_relevance),
+        sortTitle = appStringResource(AppStrings.search_sort_title),
+        sortYear = appStringResource(AppStrings.common_filter_years),
+        sortPlayback = appStringResource(AppStrings.common_filter_playback_status),
+        sortAscending = appStringResource(AppStrings.common_sort_ascending),
+        sortDescending = appStringResource(AppStrings.common_sort_descending),
+        styleList = appStringResource(AppStrings.common_style_list),
+        stylePosterGrid = appStringResource(AppStrings.common_style_poster_grid),
+        styleBackdropCards = appStringResource(AppStrings.common_style_backdrop_cards),
+        styleBannerCards = appStringResource(AppStrings.common_style_banner_cards),
     )
 }
 

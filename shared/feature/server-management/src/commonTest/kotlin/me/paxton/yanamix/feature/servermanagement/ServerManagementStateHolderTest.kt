@@ -45,12 +45,6 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
 
 class ServerManagementStateHolderTest {
-    private fun runTest(
-        testBody: suspend kotlinx.coroutines.test.TestScope.() -> Unit,
-    ) = kotlinx.coroutines.test.runTest {
-        warmServerManagementStrings()
-        testBody()
-    }
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun iconPresentationIsPersistedAndRestored() = runTest {

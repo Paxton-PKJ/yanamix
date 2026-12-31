@@ -32,11 +32,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.licenses_intro
-import me.paxton.yanamix.ui.strings.licenses_lgpl_note
-import me.paxton.yanamix.ui.strings.licenses_open_failed
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 「开源许可」子页（从关于页 push 进入）。
@@ -195,7 +192,7 @@ internal data class OpenSourceLicensesStrings(
 @Composable
 internal fun openSourceLicensesStrings(): OpenSourceLicensesStrings =
     OpenSourceLicensesStrings(
-        intro = stringResource(Res.string.licenses_intro),
-        lgplNote = stringResource(Res.string.licenses_lgpl_note),
-        openFailed = stringResource(Res.string.licenses_open_failed),
+        intro = appStringResource(AppStrings.licenses_intro),
+        lgplNote = appStringResource(AppStrings.licenses_lgpl_note),
+        openFailed = appStringResource(AppStrings.licenses_open_failed),
     )

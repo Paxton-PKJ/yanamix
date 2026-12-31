@@ -2,84 +2,46 @@ package me.paxton.yanamix.appshell
 
 import androidx.compose.runtime.Composable
 import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.app_shell_back_label_2
-import me.paxton.yanamix.ui.strings.app_shell_back_label_3
-import me.paxton.yanamix.ui.strings.app_shell_back_to_about
-import me.paxton.yanamix.ui.strings.app_shell_field_aggregate_favorites
-import me.paxton.yanamix.ui.strings.app_shell_field_aggregate_history
-import me.paxton.yanamix.ui.strings.app_shell_field_aggregate_search
-import me.paxton.yanamix.ui.strings.app_shell_field_aggregation_disabled
-import me.paxton.yanamix.ui.strings.app_shell_field_back
-import me.paxton.yanamix.ui.strings.app_shell_field_back_to_library
-import me.paxton.yanamix.ui.strings.app_shell_field_back_to_settings
-import me.paxton.yanamix.ui.strings.app_shell_field_favorites
-import me.paxton.yanamix.ui.strings.app_shell_field_missing_server_for_favorites
-import me.paxton.yanamix.ui.strings.app_shell_field_missing_server_for_library
-import me.paxton.yanamix.ui.strings.app_shell_field_missing_server_for_search
-import me.paxton.yanamix.ui.strings.app_shell_field_page_failed
-import me.paxton.yanamix.ui.strings.app_shell_field_relogin
-import me.paxton.yanamix.ui.strings.app_shell_field_server_requires_login_template
-import me.paxton.yanamix.ui.strings.app_shell_field_settings_save_failed
-import me.paxton.yanamix.ui.strings.app_shell_field_sidebar_remove_failed_prefix
-import me.paxton.yanamix.ui.strings.app_shell_field_sidebar_reorder_failed_prefix
-import me.paxton.yanamix.ui.strings.app_shell_field_sync
-import me.paxton.yanamix.ui.strings.app_shell_field_sync_blocked_server_template
-import me.paxton.yanamix.ui.strings.app_shell_field_sync_failed_summary_template
-import me.paxton.yanamix.ui.strings.app_shell_field_sync_failed_template
-import me.paxton.yanamix.ui.strings.app_shell_field_sync_sheet_close
-import me.paxton.yanamix.ui.strings.app_shell_field_view
-import me.paxton.yanamix.ui.strings.app_shell_nav_library
-import me.paxton.yanamix.ui.strings.app_shell_nav_search
-import me.paxton.yanamix.ui.strings.app_shell_nav_servers
-import me.paxton.yanamix.ui.strings.app_shell_nav_settings
-import me.paxton.yanamix.ui.strings.app_shell_subpage_about
-import me.paxton.yanamix.ui.strings.app_shell_subpage_aggregation
-import me.paxton.yanamix.ui.strings.app_shell_subpage_appearance
-import me.paxton.yanamix.ui.strings.app_shell_subpage_danmaku
-import me.paxton.yanamix.ui.strings.app_shell_subpage_diagnostics
-import me.paxton.yanamix.ui.strings.app_shell_subpage_media_library
-import me.paxton.yanamix.ui.strings.app_shell_subpage_open_source_licenses
-import me.paxton.yanamix.ui.strings.app_shell_subpage_player
-import me.paxton.yanamix.ui.strings.app_shell_subpage_player_interaction
-import me.paxton.yanamix.ui.strings.icon_management_pick_title
-import me.paxton.yanamix.ui.strings.icon_management_title
-import org.jetbrains.compose.resources.getString
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /** 设置/子页 chrome 标题（与返回同行）；文案与各 Screen 原 headline 对齐。 */
 @Composable
-internal fun subPageTitleAppearance(): String = stringResource(Res.string.app_shell_subpage_appearance)
+internal fun subPageTitleAppearance(): String = appStringResource(AppStrings.app_shell_subpage_appearance)
 
 @Composable
-internal fun subPageTitleAggregation(): String = stringResource(Res.string.app_shell_subpage_aggregation)
+internal fun subPageTitleAggregation(): String = appStringResource(AppStrings.app_shell_subpage_aggregation)
 
 @Composable
-internal fun subPageTitleMediaLibrary(): String = stringResource(Res.string.app_shell_subpage_media_library)
+internal fun subPageTitleMediaLibrary(): String = appStringResource(AppStrings.app_shell_subpage_media_library)
 
 @Composable
-internal fun subPageTitleDiagnostics(): String = stringResource(Res.string.app_shell_subpage_diagnostics)
+internal fun subPageTitleDiagnostics(): String = appStringResource(AppStrings.app_shell_subpage_diagnostics)
 
 @Composable
-internal fun subPageTitlePlayerInteraction(): String = stringResource(Res.string.app_shell_subpage_player_interaction)
+internal fun subPageTitlePlayerInteraction(): String = appStringResource(AppStrings.app_shell_subpage_player_interaction)
 
 @Composable
-internal fun subPageTitlePlayer(): String = stringResource(Res.string.app_shell_subpage_player)
+internal fun subPageTitlePlayer(): String = appStringResource(AppStrings.app_shell_subpage_player)
 
 @Composable
-internal fun subPageTitleDanmaku(): String = stringResource(Res.string.app_shell_subpage_danmaku)
+internal fun subPageTitleDanmaku(): String = appStringResource(AppStrings.app_shell_subpage_danmaku)
 
 @Composable
-internal fun subPageTitleAbout(): String = stringResource(Res.string.app_shell_subpage_about)
+internal fun subPageTitleAbout(): String = appStringResource(AppStrings.app_shell_subpage_about)
 
 @Composable
-internal fun subPageTitleOpenSourceLicenses(): String = stringResource(Res.string.app_shell_subpage_open_source_licenses)
+internal fun subPageTitleOpenSourceLicenses(): String = appStringResource(AppStrings.app_shell_subpage_open_source_licenses)
 
 @Composable
 internal fun subPageTitleIconManagement(mode: IconManagementMode): String = when (mode) {
-    IconManagementMode.ManageOnly -> stringResource(Res.string.icon_management_title)
-    is IconManagementMode.PickForServer -> stringResource(Res.string.icon_management_pick_title)
+    IconManagementMode.ManageOnly -> appStringResource(AppStrings.icon_management_title)
+    is IconManagementMode.PickForServer -> appStringResource(AppStrings.icon_management_pick_title)
 }
 
 internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) {
@@ -113,67 +75,55 @@ internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this)
 
 @Composable
 internal fun appShellStrings(): AppShellStrings = AppShellStrings(
-    back = stringResource(Res.string.app_shell_field_back),
-    backToDetailsSource = stringResource(Res.string.app_shell_back_label_2),
-    exitPlayer = stringResource(Res.string.app_shell_back_label_3),
-    backToAbout = stringResource(Res.string.app_shell_back_to_about),
-    backToLibrary = stringResource(Res.string.app_shell_field_back_to_library),
-    missingServerForLibrary = stringResource(Res.string.app_shell_field_missing_server_for_library),
-    missingServerForSearch = stringResource(Res.string.app_shell_field_missing_server_for_search),
-    search = stringResource(Res.string.app_shell_nav_search),
-    servers = stringResource(Res.string.app_shell_nav_servers),
-    library = stringResource(Res.string.app_shell_nav_library),
-    settings = stringResource(Res.string.app_shell_nav_settings),
-    favorites = stringResource(Res.string.app_shell_field_favorites),
-    aggregateFavorites = stringResource(Res.string.app_shell_field_aggregate_favorites),
-    aggregateSearch = stringResource(Res.string.app_shell_field_aggregate_search),
-    missingServerForFavorites = stringResource(Res.string.app_shell_field_missing_server_for_favorites),
-    backToSettings = stringResource(Res.string.app_shell_field_back_to_settings),
-    aggregateHistory = stringResource(Res.string.app_shell_field_aggregate_history),
-    aggregationDisabled = stringResource(Res.string.app_shell_field_aggregation_disabled),
-    sidebarRemoveFailedPrefix = stringResource(Res.string.app_shell_field_sidebar_remove_failed_prefix),
-    sidebarReorderFailedPrefix = stringResource(Res.string.app_shell_field_sidebar_reorder_failed_prefix),
-    settingsSaveFailed = stringResource(Res.string.app_shell_field_settings_save_failed),
-    pageFailed = stringResource(Res.string.app_shell_field_page_failed),
-    serverRequiresLoginTemplate = stringResource(Res.string.app_shell_field_server_requires_login_template),
-    relogin = stringResource(Res.string.app_shell_field_relogin),
-    syncFailedSummaryTemplate = stringResource(Res.string.app_shell_field_sync_failed_summary_template),
-    syncBlockedServerTemplate = stringResource(Res.string.app_shell_field_sync_blocked_server_template),
-    sync = stringResource(Res.string.app_shell_field_sync),
-    view = stringResource(Res.string.app_shell_field_view),
-    syncSheetClose = stringResource(Res.string.app_shell_field_sync_sheet_close),
-    syncFailedTemplate = stringResource(Res.string.app_shell_field_sync_failed_template),
+    language = LocalAppDisplayLanguage.current,
+    back = appStringResource(AppStrings.app_shell_field_back),
+    backToDetailsSource = appStringResource(AppStrings.app_shell_back_label_2),
+    exitPlayer = appStringResource(AppStrings.app_shell_back_label_3),
+    backToAbout = appStringResource(AppStrings.app_shell_back_to_about),
+    backToLibrary = appStringResource(AppStrings.app_shell_field_back_to_library),
+    missingServerForLibrary = appStringResource(AppStrings.app_shell_field_missing_server_for_library),
+    missingServerForSearch = appStringResource(AppStrings.app_shell_field_missing_server_for_search),
+    search = appStringResource(AppStrings.app_shell_nav_search),
+    servers = appStringResource(AppStrings.app_shell_nav_servers),
+    library = appStringResource(AppStrings.app_shell_nav_library),
+    settings = appStringResource(AppStrings.app_shell_nav_settings),
+    favorites = appStringResource(AppStrings.app_shell_field_favorites),
+    aggregateFavorites = appStringResource(AppStrings.app_shell_field_aggregate_favorites),
+    aggregateSearch = appStringResource(AppStrings.app_shell_field_aggregate_search),
+    missingServerForFavorites = appStringResource(AppStrings.app_shell_field_missing_server_for_favorites),
+    backToSettings = appStringResource(AppStrings.app_shell_field_back_to_settings),
+    aggregateHistory = appStringResource(AppStrings.app_shell_field_aggregate_history),
+    aggregationDisabled = appStringResource(AppStrings.app_shell_field_aggregation_disabled),
+    relogin = appStringResource(AppStrings.app_shell_field_relogin),
+    sync = appStringResource(AppStrings.app_shell_field_sync),
+    view = appStringResource(AppStrings.app_shell_field_view),
+    syncSheetClose = appStringResource(AppStrings.app_shell_field_sync_sheet_close),
 )
 
-internal suspend fun resolveAppShellStrings(): AppShellStrings = AppShellStrings(
-    back = getString(Res.string.app_shell_field_back),
-    backToDetailsSource = getString(Res.string.app_shell_back_label_2),
-    exitPlayer = getString(Res.string.app_shell_back_label_3),
-    backToAbout = getString(Res.string.app_shell_back_to_about),
-    backToLibrary = getString(Res.string.app_shell_field_back_to_library),
-    missingServerForLibrary = getString(Res.string.app_shell_field_missing_server_for_library),
-    missingServerForSearch = getString(Res.string.app_shell_field_missing_server_for_search),
-    search = getString(Res.string.app_shell_nav_search),
-    servers = getString(Res.string.app_shell_nav_servers),
-    library = getString(Res.string.app_shell_nav_library),
-    settings = getString(Res.string.app_shell_nav_settings),
-    favorites = getString(Res.string.app_shell_field_favorites),
-    aggregateFavorites = getString(Res.string.app_shell_field_aggregate_favorites),
-    aggregateSearch = getString(Res.string.app_shell_field_aggregate_search),
-    missingServerForFavorites = getString(Res.string.app_shell_field_missing_server_for_favorites),
-    backToSettings = getString(Res.string.app_shell_field_back_to_settings),
-    aggregateHistory = getString(Res.string.app_shell_field_aggregate_history),
-    aggregationDisabled = getString(Res.string.app_shell_field_aggregation_disabled),
-    sidebarRemoveFailedPrefix = getString(Res.string.app_shell_field_sidebar_remove_failed_prefix),
-    sidebarReorderFailedPrefix = getString(Res.string.app_shell_field_sidebar_reorder_failed_prefix),
-    settingsSaveFailed = getString(Res.string.app_shell_field_settings_save_failed),
-    pageFailed = getString(Res.string.app_shell_field_page_failed),
-    serverRequiresLoginTemplate = getString(Res.string.app_shell_field_server_requires_login_template),
-    relogin = getString(Res.string.app_shell_field_relogin),
-    syncFailedSummaryTemplate = getString(Res.string.app_shell_field_sync_failed_summary_template),
-    syncBlockedServerTemplate = getString(Res.string.app_shell_field_sync_blocked_server_template),
-    sync = getString(Res.string.app_shell_field_sync),
-    view = getString(Res.string.app_shell_field_view),
-    syncSheetClose = getString(Res.string.app_shell_field_sync_sheet_close),
-    syncFailedTemplate = getString(Res.string.app_shell_field_sync_failed_template),
+internal fun resolveAppShellStrings(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): AppShellStrings = AppShellStrings(
+    language = language,
+    back = resolveAppString(language, AppStrings.app_shell_field_back),
+    backToDetailsSource = resolveAppString(language, AppStrings.app_shell_back_label_2),
+    exitPlayer = resolveAppString(language, AppStrings.app_shell_back_label_3),
+    backToAbout = resolveAppString(language, AppStrings.app_shell_back_to_about),
+    backToLibrary = resolveAppString(language, AppStrings.app_shell_field_back_to_library),
+    missingServerForLibrary = resolveAppString(language, AppStrings.app_shell_field_missing_server_for_library),
+    missingServerForSearch = resolveAppString(language, AppStrings.app_shell_field_missing_server_for_search),
+    search = resolveAppString(language, AppStrings.app_shell_nav_search),
+    servers = resolveAppString(language, AppStrings.app_shell_nav_servers),
+    library = resolveAppString(language, AppStrings.app_shell_nav_library),
+    settings = resolveAppString(language, AppStrings.app_shell_nav_settings),
+    favorites = resolveAppString(language, AppStrings.app_shell_field_favorites),
+    aggregateFavorites = resolveAppString(language, AppStrings.app_shell_field_aggregate_favorites),
+    aggregateSearch = resolveAppString(language, AppStrings.app_shell_field_aggregate_search),
+    missingServerForFavorites = resolveAppString(language, AppStrings.app_shell_field_missing_server_for_favorites),
+    backToSettings = resolveAppString(language, AppStrings.app_shell_field_back_to_settings),
+    aggregateHistory = resolveAppString(language, AppStrings.app_shell_field_aggregate_history),
+    aggregationDisabled = resolveAppString(language, AppStrings.app_shell_field_aggregation_disabled),
+    relogin = resolveAppString(language, AppStrings.app_shell_field_relogin),
+    sync = resolveAppString(language, AppStrings.app_shell_field_sync),
+    view = resolveAppString(language, AppStrings.app_shell_field_view),
+    syncSheetClose = resolveAppString(language, AppStrings.app_shell_field_sync_sheet_close),
 )

@@ -12,10 +12,8 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.media.toMediaCardTypeLabelRes
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.applyPlatformLocale
-import me.paxton.yanamix.ui.strings.common_list_separator
-import org.jetbrains.compose.resources.getString
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 推荐区 Hero「两段速翻页 + 背景优先预加载」纯函数单测（§三–§八 全量重构）。
@@ -404,15 +402,14 @@ class LibraryRecommendationPagerDragTest {
     // ── §六 信息行拼接：顺序（评分·年份·类型·流派·分级）与缺失字段无多余分隔符 ─────────
 
     @Test
-    fun metaLineOrdersFieldsAndUsesLocalizedTypeLabel() = kotlinx.coroutines.test.runTest {
-        suspend fun resolveMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
-            applyPlatformLocale(language)
+    fun metaLineOrdersFieldsAndUsesLocalizedTypeLabel() {
+        fun resolveMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
             val typeLabel = if (media.type != MediaType.Unknown) {
-                getString(media.type.toMediaCardTypeLabelRes())
+                resolveAppString(language, media.type.toMediaCardTypeLabelRes())
             } else {
                 null
             }
-            val sep = getString(Res.string.common_list_separator)
+            val sep = resolveAppString(language, AppStrings.common_list_separator)
             return formatRecommendationMetaLine(media, typeLabel, sep)
         }
 

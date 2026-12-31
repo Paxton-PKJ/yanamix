@@ -83,6 +83,8 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
@@ -141,9 +143,6 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import me.paxton.yanamix.ui.foundation.component.PageBackButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.app_shell_log_viewer_window_title
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
@@ -159,7 +158,6 @@ import me.paxton.yanamix.ui.foundation.image.LocalImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.image.nextImagePageVisitToken
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
-import me.paxton.yanamix.ui.strings.ProvideAppLocale
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
@@ -168,6 +166,8 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun YanamixApp(
@@ -223,9 +223,7 @@ fun YanamixApp(
             uiFormFactor = uiFormFactor,
         )
     }) {
-        val settingsRepository = koinInject<SettingsRepository>()
-        val appDisplayLanguage by settingsRepository.appDisplayLanguage.collectAsState()
-        ProvideAppLocale(appDisplayLanguage) {
+        ProvideAppDisplayLanguage(AppLanguageSettings.lockedDisplayLanguage) {
             ResolvedYanamixTheme { globalTheme ->
                 AdaptiveScaffold(
                     inputMode = inputMode,
@@ -1609,7 +1607,7 @@ private fun AppShell(
     // 后者按承载窗口宽度算出，沿用主窗口的值会得到错误尺寸类。
     if (logViewerDetached && detachedWindowRenderer != null && detachedLogViewerHolder != null) {
         val detachedHolder = detachedLogViewerHolder.value
-        val detachedTitle = stringResource(Res.string.app_shell_log_viewer_window_title)
+        val detachedTitle = appStringResource(AppStrings.app_shell_log_viewer_window_title)
         // remember 住 spec：DetachedWindowSpec 是 data class，同一份状态下重组产生相等实例即可让平台渲染器
         // 跳过重组。主题过渡期间 AppShell 会按帧重组，若不跳过，第二个窗口整棵内容树跟着每帧重建。
         //

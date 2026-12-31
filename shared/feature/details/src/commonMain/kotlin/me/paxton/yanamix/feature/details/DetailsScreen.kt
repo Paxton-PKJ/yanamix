@@ -1,5 +1,8 @@
 package me.paxton.yanamix.feature.details
 
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.resolveAppString
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -66,22 +69,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.mediaselect.versionDisplayNames
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.applyPlatformLocale
-import me.paxton.yanamix.ui.strings.common_discard
-import me.paxton.yanamix.ui.strings.common_retry
-import me.paxton.yanamix.ui.strings.details_chapter_section_title
-import me.paxton.yanamix.ui.strings.details_failed_sync_favorite
-import me.paxton.yanamix.ui.strings.details_failed_sync_progress
-import me.paxton.yanamix.ui.strings.details_failed_sync_stop
-import me.paxton.yanamix.ui.strings.details_failed_sync_watched
-import me.paxton.yanamix.ui.strings.details_loading
-import me.paxton.yanamix.ui.strings.details_season_watched_refresh_error
-import me.paxton.yanamix.ui.strings.details_section_credits
-import me.paxton.yanamix.ui.strings.details_section_episodes
-import me.paxton.yanamix.ui.strings.details_section_seasons
-import me.paxton.yanamix.ui.strings.details_watched_error
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 @Composable
 fun DetailsScreen(
@@ -149,7 +138,7 @@ fun DetailsScreen(
         }
     }
     when (state) {
-        is DetailsUiState.Loading -> LoadingState(message = stringResource(Res.string.details_loading))
+        is DetailsUiState.Loading -> LoadingState(message = appStringResource(AppStrings.details_loading))
         is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is DetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
@@ -375,9 +364,9 @@ private fun DetailsContent(
                 )
                 Text(
                     text = if (state.seasonWatchedRefreshError != null) {
-                        stringResource(Res.string.details_season_watched_refresh_error, message)
+                        appStringResource(AppStrings.details_season_watched_refresh_error, message)
                     } else {
-                        stringResource(Res.string.details_watched_error, message)
+                        appStringResource(AppStrings.details_watched_error, message)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = errorColor,
@@ -398,10 +387,10 @@ private fun DetailsContent(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
                         Button(onClick = { onRetryFailed(operation.id) }) {
-                            Text(stringResource(Res.string.common_retry))
+                            Text(appStringResource(AppStrings.common_retry))
                         }
                         Button(onClick = { onDiscardFailed(operation.id) }) {
-                            Text(stringResource(Res.string.common_discard))
+                            Text(appStringResource(AppStrings.common_discard))
                         }
                     }
                 }
@@ -414,7 +403,7 @@ private fun DetailsContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacingL),
                 ) {
-                    SectionTitle(stringResource(Res.string.details_section_episodes))
+                    SectionTitle(appStringResource(AppStrings.details_section_episodes))
                     EpisodeJumpCapsule(
                         episodes = state.seasonEpisodes,
                         selectedEpisodeRef = state.selectedEpisodeRef,
@@ -459,7 +448,7 @@ private fun DetailsContent(
             val chapters = state.currentTargetChapters
             if (chapters.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionTitle(stringResource(Res.string.details_chapter_section_title), modifier = horizontal)
+                SectionTitle(appStringResource(AppStrings.details_chapter_section_title), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 ChapterRail(
                     chapters = chapters,
@@ -473,7 +462,7 @@ private fun DetailsContent(
 
             if (detail.type == MediaType.Series && detail.seasons.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionTitle(stringResource(Res.string.details_section_seasons), modifier = horizontal)
+                SectionTitle(appStringResource(AppStrings.details_section_seasons), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 SeasonRail(
                     seasons = detail.seasons,
@@ -490,7 +479,7 @@ private fun DetailsContent(
 
             if (detail.credits.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionTitle(stringResource(Res.string.details_section_credits), modifier = horizontal)
+                SectionTitle(appStringResource(AppStrings.details_section_credits), modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 CreditRail(
                     credits = detail.credits,
@@ -574,31 +563,29 @@ internal fun failedOperationLabel(
     operation: PendingOperationRecord,
 ): String {
     val detail = operation.lastErrorDetail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
-    val prefix = stringResource(
+    val prefix = appStringResource(
         when (operation.kind) {
-            PendingOperationKind.SetFavorite -> Res.string.details_failed_sync_favorite
-            PendingOperationKind.SetWatched -> Res.string.details_failed_sync_watched
-            PendingOperationKind.SetProgress -> Res.string.details_failed_sync_progress
-            PendingOperationKind.ReportStop -> Res.string.details_failed_sync_stop
+            PendingOperationKind.SetFavorite -> AppStrings.details_failed_sync_favorite
+            PendingOperationKind.SetWatched -> AppStrings.details_failed_sync_watched
+            PendingOperationKind.SetProgress -> AppStrings.details_failed_sync_progress
+            PendingOperationKind.ReportStop -> AppStrings.details_failed_sync_stop
         },
     )
     return prefix + detail
 }
 
-internal suspend fun resolveFailedOperationLabel(
+internal fun resolveFailedOperationLabel(
     operation: PendingOperationRecord,
-    language: AppDisplayLanguage? = null,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String {
-    if (language != null) {
-        applyPlatformLocale(language)
-    }
     val detail = operation.lastErrorDetail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
-    val prefix = org.jetbrains.compose.resources.getString(
+    val prefix = resolveAppString(
+        language,
         when (operation.kind) {
-            PendingOperationKind.SetFavorite -> Res.string.details_failed_sync_favorite
-            PendingOperationKind.SetWatched -> Res.string.details_failed_sync_watched
-            PendingOperationKind.SetProgress -> Res.string.details_failed_sync_progress
-            PendingOperationKind.ReportStop -> Res.string.details_failed_sync_stop
+            PendingOperationKind.SetFavorite -> AppStrings.details_failed_sync_favorite
+            PendingOperationKind.SetWatched -> AppStrings.details_failed_sync_watched
+            PendingOperationKind.SetProgress -> AppStrings.details_failed_sync_progress
+            PendingOperationKind.ReportStop -> AppStrings.details_failed_sync_stop
         },
     )
     return prefix + detail

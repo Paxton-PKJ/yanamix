@@ -36,14 +36,6 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.aggregate_history_loading
-import me.paxton.yanamix.ui.strings.aggregate_history_no_participating_servers
-import me.paxton.yanamix.ui.strings.aggregate_history_partition_empty
-import me.paxton.yanamix.ui.strings.aggregate_history_single_server_fallback
-import me.paxton.yanamix.ui.strings.aggregate_history_title
-import me.paxton.yanamix.ui.strings.common_retry
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.FallbackNotice
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
@@ -63,6 +55,8 @@ import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // 进页面时缓存命中的加载态抑制（ADR-0054，沿用 LibraryBrowserScreen 的同名常量与同一数值）：
 // Holder `_state` 初值是 Loading 且扇出是协程，于是即便所有分区都命中本地缓存（SQLite，零网络），
@@ -411,12 +405,12 @@ private fun ContinueWatchingRail(
 @Composable
 private fun aggregateHistoryStrings(): AggregateHistoryStrings =
     AggregateHistoryStrings(
-        title = stringResource(Res.string.aggregate_history_title),
-        loading = stringResource(Res.string.aggregate_history_loading),
-        noParticipatingServers = stringResource(Res.string.aggregate_history_no_participating_servers),
-        singleServerFallback = stringResource(Res.string.aggregate_history_single_server_fallback),
-        partitionEmpty = stringResource(Res.string.aggregate_history_partition_empty),
-        retry = stringResource(Res.string.common_retry),
+        title = appStringResource(AppStrings.aggregate_history_title),
+        loading = appStringResource(AppStrings.aggregate_history_loading),
+        noParticipatingServers = appStringResource(AppStrings.aggregate_history_no_participating_servers),
+        singleServerFallback = appStringResource(AppStrings.aggregate_history_single_server_fallback),
+        partitionEmpty = appStringResource(AppStrings.aggregate_history_partition_empty),
+        retry = appStringResource(AppStrings.common_retry),
         language = LocalAppDisplayLanguage.current,
     )
 

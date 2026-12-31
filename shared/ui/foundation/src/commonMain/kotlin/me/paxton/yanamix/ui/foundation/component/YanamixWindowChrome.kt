@@ -26,12 +26,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.window_control_close
-import me.paxton.yanamix.ui.strings.window_control_maximize
-import me.paxton.yanamix.ui.strings.window_control_minimize
-import me.paxton.yanamix.ui.strings.window_control_restore
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 data class YanamixWindowControlBounds(
     val left: Float,
@@ -79,7 +75,7 @@ fun YanamixDesktopWindowControlsOverlay(
         Row(verticalAlignment = Alignment.CenterVertically) {
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphMinimize,
-                contentDescription = stringResource(Res.string.window_control_minimize),
+                contentDescription = appStringResource(AppStrings.window_control_minimize),
                 onBoundsChanged = { updateButtonBounds("min", it) },
                 onClick = onMinimize,
             )
@@ -89,11 +85,11 @@ fun YanamixDesktopWindowControlsOverlay(
                 } else {
                     DesktopWindowControlGlyphMaximize
                 },
-                contentDescription = stringResource(
+                contentDescription = appStringResource(
                     if (isMaximized) {
-                        Res.string.window_control_restore
+                        AppStrings.window_control_restore
                     } else {
-                        Res.string.window_control_maximize
+                        AppStrings.window_control_maximize
                     },
                 ),
                 onBoundsChanged = { updateButtonBounds("max", it) },
@@ -101,7 +97,7 @@ fun YanamixDesktopWindowControlsOverlay(
             )
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphClose,
-                contentDescription = stringResource(Res.string.window_control_close),
+                contentDescription = appStringResource(AppStrings.window_control_close),
                 isClose = true,
                 onBoundsChanged = { updateButtonBounds("close", it) },
                 onClick = onClose,

@@ -62,12 +62,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.details_hero_ongoing
-import me.paxton.yanamix.ui.strings.details_runtime_hm
-import me.paxton.yanamix.ui.strings.details_runtime_m
-import me.paxton.yanamix.ui.strings.details_runtime_s
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // ── 详情页分轨滚动 / 毛玻璃（与媒体库 LibraryScreen 同口径）────────────────────────
 
@@ -372,7 +368,7 @@ private fun MediaDetail.productionYearRangeLabel(): String? {
     val endYear = productionEndYear
     return when {
         endYear != null && endYear != startYear -> "$startYear-$endYear"
-        endYear == null && type == MediaType.Series -> "$startYear-${stringResource(Res.string.details_hero_ongoing)}"
+        endYear == null && type == MediaType.Series -> "$startYear-${appStringResource(AppStrings.details_hero_ongoing)}"
         else -> startYear.toString()
     }
 }
@@ -386,9 +382,9 @@ private fun formatRuntimeCompact(duration: Duration): String {
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
     return when {
-        hours > 0 -> stringResource(Res.string.details_runtime_hm, hours, minutes)
-        minutes > 0 -> stringResource(Res.string.details_runtime_m, minutes)
-        else -> stringResource(Res.string.details_runtime_s, seconds)
+        hours > 0 -> appStringResource(AppStrings.details_runtime_hm, hours, minutes)
+        minutes > 0 -> appStringResource(AppStrings.details_runtime_m, minutes)
+        else -> appStringResource(AppStrings.details_runtime_s, seconds)
     }
 }
 

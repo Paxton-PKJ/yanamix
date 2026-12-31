@@ -22,13 +22,10 @@ import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.TokenStore
-import me.paxton.yanamix.ui.strings.Res
 import me.paxton.yanamix.ui.strings.UiText
-import me.paxton.yanamix.ui.strings.currentAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.danmaku_font_unsupported_format
-import me.paxton.yanamix.ui.strings.danmaku_font_write_failed
-import me.paxton.yanamix.ui.strings.danmaku_settings_load_error
+import me.paxton.yanamix.ui.strings.AppStrings
 
 /**
  * 「弹幕」设置子页状态持有者（ADR-0039）。从 [SettingsStateHolder] 拆出弹幕域的全部职责：
@@ -147,7 +144,7 @@ class DanmakuSettingsStateHolder(
                     // 读取失败时保留占位展示并显式提示，绝不把占位状态写回持久化存储，也不标为设置写入失败。
                     _state.value = _state.value.copy(
                         loadError = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
-                        loadErrorText = UiText.Resource(Res.string.danmaku_settings_load_error),
+                        loadErrorText = UiText.Resource(AppStrings.danmaku_settings_load_error),
                     )
                     writeErrors.reportRead("DanmakuSettingsStateHolder", "读取弹幕设置", error)
                 } finally {
@@ -291,7 +288,7 @@ class DanmakuSettingsStateHolder(
         if (ext == null) {
             edit { state ->
                 state.copy(
-                    fontError = UiText.Resource(Res.string.danmaku_font_unsupported_format),
+                    fontError = UiText.Resource(AppStrings.danmaku_font_unsupported_format),
                 )
             }
             return
@@ -299,7 +296,7 @@ class DanmakuSettingsStateHolder(
         // 解析 family name；解析失败（非合法字体/结构异常）回退到去扩展名的文件名，不阻塞导入。
         val displayName = FontNameTableParser.parseFamilyName(
             bytes,
-            preferredWindowsLanguageId = currentAppDisplayLanguage().preferredFontLanguageId(),
+            preferredWindowsLanguageId = AppLanguageSettings.lockedDisplayLanguage.preferredFontLanguageId(),
         ) ?: fileName.substringBeforeLast('.', fileName)
         // id 用 8 字节随机 hex；与既有条目碰撞的概率可忽略，命中再导入一次即可。
         val id = kotlin.random.Random.nextBytes(8).joinToString("") { "%02x".format(it) }
@@ -318,7 +315,7 @@ class DanmakuSettingsStateHolder(
                 // 文件未落盘时只移除本次乐观条目，不能把旧字体列表写回覆盖后续导入。
                 _state.value = _state.value.copy(
                     fonts = _state.value.fonts.filterNot { it.id == id },
-                    fontError = UiText.Resource(Res.string.danmaku_font_write_failed),
+                    fontError = UiText.Resource(AppStrings.danmaku_font_write_failed),
                 )
                 throw error
             }

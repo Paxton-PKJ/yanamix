@@ -35,38 +35,13 @@ import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.player_audio_track
-import me.paxton.yanamix.ui.strings.player_android_missing_video_surface
-import me.paxton.yanamix.ui.strings.player_brightness
-import me.paxton.yanamix.ui.strings.player_buffering
-import me.paxton.yanamix.ui.strings.player_decrease_speed
-import me.paxton.yanamix.ui.strings.player_episode_list
-import me.paxton.yanamix.ui.strings.player_exit
-import me.paxton.yanamix.ui.strings.player_exit_fullscreen
-import me.paxton.yanamix.ui.strings.player_fullscreen
-import me.paxton.yanamix.ui.strings.player_increase_speed
-import me.paxton.yanamix.ui.strings.player_lock
-import me.paxton.yanamix.ui.strings.player_logo
-import me.paxton.yanamix.ui.strings.player_next_episode
-import me.paxton.yanamix.ui.strings.player_pause
-import me.paxton.yanamix.ui.strings.player_play
-import me.paxton.yanamix.ui.strings.player_playback_speed
-import me.paxton.yanamix.ui.strings.player_previous_episode
-import me.paxton.yanamix.ui.strings.player_screenshot
-import me.paxton.yanamix.ui.strings.player_season_number
-import me.paxton.yanamix.ui.strings.player_source
-import me.paxton.yanamix.ui.strings.player_stats_overlay
-import me.paxton.yanamix.ui.strings.player_stop
-import me.paxton.yanamix.ui.strings.player_subtitle_track
-import me.paxton.yanamix.ui.strings.player_subtitles_off
-import me.paxton.yanamix.ui.strings.player_video_track
-import me.paxton.yanamix.ui.strings.player_volume
-import me.paxton.yanamix.ui.strings.player_watched_badge
-import org.jetbrains.compose.resources.getString
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 private val PlayerIconButtonSize = 48.dp
 
@@ -308,39 +283,40 @@ internal data class PlayerOverlayStrings(
 
 @Composable
 internal fun playerOverlayStrings(): PlayerOverlayStrings {
-    val seasonPattern = stringResource(Res.string.player_season_number, "%s")
+    val seasonPattern = appStringResource(AppStrings.player_season_number, "%s")
     return PlayerOverlayStrings(
-        play = stringResource(Res.string.player_play),
-        pause = stringResource(Res.string.player_pause),
-        stop = stringResource(Res.string.player_stop),
-        exit = stringResource(Res.string.player_exit),
-        logo = stringResource(Res.string.player_logo),
-        videoTrack = stringResource(Res.string.player_video_track),
-        audioTrack = stringResource(Res.string.player_audio_track),
-        subtitleTrack = stringResource(Res.string.player_subtitle_track),
-        source = stringResource(Res.string.player_source),
-        subtitlesOff = stringResource(Res.string.player_subtitles_off),
-        statsOverlay = stringResource(Res.string.player_stats_overlay),
-        screenshot = stringResource(Res.string.player_screenshot),
-        lock = stringResource(Res.string.player_lock),
-        fullscreen = stringResource(Res.string.player_fullscreen),
-        exitFullscreen = stringResource(Res.string.player_exit_fullscreen),
-        buffering = stringResource(Res.string.player_buffering),
-        previousEpisode = stringResource(Res.string.player_previous_episode),
-        nextEpisode = stringResource(Res.string.player_next_episode),
-        episodeList = stringResource(Res.string.player_episode_list),
-        watchedBadge = stringResource(Res.string.player_watched_badge),
-        brightness = stringResource(Res.string.player_brightness),
-        volume = stringResource(Res.string.player_volume),
-        playbackSpeed = stringResource(Res.string.player_playback_speed),
-        increaseSpeed = stringResource(Res.string.player_increase_speed),
-        decreaseSpeed = stringResource(Res.string.player_decrease_speed),
+        play = appStringResource(AppStrings.player_play),
+        pause = appStringResource(AppStrings.player_pause),
+        stop = appStringResource(AppStrings.player_stop),
+        exit = appStringResource(AppStrings.player_exit),
+        logo = appStringResource(AppStrings.player_logo),
+        videoTrack = appStringResource(AppStrings.player_video_track),
+        audioTrack = appStringResource(AppStrings.player_audio_track),
+        subtitleTrack = appStringResource(AppStrings.player_subtitle_track),
+        source = appStringResource(AppStrings.player_source),
+        subtitlesOff = appStringResource(AppStrings.player_subtitles_off),
+        statsOverlay = appStringResource(AppStrings.player_stats_overlay),
+        screenshot = appStringResource(AppStrings.player_screenshot),
+        lock = appStringResource(AppStrings.player_lock),
+        fullscreen = appStringResource(AppStrings.player_fullscreen),
+        exitFullscreen = appStringResource(AppStrings.player_exit_fullscreen),
+        buffering = appStringResource(AppStrings.player_buffering),
+        previousEpisode = appStringResource(AppStrings.player_previous_episode),
+        nextEpisode = appStringResource(AppStrings.player_next_episode),
+        episodeList = appStringResource(AppStrings.player_episode_list),
+        watchedBadge = appStringResource(AppStrings.player_watched_badge),
+        brightness = appStringResource(AppStrings.player_brightness),
+        volume = appStringResource(AppStrings.player_volume),
+        playbackSpeed = appStringResource(AppStrings.player_playback_speed),
+        increaseSpeed = appStringResource(AppStrings.player_increase_speed),
+        decreaseSpeed = appStringResource(AppStrings.player_decrease_speed),
         seasonFallback = { number -> seasonPattern.replace("%s", number.toString()) },
     )
 }
 
-internal suspend fun androidMissingVideoSurfaceErrorMessage(): String =
-    getString(Res.string.player_android_missing_video_surface)
+internal fun androidMissingVideoSurfaceErrorMessage(
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+): String = resolveAppString(language, AppStrings.player_android_missing_video_surface)
 
 internal fun Duration.formatClock(): String = LocaleFormatters.formatDuration(this)
 

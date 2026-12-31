@@ -47,16 +47,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_move_down
-import me.paxton.yanamix.ui.strings.common_move_up
-import me.paxton.yanamix.ui.strings.common_retry
-import me.paxton.yanamix.ui.strings.common_signed_out
-import me.paxton.yanamix.ui.strings.sidebar_remove_from_sidebar
-import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 侧边栏显式钉选服务器区：列表成员与顺序由调用方控制，拖拽只在本地即时换位，结束时提交一次。
@@ -380,9 +375,9 @@ private data class SidebarServerStrings(
 
 @Composable
 private fun sidebarServerStrings(): SidebarServerStrings = SidebarServerStrings(
-    loggedOut = stringResource(Res.string.common_signed_out),
-    retry = stringResource(Res.string.common_retry),
-    moveUp = stringResource(Res.string.common_move_up),
-    moveDown = stringResource(Res.string.common_move_down),
-    removeFromSidebar = stringResource(Res.string.sidebar_remove_from_sidebar),
+    loggedOut = appStringResource(AppStrings.common_signed_out),
+    retry = appStringResource(AppStrings.common_retry),
+    moveUp = appStringResource(AppStrings.common_move_up),
+    moveDown = appStringResource(AppStrings.common_move_down),
+    removeFromSidebar = appStringResource(AppStrings.sidebar_remove_from_sidebar),
 )

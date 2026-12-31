@@ -43,6 +43,8 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.retry.RetryBackoffSpec
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -1635,15 +1637,25 @@ class PendingOperationSynchronizer(
         -> LogDomain.Playback
     }
 
-    private fun PendingOperationKind.operationLabel(): String = when (this) {
-        PendingOperationKind.SetFavorite -> "同步收藏队列操作"
-        PendingOperationKind.SetWatched -> "同步已看队列操作"
-        PendingOperationKind.SetProgress -> "同步播放进度队列操作"
-        PendingOperationKind.ReportStop -> "同步播放停止队列操作"
+    private fun PendingOperationKind.operationLabel(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when (this) {
+            PendingOperationKind.SetFavorite -> "同步收藏队列操作"
+            PendingOperationKind.SetWatched -> "同步已看队列操作"
+            PendingOperationKind.SetProgress -> "同步播放进度队列操作"
+            PendingOperationKind.ReportStop -> "同步播放停止队列操作"
+        }
+        else -> when (this) {
+            PendingOperationKind.SetFavorite -> "Sync queued favorite operation"
+            PendingOperationKind.SetWatched -> "Sync queued watched operation"
+            PendingOperationKind.SetProgress -> "Sync queued playback progress"
+            PendingOperationKind.ReportStop -> "Sync queued playback stop"
+        }
     }
 
-    private fun localized(simplifiedChinese: String, @Suppress("UNUSED_PARAMETER") fallback: String): String =
-        simplifiedChinese
+    private fun localized(simplifiedChinese: String, fallback: String) = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> simplifiedChinese
+        else -> fallback
+    }
 
     private suspend fun restoreBlockedServers() {
         // Capture per-server session generation and store deletion epoch BEFORE reading persisted

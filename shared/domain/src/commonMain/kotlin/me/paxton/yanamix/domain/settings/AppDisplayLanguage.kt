@@ -7,31 +7,22 @@ data class AppDisplayLanguageOption(
 
 enum class AppDisplayLanguage(
     val tag: String,
-    val languageCode: String,
-    val regionCode: String = "",
 ) {
-    SimplifiedChinese("zh-Hans", "zh", "CN"),
-    TraditionalChinese("zh-Hant", "zh", "TW"),
-    English("en", "en"),
-    Japanese("ja", "ja"),
-    Korean("ko", "ko"),
-    French("fr", "fr"),
-    German("de", "de"),
-    Spanish("es", "es"),
-    Portuguese("pt", "pt"),
-    Russian("ru", "ru"),
-    Italian("it", "it"),
-    ;
-
-    companion object {
-        fun fromTag(tag: String?): AppDisplayLanguage =
-            entries.firstOrNull { it.tag.equals(tag, ignoreCase = true) }
-                ?: SimplifiedChinese
-    }
+    SimplifiedChinese("zh-Hans"),
+    TraditionalChinese("zh-Hant"),
+    English("en"),
+    Japanese("ja"),
+    Korean("ko"),
+    French("fr"),
+    German("de"),
+    Spanish("es"),
+    Portuguese("pt"),
+    Russian("ru"),
+    Italian("it"),
 }
 
 object AppLanguageSettings {
-    val defaultDisplayLanguage: AppDisplayLanguage = AppDisplayLanguage.SimplifiedChinese
+    val lockedDisplayLanguage: AppDisplayLanguage = AppDisplayLanguage.SimplifiedChinese
 
     val commonDisplayLanguageOptions: List<AppDisplayLanguageOption> = listOf(
         AppDisplayLanguageOption(AppDisplayLanguage.SimplifiedChinese, "简体中文"),

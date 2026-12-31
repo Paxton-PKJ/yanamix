@@ -33,13 +33,6 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.aggregate_history_no_participating_servers
-import me.paxton.yanamix.ui.strings.aggregate_history_single_server_fallback
-import me.paxton.yanamix.ui.strings.aggregate_search_idle
-import me.paxton.yanamix.ui.strings.aggregate_search_partition_empty
-import me.paxton.yanamix.ui.strings.common_retry
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.FallbackNotice
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -56,6 +49,8 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 聚合搜索页 Route（ADR-0042 §4）：聚合模式开启时替代单服务器 [SearchRoute]，同一关键词向各「参与聚合」
@@ -450,11 +445,11 @@ private fun SearchResultRail(
 @Composable
 private fun aggregateSearchStrings(): AggregateSearchStrings =
     AggregateSearchStrings(
-        idle = stringResource(Res.string.aggregate_search_idle),
-        noParticipatingServers = stringResource(Res.string.aggregate_history_no_participating_servers),
-        singleServerFallback = stringResource(Res.string.aggregate_history_single_server_fallback),
-        partitionEmpty = stringResource(Res.string.aggregate_search_partition_empty),
-        retry = stringResource(Res.string.common_retry),
+        idle = appStringResource(AppStrings.aggregate_search_idle),
+        noParticipatingServers = appStringResource(AppStrings.aggregate_history_no_participating_servers),
+        singleServerFallback = appStringResource(AppStrings.aggregate_history_single_server_fallback),
+        partitionEmpty = appStringResource(AppStrings.aggregate_search_partition_empty),
+        retry = appStringResource(AppStrings.common_retry),
         language = LocalAppDisplayLanguage.current,
     )
 

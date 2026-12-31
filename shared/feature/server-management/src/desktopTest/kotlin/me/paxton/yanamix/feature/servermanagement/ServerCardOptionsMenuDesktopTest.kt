@@ -19,11 +19,11 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import kotlinx.coroutines.runBlocking
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.server_card_options
-import org.jetbrains.compose.resources.getString
 import org.junit.Rule
 import org.junit.Test
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 class ServerCardOptionsMenuDesktopTest {
     @get:Rule
@@ -102,7 +102,7 @@ class ServerCardOptionsMenuDesktopTest {
             }
         }
 
-        val serverOptionsDescription = runBlocking { getString(Res.string.server_card_options) }
+        val serverOptionsDescription = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.server_card_options)
         composeRule.onAllNodesWithContentDescription(
             serverOptionsDescription,
             useUnmergedTree = true,

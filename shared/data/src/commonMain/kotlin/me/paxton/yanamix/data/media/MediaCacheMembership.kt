@@ -41,6 +41,8 @@ import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.CachedContentKind
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -198,7 +200,7 @@ internal class MediaCacheMembership(
             when (val result = datasource.favorites(session, query)) {
                 is DatasourceResult.Failure -> result
                 is DatasourceResult.Success -> if (result.value.items.any { it !is SearchResult.Media }) {
-                    DatasourceResult.Failure(DatasourceError.ResponseFailure("Favorites response contained an unsupported media type."))
+                    DatasourceResult.Failure(DatasourceError.ResponseFailure(membershipFailureText(MembershipFailure.ActivityType)))
                 } else {
                     DatasourceResult.Success(PagedResult(result.value.items.map { (it as SearchResult.Media).item },
                         totalRecordCount = result.value.totalRecordCount), serverDate = result.serverDate)
@@ -373,7 +375,10 @@ internal class MediaCacheMembership(
     )
 
     private fun membershipSyncMessage(status: String, serverId: ServerId): String =
-        "成员投影同步$status"
+        when (AppLanguageSettings.lockedDisplayLanguage) {
+            AppDisplayLanguage.SimplifiedChinese -> "成员投影同步$status"
+            else -> "Membership projection sync $status"
+        }
 
     internal suspend fun isMembershipProjectionInitialized(scope: CacheScope): Boolean {
         initializedMembershipScopes

@@ -38,15 +38,12 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_move_down
-import me.paxton.yanamix.ui.strings.common_move_up
-import me.paxton.yanamix.ui.strings.library_category_drag_handle
-import org.jetbrains.compose.resources.stringResource
 import kotlinx.coroutines.launch
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 分类管理列表中的一行数据：一个媒体库分类 + 当前勾选状态。
@@ -252,7 +249,7 @@ private data class LibraryCategoryManagerStrings(
 @Composable
 private fun libraryCategoryManagerStrings(): LibraryCategoryManagerStrings =
     LibraryCategoryManagerStrings(
-        dragHandle = stringResource(Res.string.library_category_drag_handle),
-        moveUp = stringResource(Res.string.common_move_up),
-        moveDown = stringResource(Res.string.common_move_down),
+        dragHandle = appStringResource(AppStrings.library_category_drag_handle),
+        moveUp = appStringResource(AppStrings.common_move_up),
+        moveDown = appStringResource(AppStrings.common_move_down),
     )

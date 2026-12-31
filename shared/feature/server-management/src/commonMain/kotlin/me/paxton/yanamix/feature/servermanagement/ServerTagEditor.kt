@@ -74,12 +74,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.common_close
-import me.paxton.yanamix.ui.strings.server_tag_editor_input_placeholder
-import me.paxton.yanamix.ui.strings.server_tag_editor_remove_tag
-import me.paxton.yanamix.ui.strings.server_tag_editor_title
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 private const val TagEditorDraggingScale = 1.06f
 
@@ -330,12 +326,12 @@ internal const val ServerTagEditorDialogTestTag = "server-tag-editor-dialog"
 
 @Composable
 private fun serverTagEditorStrings(): ServerTagEditorStrings {
-    val titleTemplate = stringResource(Res.string.server_tag_editor_title, "__NAME__")
-    val removeTagTemplate = stringResource(Res.string.server_tag_editor_remove_tag, "__TAG__")
+    val titleTemplate = appStringResource(AppStrings.server_tag_editor_title, "__NAME__")
+    val removeTagTemplate = appStringResource(AppStrings.server_tag_editor_remove_tag, "__TAG__")
     return ServerTagEditorStrings(
         title = { titleTemplate.replace("__NAME__", it) },
-        inputPlaceholder = stringResource(Res.string.server_tag_editor_input_placeholder),
-        close = stringResource(Res.string.common_close),
+        inputPlaceholder = appStringResource(AppStrings.server_tag_editor_input_placeholder),
+        close = appStringResource(AppStrings.common_close),
         removeTag = { removeTagTemplate.replace("__TAG__", it) },
     )
 }

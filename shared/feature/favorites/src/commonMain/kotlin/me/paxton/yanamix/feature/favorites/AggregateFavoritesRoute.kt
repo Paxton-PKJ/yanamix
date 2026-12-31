@@ -38,12 +38,6 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.aggregate_favorites_partition_empty
-import me.paxton.yanamix.ui.strings.aggregate_history_no_participating_servers
-import me.paxton.yanamix.ui.strings.aggregate_history_single_server_fallback
-import me.paxton.yanamix.ui.strings.common_retry
-import org.jetbrains.compose.resources.stringResource
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.FallbackNotice
@@ -68,6 +62,8 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 聚合收藏页 Route（ADR-0042 §5）：聚合模式开启时替代单服务器 [FavoritesRoute]。
@@ -550,10 +546,10 @@ private fun EpisodeRail(
 @Composable
 private fun aggregateFavoritesStrings(): AggregateFavoritesStrings =
     AggregateFavoritesStrings(
-        noParticipatingServers = stringResource(Res.string.aggregate_history_no_participating_servers),
-        singleServerFallback = stringResource(Res.string.aggregate_history_single_server_fallback),
-        partitionEmpty = stringResource(Res.string.aggregate_favorites_partition_empty),
-        retry = stringResource(Res.string.common_retry),
+        noParticipatingServers = appStringResource(AppStrings.aggregate_history_no_participating_servers),
+        singleServerFallback = appStringResource(AppStrings.aggregate_history_single_server_fallback),
+        partitionEmpty = appStringResource(AppStrings.aggregate_favorites_partition_empty),
+        retry = appStringResource(AppStrings.common_retry),
         language = LocalAppDisplayLanguage.current,
     )
 

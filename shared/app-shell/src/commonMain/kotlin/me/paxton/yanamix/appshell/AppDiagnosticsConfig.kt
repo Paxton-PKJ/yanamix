@@ -1,5 +1,8 @@
 package me.paxton.yanamix.appshell
 
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 data class PlayerBackendDiagnosticsConfig(
     val playerBackend: String,
@@ -38,7 +41,11 @@ data class DataDiagnosticsConfig(
             mediaDataSource = "FakeMediaRepository",
             playbackHistorySource = "FakePlaybackHistoryRepository",
             playerBackend = playerBackendDiagnosticsConfig.playerBackend,
-            stageDescription = "预览/测试装配使用假数据。${playerBackendDiagnosticsConfig.stageDescription}",
+            stageDescription = resolveAppString(
+                AppLanguageSettings.lockedDisplayLanguage,
+                AppStrings.diagnostics_fake_data_stage_combined,
+                playerBackendDiagnosticsConfig.stageDescription,
+            ),
         )
 
         fun emby(
@@ -48,7 +55,11 @@ data class DataDiagnosticsConfig(
             mediaDataSource = "RealMediaRepository + Emby datasource",
             playbackHistorySource = "FakePlaybackHistoryRepository",
             playerBackend = playerBackendDiagnosticsConfig.playerBackend,
-            stageDescription = "The app uses the real Emby datasource, playback facade, and current player backend." + playerBackendDiagnosticsConfig.stageDescription,
+            stageDescription = resolveAppString(
+                AppLanguageSettings.lockedDisplayLanguage,
+                AppStrings.diagnostics_emby_stage_combined,
+                playerBackendDiagnosticsConfig.stageDescription,
+            ),
         )
     }
 }
@@ -80,6 +91,13 @@ data class PlatformDiagnosticsConfig(
                 networkMonitorType = "AndroidNetworkMonitor",
                 fileSystemType = "AndroidAppFileSystem",
             )
+
+        fun androidTv(): PlatformDiagnosticsConfig = android(
+            platformType = resolveAppString(
+                AppLanguageSettings.lockedDisplayLanguage,
+                AppStrings.diagnostics_platform_android_tv,
+            ),
+        )
 
         fun desktop(): PlatformDiagnosticsConfig = PlatformDiagnosticsConfig(
             platformType = "Desktop 实现 (shared/platform/desktop)",

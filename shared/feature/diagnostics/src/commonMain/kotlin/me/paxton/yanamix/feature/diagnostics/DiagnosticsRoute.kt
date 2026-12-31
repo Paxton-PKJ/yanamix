@@ -21,26 +21,8 @@ import me.paxton.yanamix.ui.adaptive.LayoutProfile
 import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.diagnostics_label_adaptive_tier
-import me.paxton.yanamix.ui.strings.diagnostics_label_form_factor
-import me.paxton.yanamix.ui.strings.diagnostics_label_input_mode
-import me.paxton.yanamix.ui.strings.diagnostics_label_layout_profile
-import me.paxton.yanamix.ui.strings.diagnostics_label_media_data
-import me.paxton.yanamix.ui.strings.diagnostics_label_network_state
-import me.paxton.yanamix.ui.strings.diagnostics_label_orientation
-import me.paxton.yanamix.ui.strings.diagnostics_label_platform_capabilities
-import me.paxton.yanamix.ui.strings.diagnostics_label_playback_history
-import me.paxton.yanamix.ui.strings.diagnostics_label_player
-import me.paxton.yanamix.ui.strings.diagnostics_label_server_data
-import me.paxton.yanamix.ui.strings.diagnostics_label_tv_mode
-import me.paxton.yanamix.ui.strings.diagnostics_label_window_size
-import me.paxton.yanamix.ui.strings.diagnostics_section_adaptive_layout
-import me.paxton.yanamix.ui.strings.diagnostics_section_data_sources
-import me.paxton.yanamix.ui.strings.diagnostics_section_directories
-import me.paxton.yanamix.ui.strings.diagnostics_section_platform_capabilities
-import me.paxton.yanamix.ui.strings.diagnostics_section_stage_notes
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 data class PlatformDiagnosticsUiState(
     val serverDataSource: String,
@@ -101,40 +83,40 @@ fun DiagnosticsRoute(
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
-        Section(stringResource(Res.string.diagnostics_section_adaptive_layout)) {
-            InfoRow(stringResource(Res.string.diagnostics_label_window_size), windowSizeClass.name)
-            InfoRow(stringResource(Res.string.diagnostics_label_layout_profile), layoutProfile.name)
-            InfoRow(stringResource(Res.string.diagnostics_label_input_mode), inputProfile.name)
-            InfoRow(stringResource(Res.string.diagnostics_label_adaptive_tier), adaptiveLayoutSize.name)
-            InfoRow(stringResource(Res.string.diagnostics_label_form_factor), uiFormFactor.name)
-            InfoRow(stringResource(Res.string.diagnostics_label_tv_mode), isTv.toString())
-            InfoRow(stringResource(Res.string.diagnostics_label_orientation), orientationUi.name)
+        Section(appStringResource(AppStrings.diagnostics_section_adaptive_layout)) {
+            InfoRow(appStringResource(AppStrings.diagnostics_label_window_size), windowSizeClass.name)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_layout_profile), layoutProfile.name)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_input_mode), inputProfile.name)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_adaptive_tier), adaptiveLayoutSize.name)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_form_factor), uiFormFactor.name)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_tv_mode), isTv.toString())
+            InfoRow(appStringResource(AppStrings.diagnostics_label_orientation), orientationUi.name)
         }
 
-        Section(stringResource(Res.string.diagnostics_section_data_sources)) {
-            InfoRow(stringResource(Res.string.diagnostics_label_server_data), platformDiagnostics.serverDataSource)
-            InfoRow(stringResource(Res.string.diagnostics_label_media_data), platformDiagnostics.mediaDataSource)
-            InfoRow(stringResource(Res.string.diagnostics_label_playback_history), platformDiagnostics.playbackHistorySource)
-            InfoRow(stringResource(Res.string.diagnostics_label_player), platformDiagnostics.playerBackend)
-            InfoRow(stringResource(Res.string.diagnostics_label_platform_capabilities), platformDiagnostics.platformType)
+        Section(appStringResource(AppStrings.diagnostics_section_data_sources)) {
+            InfoRow(appStringResource(AppStrings.diagnostics_label_server_data), platformDiagnostics.serverDataSource)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_media_data), platformDiagnostics.mediaDataSource)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_playback_history), platformDiagnostics.playbackHistorySource)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_player), platformDiagnostics.playerBackend)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_platform_capabilities), platformDiagnostics.platformType)
         }
 
-        Section(stringResource(Res.string.diagnostics_section_platform_capabilities)) {
+        Section(appStringResource(AppStrings.diagnostics_section_platform_capabilities)) {
             InfoRow("TokenStore", platformDiagnostics.tokenStoreType)
             InfoRow("SettingsStore", platformDiagnostics.settingsStoreType)
             InfoRow("SecureStorage", platformDiagnostics.secureStorageType)
             InfoRow("NetworkMonitor", platformDiagnostics.networkMonitorType)
-            InfoRow(stringResource(Res.string.diagnostics_label_network_state), platformDiagnostics.networkState)
+            InfoRow(appStringResource(AppStrings.diagnostics_label_network_state), platformDiagnostics.networkState)
             InfoRow("AppFileSystem", platformDiagnostics.fileSystemType)
         }
 
-        Section(stringResource(Res.string.diagnostics_section_directories)) {
+        Section(appStringResource(AppStrings.diagnostics_section_directories)) {
             InfoRow("Cache", platformDiagnostics.cacheDirectory)
             InfoRow("Settings", platformDiagnostics.settingsDirectory)
             InfoRow("Downloads", platformDiagnostics.downloadsDirectory)
         }
 
-        Section(stringResource(Res.string.diagnostics_section_stage_notes)) {
+        Section(appStringResource(AppStrings.diagnostics_section_stage_notes)) {
             Text(
                 text = platformDiagnostics.stageDescription,
                 style = MaterialTheme.typography.bodyMedium,

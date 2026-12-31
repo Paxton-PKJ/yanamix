@@ -4,46 +4,8 @@ import androidx.compose.runtime.Composable
 import kotlin.math.roundToInt
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
-import me.paxton.yanamix.ui.strings.Res
-import me.paxton.yanamix.ui.strings.appearance_amoled_summary
-import me.paxton.yanamix.ui.strings.appearance_amoled_title
-import me.paxton.yanamix.ui.strings.appearance_color_source_section
-import me.paxton.yanamix.ui.strings.appearance_dark_mode_section
-import me.paxton.yanamix.ui.strings.appearance_detail_dynamic_summary
-import me.paxton.yanamix.ui.strings.appearance_detail_dynamic_title
-import me.paxton.yanamix.ui.strings.appearance_dynamic_theme_section
-import me.paxton.yanamix.ui.strings.appearance_frosted_bg_summary
-import me.paxton.yanamix.ui.strings.appearance_frosted_bg_title
-import me.paxton.yanamix.ui.strings.appearance_frosted_blur_summary
-import me.paxton.yanamix.ui.strings.appearance_frosted_blur_title
-import me.paxton.yanamix.ui.strings.appearance_frosted_content_scrim_summary
-import me.paxton.yanamix.ui.strings.appearance_frosted_content_scrim_title
-import me.paxton.yanamix.ui.strings.appearance_frosted_sidebar_scrim_summary
-import me.paxton.yanamix.ui.strings.appearance_frosted_sidebar_scrim_title
-import me.paxton.yanamix.ui.strings.appearance_library_dynamic_summary
-import me.paxton.yanamix.ui.strings.appearance_library_dynamic_title
-import me.paxton.yanamix.ui.strings.appearance_mode_auto
-import me.paxton.yanamix.ui.strings.appearance_mode_dark
-import me.paxton.yanamix.ui.strings.appearance_mode_light
-import me.paxton.yanamix.ui.strings.appearance_page_background_section
-import me.paxton.yanamix.ui.strings.appearance_palette_amber
-import me.paxton.yanamix.ui.strings.appearance_palette_blue
-import me.paxton.yanamix.ui.strings.appearance_palette_cyan
-import me.paxton.yanamix.ui.strings.appearance_palette_green
-import me.paxton.yanamix.ui.strings.appearance_palette_indigo
-import me.paxton.yanamix.ui.strings.appearance_palette_label
-import me.paxton.yanamix.ui.strings.appearance_palette_orange
-import me.paxton.yanamix.ui.strings.appearance_palette_pink
-import me.paxton.yanamix.ui.strings.appearance_palette_purple
-import me.paxton.yanamix.ui.strings.appearance_palette_red
-import me.paxton.yanamix.ui.strings.appearance_palette_rose
-import me.paxton.yanamix.ui.strings.appearance_palette_teal
-import me.paxton.yanamix.ui.strings.appearance_palette_yellow
-import me.paxton.yanamix.ui.strings.appearance_system_accent_summary
-import me.paxton.yanamix.ui.strings.appearance_system_accent_title
-import me.paxton.yanamix.ui.strings.appearance_theme_mode_section
-import me.paxton.yanamix.ui.strings.appearance_title
-import org.jetbrains.compose.resources.stringResource
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 data class AppearanceStrings(
     val screenTitle: String,
@@ -79,34 +41,34 @@ data class AppearanceStrings(
 
 @Composable
 fun appearanceStrings(): AppearanceStrings = AppearanceStrings(
-    screenTitle = stringResource(Res.string.appearance_title),
-    entryTitle = stringResource(Res.string.appearance_title),
-    themeModeSection = stringResource(Res.string.appearance_theme_mode_section),
-    modeLight = stringResource(Res.string.appearance_mode_light),
-    modeDark = stringResource(Res.string.appearance_mode_dark),
-    modeAuto = stringResource(Res.string.appearance_mode_auto),
-    colorSourceSection = stringResource(Res.string.appearance_color_source_section),
-    paletteSectionLabel = stringResource(Res.string.appearance_palette_label),
+    screenTitle = appStringResource(AppStrings.appearance_title),
+    entryTitle = appStringResource(AppStrings.appearance_title),
+    themeModeSection = appStringResource(AppStrings.appearance_theme_mode_section),
+    modeLight = appStringResource(AppStrings.appearance_mode_light),
+    modeDark = appStringResource(AppStrings.appearance_mode_dark),
+    modeAuto = appStringResource(AppStrings.appearance_mode_auto),
+    colorSourceSection = appStringResource(AppStrings.appearance_color_source_section),
+    paletteSectionLabel = appStringResource(AppStrings.appearance_palette_label),
     paletteLabels = paletteLabels(),
-    systemAccentTitle = stringResource(Res.string.appearance_system_accent_title),
-    systemAccentSummary = stringResource(Res.string.appearance_system_accent_summary),
-    darkModeSection = stringResource(Res.string.appearance_dark_mode_section),
-    amoledTitle = stringResource(Res.string.appearance_amoled_title),
-    amoledSummary = stringResource(Res.string.appearance_amoled_summary),
-    dynamicThemeSection = stringResource(Res.string.appearance_dynamic_theme_section),
-    libraryDynamicTitle = stringResource(Res.string.appearance_library_dynamic_title),
-    libraryDynamicSummary = stringResource(Res.string.appearance_library_dynamic_summary),
-    detailDynamicTitle = stringResource(Res.string.appearance_detail_dynamic_title),
-    detailDynamicSummary = stringResource(Res.string.appearance_detail_dynamic_summary),
-    pageBackgroundSection = stringResource(Res.string.appearance_page_background_section),
-    frostedPageBackgroundTitle = stringResource(Res.string.appearance_frosted_bg_title),
-    frostedPageBackgroundSummary = stringResource(Res.string.appearance_frosted_bg_summary),
-    frostedContentScrimTitle = stringResource(Res.string.appearance_frosted_content_scrim_title),
-    frostedContentScrimSummary = stringResource(Res.string.appearance_frosted_content_scrim_summary),
-    frostedSidebarScrimTitle = stringResource(Res.string.appearance_frosted_sidebar_scrim_title),
-    frostedSidebarScrimSummary = stringResource(Res.string.appearance_frosted_sidebar_scrim_summary),
-    frostedBlurTitle = stringResource(Res.string.appearance_frosted_blur_title),
-    frostedBlurSummary = stringResource(Res.string.appearance_frosted_blur_summary),
+    systemAccentTitle = appStringResource(AppStrings.appearance_system_accent_title),
+    systemAccentSummary = appStringResource(AppStrings.appearance_system_accent_summary),
+    darkModeSection = appStringResource(AppStrings.appearance_dark_mode_section),
+    amoledTitle = appStringResource(AppStrings.appearance_amoled_title),
+    amoledSummary = appStringResource(AppStrings.appearance_amoled_summary),
+    dynamicThemeSection = appStringResource(AppStrings.appearance_dynamic_theme_section),
+    libraryDynamicTitle = appStringResource(AppStrings.appearance_library_dynamic_title),
+    libraryDynamicSummary = appStringResource(AppStrings.appearance_library_dynamic_summary),
+    detailDynamicTitle = appStringResource(AppStrings.appearance_detail_dynamic_title),
+    detailDynamicSummary = appStringResource(AppStrings.appearance_detail_dynamic_summary),
+    pageBackgroundSection = appStringResource(AppStrings.appearance_page_background_section),
+    frostedPageBackgroundTitle = appStringResource(AppStrings.appearance_frosted_bg_title),
+    frostedPageBackgroundSummary = appStringResource(AppStrings.appearance_frosted_bg_summary),
+    frostedContentScrimTitle = appStringResource(AppStrings.appearance_frosted_content_scrim_title),
+    frostedContentScrimSummary = appStringResource(AppStrings.appearance_frosted_content_scrim_summary),
+    frostedSidebarScrimTitle = appStringResource(AppStrings.appearance_frosted_sidebar_scrim_title),
+    frostedSidebarScrimSummary = appStringResource(AppStrings.appearance_frosted_sidebar_scrim_summary),
+    frostedBlurTitle = appStringResource(AppStrings.appearance_frosted_blur_title),
+    frostedBlurSummary = appStringResource(AppStrings.appearance_frosted_blur_summary),
     summarySeparator = " · ",
 )
 
@@ -116,18 +78,18 @@ private fun paletteLabels(): Map<ThemePalette, String> =
 
 @Composable
 private fun resolvePaletteLabel(palette: ThemePalette): String = when (palette) {
-    ThemePalette.Blue -> stringResource(Res.string.appearance_palette_blue)
-    ThemePalette.Purple -> stringResource(Res.string.appearance_palette_purple)
-    ThemePalette.Green -> stringResource(Res.string.appearance_palette_green)
-    ThemePalette.Red -> stringResource(Res.string.appearance_palette_red)
-    ThemePalette.Orange -> stringResource(Res.string.appearance_palette_orange)
-    ThemePalette.Yellow -> stringResource(Res.string.appearance_palette_yellow)
-    ThemePalette.Pink -> stringResource(Res.string.appearance_palette_pink)
-    ThemePalette.Cyan -> stringResource(Res.string.appearance_palette_cyan)
-    ThemePalette.Indigo -> stringResource(Res.string.appearance_palette_indigo)
-    ThemePalette.Teal -> stringResource(Res.string.appearance_palette_teal)
-    ThemePalette.Amber -> stringResource(Res.string.appearance_palette_amber)
-    ThemePalette.Rose -> stringResource(Res.string.appearance_palette_rose)
+    ThemePalette.Blue -> appStringResource(AppStrings.appearance_palette_blue)
+    ThemePalette.Purple -> appStringResource(AppStrings.appearance_palette_purple)
+    ThemePalette.Green -> appStringResource(AppStrings.appearance_palette_green)
+    ThemePalette.Red -> appStringResource(AppStrings.appearance_palette_red)
+    ThemePalette.Orange -> appStringResource(AppStrings.appearance_palette_orange)
+    ThemePalette.Yellow -> appStringResource(AppStrings.appearance_palette_yellow)
+    ThemePalette.Pink -> appStringResource(AppStrings.appearance_palette_pink)
+    ThemePalette.Cyan -> appStringResource(AppStrings.appearance_palette_cyan)
+    ThemePalette.Indigo -> appStringResource(AppStrings.appearance_palette_indigo)
+    ThemePalette.Teal -> appStringResource(AppStrings.appearance_palette_teal)
+    ThemePalette.Amber -> appStringResource(AppStrings.appearance_palette_amber)
+    ThemePalette.Rose -> appStringResource(AppStrings.appearance_palette_rose)
 }
 
 // 遮罩强度百分比标签（0..1 → 整数百分比）。纯数字 + %，与语言无关，两分支同一实现。
