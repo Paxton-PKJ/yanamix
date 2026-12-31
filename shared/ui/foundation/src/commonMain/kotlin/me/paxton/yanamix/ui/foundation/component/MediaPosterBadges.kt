@@ -24,7 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import kotlin.math.round
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 /**
@@ -82,7 +82,7 @@ private fun BoxScope.RatingTriangleBadge(rating: Double) {
         contentAlignment = Alignment.BottomStart,
     ) {
         Text(
-            text = formatRatingOneDecimal(rating),
+            text = LocaleFormatters.formatRating(rating),
             style = MaterialTheme.typography.labelLarge.badgeLine(),
             color = MaterialTheme.colorScheme.onPrimary,
             fontWeight = FontWeight.SemiBold,
@@ -107,14 +107,6 @@ private fun TextStyle.badgeLine(): TextStyle = copy(
         trim = LineHeightStyle.Trim.Both,
     ),
 )
-
-// 评分保留一位小数（8.5 / 9.0），与详情页 meta 行 formatRating 精度一致。
-// 用 round 四舍五入而非 toLong 截断：浮点下 8.7 实存为 8.6999…，截断会得 8.6；
-// CriticRating/10 归一化后同样受影响（如 RT 87 → 8.7）。见 ADR-0040 v1.3。
-private fun formatRatingOneDecimal(value: Double): String {
-    val rounded = round(value * 10) / 10.0
-    return rounded.toString()
-}
 
 /**
  * 左下角直角三角形 Shape：顶点 (0,0) 左上、(0,h) 左下（直角）、(w,h) 右下。

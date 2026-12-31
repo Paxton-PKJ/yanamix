@@ -8,7 +8,6 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.domain)
-            implementation(projects.shared.data)
             implementation(projects.shared.ui.foundation)
             implementation(projects.shared.ui.adaptive)
             implementation(libs.compose.runtime)
@@ -23,7 +22,6 @@ kotlin {
             implementation(projects.shared.dataTesting)
             implementation(projects.shared.platform.api)
             implementation(libs.kotlinx.coroutines.test)
-            implementation(libs.ktor.client.mock)
         }
 
         desktopTest.dependencies {
