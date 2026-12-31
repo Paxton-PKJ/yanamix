@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.settings
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -90,29 +91,86 @@ class SettingsRepository(
     val mediaImageQuality: StateFlow<MediaImageQuality> = _mediaImageQuality.asStateFlow()
 
     private val writeMutex = Mutex()
+    private val initialLoad = CompletableDeferred<Unit>()
+    private val loadJob: Job
 
     init {
-        this.scope.launch {
+        loadJob = this.scope.launch {
             loadFromStore()
+        }
+        loadJob.invokeOnCompletion { cause ->
+            when (cause) {
+                null -> initialLoad.complete(Unit)
+                is CancellationException -> initialLoad.cancel(cause)
+                else -> initialLoad.completeExceptionally(cause)
+            }
         }
     }
 
-    private suspend fun loadFromStore() {
-        migrateLegacyDarkThemeKey()
-        _themeMode.value = readThemeMode()
-        _dynamicColorEnabled.value = store.readBoolean(KeyDynamicColorEnabled) ?: false
-        _selectedPalette.value = readSelectedPalette()
-        _amoledBlack.value = store.readBoolean(KeyAmoledBlack) ?: false
-        _libraryDynamicThemeEnabled.value = store.readBoolean(KeyLibraryDynamicThemeEnabled) ?: false
-        _detailDynamicThemeEnabled.value = store.readBoolean(KeyDetailDynamicThemeEnabled) ?: false
+    suspend fun awaitLoaded() {
+        initialLoad.await()
+    }
+
+    private suspend fun loadFromStore() = writeMutex.withLock {
+        readSettingSafely(LegacyKeyDarkTheme, Unit) {
+            migrateLegacyDarkThemeKey()
+        }
+        _themeMode.value = readSettingSafely(KeyThemeMode, _themeMode.value) {
+            readThemeMode()
+        }
+        _dynamicColorEnabled.value = readSettingSafely(KeyDynamicColorEnabled, _dynamicColorEnabled.value) {
+            store.readBoolean(KeyDynamicColorEnabled) ?: false
+        }
+        _selectedPalette.value = readSettingSafely(KeySelectedPalette, _selectedPalette.value) {
+            readSelectedPalette()
+        }
+        _amoledBlack.value = readSettingSafely(KeyAmoledBlack, _amoledBlack.value) {
+            store.readBoolean(KeyAmoledBlack) ?: false
+        }
+        _libraryDynamicThemeEnabled.value = readSettingSafely(KeyLibraryDynamicThemeEnabled, _libraryDynamicThemeEnabled.value) {
+            store.readBoolean(KeyLibraryDynamicThemeEnabled) ?: false
+        }
+        _detailDynamicThemeEnabled.value = readSettingSafely(KeyDetailDynamicThemeEnabled, _detailDynamicThemeEnabled.value) {
+            store.readBoolean(KeyDetailDynamicThemeEnabled) ?: false
+        }
         // 缺省 true：与已落地的毛玻璃页默认一致；首次无键时不写盘，读侧默认开启。
-        _frostedPageBackgroundEnabled.value = store.readBoolean(KeyFrostedPageBackgroundEnabled) ?: true
-        _frostedContentScrimAlpha.value = readScrimAlpha(KeyFrostedContentScrimAlpha, DefaultFrostedContentScrimAlpha)
-        _frostedSidebarScrimAlpha.value = readScrimAlpha(KeyFrostedSidebarScrimAlpha, DefaultFrostedSidebarScrimAlpha)
-        _frostedBackdropBlurDp.value = readFloatSetting(KeyFrostedBackdropBlurDp, DefaultFrostedBackdropBlurDp, FrostedBackdropBlurMin, FrostedBackdropBlurMax)
-        _aggregationEnabled.value = store.readBoolean(KeyAggregationEnabled) ?: false
+        _frostedPageBackgroundEnabled.value = readSettingSafely(KeyFrostedPageBackgroundEnabled, _frostedPageBackgroundEnabled.value) {
+            store.readBoolean(KeyFrostedPageBackgroundEnabled) ?: true
+        }
+        _frostedContentScrimAlpha.value = readSettingSafely(KeyFrostedContentScrimAlpha, _frostedContentScrimAlpha.value) {
+            readScrimAlpha(KeyFrostedContentScrimAlpha, DefaultFrostedContentScrimAlpha)
+        }
+        _frostedSidebarScrimAlpha.value = readSettingSafely(KeyFrostedSidebarScrimAlpha, _frostedSidebarScrimAlpha.value) {
+            readScrimAlpha(KeyFrostedSidebarScrimAlpha, DefaultFrostedSidebarScrimAlpha)
+        }
+        _frostedBackdropBlurDp.value = readSettingSafely(KeyFrostedBackdropBlurDp, _frostedBackdropBlurDp.value) {
+            readFloatSetting(KeyFrostedBackdropBlurDp, DefaultFrostedBackdropBlurDp, FrostedBackdropBlurMin, FrostedBackdropBlurMax)
+        }
+        _aggregationEnabled.value = readSettingSafely(KeyAggregationEnabled, _aggregationEnabled.value) {
+            store.readBoolean(KeyAggregationEnabled) ?: false
+        }
         _crossServerRecommendationPreferences.value = readCrossServerRecommendationPreferences()
-        _mediaImageQuality.value = readMediaImageQuality()
+        _mediaImageQuality.value = readSettingSafely(KeyMediaImageQuality, _mediaImageQuality.value) {
+            readMediaImageQuality()
+        }
+    }
+
+    private suspend fun <T> readSettingSafely(
+        key: String,
+        fallback: T,
+        read: suspend () -> T,
+    ): T = try {
+        read()
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Exception) {
+        logger?.log(
+            LogLevel.Warning,
+            TAG,
+            "Failed to read setting '$key' during startup; keeping default.",
+            cause = error,
+        )
+        fallback
     }
 
     private suspend fun readThemeMode(): ThemeMode {
