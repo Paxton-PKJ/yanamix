@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -1170,6 +1171,7 @@ private fun PlayerInteractionConfig.toOverlayOptions(): PlayerOverlayInteraction
         longPressSpeedEnabled = longPressSpeedEnabled,
         longPressSpeedMultiplier = longPressSpeedMultiplier,
         longPressSlideAdjustEnabled = longPressSlideAdjustEnabled,
+        autoHideTimeout = autoHideTimeout.durationMillis?.milliseconds,
     )
 
 private fun PlayerError.displayMessage(): String {

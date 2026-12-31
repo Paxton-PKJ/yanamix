@@ -3,6 +3,7 @@ package me.paxton.yanamix.videoplayer.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,9 +26,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -38,7 +50,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.delay
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -201,9 +212,14 @@ fun PlayerOverlayContent(
     val strings = playerOverlayStrings()
     val inputProfile = LocalInputProfile.current
 
-    // 控件可见性状态管理
-    var visibilityState by remember { mutableStateOf(OverlayVisibilityState.Visible) }
-    var interactionVersion by remember { mutableIntStateOf(0) }
+    // 控件可见性状态管理（与 PlayerPageLockOverlay 复用共享控制器）
+    val visibilityController = rememberOverlayVisibilityController()
+    val visibilityState = visibilityController.visibilityState
+    val rootFocusRequester = remember { FocusRequester() }
+    val primaryControlFocusRequester = remember { FocusRequester() }
+    val speedValueFocusRequester = remember { FocusRequester() }
+    var restoreSpeedValueFocusVersion by remember { mutableIntStateOf(0) }
+    var consumedKeyUpKey by remember { mutableStateOf<Key?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
     var overlayViewportSize by remember { mutableStateOf(IntSize.Zero) }
     // overlay 根在其所属 Compose 窗口内的左上角坐标（物理像素）。Popup 的定位以**所属窗口**坐标系为准，
@@ -244,21 +260,35 @@ fun PlayerOverlayContent(
     var longPressSpeedLabel by remember { mutableStateOf<Float?>(null) }
     val haptic = LocalHapticFeedback.current
 
-    // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
-    // 倍速轮盘展开（speedWheelExpanded）与菜单展开同口径：展开期间不自动隐藏，收起后恢复计时（Q6）。
-    LaunchedEffect(interactionVersion, state, menuExpanded, speedWheelExpanded, speedTransitioning) {
-        // 只有在播放中且没有弹出菜单 / 倍速轮盘 / 倍速过渡进行中时才自动隐藏控件（B-Q10）
-        if (state == PlayerState.Playing && !menuExpanded && !speedWheelExpanded && !speedTransitioning) {
-            visibilityState = OverlayVisibilityState.Visible
-            delay(OverlayAutoHideDelay)
-            visibilityState = OverlayVisibilityState.FadingOut
-            delay(OverlayFadeDuration)
-            if (visibilityState == OverlayVisibilityState.FadingOut) {
-                visibilityState = OverlayVisibilityState.Hidden
-            }
-        } else {
-            // 非播放状态或菜单展开时始终显示控件
-            visibilityState = OverlayVisibilityState.Visible
+    // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；倍速轮盘展开、菜单展开、任意子控件持有焦点或
+    // 用户关闭自动隐藏时暂停倒计时（WCAG 2.2 SC 2.2.1 / SC 2.4.7）。
+    val forceVisible = state != PlayerState.Playing || menuExpanded || speedWheelExpanded || speedTransitioning
+    val shouldAutoHide = !forceVisible && !visibilityController.hasDescendantFocus
+    OverlayAutoHideEffect(
+        controller = visibilityController,
+        shouldAutoHide = shouldAutoHide,
+        autoHideDelay = interactionOptions.autoHideTimeout,
+        forceVisible = forceVisible,
+    )
+
+    // 键盘唤醒后等待控件条重新组合，再将焦点落到主播放/暂停按钮（复用 PlayerPageLockOverlay 的 pendingFocus 模式）。
+    LaunchedEffect(visibilityState, visibilityController.pendingFocus) {
+        if (visibilityController.consumePendingFocus()) {
+            runCatching { primaryControlFocusRequester.requestFocus() }
+        }
+    }
+
+    // 首次进入组合时将焦点落在可聚焦的根唤醒目标上（isFocused=true，hasDescendantFocus=false，不影响初始自动隐藏），
+    // 确保用户无需先点按即可直接响应键盘导航或 Escape/Back。
+    LaunchedEffect(Unit) {
+        runCatching { rootFocusRequester.requestFocus() }
+    }
+
+    // 控件进入 Hidden 后将焦点保持在可聚焦的根唤醒目标上，确保后续首次 Tab / 方向键 / Enter / Space / Menu
+    // 即可直接命中 onPreviewKeyEvent 唤醒控件，而不影响 PlayerPositionReadScope 零重组语义。
+    LaunchedEffect(visibilityState) {
+        if (visibilityState == OverlayVisibilityState.Hidden) {
+            runCatching { rootFocusRequester.requestFocus() }
         }
     }
 
@@ -276,17 +306,57 @@ fun PlayerOverlayContent(
 
     // 用户交互处理
     fun onUserInteraction() {
-        interactionVersion += 1
-        if (visibilityState == OverlayVisibilityState.Hidden ||
-            visibilityState == OverlayVisibilityState.FadingOut
-        ) {
-            visibilityState = OverlayVisibilityState.Visible
-        }
+        visibilityController.onInteraction()
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .focusRequester(rootFocusRequester)
+            .onFocusChanged { focusState ->
+                visibilityController.onFocusChanged(
+                    hasDescendantFocus = focusState.hasFocus && !focusState.isFocused,
+                )
+            }
+            .onPreviewKeyEvent { event ->
+                val key = event.key
+                if (event.type == KeyEventType.KeyUp && consumedKeyUpKey == key) {
+                    consumedKeyUpKey = null
+                    return@onPreviewKeyEvent true
+                }
+                val hasSystemModifier = event.isAltPressed || event.isCtrlPressed || event.isMetaPressed
+                if (!hasSystemModifier && visibilityState != OverlayVisibilityState.Visible && isOverlayWakeKey(key)) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        consumedKeyUpKey = key
+                        visibilityController.wakeAndRequestFocus()
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                if (!hasSystemModifier && visibilityState == OverlayVisibilityState.Visible && isOverlayDismissKey(key)) {
+                    if (speedWheelExpanded) {
+                        if (event.type == KeyEventType.KeyDown) {
+                            consumedKeyUpKey = key
+                            speedWheelExpanded = false
+                            restoreSpeedValueFocusVersion += 1
+                            onUserInteraction()
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (!menuExpanded) {
+                        if (event.type == KeyEventType.KeyDown) {
+                            consumedKeyUpKey = key
+                            visibilityController.hideNow()
+                            runCatching { rootFocusRequester.requestFocus() }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                }
+                if (event.type == KeyEventType.KeyDown && visibilityState == OverlayVisibilityState.Visible) {
+                    onUserInteraction()
+                }
+                false
+            }
+            .focusable()
             .onSizeChanged { overlayViewportSize = it }
             // overlay 根在**宿主窗口**中的左上原点（像素）。Popup 的 PopupPositionProvider 收到的
             // windowSize/anchorBounds 均为窗口坐标系；MediaMP 路径下 overlay 处于主窗口 Compose 树内，
@@ -450,6 +520,7 @@ fun PlayerOverlayContent(
                     commandError = commandError,
                     seekPreviewImageUrl = seekPreviewImageUrl,
                     showSeekPreviewThumbnails = interactionOptions.showSeekPreviewThumbnails,
+                    primaryControlFocusRequester = primaryControlFocusRequester,
                     onPlayPause = {
                         onUserInteraction()
                         onPlayPause()
@@ -572,6 +643,8 @@ fun PlayerOverlayContent(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = spacingL),
+                valueButtonFocusRequester = speedValueFocusRequester,
+                restoreValueFocusVersion = restoreSpeedValueFocusVersion,
             )
         }
 

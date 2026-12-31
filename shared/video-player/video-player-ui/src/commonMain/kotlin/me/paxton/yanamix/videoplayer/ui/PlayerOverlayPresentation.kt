@@ -222,6 +222,7 @@ internal fun PlayerIconButton(
     contentColor: Color,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
@@ -236,7 +237,7 @@ internal fun PlayerIconButton(
             onClick = onClick,
             contentDescription = label,
             enabled = enabled,
-            modifier = Modifier.size(PlayerIconButtonSize),
+            modifier = modifier.size(PlayerIconButtonSize),
         ) {
             Icon(
                 imageVector = icon,

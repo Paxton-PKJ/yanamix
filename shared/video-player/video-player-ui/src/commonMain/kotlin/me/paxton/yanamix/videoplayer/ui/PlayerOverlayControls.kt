@@ -27,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntSize
 import kotlin.time.Duration
@@ -96,6 +98,7 @@ internal fun PlayerOverlayControls(
     // 进度条悬停预览：取图入口 + 缩略图开关。时间提示不受该开关控制、恒显示。
     seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     showSeekPreviewThumbnails: Boolean = false,
+    primaryControlFocusRequester: FocusRequester? = null,
 ) {
     val inputProfile = LocalInputProfile.current
 
@@ -153,6 +156,7 @@ internal fun PlayerOverlayControls(
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
+            primaryControlFocusRequester = primaryControlFocusRequester,
         )
     }
 }
@@ -184,6 +188,7 @@ private fun PlayerControlRow(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
+    primaryControlFocusRequester: FocusRequester? = null,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -220,6 +225,11 @@ private fun PlayerControlRow(
                 contentColor = contentColor,
                 enabled = state != PlayerState.Released,
                 onClick = onPlayPause,
+                modifier = if (primaryControlFocusRequester != null) {
+                    Modifier.focusRequester(primaryControlFocusRequester)
+                } else {
+                    Modifier
+                },
             )
             if (showEpisodeNavigation) {
                 PlayerIconButton(

@@ -15,7 +15,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import kotlin.math.roundToInt
+import me.paxton.yanamix.data.player.PlayerAutoHideTimeout
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
@@ -23,6 +25,7 @@ import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownSelectRow
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -97,7 +100,34 @@ fun PlayerInteractionSettingsScreen(
             SettingsSectionHeader(
                 title = appStringResource(AppStrings.interaction_overlay_display_section),
             )
+            val autoHideDefaultLabel = appStringResource(AppStrings.player_settings_default_badge)
+            val autoHideOffLabel = appStringResource(AppStrings.interaction_auto_hide_timeout_off)
+            val autoHide3sLabel = appStringResource(AppStrings.interaction_auto_hide_timeout_3s)
+            val autoHide10sLabel = appStringResource(AppStrings.interaction_auto_hide_timeout_10s)
+            val autoHide30sLabel = appStringResource(AppStrings.interaction_auto_hide_timeout_30s)
             SettingsGroup {
+                entry { pad ->
+                    YanamixDropdownSelectRow(
+                        title = appStringResource(AppStrings.interaction_auto_hide_timeout_title),
+                        summary = appStringResource(AppStrings.interaction_auto_hide_timeout_summary),
+                        options = PlayerAutoHideTimeout.entries,
+                        selected = config.autoHideTimeout,
+                        label = { option ->
+                            when (option) {
+                                PlayerAutoHideTimeout.Off -> autoHideOffLabel
+                                PlayerAutoHideTimeout.Seconds3 -> autoHide3sLabel
+                                PlayerAutoHideTimeout.Seconds10 -> autoHide10sLabel
+                                PlayerAutoHideTimeout.Seconds30 -> autoHide30sLabel
+                            }
+                        },
+                        onSelected = { timeout -> onConfigChange { it.copy(autoHideTimeout = timeout) } },
+                        optionSummary = { option ->
+                            autoHideDefaultLabel.takeIf { option == PlayerAutoHideTimeout.Seconds3 }
+                        },
+                        containerColor = Color.Transparent,
+                        contentPadding = pad,
+                    )
+                }
                 entry { pad ->
                     InteractionToggleRow(
                         title = appStringResource(AppStrings.interaction_buffer_speed_title),

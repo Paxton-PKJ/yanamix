@@ -466,6 +466,12 @@
     <string name="icon_pack_imported">Imported icon pack: %1$s</string>
     <string name="icon_pack_updated">Updated icon pack: %1$s</string>
     <string name="icon_pack_updated_all">Updated all icon packs</string>
+    <string name="interaction_auto_hide_timeout_10s">10 seconds</string>
+    <string name="interaction_auto_hide_timeout_30s">30 seconds</string>
+    <string name="interaction_auto_hide_timeout_3s">3 seconds</string>
+    <string name="interaction_auto_hide_timeout_off">Off</string>
+    <string name="interaction_auto_hide_timeout_summary">Time before playback controls hide during playback</string>
+    <string name="interaction_auto_hide_timeout_title">Controls auto-hide</string>
     <string name="interaction_battery_summary">Show battery percentage in the top bar</string>
     <string name="interaction_battery_title">Battery level</string>
     <string name="interaction_brightness_gesture_summary">Swipe up/down on the left half to adjust brightness</string>

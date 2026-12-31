@@ -69,7 +69,25 @@ class RealPlayerInteractionSettingsRepositoryTest {
         assertTrue(second.showBufferSpeed)
         assertTrue(second.showSystemTime)
         assertEquals(3.0f, second.longPressSpeedMultiplier)
+        assertEquals(PlayerAutoHideTimeout.Seconds3, second.autoHideTimeout)
         assertEquals(second, RealPlayerInteractionSettingsRepository(store).getConfig())
+    }
+
+    @Test
+    fun autoHideTimeoutRoundTripsAcrossReloadsAndDefaultsForLegacyJson() = runTest {
+        val store = MemorySettingsStore()
+        // Legacy persisted payload without autoHideTimeout must default to Seconds3.
+        store.writeString("player.interaction.config", """{"showLogo":false}""")
+        val repo = RealPlayerInteractionSettingsRepository(store)
+        val legacy = repo.getConfig()
+        assertFalse(legacy.showLogo)
+        assertEquals(PlayerAutoHideTimeout.Seconds3, legacy.autoHideTimeout)
+
+        for (timeout in PlayerAutoHideTimeout.entries) {
+            repo.updateConfig { it.copy(autoHideTimeout = timeout) }
+            val reloaded = RealPlayerInteractionSettingsRepository(store).getConfig()
+            assertEquals(timeout, reloaded.autoHideTimeout)
+        }
     }
 
     @Test

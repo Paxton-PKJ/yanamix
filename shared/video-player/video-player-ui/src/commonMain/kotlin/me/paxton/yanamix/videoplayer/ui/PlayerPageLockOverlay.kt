@@ -11,10 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -30,7 +27,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import me.paxton.yanamix.ui.foundation.theme.spacingL
-import kotlinx.coroutines.delay
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -66,31 +62,23 @@ fun PlayerPageLockOverlay(
     val unlockLabel = appStringResource(AppStrings.player_unlock)
     val focusRequester = remember { FocusRequester() }
 
-    // 可见性状态机：入锁先可见；静止 3 秒 → 淡出 300ms → 隐藏。任何真实指针活动经 interactionVersion 复位。
-    var visibility by remember { mutableStateOf(OverlayVisibilityState.Visible) }
-    var interactionVersion by remember { mutableIntStateOf(0) }
-    // 键盘退路请求焦点时置位：等解除按钮重新组合后再落焦点（自动隐藏态下按钮此前不在组合树中）。
-    var pendingFocus by remember { mutableStateOf(false) }
-
-    LaunchedEffect(interactionVersion) {
-        visibility = OverlayVisibilityState.Visible
-        delay(OverlayAutoHideDelay)
-        visibility = OverlayVisibilityState.FadingOut
-        delay(OverlayFadeDuration)
-        if (visibility == OverlayVisibilityState.FadingOut) {
-            visibility = OverlayVisibilityState.Hidden
-        }
-    }
+    // 复用共享可见性状态机：入锁先可见；静止 3 秒 → 淡出 300ms → 隐藏。任何真实指针活动经 controller.onInteraction() 复位。
+    val visibilityController = rememberOverlayVisibilityController()
+    OverlayAutoHideEffect(
+        controller = visibilityController,
+        shouldAutoHide = true,
+        autoHideDelay = OverlayAutoHideDelay,
+    )
 
     // 隐藏时按钮不组合，焦点自然不在它上面：显式清掉标记，使 App 根键门控在隐藏态消费 Enter/Space（不穿透、
     // 也不误解锁），而不是读到已卸载按钮的过期焦点。
-    LaunchedEffect(visibility) {
-        if (visibility == OverlayVisibilityState.Hidden) {
+    LaunchedEffect(visibilityController.visibilityState) {
+        if (visibilityController.visibilityState == OverlayVisibilityState.Hidden) {
             lockState.isUnlockFocused = false
         }
     }
 
-    val targetAlpha = when (visibility) {
+    val targetAlpha = when (visibilityController.visibilityState) {
         OverlayVisibilityState.Visible -> 1f
         OverlayVisibilityState.FadingOut, OverlayVisibilityState.Hidden -> 0f
     }
@@ -102,11 +90,9 @@ fun PlayerPageLockOverlay(
 
     // 登记焦点请求器 + 显现回调：根门控按 Tab 时经 lockState.requestUnlockFocus() 先请这里把按钮带回来
     // （置可见 + 复位倒计时 + 标记待聚焦），再由下方 effect 在重组后落焦点。卸载时清掉登记与焦点标记。
-    DisposableEffect(lockState, focusRequester) {
+    DisposableEffect(lockState, focusRequester, visibilityController) {
         lockState.attachUnlockFocusRequester(focusRequester) {
-            visibility = OverlayVisibilityState.Visible
-            interactionVersion++
-            pendingFocus = true
+            visibilityController.wakeAndRequestFocus()
         }
         onDispose {
             lockState.attachUnlockFocusRequester(null)
@@ -114,12 +100,11 @@ fun PlayerPageLockOverlay(
         }
     }
 
-    // 按钮重新组合后落焦点。keyed on visibility：隐藏→显现使 effect 在按钮已组合后重启；pendingFocus 变化
+    // 按钮重新组合后落焦点。keyed on visibilityState：隐藏→显现使 effect 在按钮已组合后重启；pendingFocus 变化
     // 亦触发（例如按钮本就在组合中、仅被抢走焦点时）。
-    LaunchedEffect(visibility, pendingFocus) {
-        if (pendingFocus && visibility != OverlayVisibilityState.Hidden) {
-            focusRequester.requestFocus()
-            pendingFocus = false
+    LaunchedEffect(visibilityController.visibilityState, visibilityController.pendingFocus) {
+        if (visibilityController.consumePendingFocus()) {
+            runCatching { focusRequester.requestFocus() }
         }
     }
 
@@ -153,8 +138,7 @@ fun PlayerPageLockOverlay(
                             !syntheticReplay
                         if (position != null) lastPointerPosition = position
                         if (genuineActivity) {
-                            visibility = OverlayVisibilityState.Visible
-                            interactionVersion++
+                            visibilityController.onInteraction()
                         }
                     }
                 }
@@ -175,7 +159,7 @@ fun PlayerPageLockOverlay(
                 },
         )
         // 隐藏态不组合按钮（非隐形热点）；由上方观察器唤醒后重新组合。
-        if (visibility != OverlayVisibilityState.Hidden) {
+        if (visibilityController.visibilityState != OverlayVisibilityState.Hidden) {
             PlayerSideActionColumn(
                 top = PlayerSideAction(
                     icon = Icons.Filled.LockOpen,
