@@ -503,10 +503,12 @@ def iter_ui_kotlin_files(repo_root: Path) -> list[tuple[Path, str]]:
 def _collect_added_lines(repo_root: Path, base_ref: str) -> dict[str, set[int]]:
     """Collect added/modified line numbers per file relative to base_ref."""
     proc = subprocess.run(
-        ["git", "diff", "-U0", "--no-color", base_ref],
+        ["git", "-c", "core.quotepath=false", "diff", "-U0", "--no-color", base_ref],
         cwd=repo_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0:
@@ -995,6 +997,15 @@ def run_checks(repo_root: Path, *, base_ref: str | None = None) -> list[Violatio
     return violations
 
 
+def _safe_print(text: str, *, file=sys.stdout) -> None:
+    try:
+        print(text, file=file)
+    except UnicodeEncodeError:
+        encoding = getattr(file, "encoding", None) or "ascii"
+        safe_text = text.encode(encoding, errors="replace").decode(encoding)
+        print(safe_text, file=file)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Check UI modules for hardcoded CJK UI strings and Compose string resource parity."
@@ -1017,17 +1028,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         violations = run_checks(repo_root, base_ref=args.base_ref)
     except RuntimeError as exc:
-        print(f"UI i18n check error: {exc}", file=sys.stderr)
+        _safe_print(f"UI i18n check error: {exc}", file=sys.stderr)
         return 2
 
     if violations:
-        print(f"UI i18n check failed with {len(violations)} violation(s):", file=sys.stderr)
+        _safe_print(f"UI i18n check failed with {len(violations)} violation(s):", file=sys.stderr)
         for violation in violations:
-            print(f"  - {violation.format()}", file=sys.stderr)
+            _safe_print(f"  - {violation.format()}", file=sys.stderr)
         return 1
 
     checked_files = len(iter_ui_kotlin_files(repo_root))
-    print(f"UI i18n check passed ({checked_files} Kotlin files + Compose string resource bundles verified).")
+    _safe_print(f"UI i18n check passed ({checked_files} Kotlin files + Compose string resource bundles verified).")
     return 0
 
 

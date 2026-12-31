@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -444,7 +445,7 @@ class CheckUiI18nKotlinScannerTest(unittest.TestCase):
             self.assertIn("同目录新增硬编码UI", sibling_violations[0].message)
 
     def test_base_ref_mode_flags_only_newly_added_unlocalized_ui_lines(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             root = Path(tmpdir)
             _write_bundle(
                 root,
@@ -460,11 +461,14 @@ class CheckUiI18nKotlinScannerTest(unittest.TestCase):
                 "fun ok() = Unit\n",
                 encoding="utf-8",
             )
-            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=root, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True, capture_output=True)
-            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "base"], cwd=root, check=True, capture_output=True)
+            git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            subprocess.run(["git", "init"], cwd=root, env=git_env, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=root, env=git_env, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "CI"], cwd=root, env=git_env, check=True, capture_output=True)
+            subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, env=git_env, check=True, capture_output=True)
+            subprocess.run(["git", "add", "."], cwd=root, env=git_env, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "base"], cwd=root, env=git_env, check=True, capture_output=True)
 
             # Adding only a log line passes in --base-ref HEAD mode despite legacy line
             kt_file.write_text(
