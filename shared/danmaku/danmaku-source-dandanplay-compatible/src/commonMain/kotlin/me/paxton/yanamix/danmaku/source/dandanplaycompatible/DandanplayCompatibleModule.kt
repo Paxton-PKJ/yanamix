@@ -11,7 +11,7 @@ import org.koin.dsl.onClose
  * 注册 [DandanplayCompatibleProvider] 为 [DanmakuProvider]，供 [RealDanmakuUseCase] 通过
  * `getAll<DanmakuProvider>()` 收集。该 provider 不依赖 TokenStore（无需签名凭证）。
  */
-val dandanplayCompatibleModule = module {
+val dandanplayCompatibleModule get() = module {
     single {
         DandanplayCompatibleClient(logger = getOrNull())
     } onClose { it?.close() }
