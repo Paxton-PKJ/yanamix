@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -40,7 +42,7 @@ class MediampEventSinkDeadlockTest {
             val player = withTimeout(60_000) { windowsMediampTestFactory().createPlayer() }
             val firstEventSeen = CompletableDeferred<Unit>()
             val releaseCollector = CompletableDeferred<Unit>()
-            val received = mutableListOf<PlayerEvent>()
+            val received = CopyOnWriteArrayList<PlayerEvent>()
             val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                 player.events.collect { event ->
                     received += event
@@ -98,13 +100,13 @@ class MediampEventSinkDeadlockTest {
         assumeTrue("MediaMP Windows runtime is required", isWindows)
         runBlocking {
             val player = withTimeout(60_000) { windowsMediampTestFactory().createPlayer() }
-            var reentrantPlayCalls = 0
+            val reentrantPlayCalls = AtomicInteger(0)
             val collector = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                 player.events.collect { event ->
                     if (event is PlayerEvent.SurfaceChanged && event.handle != null) {
                         // 故意在事件收集器中同步重入 player.play()，复现历史 AB-BA 死锁条件。
                         player.play()
-                        reentrantPlayCalls++
+                        reentrantPlayCalls.incrementAndGet()
                     }
                 }
             }
@@ -129,11 +131,11 @@ class MediampEventSinkDeadlockTest {
                 )
 
                 withTimeout(10_000) {
-                    while (reentrantPlayCalls < 20) {
+                    while (reentrantPlayCalls.get() < 20) {
                         kotlinx.coroutines.delay(10)
                     }
                 }
-                assertTrue(reentrantPlayCalls >= 20)
+                assertTrue(reentrantPlayCalls.get() >= 20)
             } finally {
                 collector.cancel()
                 withContext(Dispatchers.IO) { player.release() }
