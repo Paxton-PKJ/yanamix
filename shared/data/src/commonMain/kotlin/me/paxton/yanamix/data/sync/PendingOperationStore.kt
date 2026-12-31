@@ -536,6 +536,28 @@ class PendingOperationStore(
         }
     }
 
+    /**
+     * Clears `next_attempt_at_epoch_ms` on non-blocked `Pending` rows after an offline-to-online
+     * reconnect so queued operations drain immediately instead of waiting for backoff expiry.
+     * Preserves `attempt_count` and `last_error_kind` so [SyncQueueObserver] keeps backlog state
+     * without badge flicker until the operation actually succeeds.
+     */
+    suspend fun clearPendingRetryBackoff(): Int = writeMutex.withLock {
+        withContext(storageContext) {
+            val now = clock()
+            var cleared = 0
+            cache.transaction {
+                val queries = cache.pendingOperationQueries
+                queries.clearPendingRetryBackoff(now)
+                cleared = queries.selectChanges().executeAsOne().toInt()
+            }
+            if (cleared > 0) {
+                stateChangeFlow.tryEmit(Unit)
+            }
+            cleared
+        }
+    }
+
     /** Atomically writes the confirmed favorite and removes its successful queue row. */
     suspend fun completeFavorite(
         id: Long,
