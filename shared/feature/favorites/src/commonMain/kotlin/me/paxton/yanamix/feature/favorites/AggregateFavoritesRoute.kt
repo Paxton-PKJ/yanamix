@@ -321,7 +321,7 @@ internal fun AggregateFavoritesScreen(
     onPersonClick: (PersonRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
-    val favoritesStrings = favoritesStrings()
+    val favoritesStrings = favoritesStrings(LocalAppDisplayLanguage.current)
     val strings = aggregateFavoritesStrings()
     Column(modifier = Modifier.fillMaxSize()) {
         // 复用单服务器收藏页的类型标签头（标题 + 刷新按钮 + 5 个类型标签）。

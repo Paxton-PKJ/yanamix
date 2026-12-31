@@ -63,6 +63,7 @@ import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.appStringResource
 
 private val ServerGridCardHeight = 160.dp
@@ -97,7 +98,7 @@ internal fun ServerCardItem(
     modifier: Modifier = Modifier,
 ) {
     val iconSource = serverCardIconSource(server)
-    val statusStrings = serverCardStatusStrings()
+    val statusStrings = serverCardStatusStrings(LocalAppDisplayLanguage.current)
     val cardSizeModifier = if (displayMode == ServerDisplayMode.Grid) {
         // Product requirement: every Grid card has the same fixed height. Text lines below are bounded
         // and ellipsized so long legal names/usernames cannot resize one card and break the grid.

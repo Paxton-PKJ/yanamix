@@ -84,6 +84,7 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -753,7 +754,7 @@ private fun AppShell(
         hasActiveTab = activeTab != null,
         windowContentTopPadding = windowContentTopPadding,
     )
-    val strings = appShellStrings()
+    val strings = appShellStrings(LocalAppDisplayLanguage.current)
     val showNavigation = shellChrome.navigation
     val navigationItems = appNavigationItemsWithSyncBadge(activeTab, aggregationEnabled, syncShellUiState?.badge, strings)
     val compactItems = compactNavigationItems(navigationItems)

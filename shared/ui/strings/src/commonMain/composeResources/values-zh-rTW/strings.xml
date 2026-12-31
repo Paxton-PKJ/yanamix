@@ -92,15 +92,11 @@
     <string name="app_shell_field_missing_server_for_library">請先新增並選擇伺服器後再瀏覽媒體庫。</string>
     <string name="app_shell_field_page_failed">頁面發生錯誤</string>
     <string name="app_shell_field_relogin">重新登入</string>
-    <string name="app_shell_field_server_requires_login_template">伺服器「%1$s」已登出，請重新登入後繼續。</string>
     <string name="app_shell_field_settings_save_failed">設定儲存失敗</string>
     <string name="app_shell_field_sidebar_remove_failed_prefix">無法從側邊欄移除伺服器：</string>
     <string name="app_shell_field_sidebar_reorder_failed_prefix">無法儲存側邊欄伺服器順序：</string>
     <string name="app_shell_field_sync">同步</string>
-    <string name="app_shell_field_sync_failed_template">%1$d 項變更同步失敗</string>
-    <string name="app_shell_field_sync_failed_summary_template">有 %1$d 筆同步失敗紀錄</string>
     <string name="app_shell_field_sync_sheet_close">關閉同步</string>
-    <string name="app_shell_field_sync_blocked_server_template">伺服器「%1$s」因登入失效已暫停同步</string>
     <string name="app_shell_field_view">檢視</string>
     <string name="app_shell_go_to_servers">前往伺服器管理</string>
     <string name="app_shell_keep_editing">繼續編輯</string>
@@ -942,12 +938,12 @@
     <string name="error_session_changed">工作階段已切換，請重試。</string>
     <string name="error_session_changed_refresh">工作階段已切換，請重新整理重試。</string>
     <string name="error_session_identity_read_failed">讀取目前工作階段失敗，請重試。</string>
-    <string name="app_shell_page_failed">頁面載入失敗: %1$s</string>
+    <string name="app_shell_page_failed">頁面發生錯誤: %1$s</string>
     <string name="app_shell_server_requires_login">伺服器「%1$s」已登出，請重新登入後繼續。</string>
-    <string name="app_shell_settings_save_failed">儲存設定失敗: %1$s</string>
+    <string name="app_shell_settings_save_failed">設定儲存失敗: %1$s</string>
     <string name="app_shell_sidebar_remove_failed">無法從側邊欄移除伺服器：%1$s</string>
     <string name="app_shell_sidebar_reorder_failed">無法儲存側邊欄伺服器順序：%1$s</string>
-    <string name="app_shell_sync_blocked_server">伺服器「%1$s」因登入已過期而暫停同步</string>
+    <string name="app_shell_sync_blocked_server">伺服器「%1$s」因登入失效已暫停同步</string>
     <string name="app_shell_open_server_management">開啟伺服器管理</string>
     <string name="diagnostics_emby_stage_combined">正式入口接入真實 Emby 資料來源、播放業務 facade 與目前播放器後端。%1$s</string>
     <string name="diagnostics_fake_data_stage_combined">預覽/測試裝配使用假資料。%1$s</string>
@@ -962,18 +958,18 @@
     <string name="player_media_not_ready">尚未準備播放媒體</string>
     <string name="settings_app_language_locked_hint">目前鎖定為簡體中文</string>
     <plurals name="danmaku_sources_summary">
-        <item quantity="other">%1$d 個彈幕源 · %2$d 已啟用</item>
+        <item quantity="other">%1$d 個來源 · %2$d 個啟用</item>
     </plurals>
     <plurals name="icon_pack_occupied_by_servers">
         <item quantity="other">該圖示包正被 %1$d 個伺服器使用。</item>
     </plurals>
     <plurals name="log_entry_count">
-        <item quantity="other">%1$d 條日誌</item>
+        <item quantity="other">%1$d 條</item>
     </plurals>
     <plurals name="mpv_module_count">
-        <item quantity="other">%1$d 個模組</item>
+        <item quantity="other">%1$d 模組</item>
     </plurals>
     <plurals name="sync_failed_changes_count">
-        <item quantity="other">%1$d 項同步失敗</item>
+        <item quantity="other">%1$d 項變更同步失敗</item>
     </plurals>
 </resources>

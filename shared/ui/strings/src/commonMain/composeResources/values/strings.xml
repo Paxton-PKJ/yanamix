@@ -92,15 +92,11 @@
     <string name="app_shell_field_missing_server_for_library">Add and select a server before browsing libraries.</string>
     <string name="app_shell_field_page_failed">A page failed</string>
     <string name="app_shell_field_relogin">Sign in again</string>
-    <string name="app_shell_field_server_requires_login_template">Server “%1$s” is signed out. Sign in again to continue.</string>
     <string name="app_shell_field_settings_save_failed">Failed to save settings</string>
     <string name="app_shell_field_sidebar_remove_failed_prefix">Could not remove the server from the sidebar: </string>
     <string name="app_shell_field_sidebar_reorder_failed_prefix">Could not save the sidebar server order: </string>
     <string name="app_shell_field_sync">Sync</string>
-    <string name="app_shell_field_sync_failed_template">%1$d changes failed to sync</string>
-    <string name="app_shell_field_sync_failed_summary_template">%1$d sync failures</string>
     <string name="app_shell_field_sync_sheet_close">Close sync</string>
-    <string name="app_shell_field_sync_blocked_server_template">Server “%1$s” is paused because its login expired</string>
     <string name="app_shell_field_view">View</string>
     <string name="app_shell_go_to_servers">Go to servers</string>
     <string name="app_shell_keep_editing">Keep editing</string>

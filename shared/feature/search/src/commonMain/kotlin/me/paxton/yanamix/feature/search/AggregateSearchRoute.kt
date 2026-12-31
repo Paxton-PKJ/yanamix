@@ -299,7 +299,7 @@ internal fun AggregateSearchScreen(
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
-    val searchStrings = searchStrings()
+    val searchStrings = searchStrings(LocalAppDisplayLanguage.current)
     val strings = aggregateSearchStrings()
     Column(modifier = Modifier.fillMaxSize()) {
         SearchHeader(

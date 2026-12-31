@@ -57,6 +57,7 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
@@ -193,7 +194,7 @@ fun ServerManagementScreen(
                 val editorServer = state.servers.first { server -> server.id == editor.serverId }
                 ServerTagEditorPanel(
                     editor = editor,
-                    systemTags = serverCardLabels(editorServer, serverCardStatusStrings()),
+                    systemTags = serverCardLabels(editorServer, serverCardStatusStrings(LocalAppDisplayLanguage.current)),
                     onTagsChanged = { tags -> onServerCustomTagsChanged(editor.serverId, tags) },
                     onDismiss = onCloseTagEditor,
                 )
