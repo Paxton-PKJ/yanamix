@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -50,11 +51,14 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -89,6 +93,7 @@ import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.videoplayer.ui.LocalOverlayViewportSize
 import me.paxton.yanamix.videoplayer.ui.LocalPanelExpandTarget
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.appStringResource
 
@@ -113,11 +118,12 @@ internal fun DanmakuControlPanel(
     onRematch: () -> Unit,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
-    onLoadCounts: (String) -> Unit,
+    onLoadCounts: (ManualCountLoadRequest) -> Unit,
     onAddBlocklistEntry: (String, Boolean) -> Unit,
     onRemoveBlocklistEntry: (BlocklistEntry) -> Unit,
     onToggleBlocklistEntry: (BlocklistEntry, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onActiveManualTabChanged: (String?) -> Unit = {},
 ) {
     var showManualDialog by remember { mutableStateOf(false) }
     var showFilterAddDialog by remember { mutableStateOf(false) }
@@ -341,6 +347,7 @@ internal fun DanmakuControlPanel(
         onManualSearch = onManualSearch,
         onManualSelect = onManualSelect,
         onLoadCounts = onLoadCounts,
+        onActiveTabChanged = onActiveManualTabChanged,
         onDismiss = { showManualDialog = false },
     )
 
@@ -747,7 +754,8 @@ private fun ManualSelectionDialog(
     state: DanmakuPanelState,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
-    onLoadCounts: (String) -> Unit,
+    onLoadCounts: (ManualCountLoadRequest) -> Unit,
+    onActiveTabChanged: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     // 保活：visible 变 false 后先播退场动画再卸载 Popup（targetState 与 currentState 都为 false 才返回）。
@@ -826,6 +834,7 @@ private fun ManualSelectionDialog(
                         onManualSearch = onManualSearch,
                         onManualSelect = onManualSelect,
                         onLoadCounts = onLoadCounts,
+                        onActiveTabChanged = onActiveTabChanged,
                     )
                 }
             }
@@ -859,8 +868,13 @@ internal fun ManualSelectionSection(
     state: DanmakuPanelState,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
-    onLoadCounts: (String) -> Unit,
+    onLoadCounts: (ManualCountLoadRequest) -> Unit,
+    onActiveTabChanged: (String?) -> Unit = {},
 ) {
+    val latestOnActiveTabChanged by rememberUpdatedState(onActiveTabChanged)
+    DisposableEffect(Unit) {
+        onDispose { latestOnActiveTabChanged(null) }
+    }
     // 初始填充：用户已提交过检索词则沿用；否则用当前媒体的建议番名（suggestedSearchTitle）预填，
     // 省去手动输入。ManualSelectionSection 仅在弹窗可见时进入组合，故此 remember 每次打开都会重跑。
     var searchInput by remember {
@@ -949,16 +963,13 @@ internal fun ManualSelectionSection(
                 }
             }
             val active = results[safeIndex]
-            // 切到某源 Tab 时才拉取该源各条目的弹幕数量（search/bangumi 不返回逐集数，须逐集 fetch）。
-            // keyed on providerId：切回已加载过的 Tab 不重复请求（onLoadCounts 内部跳过已有状态条目）。
-            LaunchedEffect(active.providerId) {
-                if (active.matches.isNotEmpty()) {
-                    onLoadCounts(active.providerId)
-                }
-            }
+            val latestOnLoadCounts by rememberUpdatedState(onLoadCounts)
             // 结果区限高并独立滚动，避免某个源结果过多把整个弹窗撑得很长。用 LazyColumn 仅组合可见行，
             // 切 Tab 时不再一次性组合全部结果行（消除条目多时的切换卡顿）。
             val activeError = active.errorCode?.let { presentDomainErrorCode(it) } ?: active.error
+            LaunchedEffect(active.providerId, state.manualSearchGeneration) {
+                latestOnActiveTabChanged(active.providerId)
+            }
             when {
                 activeError != null -> ManualSelectionHint(text = activeError, isError = true)
                 active.matches.isEmpty() -> ManualSelectionHint(
@@ -968,19 +979,66 @@ internal fun ManualSelectionSection(
                 else -> {
                     // 惰性二次排序（ADR-0033 §13）：候选已按 score 降序到达，再以「弹幕数量」做次级排序——
                     // 同分档内弹幕多的靠前；数量未加载（Loading/Failed/未触达）取最小值，不干扰 score 主序。
-                    // 数量本就只在用户切到该 Tab 后才逐集 fetch，故不在搜索瞬间引入额外请求或卡顿。
-                    // key 含 manualCounts：数量回填后自动重排（manualCounts 每次更新都换新 Map 引用）。
-                    val ranked = remember(active.matches, state.manualCounts) {
-                        active.matches.sortedWith(
-                            compareByDescending<DanmakuMatch> { it.score }
-                                .thenByDescending {
-                                    (state.manualCounts[
-                                        DanmakuPanelState.countKey(it.providerId, it.episodeId)
-                                    ] as? DanmakuCountState.Loaded)?.count ?: Int.MIN_VALUE
-                                },
-                        )
+                    // 仅以 manualCountsSortVersion 为 key：Loading/Failed 迁移不触发 sortedWith，
+                    // 仅当批量回写引入或修改了 Loaded 数值时重排一次。
+                    val ranked = remember(active.matches, state.manualCountsSortVersion) {
+                        sortManualDanmakuMatches(active.matches, state.manualCounts)
+                    }
+                    val latestRanked by rememberUpdatedState(ranked)
+                    val listState = remember(active.providerId, state.manualSearchGeneration) {
+                        LazyListState()
+                    }
+                    // 仅记录用户主动滚动后的位置；当批量回填 Loaded 触发重排时，避免 LazyColumn 追随
+                    // 排名下沉的锚点 key 自动向下滚走（既破坏顶部高弹幕条目可见性，也会级联触发整表预拉）。
+                    var userScrollIndex by remember(active.providerId, state.manualSearchGeneration) {
+                        mutableStateOf(0)
+                    }
+                    var userScrollOffset by remember(active.providerId, state.manualSearchGeneration) {
+                        mutableStateOf(0)
+                    }
+                    LaunchedEffect(listState) {
+                        snapshotFlow {
+                            Triple(
+                                listState.isScrollInProgress,
+                                listState.firstVisibleItemIndex,
+                                listState.firstVisibleItemScrollOffset,
+                            )
+                        }.collect { (scrolling, index, offset) ->
+                            if (scrolling) {
+                                userScrollIndex = index
+                                userScrollOffset = offset
+                            }
+                        }
+                    }
+                    LaunchedEffect(active.providerId, state.manualSearchGeneration, state.manualCountsSortVersion) {
+                        if (!listState.isScrollInProgress &&
+                            (listState.firstVisibleItemIndex != userScrollIndex ||
+                                listState.firstVisibleItemScrollOffset != userScrollOffset)
+                        ) {
+                            listState.requestScrollToItem(userScrollIndex, userScrollOffset)
+                        }
+                    }
+                    // 由 LazyColumn 可见窗口驱动弹幕数量按需加载：仅请求当前可见行 + 视口派生的少量预取行，
+                    // 滚动或重排使新行进入视口时增量补拉（已 Loading/Loaded/Failed 的条目在协调器侧跳过）。
+                    LaunchedEffect(active.providerId, state.manualSearchGeneration, listState) {
+                        snapshotFlow {
+                            state.manualCountsSortVersion to listState.layoutInfo.visibleItemsInfo.map { it.index }
+                        }
+                            .distinctUntilChanged()
+                            .collect { (_, visibleIndices) ->
+                                val windowMatches = selectVisibleMatchesWithLookahead(latestRanked, visibleIndices)
+                                if (windowMatches.isNotEmpty()) {
+                                    latestOnLoadCounts(
+                                        ManualCountLoadRequest(
+                                            providerId = active.providerId,
+                                            matches = windowMatches,
+                                        ),
+                                    )
+                                }
+                            }
                     }
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 320.dp),
