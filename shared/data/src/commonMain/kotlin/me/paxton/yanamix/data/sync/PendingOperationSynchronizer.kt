@@ -230,7 +230,7 @@ class PendingOperationSynchronizer(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Throwable) {
-                                logDrainFailed(e)
+                                executor.logDrainFailed(e)
                             }
                         }
                         previousOnline = isOnline
