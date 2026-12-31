@@ -16,11 +16,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CacheScope
+import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
 import me.paxton.yanamix.data.cache.MediaMembershipStore
 import me.paxton.yanamix.data.cache.MediaSummaryBatchSize
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.cachedMediaJson
+import me.paxton.yanamix.data.cache.toPayload
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.sync.PendingOperationStore
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -197,6 +201,101 @@ class CacheBindParameterBatchingTest {
         assertEquals(ids.size, MediaMembershipStore(fixture.cache).unplayedItemCount(SERVER_ID, USER_ID, ids))
         fixture.assertWithinLegacyLimit("unplayed count")
         assertEquals(ceilDiv(ids.size, MediaSummaryBatchSize), fixture.recorder.count(EFFECTIVE_USER_STATE_SQL))
+    }
+
+    @Test
+    fun readCachedDetailsOverMoreThanOneBatchStaysWithinLegacyLimitAndPreservesReadStates() = runTest {
+        val fixture = fixture()
+        val scope = CacheScope(SERVER_ID, USER_ID)
+        val count = MediaSummaryBatchSize * 2 + 1
+        val refs = (0 until count).map { MediaRef(SERVER_ID, MediaId("detail-$it")) }
+        val hitCount = count - 4
+        fixture.cache.transaction {
+            for (i in 0 until hitCount) {
+                val ref = refs[i]
+                val detail = MediaDetail(
+                    ref = ref,
+                    title = "Detail $i",
+                    type = MediaType.Movie,
+                    libraryId = LIBRARY_ID,
+                    isFavorite = false,
+                )
+                fixture.cache.cachedMediaDetailQueries.insertOrReplace(
+                    SERVER_ID.value,
+                    USER_ID.value,
+                    ref.mediaId.value,
+                    cachedMediaJson.encodeToString(detail.toPayload()),
+                    CachedMediaDetailPayload.VERSION,
+                    1_000L,
+                )
+                fixture.cache.cachedMediaUserStateQueries.insertOrReplace(
+                    server_id = SERVER_ID.value,
+                    user_id = USER_ID.value,
+                    media_id = ref.mediaId.value,
+                    watched_status = "Unwatched",
+                    playback_position_ms = null,
+                    playback_duration_ms = null,
+                    last_played_epoch_ms = null,
+                    is_favorite = 0L,
+                    unplayed_item_count = null,
+                    cached_at_epoch_ms = 1_000L,
+                )
+            }
+            // hitCount: missing row -> CacheRead.Miss
+            // hitCount + 1: wrong payload_version -> CacheRead.Miss
+            fixture.cache.cachedMediaDetailQueries.insertOrReplace(
+                SERVER_ID.value, USER_ID.value, refs[hitCount + 1].mediaId.value, "{}", -1L, 1_000L,
+            )
+            // hitCount + 2: malformed JSON -> CacheRead.Corrupt
+            fixture.cache.cachedMediaDetailQueries.insertOrReplace(
+                SERVER_ID.value,
+                USER_ID.value,
+                refs[hitCount + 2].mediaId.value,
+                "{bad-json",
+                CachedMediaDetailPayload.VERSION,
+                1_000L,
+            )
+            // hitCount + 3: valid payload without authoritative user state -> CacheRead.Corrupt
+            val noUserStateDetail = MediaDetail(
+                ref = refs[hitCount + 3],
+                title = "No user state",
+                type = MediaType.Movie,
+                libraryId = LIBRARY_ID,
+            )
+            fixture.cache.cachedMediaDetailQueries.insertOrReplace(
+                SERVER_ID.value,
+                USER_ID.value,
+                refs[hitCount + 3].mediaId.value,
+                cachedMediaJson.encodeToString(noUserStateDetail.toPayload()),
+                CachedMediaDetailPayload.VERSION,
+                1_000L,
+            )
+        }
+
+        val snapshots = MediaCacheSnapshots(SqlCacheLifecycle(fixture.cache), EmptyCoroutineContext)
+        fixture.recorder.reset()
+        val results = snapshots.readCachedDetails(scope, refs)
+        fixture.assertWithinLegacyLimit("readCachedDetails")
+
+        assertEquals(count, results.size)
+        for (i in 0 until hitCount) {
+            val hit = assertIs<CacheRead.Hit<MediaDetail>>(results[refs[i]])
+            assertEquals(refs[i], hit.value.ref)
+        }
+        assertEquals(CacheRead.Miss, results[refs[hitCount]])
+        assertEquals(CacheRead.Miss, results[refs[hitCount + 1]])
+        assertIs<CacheRead.Corrupt>(results[refs[hitCount + 2]])
+        assertIs<CacheRead.Corrupt>(results[refs[hitCount + 3]])
+
+        assertEquals(
+            ceilDiv(count, MediaSummaryBatchSize),
+            fixture.recorder.count(DETAIL_SELECT_BY_IDS_SQL),
+        )
+        // Decoded hits are hitCount + 1 (including hitCount + 3 which decoded JSON before failing user-state lookup).
+        assertEquals(
+            ceilDiv(hitCount + 1, MediaSummaryBatchSize),
+            fixture.recorder.count(EFFECTIVE_USER_STATE_SQL),
+        )
     }
 
     private class Fixture(
@@ -432,6 +531,7 @@ class CacheBindParameterBatchingTest {
          */
         const val LegacyAndroidVariableLimit = 999
         const val EFFECTIVE_USER_STATE_SQL = "candidate_outer.media_id IN"
+        const val DETAIL_SELECT_BY_IDS_SQL = "FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id IN"
         const val SOURCE_IMAGE_SELECT_SQL = "owner_kind = ? AND source_key = ? AND owner_id IN"
         const val SNAPSHOT_SQL = "FROM CacheMetadata AS metadata LEFT JOIN CachedQueryResult AS result"
         val SERVER_ID = ServerId("server-1")
