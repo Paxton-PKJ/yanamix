@@ -300,12 +300,6 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
         }
     }
 
-    private fun List<SeasonSummary>.withEpisodeCounts(episodes: List<EpisodeSummary>): List<SeasonSummary> = map { season ->
-        if (season.episodeCount != null) return@map season
-        val seasonNumber = season.seasonNumber ?: return@map season
-        season.copy(episodeCount = episodes.count { episode -> episode.seasonNumber == seasonNumber })
-    }
-
     private fun detailQueryParameters(mediaId: String): List<EmbyQueryParameter> = listOf(
         EmbyQueryParameter("Ids", mediaId),
         EmbyQueryParameter("EnableUserData", "true"),
@@ -386,4 +380,20 @@ internal class EmbyDetailsResource(private val runtime: EmbyDatasourceRuntime) {
         EmbyQueryParameter("EnableImageTypes", embyPrimaryImageType),
         EmbyQueryParameter("Fields", EmbyFields.playbackSeriesEpisodes),
     )
+}
+
+internal fun List<SeasonSummary>.withEpisodeCounts(episodes: List<EpisodeSummary>): List<SeasonSummary> {
+    if (none { season -> season.episodeCount == null && season.seasonNumber != null }) {
+        return this
+    }
+    val countsBySeasonNumber = HashMap<Int, Int>()
+    for (episode in episodes) {
+        val seasonNumber = episode.seasonNumber ?: continue
+        countsBySeasonNumber[seasonNumber] = (countsBySeasonNumber[seasonNumber] ?: 0) + 1
+    }
+    return map { season ->
+        if (season.episodeCount != null) return@map season
+        val seasonNumber = season.seasonNumber ?: return@map season
+        season.copy(episodeCount = countsBySeasonNumber[seasonNumber] ?: 0)
+    }
 }
