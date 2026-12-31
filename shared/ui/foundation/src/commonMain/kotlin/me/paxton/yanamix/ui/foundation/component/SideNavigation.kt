@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -446,7 +447,9 @@ private fun SideNavigationItem(
         itemHeight = itemHeight,
         labelAlpha = labelAlpha,
         contentOverlap = contentOverlap,
-        modifier = Modifier.navigationDisabledSemantics(item),
+        modifier = Modifier
+            .then(item.focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .navigationDisabledSemantics(item),
         label = { NavigationItemLabel(item, singleLine = true) },
         icon = {
             BadgedNavigationIcon(badge = item.badge, tagPrefix = NavigationBadgeTagPrefix) {

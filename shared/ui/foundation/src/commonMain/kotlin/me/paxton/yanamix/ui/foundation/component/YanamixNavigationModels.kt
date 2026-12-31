@@ -1,5 +1,6 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 
 enum class YanamixNavigationLayout {
@@ -48,6 +49,8 @@ data class YanamixNavigationItem(
     val placement: YanamixNavigationPlacement = YanamixNavigationPlacement.Main,
     /** 项角标；null = 无（默认，既有调用点零改动）。语义见 [YanamixNavigationBadge]。 */
     val badge: YanamixNavigationBadge? = null,
+    /** 可选焦点请求器，供打开覆盖层的动作项在覆盖层关闭后恢复键盘焦点。 */
+    val focusRequester: FocusRequester? = null,
 )
 
 /**

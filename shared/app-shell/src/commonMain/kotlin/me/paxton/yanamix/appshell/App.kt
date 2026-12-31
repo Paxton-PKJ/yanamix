@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -617,7 +618,14 @@ private fun AppShell(
     )
     val strings = appShellStrings()
     val showNavigation = shellChrome.navigation
-    val navigationItems = appNavigationItemsWithSyncBadge(activeTab, aggregationEnabled, syncShellUiState?.badge, strings)
+    val syncTriggerFocusRequester = remember { FocusRequester() }
+    val navigationItems = appNavigationItemsWithSyncBadge(
+        activeTab = activeTab,
+        aggregationEnabled = aggregationEnabled,
+        syncBadge = syncShellUiState?.badge,
+        strings = strings,
+        syncFocusRequester = syncTriggerFocusRequester,
+    )
     val compactItems = compactNavigationItems(navigationItems)
     // side sheet 的**单一**开合状态（ADR-0072 决策 E：横竖屏共用一份，不做两份）。rememberSaveable：
     // Android 旋转屏幕后 sheet 不应自己关掉。
@@ -880,7 +888,12 @@ private fun AppShell(
                     // 真机截图里就是那块「纯灰面板」（ADR-0072 决策 E v1.6）。
                     overlay = {
                         AppSyncSideSheet(
-                            syncCenterHolder, syncSheetOpenState, showNavigation, strings, sidebarServers::requestLogin,
+                            syncCenterHolder = syncCenterHolder,
+                            syncSheetOpenState = syncSheetOpenState,
+                            showNavigation = showNavigation,
+                            strings = strings,
+                            requestServerLogin = sidebarServers::requestLogin,
+                            restoreFocusRequester = syncTriggerFocusRequester,
                         )
                     },
                 ) { padding ->
