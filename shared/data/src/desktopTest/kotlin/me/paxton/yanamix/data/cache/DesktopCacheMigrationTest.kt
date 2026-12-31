@@ -1103,6 +1103,10 @@ class DesktopCacheMigrationTest {
                 responseReceivedAtEpochMs = 2_000L,
                 replaceSnapshot = true,
             )
+            // Cold-start writeCachedItems skips root loads and GC; full-scope runScopeMediaGc backfills detail refs and sweeps pre-existing orphans.
+            writes.timingTransaction(null) {
+                writes.runScopeMediaGc(scope)
+            }
 
             val expectedProtected = setOf("detail-valid", "parent-series-ref", "season-valid", "ep-valid-1", "ep-valid-2")
             assertEquals(
@@ -1370,7 +1374,7 @@ class DesktopCacheMigrationTest {
             val writes = newMediaCacheWrites(cache, trackingDriver, recordingLogger())
             val browseKey = "browse:v8:${scope.serverId.value}:${scope.userId.value}:lib-1"
 
-            // First write: lazily backfills both pre-v13 details.
+            // First write (cold start) skips backfill/GC; runScopeMediaGc lazily backfills both pre-v13 details and sweeps pre-existing orphans.
             writes.writeCachedItems(
                 scope = scope,
                 cacheKey = browseKey,
@@ -1379,6 +1383,9 @@ class DesktopCacheMigrationTest {
                 responseReceivedAtEpochMs = 2_000L,
                 replaceSnapshot = true,
             )
+            writes.timingTransaction(null) {
+                writes.runScopeMediaGc(scope)
+            }
 
             val expectedProtected = setOf(
                 "series-1", "parent-series-1", "s1-season-1", "s1-ep-1",
@@ -1539,6 +1546,9 @@ class DesktopCacheMigrationTest {
                 responseReceivedAtEpochMs = 2_000L,
                 replaceSnapshot = true,
             )
+            writes.timingTransaction(null) {
+                writes.runScopeMediaGc(scope)
+            }
 
             assertTrue(warnings.any { it.contains("a-corrupt-unreferenced") }, "应记录未引用损坏详情 Warning: $warnings")
             assertTrue(warnings.any { it.contains("b-corrupt-snapshot-rooted") }, "应记录快照根损坏详情 Warning: $warnings")
@@ -1847,7 +1857,7 @@ class DesktopCacheMigrationTest {
             )
             val browseKey = "browse:v8:${scope.serverId.value}:${scope.userId.value}:lib-1"
 
-            // First write: lazily backfills the 3 current-version rows (valid, empty, corrupt); skips old-version row.
+            // First write (cold start) skips backfill/GC; runScopeMediaGc lazily backfills the 3 current-version rows (valid, empty, corrupt) and skips old-version row.
             writes.writeCachedItems(
                 scope = scope,
                 cacheKey = browseKey,
@@ -1856,6 +1866,9 @@ class DesktopCacheMigrationTest {
                 responseReceivedAtEpochMs = 2_000L,
                 replaceSnapshot = true,
             )
+            writes.timingTransaction(null) {
+                writes.runScopeMediaGc(scope)
+            }
 
             val firstWriteUnindexedPersonRows = recordedQueries
                 .filter { (sql, _) -> sql.contains("FROM CachedPersonDetail") && sql.contains("NOT EXISTS") }

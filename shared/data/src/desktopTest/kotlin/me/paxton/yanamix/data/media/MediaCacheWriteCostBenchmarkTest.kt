@@ -55,6 +55,206 @@ class MediaCacheWriteCostBenchmarkTest {
         assertTrue(caseB.medianSqlStatements > 0)
     }
 
+    @Test
+    fun benchmarkMatureLibraryGatedWritesAndCandidateVsFullScopeGc() {
+        val unchangedRefresh = runMatureUnchangedRefresh()
+        val additiveSingle = runMatureAdditiveSingleItemWrite()
+        val smallRetireCandidate = runMatureSmallRetirementGc(useCandidateGc = true)
+        val smallRetireFullScope = runMatureSmallRetirementGc(useCandidateGc = false)
+
+        println(unchangedRefresh.format("MATURE_UNCHANGED_SHELF_REFRESH_200_ITEMS_5000_REFS"))
+        println(additiveSingle.format("MATURE_ADDITIVE_SINGLE_ITEM_5000_REFS"))
+        println(smallRetireCandidate.format("MATURE_SMALL_RETIRE_5_OF_2000_CANDIDATE_GC"))
+        println(smallRetireFullScope.format("MATURE_SMALL_RETIRE_5_OF_2000_FULL_SCOPE_GC"))
+
+        assertEquals(0L, unchangedRefresh.medianGcScopeTotalNs, "Unchanged refresh must skip scope GC")
+        assertEquals(-1L, unchangedRefresh.detailProtectedSize, "Unchanged refresh must not load detail-protected IDs")
+        assertEquals(0L, additiveSingle.medianGcScopeTotalNs, "Additive single-item write must skip scope GC")
+        assertEquals(-1L, additiveSingle.detailProtectedSize, "Additive single-item write must not load detail-protected IDs")
+        assertTrue(smallRetireCandidate.medianSqlStatements > 0)
+        assertTrue(smallRetireFullScope.medianSqlStatements > 0)
+    }
+
+    private fun runMatureUnchangedRefresh(): BenchmarkSummary {
+        val directory = Files.createTempDirectory("bench-mature-unchanged-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val measured = MeasuringDriver(driver)
+            val cache = YanamixCache(measured)
+            val writes = newWrites(cache, measured)
+            seedMatureLibrary(cache, writes, extraShelfItems = 1_800)
+
+            val browseKey = "browse:v8:${SCOPE.serverId.value}:${SCOPE.userId.value}:lib-1"
+            val items = (0 until 200).map { syntheticItem("shelf-fixed-$it", MediaType.Movie) }
+            // Initial population.
+            writes.writeCachedItems(SCOPE, browseKey, items, ItemCacheSource.Browse, 5_000L, replaceSnapshot = true)
+
+            val samples = mutableListOf<Sample>()
+            var detailProtectedSize = -1L
+            for (run in 0..5) {
+                measured.reset()
+                val timing = CacheCommitTiming.begin(
+                    nanoTime = ::currentMonotonicNanos,
+                    path = CommitWritePath.Items,
+                    kindName = "browse",
+                    intentName = "benchmark-mature-unchanged",
+                )
+                writes.writeCachedItems(SCOPE, browseKey, items, ItemCacheSource.Browse, 10_000L + run, replaceSnapshot = true, timing = timing)
+                val snapshot = timing.snapshot(CommitAttemptOutcome.Completed, null)
+                assertFalse(snapshot.measurementInvalid, "Timing measurement invalid: ${snapshot.invalidReason}")
+                detailProtectedSize = snapshot.sizes["cache.timing.detail_protected_media_ids_size"] ?: -1L
+                if (run > 0) {
+                    samples += Sample(
+                        bodyRowsNs = snapshot.phaseValues[CommitTimingPhase.BodyRows] ?: 0L,
+                        gcScopeTotalNs = snapshot.phaseValues[CommitTimingPhase.GcScopeTotal] ?: 0L,
+                        totalTxNs = snapshot.phaseValues[CommitTimingPhase.Total] ?: 0L,
+                        sqlStatements = measured.totalStatements(),
+                    )
+                }
+            }
+            return BenchmarkSummary.from(samples, detailProtectedSize)
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    private fun runMatureAdditiveSingleItemWrite(): BenchmarkSummary {
+        val directory = Files.createTempDirectory("bench-mature-additive-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val measured = MeasuringDriver(driver)
+            val cache = YanamixCache(measured)
+            val writes = newWrites(cache, measured)
+            seedMatureLibrary(cache, writes, extraShelfItems = 2_000)
+
+            val samples = mutableListOf<Sample>()
+            var detailProtectedSize = -1L
+            for (run in 0..5) {
+                measured.reset()
+                val timing = CacheCommitTiming.begin(
+                    nanoTime = ::currentMonotonicNanos,
+                    path = CommitWritePath.Items,
+                    kindName = "detail_episode",
+                    intentName = "benchmark-mature-additive",
+                )
+                writes.writeCachedItems(
+                    scope = SCOPE,
+                    cacheKey = "detail-episodes:${SCOPE.serverId.value}:${SCOPE.userId.value}:series-0",
+                    items = listOf(syntheticItem("series-0-ep-$run", MediaType.Episode)),
+                    source = ItemCacheSource.Browse,
+                    responseReceivedAtEpochMs = 10_000L + run,
+                    replaceSnapshot = false,
+                    retireAbsentContributions = false,
+                    timing = timing,
+                )
+                val snapshot = timing.snapshot(CommitAttemptOutcome.Completed, null)
+                assertFalse(snapshot.measurementInvalid, "Timing measurement invalid: ${snapshot.invalidReason}")
+                detailProtectedSize = snapshot.sizes["cache.timing.detail_protected_media_ids_size"] ?: -1L
+                if (run > 0) {
+                    samples += Sample(
+                        bodyRowsNs = snapshot.phaseValues[CommitTimingPhase.BodyRows] ?: 0L,
+                        gcScopeTotalNs = snapshot.phaseValues[CommitTimingPhase.GcScopeTotal] ?: 0L,
+                        totalTxNs = snapshot.phaseValues[CommitTimingPhase.Total] ?: 0L,
+                        sqlStatements = measured.totalStatements(),
+                    )
+                }
+            }
+            return BenchmarkSummary.from(samples, detailProtectedSize)
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    private fun runMatureSmallRetirementGc(useCandidateGc: Boolean): BenchmarkSummary {
+        val directory = Files.createTempDirectory("bench-mature-retire-")
+        var driver: SqlDriver? = null
+        try {
+            driver = createDesktopCacheDriver(directory.toString(), silentLogger())
+            val measured = MeasuringDriver(driver)
+            val cache = YanamixCache(measured)
+            val writes = newWrites(cache, measured)
+            val gc = SharedScopeMediaGc(measured)
+            seedMatureLibrary(cache, writes, extraShelfItems = 2_000)
+
+            val samples = mutableListOf<Sample>()
+            for (run in 0..5) {
+                val retiredIds = (0 until 5).map { "small-retire-$run-$it" }
+                val retiredItems = retiredIds.map { syntheticItem(it, MediaType.Movie) }
+                // Seed 5 unreferenced items (without query result root) so GC deletes them cleanly.
+                writes.writeCachedItems(
+                    scope = SCOPE,
+                    cacheKey = "ephemeral-retire-$run",
+                    items = retiredItems,
+                    source = ItemCacheSource.Browse,
+                    responseReceivedAtEpochMs = 9_000L + run,
+                    replaceSnapshot = false,
+                    retireAbsentContributions = false,
+                    runScopeGc = false,
+                )
+                measured.reset()
+                val timing = CacheCommitTiming.begin(
+                    nanoTime = ::currentMonotonicNanos,
+                    path = CommitWritePath.Items,
+                    kindName = "gc_compare",
+                    intentName = if (useCandidateGc) "candidate-gc" else "full-scope-gc",
+                )
+                val startNs = currentMonotonicNanos()
+                cache.transaction {
+                    timing.measure(CommitTimingPhase.GcScopeTotal) {
+                        if (useCandidateGc) {
+                            gc.deleteUnreferencedMediaRowsForCandidates(SCOPE, retiredIds, timing = timing)
+                        } else {
+                            gc.deleteUnreferencedMediaRows(SCOPE, timing = timing)
+                        }
+                    }
+                }
+                val elapsedNs = currentMonotonicNanos() - startNs
+                val snapshot = timing.snapshot(CommitAttemptOutcome.Completed, null)
+                if (run > 0) {
+                    samples += Sample(
+                        bodyRowsNs = 0L,
+                        gcScopeTotalNs = snapshot.phaseValues[CommitTimingPhase.GcScopeTotal] ?: elapsedNs,
+                        totalTxNs = elapsedNs,
+                        sqlStatements = measured.totalStatements(),
+                    )
+                }
+            }
+            return BenchmarkSummary.from(samples, detailProtectedSize = 5_000L)
+        } finally {
+            driver?.close()
+            Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    private fun seedMatureLibrary(cache: YanamixCache, writes: MediaCacheWrites, extraShelfItems: Int) {
+        cache.transaction {
+            for (seriesIndex in 0 until 50) {
+                val detail = syntheticSeriesDetail(seriesIndex, episodeCount = 98)
+                val payload = cachedMediaJson.encodeToString(detail.toPayload())
+                writes.writeCachedDetailRows(
+                    scope = SCOPE,
+                    ref = detail.ref,
+                    detail = detail,
+                    payload = payload,
+                    responseReceivedAtEpochMs = 1_000L + seriesIndex,
+                )
+            }
+        }
+        val extraItems = (0 until extraShelfItems).map { syntheticItem("mature-item-$it", MediaType.Movie) }
+        writes.writeCachedItems(
+            scope = SCOPE,
+            cacheKey = "browse:v8:${SCOPE.serverId.value}:${SCOPE.userId.value}:mature-lib",
+            items = extraItems,
+            source = ItemCacheSource.Browse,
+            responseReceivedAtEpochMs = 2_000L,
+            replaceSnapshot = true,
+        )
+    }
+
     private fun runCaseA(): BenchmarkSummary {
         val directory = Files.createTempDirectory("bench-case-a-")
         var driver: SqlDriver? = null

@@ -706,9 +706,12 @@ class SharedScopeMediaGcTest {
     }
 
     @Test
-    fun zeroDeletionStillMatchesGeneratedNotificationContract() {
+    fun zeroDeletionEmitsNoQueryNotifications() {
         Fixture().use { f ->
-            f.cache.transaction { f.gc.deleteUnreferencedMediaRows(MAIN_SCOPE, DETAIL_ROOTS) }
+            val firstResult = f.cache.transactionWithResult {
+                f.gc.deleteUnreferencedMediaRows(MAIN_SCOPE, DETAIL_ROOTS)
+            }
+            assertEquals(ScopeMediaGcResult(2L, 2L, 2L), firstResult)
             assertEquals(listOf(NINE_ROWS, NINE_ROWS, NINE_ROWS), f.counts())
             f.assertScopeProtection(PROTECTED_WITH_DETAILS)
 
@@ -722,20 +725,156 @@ class SharedScopeMediaGcTest {
             items.addListener(itemListener)
             userStates.addListener(userStateListener)
             try {
-                f.cache.transaction {
-                    f.gc.deleteUnreferencedMediaRows(MAIN_SCOPE, DETAIL_ROOTS)
+                val secondResult = f.cache.transactionWithResult {
+                    val result = f.gc.deleteUnreferencedMediaRows(MAIN_SCOPE, DETAIL_ROOTS)
                     assertEquals(0, itemListener.calls, "提交前不得通知")
+                    result
                 }
+                assertEquals(ScopeMediaGcResult.Empty, secondResult)
                 assertEquals(listOf(NINE_ROWS, NINE_ROWS, NINE_ROWS), f.counts(), "第二次清理应删除 0 行")
-                assertEquals(1, contributionListener.calls, "零删除仍登记真实表变更")
-                assertEquals(1, itemListener.calls, "零删除仍登记真实表变更")
-                assertEquals(1, userStateListener.calls, "零删除仍登记真实表变更")
-                assertEquals(listOf(NINE_ROWS), itemListener.seen)
+                assertEquals(0, contributionListener.calls, "零删除不得通知 CachedMediaItemContribution")
+                assertEquals(0, itemListener.calls, "零删除不得通知 CachedMediaItem")
+                assertEquals(0, userStateListener.calls, "零删除不得通知 CachedMediaUserState")
             } finally {
                 contributions.removeListener(contributionListener)
                 items.removeListener(itemListener)
                 userStates.removeListener(userStateListener)
             }
+        }
+    }
+
+    @Test
+    fun notifyQueriesEmitsOnlyForTablesWithDeletedRows() {
+        Fixture().use { f ->
+            f.cache.transaction {
+                f.gc.deleteUnreferencedMediaRows(MAIN_SCOPE, DETAIL_ROOTS)
+                // Seed an orphan that exists ONLY in CachedMediaUserState (not in Contribution or MediaItem).
+                f.driver.insertUserState(MAIN_SCOPE, "user-state-only-orphan")
+            }
+
+            val contributions = f.cache.cachedMediaItemContributionQueries.countAll()
+            val items = f.cache.cachedMediaItemQueries.countAll()
+            val userStates = f.cache.cachedMediaUserStateQueries.countAll()
+            val contributionListener = CountingListener(contributions::executeAsOne)
+            val itemListener = CountingListener(items::executeAsOne)
+            val userStateListener = CountingListener(userStates::executeAsOne)
+            contributions.addListener(contributionListener)
+            items.addListener(itemListener)
+            userStates.addListener(userStateListener)
+            try {
+                val result = f.cache.transactionWithResult {
+                    f.gc.deleteUnreferencedMediaRowsForCandidates(
+                        scope = MAIN_SCOPE,
+                        candidateMediaIds = listOf("user-state-only-orphan"),
+                    )
+                }
+                assertEquals(ScopeMediaGcResult(0L, 0L, 1L), result)
+                assertEquals(0, contributionListener.calls, "未删除任何行的表不得通知")
+                assertEquals(0, itemListener.calls, "未删除任何行的表不得通知")
+                assertEquals(1, userStateListener.calls, "仅删除了行的表必须发出通知")
+            } finally {
+                contributions.removeListener(contributionListener)
+                items.removeListener(itemListener)
+                userStates.removeListener(userStateListener)
+            }
+        }
+    }
+
+    @Test
+    fun candidateScopedGcChecksAllFiveRootsWithoutTempTableAndDeletesOnlyUnreferencedCandidates() {
+        Fixture().use { f ->
+            val recorder = RecordingDriver(f.driver)
+            val isolated = SharedScopeMediaGc(recorder)
+            f.cache.transaction {
+                f.cache.cachedMediaDetailRefQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    detail_media_id = "series-1",
+                    ref_media_id = "detail",
+                    ref_kind = "Episode",
+                    payload_version = me.paxton.yanamix.data.cache.CachedMediaDetailPayload.VERSION,
+                )
+                f.cache.cachedPersonDetailRefQueries.insertOrReplace(
+                    server_id = MAIN_SCOPE.serverId.value,
+                    user_id = MAIN_SCOPE.userId.value,
+                    person_id = "person-1",
+                    ref_media_id = "person-movie",
+                    ref_kind = "Movie",
+                    payload_version = me.paxton.yanamix.data.cache.CachedPersonDetailPayload.VERSION,
+                )
+                f.driver.insertContribution(MAIN_SCOPE, "person-movie")
+                f.driver.insertItem(MAIN_SCOPE, "person-movie")
+                f.driver.insertUserState(MAIN_SCOPE, "person-movie")
+            }
+
+            recorder.statements.clear()
+            // Pass all MAIN_MEDIA_IDS + person-movie EXCEPT "failed" as candidates:
+            // "garbage" is unreferenced & in candidates -> deleted;
+            // "failed" is unreferenced but NOT in candidates -> untouched;
+            // query/member0/member1/pending/inflight/detail/multi/person-movie are protected by the 5 root tables -> kept.
+            val candidates = MAIN_MEDIA_IDS.filterNot { it == "failed" } + "person-movie"
+            val result = f.cache.transactionWithResult {
+                isolated.deleteUnreferencedMediaRowsForCandidates(MAIN_SCOPE, candidates)
+            }
+
+            assertEquals(ScopeMediaGcResult(1L, 1L, 1L), result)
+            assertTrue(
+                recorder.statements.none { it.contains("YanamixScopeGcRoots") },
+                "候选集 GC 不得创建 TEMP 表: ${recorder.statements}",
+            )
+            assertEquals(
+                (PROTECTED_WITH_DETAILS + listOf("failed", "person-movie")).sorted(),
+                f.idsOf("CachedMediaItem"),
+            )
+            assertEquals(
+                (PROTECTED_WITH_DETAILS + listOf("failed", "person-movie")).sorted(),
+                f.idsOf("CachedMediaItemContribution"),
+            )
+            assertEquals(
+                (PROTECTED_WITH_DETAILS + listOf("failed", "person-movie")).sorted(),
+                f.idsOf("CachedMediaUserState"),
+            )
+            OTHER_SCOPES.forEach { scope ->
+                assertEquals(listOf("garbage"), f.idsOf("CachedMediaItem", scope))
+            }
+        }
+    }
+
+    @Test
+    fun candidateScopedGcWithEmptyCandidatesExecutesZeroSql() {
+        Fixture().use { f ->
+            val recorder = RecordingDriver(f.driver)
+            val isolated = SharedScopeMediaGc(recorder)
+            val result = f.cache.transactionWithResult {
+                isolated.deleteUnreferencedMediaRowsForCandidates(MAIN_SCOPE, emptyList())
+            }
+            assertEquals(ScopeMediaGcResult.Empty, result)
+            assertTrue(recorder.statements.isEmpty(), "空候选集不得执行任何 SQL: ${recorder.statements}")
+            assertEquals(listOf(TEN_ROWS, TEN_ROWS, TEN_ROWS), f.counts())
+        }
+    }
+
+    @Test
+    fun candidateScopedGcBatchesLargeCandidateSetsWithinMediaSummaryBatchSize() {
+        Fixture().use { f ->
+            val totalCandidates = 1_250
+            val orphanIds = (0 until totalCandidates).map { "batch-orphan-$it" }
+            f.cache.transaction {
+                orphanIds.forEach { mediaId ->
+                    f.driver.insertContribution(MAIN_SCOPE, mediaId)
+                    f.driver.insertItem(MAIN_SCOPE, mediaId)
+                    f.driver.insertUserState(MAIN_SCOPE, mediaId)
+                }
+            }
+            val result = f.cache.transactionWithResult {
+                f.gc.deleteUnreferencedMediaRowsForCandidates(MAIN_SCOPE, orphanIds + "query")
+            }
+            assertEquals(
+                ScopeMediaGcResult(totalCandidates.toLong(), totalCandidates.toLong(), totalCandidates.toLong()),
+                result,
+            )
+            assertTrue("query" in f.idsOf("CachedMediaItem"))
+            assertTrue(f.idsOf("CachedMediaItem").none { it.startsWith("batch-orphan-") })
         }
     }
 

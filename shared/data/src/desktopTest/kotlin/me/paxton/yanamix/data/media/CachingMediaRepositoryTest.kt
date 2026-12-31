@@ -5175,6 +5175,9 @@ class CachingMediaRepositoryTest {
 
             assertEquals(listOf(fresh.ref), assertSuccess(fixture.repository.browseOnce(
                 MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh))).map { it.ref })
+            fixture.cache.transaction {
+                fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+            }
 
             // P5o.1（ADR-0069 §4.8.1）：remote 在上方经 insertOrIgnore 落的是 intent=0 成员行。
             // 成员关系本身即 GC 根、与来源无关，故其材料同样被保留；「被回收」名单只剩
@@ -5718,8 +5721,12 @@ class CachingMediaRepositoryTest {
             assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
             assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM PendingOperation"))
 
-            assertSuccess(fixture.repository.browseOnce(
-                MediaQuery(serverId, libraryId = LibraryId("gc-trigger"), cachePolicy = CachePolicy.ForceRefresh)))
+            fixture.cache.transaction {
+                val gcResult = fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+                if (gcResult.deletedMediaItems > 0L) {
+                    fixture.cache.cachedMediaImageQueries.deleteUnreferencedByScope(serverId.value, userId.value)
+                }
+            }
 
             assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = 'gc-orphan'"))
             assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = 'gc-orphan'"))
@@ -5752,8 +5759,12 @@ class CachingMediaRepositoryTest {
             }
 
             // 第一次 GC：成员行在，四表行必须存活。
-            assertSuccess(fixture.repository.browseOnce(
-                MediaQuery(serverId, libraryId = LibraryId("gc-trigger"), cachePolicy = CachePolicy.ForceRefresh)))
+            fixture.cache.transaction {
+                val gcResult = fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+                if (gcResult.deletedMediaItems > 0L) {
+                    fixture.cache.cachedMediaImageQueries.deleteUnreferencedByScope(serverId.value, userId.value)
+                }
+            }
             assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = 'retiring-member'"))
             assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = 'retiring-member'"))
             assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = 'retiring-member'"))
@@ -5768,8 +5779,12 @@ class CachingMediaRepositoryTest {
             assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaLibraryMembership"))
 
             // 第二次 GC：无成员、无快照、无 pending ⇒ 四表行回收。
-            assertSuccess(fixture.repository.browseOnce(
-                MediaQuery(serverId, libraryId = LibraryId("gc-trigger"), cachePolicy = CachePolicy.ForceRefresh)))
+            fixture.cache.transaction {
+                val gcResult = fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+                if (gcResult.deletedMediaItems > 0L) {
+                    fixture.cache.cachedMediaImageQueries.deleteUnreferencedByScope(serverId.value, userId.value)
+                }
+            }
             assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItem WHERE media_id = 'retiring-member'"))
             assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE media_id = 'retiring-member'"))
             assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaUserState WHERE media_id = 'retiring-member'"))
@@ -14300,6 +14315,7 @@ class CachingMediaRepositoryTest {
             fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
         )
         assertEquals(datasource.browseItems, browseResult)
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
 
         assertTrue(
             logger.entries.any { entry ->
@@ -14355,10 +14371,9 @@ class CachingMediaRepositoryTest {
             userId.value,
             person.ref.personId.value,
         )
-        datasource.browseItems = listOf(mediaItem("unrelated-2", "Unrelated 2"))
-        assertSuccess(
-            fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)),
-        )
+        fixture.cache.transaction {
+            fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+        }
 
         assertEquals(
             emptyList(),
@@ -14399,7 +14414,9 @@ class CachingMediaRepositoryTest {
         // 替换 Person A 收缩掉 shared-movie 与 only-a-movie：only-a-movie 被回收，shared-movie 仍由 Person B 保护。
         datasource.personDetailResult = personA.copy(movies = emptyList())
         assertSuccess(fixture.repository.personDetails(personA.ref))
-        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        fixture.cache.transaction {
+            fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+        }
         assertEquals(
             setOf("shared-movie", "only-b-movie"),
             fixture.cache.cachedMediaUserStateQueries
@@ -14412,8 +14429,9 @@ class CachingMediaRepositoryTest {
 
         // 删除最后一份引用（Person B）后触发 GC：shared-movie 与 only-b-movie 全部回收。
         fixture.cache.cachedPersonDetailQueries.deleteById(serverId.value, userId.value, personB.ref.personId.value)
-        datasource.browseItems = listOf(mediaItem("unrelated-2", "Unrelated 2"))
-        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        fixture.cache.transaction {
+            fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+        }
         assertEquals(
             emptyList(),
             fixture.cache.cachedMediaUserStateQueries
@@ -14456,7 +14474,9 @@ class CachingMediaRepositoryTest {
             assertSuccess(fixture.repository.details(seriesDetail.ref))
 
             fixture.cache.cachedPersonDetailQueries.deleteById(serverId.value, userId.value, person.ref.personId.value)
-            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+            fixture.cache.transaction {
+                fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+            }
             assertEquals(
                 listOf(sharedWork.ref.mediaId.value),
                 fixture.cache.cachedMediaUserStateQueries
@@ -14468,8 +14488,9 @@ class CachingMediaRepositoryTest {
 
             fixture.cache.cachedMediaDetailQueries.deleteById(serverId.value, userId.value, seriesDetail.ref.mediaId.value)
             fixture.cache.cachedMediaDetailRefQueries.deleteByDetail(serverId.value, userId.value, seriesDetail.ref.mediaId.value)
-            datasource.browseItems = listOf(mediaItem("unrelated-order1-b", "Unrelated B"))
-            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+            fixture.cache.transaction {
+                fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+            }
             assertEquals(
                 emptyList(),
                 fixture.cache.cachedMediaUserStateQueries
@@ -14492,7 +14513,9 @@ class CachingMediaRepositoryTest {
 
             fixture.cache.cachedMediaDetailQueries.deleteById(serverId.value, userId.value, seriesDetail.ref.mediaId.value)
             fixture.cache.cachedMediaDetailRefQueries.deleteByDetail(serverId.value, userId.value, seriesDetail.ref.mediaId.value)
-            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+            fixture.cache.transaction {
+                fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+            }
             assertEquals(
                 listOf(sharedWork.ref.mediaId.value),
                 fixture.cache.cachedMediaUserStateQueries
@@ -14503,8 +14526,9 @@ class CachingMediaRepositoryTest {
             )
 
             fixture.cache.cachedPersonDetailQueries.deleteById(serverId.value, userId.value, person.ref.personId.value)
-            datasource.browseItems = listOf(mediaItem("unrelated-order2-b", "Unrelated B"))
-            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+            fixture.cache.transaction {
+                fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+            }
             assertEquals(
                 emptyList(),
                 fixture.cache.cachedMediaUserStateQueries
@@ -14563,8 +14587,9 @@ class CachingMediaRepositoryTest {
         assertSuccess(fixture.repository.details(collidingMediaDetail.ref))
         fixture.cache.cachedPersonDetailQueries.deleteById(serverId.value, userId.value, collidingId)
 
-        datasource.browseItems = listOf(mediaItem("other-browse-2", "Other 2"))
-        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        fixture.cache.transaction {
+            fixture.sharedScopeMediaGc.deleteUnreferencedMediaRows(CacheScope(serverId, userId))
+        }
         assertEquals(
             setOf(collidingId, "media-1001-ep"),
             fixture.cache.cachedMediaUserStateQueries
@@ -17022,17 +17047,32 @@ class CachingMediaRepositoryTest {
     @Test
     fun everyTimingKeyMatchesTheStepClockExactly() = runTest {
         val step = 1_000_000L
-        val item = mediaItem("timing-step", "Timing Step")
+        val firstItem = mediaItem("timing-step", "Timing Step")
+        val secondItem = mediaItem("timing-step-2", "Timing Step 2")
+        val datasource = CountingMediaDatasource(browseItems = listOf(firstItem))
         val logger = RecordingAppLogger()
         val fixture = fixture(
-            datasource = CountingMediaDatasource(browseItems = listOf(item)),
+            datasource = datasource,
             withSession = true,
             logger = logger,
             monotonicClock = StepNanoClock(step),
         )
 
+        // Cold start: zero retired candidates, so GcScopeTotal and its 4 children are skipped.
         assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
-        val extras = commitTimingExtras(commitTimingSummaries(logger).single())
+        val coldExtras = commitTimingExtras(commitTimingSummaries(logger).single())
+        assertFalse(coldExtras.hasTiming("gc_scope_total_ns"), "冷启动无退休候选不得进入作用域 GC: $coldExtras")
+        assertFalse(coldExtras.hasTiming("gc_contribution_ns"))
+        assertFalse(coldExtras.hasTiming("gc_media_item_ns"))
+        assertFalse(coldExtras.hasTiming("gc_user_state_ns"))
+        assertFalse(coldExtras.hasTiming("gc_image_ns"))
+        assertEquals(step, coldExtras.timingNs("gc_commits_ns"))
+        assertTimingLayerIdentities(coldExtras)
+
+        // Second refresh retires firstItem -> enters candidate-scoped GC and image GC.
+        datasource.browseItems = listOf(secondItem)
+        assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        val extras = commitTimingExtras(commitTimingSummaries(logger).last())
 
         // 开关各取时一次 ⇒ 恰好一个步长。
         listOf(
@@ -17079,15 +17119,33 @@ class CachingMediaRepositoryTest {
         val step = 1_000_000L
         val logger = RecordingAppLogger()
         val recorder = SqlStatementRecorder()
+        val memberItem = mediaItem("ct5d-member", "CT5d Member")
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(mediaItem("ct5d-item", "CT5d")),
+            watchHistoryItems = listOf(memberItem),
+            activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+        )
         val fixture = fixture(
-            datasource = CountingMediaDatasource(browseItems = listOf(mediaItem("ct5d-item", "CT5d"))),
+            datasource = datasource,
             withSession = true,
             statementRecorder = recorder,
             logger = logger,
             monotonicClock = StepNanoClock(step),
         )
 
+        // Cold-start browseOnce skips TEMP scope GC completely.
         assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+        assertTrue(
+            recorder.statements.none { normalizeSql(it.sql) == SHARED_GC_CREATE_ROOTS },
+            "冷启动 browseOnce 不得创建 TEMP 根表",
+        )
+
+        // Seed membership then remove memberItem so membership sync deletes 1 item via full-scope SharedScopeMediaGc.
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
+        datasource.watchHistoryItems = emptyList()
+        recorder.statements.clear()
+        logger.entries.clear()
+        assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
 
         val sqls = recorder.statements.map { normalizeSql(it.sql) }
         val createIndex = sqls.indexOfFirst { it == SHARED_GC_CREATE_ROOTS }
@@ -17151,13 +17209,16 @@ class CachingMediaRepositoryTest {
         }
         val fixture = ct1SerializedFixture(
             harness = harness,
-            datasource = CountingMediaDatasource(browseItems = listOf(mediaItem("ct5d-item", "CT5d"))),
+            datasource = CountingMediaDatasource(
+                watchHistoryItems = listOf(mediaItem("ct5d-item", "CT5d")),
+                activityServerDate = Instant.parse("2026-08-30T07:30:51Z"),
+            ),
             logger = null,
             monotonicClock = StepNanoClock(),
         )
         try {
             val failure = assertIs<DomainError.StorageFailure>(
-                assertFailure(fixture.repository.browseOnce(MediaQuery(serverId))),
+                assertFailure(fixture.repository.synchronizeLibraryMembership(serverId)),
             )
             assertEquals("ct5d roots failure", failure.cause, "原异常消息必须原样保留")
 
@@ -17181,7 +17242,7 @@ class CachingMediaRepositoryTest {
 
             harness.statements.clear()
             failRoots = false
-            assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId)))
+            assertSuccess(fixture.repository.synchronizeLibraryMembership(serverId))
             val retried = harness.statements.map { normalizeSql(it) }
             assertTrue(retried.contains(SHARED_GC_CREATE_ROOTS), "恢复后应重新建 TEMP 根表: $retried")
             assertTrue(retried.contains(SHARED_GC_DROP_ROOTS), "恢复后应销毁 TEMP 根表: $retried")
@@ -17329,7 +17390,7 @@ class CachingMediaRepositoryTest {
         assertEquals(CommitWritePath.Items.logValue, items[LogContext.CACHE_TIMING_PATH])
         assertEquals(LogContext.CACHE_TIMING_COVERAGE_ITEMS_BODY, items[LogContext.CACHE_TIMING_COVERAGE])
         assertTrue(items.hasTiming("body_rows_ns"))
-        assertTrue(items.hasTiming("gc_scope_total_ns"))
+        assertFalse(items.hasTiming("gc_scope_total_ns"), "冷启动无退休候选不得进入作用域 GC: $items")
         assertTimingLayerIdentities(items)
     }
 
@@ -17406,16 +17467,24 @@ class CachingMediaRepositoryTest {
         assertEquals("2", coldStart[LogContext.CACHE_TIMING_ITEMS_SIZE], "items.size 是输入条目数，不是受影响行数")
         assertEquals("0", coldStart[LogContext.CACHE_TIMING_PREVIOUS_MEDIA_IDS_SIZE], "首次写入时该来源尚无既有条目")
         assertEquals("0", coldStart[LogContext.CACHE_TIMING_RETIRED_MEDIA_IDS_SIZE])
-        assertEquals("0", coldStart[LogContext.CACHE_TIMING_DETAIL_PROTECTED_MEDIA_IDS_SIZE])
-        assertEquals("0", coldStart[LogContext.CACHE_TIMING_LOCALLY_OWNED_MEDIA_IDS_SIZE])
+        assertFalse(
+            coldStart.containsKey(LogContext.CACHE_TIMING_DETAIL_PROTECTED_MEDIA_IDS_SIZE),
+            "冷启动无缺席条目时不得加载详情保护集: $coldStart",
+        )
+        assertFalse(
+            coldStart.containsKey(LogContext.CACHE_TIMING_LOCALLY_OWNED_MEDIA_IDS_SIZE),
+            "冷启动无缺席条目时不得加载本地拥有集: $coldStart",
+        )
 
-        // 第二次快照少一条：previous/retired 才是真测出来的规模，不是常量 0。
+        // 第二次快照少一条：previous/retired/detail_protected/locally_owned 才是真测出来的规模。
         datasource.browseItems = listOf(first.first())
         assertSuccess(fixture.repository.browseOnce(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
         val second = commitTimingExtras(commitTimingSummaries(logger).last())
         assertEquals("1", second[LogContext.CACHE_TIMING_ITEMS_SIZE])
         assertEquals("2", second[LogContext.CACHE_TIMING_PREVIOUS_MEDIA_IDS_SIZE])
         assertEquals("1", second[LogContext.CACHE_TIMING_RETIRED_MEDIA_IDS_SIZE])
+        assertEquals("0", second[LogContext.CACHE_TIMING_DETAIL_PROTECTED_MEDIA_IDS_SIZE])
+        assertEquals("0", second[LogContext.CACHE_TIMING_LOCALLY_OWNED_MEDIA_IDS_SIZE])
 
         val gcKeys = second.keys.filter {
             it.contains("affected") || it.contains("deleted") || it.matches(Regex(".*gc_[a-z_]*rows.*"))

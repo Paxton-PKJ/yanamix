@@ -130,10 +130,25 @@ class MediaCacheDetailRefIndexTest {
                 "writeCachedItems must execute zero full-scope CachedMediaDetail SELECT queries, found: $fullDetailSelects",
             )
 
-            val gcStart = measured.executes.indexOfFirst { it.contains("CREATE TEMP TABLE YanamixScopeGcRoots") }
-            val gcEnd = measured.executes.indexOfFirst { it.contains("DROP TABLE temp.YanamixScopeGcRoots") }
-            assertTrue(gcStart >= 0 && gcEnd >= gcStart, "Expected SharedScopeMediaGc CREATE..DROP lifecycle in executes")
-            val gcStatements = measured.executes.subList(gcStart, gcEnd + 1)
+            assertTrue(
+                measured.executes.none { it.contains("YanamixScopeGcRoots") },
+                "writeCachedItems must use candidate-scoped GC without TEMP YanamixScopeGcRoots: ${measured.executes}",
+            )
+            val candidateGcDeletes = measured.executes.filter { sql ->
+                val normalized = sql.normalized()
+                normalized.startsWith("DELETE FROM CachedMediaItemContribution WHERE server_id = ? AND user_id = ? AND media_id IN (") ||
+                    normalized.startsWith("DELETE FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id IN (")
+            }
+            val candidateRootChecks = measured.queries.filter { sql ->
+                val normalized = sql.normalized()
+                (normalized.contains("FROM CachedQueryResult WHERE server_id = ? AND user_id = ? AND media_id IN (") ||
+                    normalized.contains("FROM CachedMediaLibraryMembership WHERE server_id = ? AND user_id = ? AND media_id IN (") ||
+                    normalized.contains("FROM PendingOperation WHERE server_id = ? AND user_id = ? AND state IN ('Pending', 'InFlight') AND entity_id IN (") ||
+                    normalized.contains("FROM CachedMediaDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_media_id IN (") ||
+                    normalized.contains("FROM CachedPersonDetailRef WHERE server_id = ? AND user_id = ? AND payload_version = ? AND ref_kind IN ('Movie', 'Series') AND ref_media_id IN ("))
+            }
+            assertEquals(2, candidateGcDeletes.size, "Expected 2 candidate-scoped contribution/user-state DELETEs: $candidateGcDeletes")
+            assertEquals(5, candidateRootChecks.size, "Expected 5 candidate-scoped root checks: $candidateRootChecks")
 
             // Verify GC protected the episode from the cached series detail and deleted the unreferenced garbage item.
             val remainingIds = cache.cachedMediaItemQueries
@@ -143,7 +158,7 @@ class MediaCacheDetailRefIndexTest {
                 .toSet()
             assertEquals(setOf(protectedEpisodeId, "browse-current"), remainingIds)
 
-            return gcStatements.size
+            return candidateRootChecks.size + candidateGcDeletes.size
         } finally {
             driver?.close()
             Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
@@ -482,14 +497,20 @@ class MediaCacheDetailRefIndexTest {
                     "Round $round: writeCachedItems must execute zero full-scope CachedPersonDetail SELECTs, found: $fullPersonDetailSelects",
                 )
 
-                val gcStart = measured.executes.indexOfFirst { it.contains("CREATE TEMP TABLE YanamixScopeGcRoots") }
-                val gcEnd = measured.executes.indexOfFirst { it.contains("DROP TABLE temp.YanamixScopeGcRoots") }
-                assertTrue(gcStart >= 0 && gcEnd >= gcStart)
-                assertEquals(
-                    EXPECTED_CONSTANT_GC_STATEMENTS,
-                    gcEnd - gcStart + 1,
-                    "Round $round: SharedScopeMediaGc must execute constant 6 statements with cached person details",
+                assertTrue(
+                    measured.executes.none { it.contains("YanamixScopeGcRoots") },
+                    "Round $round: writeCachedItems must not create TEMP YanamixScopeGcRoots",
                 )
+                val candidateGcDeletes = measured.executes.filter { sql ->
+                    val normalized = sql.normalized()
+                    normalized.startsWith("DELETE FROM CachedMediaItemContribution WHERE server_id = ? AND user_id = ? AND media_id IN (") ||
+                        normalized.startsWith("DELETE FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id IN (")
+                }
+                if (round == 0) {
+                    assertEquals(0, candidateGcDeletes.size, "Round 0 (cold start) must skip scope GC completely")
+                } else {
+                    assertEquals(2, candidateGcDeletes.size, "Round $round: candidate-scoped GC must execute 2 contribution/user-state DELETEs")
+                }
             }
 
             // Filmography user states survive all 3 unrelated list GC rounds.
@@ -621,8 +642,8 @@ class MediaCacheDetailRefIndexTest {
     }
 
     private companion object {
-        // CREATE TEMP TABLE + FILL_DATABASE_ROOTS + 3 DELETEs + DROP TABLE = 6 constant SQL statements.
-        const val EXPECTED_CONSTANT_GC_STATEMENTS = 6
+        // Candidate-scoped GC: 5 indexed root checks + 2 candidate contribution/user-state DELETEs = 7 constant SQL statements.
+        const val EXPECTED_CONSTANT_GC_STATEMENTS = 7
         val CACHED_MEDIA_DETAIL_SELECT_REGEX = Regex("""FROM\s+CachedMediaDetail\b""")
         val CACHED_PERSON_DETAIL_SELECT_REGEX = Regex("""FROM\s+CachedPersonDetail\b""")
         val SCOPE = CacheScope(ServerId("reg-server"), UserId("reg-user"))
