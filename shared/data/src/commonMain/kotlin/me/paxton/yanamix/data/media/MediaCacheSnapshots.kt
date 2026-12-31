@@ -106,6 +106,7 @@ internal class MediaCacheSnapshots(
             mapper = ::CachedLibrarySnapshotRow,
         ).asFlow()
             .mapToList(storageContext)
+            .distinctUntilChanged()
             .map { rows -> readCachedLibraries(rows, scope) }
 
     private fun readCachedLibraries(
@@ -636,6 +637,7 @@ internal class MediaCacheSnapshots(
             .selectByIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 if (row == null) return@flatMapLatest flowOf(CacheRead.Miss)
                 combine(
@@ -732,6 +734,7 @@ internal class MediaCacheSnapshots(
             .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 when (val decoded = decodeCachedDetail(row, ref)) {
                     is CacheRead.Hit -> decoded.value.mediaIds
@@ -820,6 +823,7 @@ internal class MediaCacheSnapshots(
             .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .flatMapLatest { row ->
                 when (val decoded = decodeCachedPersonDetail(row, ref)) {
                     is CacheRead.Hit -> if (decoded.value.mediaIds.isEmpty()) {
@@ -904,6 +908,7 @@ internal class MediaCacheSnapshots(
             .selectByKey(scope.serverId.value, scope.userId.value, cacheKey)
             .asFlow()
             .mapToOneOrNull(storageContext)
+            .distinctUntilChanged()
             .map { row -> readCachedPersonList(row, scope, cacheKey) }
 
     private fun readCachedPersonList(
