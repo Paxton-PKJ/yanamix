@@ -4,6 +4,7 @@ import kotlin.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -81,3 +82,38 @@ internal class CacheObservation<T>(
         )
     }
 }
+
+internal fun <T> CacheRead<T>.toLocalResource(): Resource<T> = when (this) {
+    is CacheRead.Hit -> Resource(
+        value = value,
+        origin = Resource.Origin.Cache,
+        lastLoadedAt = Instant.fromEpochMilliseconds(lastLoadedAtEpochMs),
+        isRevalidating = false,
+        lastFailure = null,
+    )
+    CacheRead.Miss -> Resource(
+        value = null,
+        origin = Resource.Origin.None,
+        lastLoadedAt = null,
+        isRevalidating = false,
+        lastFailure = DomainError.NotFound("No cached summary is available."),
+    )
+    is CacheRead.Corrupt -> Resource(
+        value = null,
+        origin = Resource.Origin.None,
+        lastLoadedAt = null,
+        isRevalidating = false,
+        lastFailure = DomainError.Validation(reason),
+    )
+}
+
+internal fun <T, R> Flow<Resource<T>>.mapResourceValue(transform: (T) -> R): Flow<Resource<R>> =
+    map { resource ->
+        Resource(
+            value = resource.value?.let(transform),
+            origin = resource.origin,
+            lastLoadedAt = resource.lastLoadedAt,
+            isRevalidating = resource.isRevalidating,
+            lastFailure = resource.lastFailure,
+        )
+    }
