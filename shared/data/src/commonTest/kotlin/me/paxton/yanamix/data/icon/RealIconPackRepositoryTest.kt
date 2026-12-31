@@ -4,6 +4,12 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutCapability
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.pluginOrNull
+import io.ktor.client.request.get
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
@@ -14,6 +20,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -130,14 +138,95 @@ class RealIconPackRepositoryTest {
 
             val failure = assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
 
-            // Keep the existing error result for the UI; only the log representation changes.
-            assertTrue(assertIs<DomainError.ExternalFailure>(failure.error).cause.orEmpty().contains(privateDetail))
+            // Transport exceptions map to NetworkFailure while preserving the DomainErrorCode and log privacy.
+            val error = assertIs<DomainError.NetworkFailure>(failure.error)
+            assertTrue(error.cause.orEmpty().contains(privateDetail))
+            assertEquals(DomainErrorCode.IconPackIconDownloadFailed(), error.code)
             logger.assertPrivate(firstIconUrl, privateDetail, "secret-token", "secret-cause", "Z:\\fixture", "/cache")
             assertTrue(logger.entries.any {
                 it.message.contains("download_icon; status=failed; exception_type=IllegalStateException; cause_type=IllegalArgumentException")
             }, "Expected transport and distinct cause types; wrapped=$wrapOriginal")
         } finally {
             client.close()
+        }
+    }
+
+    @Test
+    fun defaultHttpClientInstallsHttpTimeoutWithExpectedConnectAndSocketTimeouts() = runTest {
+        val repository = RealIconPackRepository(
+            settingsStore = MemorySettingsStore(),
+            fileSystem = MemoryFileSystem(),
+            serverRepository = FakeServerRepository(),
+        )
+        try {
+            assertNotNull(repository.httpClient.pluginOrNull(HttpTimeout))
+        } finally {
+            repository.close()
+        }
+
+        var capturedTimeout: HttpTimeoutConfig? = null
+        val configuredClient = HttpClient(MockEngine { request ->
+            capturedTimeout = request.getCapabilityOrNull(HttpTimeoutCapability)
+            respond(byteArrayOf(1), HttpStatusCode.OK)
+        }) {
+            with(RealIconPackRepository) {
+                configureDefaultHttpClient()
+            }
+        }
+        try {
+            assertNotNull(configuredClient.pluginOrNull(HttpTimeout))
+            configuredClient.get(firstIconUrl)
+            val timeout = assertNotNull(capturedTimeout)
+            assertEquals(RealIconPackRepository.DEFAULT_CONNECT_TIMEOUT_MS, timeout.connectTimeoutMillis)
+            assertEquals(RealIconPackRepository.DEFAULT_SOCKET_TIMEOUT_MS, timeout.socketTimeoutMillis)
+            assertEquals(10_000L, timeout.connectTimeoutMillis)
+            assertEquals(30_000L, timeout.socketTimeoutMillis)
+            assertNull(timeout.requestTimeoutMillis)
+        } finally {
+            configuredClient.close()
+        }
+    }
+
+    @Test
+    fun timeoutExceptionsMapToNetworkFailureForImportAndCacheWhileHttpErrorsStayExternalFailure() = runTest {
+        val importTimeoutClient = HttpClient(MockEngine {
+            throw SocketTimeoutException("socket timeout on pack fetch")
+        })
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), importTimeoutClient)
+            val failure = assertIs<DomainResult.Failure>(repository.importOrUpdate(rawPackUrl))
+            val error = assertIs<DomainError.NetworkFailure>(failure.error)
+            assertEquals(DomainErrorCode.IconPackRequestFailed(httpStatusCode = null), error.code)
+            assertTrue(error.cause.orEmpty().contains("socket timeout on pack fetch"))
+        } finally {
+            importTimeoutClient.close()
+        }
+
+        val cacheTimeoutClient = HttpClient(MockEngine { request ->
+            when (request.url.toString()) {
+                rawPackUrl -> respond(
+                    packJson("first" to firstIconUrl, "second" to secondIconUrl),
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                firstIconUrl -> throw SocketTimeoutException("socket timeout on icon download")
+                secondIconUrl -> respondError(HttpStatusCode.BadGateway)
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        try {
+            val repository = repository(MemorySettingsStore(), MemoryFileSystem(), cacheTimeoutClient)
+            val pack = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
+
+            val timeoutFailure = assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(firstIconUrl)))
+            val timeoutError = assertIs<DomainError.NetworkFailure>(timeoutFailure.error)
+            assertEquals(DomainErrorCode.IconPackIconDownloadFailed(httpStatusCode = null), timeoutError.code)
+            assertTrue(timeoutError.cause.orEmpty().contains("socket timeout on icon download"))
+
+            val httpFailure = assertIs<DomainResult.Failure>(repository.cacheIcons(pack.id, listOf(secondIconUrl)))
+            val httpError = assertIs<DomainError.ExternalFailure>(httpFailure.error)
+            assertEquals(DomainErrorCode.IconPackIconDownloadFailed(httpStatusCode = 502), httpError.code)
+        } finally {
+            cacheTimeoutClient.close()
         }
     }
 

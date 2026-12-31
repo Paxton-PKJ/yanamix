@@ -8,6 +8,8 @@ import me.paxton.yanamix.datasource.api.DatasourceVideoTrack
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
+import me.paxton.yanamix.domain.http.HttpHeaderValidationResult
+import me.paxton.yanamix.domain.http.validateHttpHeaders
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
@@ -32,9 +34,21 @@ class DefaultPlaybackResolver : PlaybackResolver {
             )
         }
 
-        val sources = playback.sources
-            .map { source -> source.toPlayerSource(preference, capabilities, userSelection) }
-            .orderByPreference(preference, capabilities)
+        val mappedSources = mutableListOf<PlayerMediaSource>()
+        for (source in playback.sources) {
+            val validatedHeaders = when (val validation = validateHttpHeaders(source.requiredHttpHeaders)) {
+                is HttpHeaderValidationResult.Valid -> validation.headers
+                is HttpHeaderValidationResult.Invalid -> {
+                    return DomainResult.Failure(
+                        PlaybackError.ResolverFailure(
+                            "Playback source ${source.id} for media ${playback.mediaId.value} has invalid HTTP headers: ${validation.failure.safeReason}"
+                        )
+                    )
+                }
+            }
+            mappedSources += source.toPlayerSource(preference, capabilities, userSelection, validatedHeaders)
+        }
+        val sources = mappedSources.orderByPreference(preference, capabilities)
         val mediaTracks = sources.first().tracks
 
         return DomainResult.Success(
@@ -52,6 +66,7 @@ private fun DatasourcePlaybackSource.toPlayerSource(
     preference: PlaybackPreference,
     capabilities: PlayerCapabilities,
     userSelection: UserTrackSelection?,
+    validatedHeaders: Map<String, String>,
 ): PlayerMediaSource {
     val tracks = PlayerTracks(
         video = videoTracks.map { it.toPlayerTrack() },
@@ -71,7 +86,7 @@ private fun DatasourcePlaybackSource.toPlayerSource(
         sizeBytes = sizeBytes,
         tracks = tracks,
         selectedTracks = tracks.selectedTrackState(id, preference, capabilities, userSelection),
-        requiredHttpHeaders = requiredHttpHeaders,
+        requiredHttpHeaders = validatedHeaders,
     )
 }
 

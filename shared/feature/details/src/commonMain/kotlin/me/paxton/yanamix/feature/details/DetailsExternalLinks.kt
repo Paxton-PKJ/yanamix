@@ -42,6 +42,7 @@ import yanamix.shared.feature.details.generated.resources.logo_tmdb
 import yanamix.shared.feature.details.generated.resources.logo_trakt
 import yanamix.shared.feature.details.generated.resources.logo_tvdb
 import me.paxton.yanamix.domain.media.ExternalLink
+import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -223,14 +224,18 @@ private fun externalLinkLogo(name: String): DrawableResource? {
     }
 }
 
-// 打开外链失败时返回可读错误文案（不吞异常、不伪装成功），成功返回 null。
-private fun openExternalUri(
+// 打开外链前强制校验 HTTP(S) 协议；拒绝或打开失败时返回可读错误文案（不吞异常、不伪装成功），成功返回 null。
+internal fun openExternalUri(
     uriHandler: UriHandler,
     url: String,
-): UiText? = try {
-    uriHandler.openUri(url)
-    null
-} catch (error: Throwable) {
-    val reason = error.message ?: url
-    UiText.Resource(AppStrings.details_external_links_open_failed, reason)
+): UiText? {
+    val sanitizedUrl = sanitizeExternalHttpUrl(url)
+        ?: return UiText.Resource(AppStrings.details_external_links_open_failed, url)
+    return try {
+        uriHandler.openUri(sanitizedUrl)
+        null
+    } catch (error: Throwable) {
+        val reason = error.message ?: sanitizedUrl
+        UiText.Resource(AppStrings.details_external_links_open_failed, reason)
+    }
 }

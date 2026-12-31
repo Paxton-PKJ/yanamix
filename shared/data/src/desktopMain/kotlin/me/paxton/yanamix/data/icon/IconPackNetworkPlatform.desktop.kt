@@ -2,7 +2,6 @@ package me.paxton.yanamix.data.icon
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.plugins.HttpTimeout
 import java.net.InetAddress
 import java.net.UnknownHostException
 import kotlinx.coroutines.Dispatchers
@@ -21,11 +20,8 @@ internal actual suspend fun resolveIconPackHostAddresses(host: String): List<Byt
     }
 
 internal actual fun createDefaultIconPackHttpClient(): HttpClient = HttpClient(OkHttp) {
-    followRedirects = false
-    install(HttpTimeout) {
-        connectTimeoutMillis = ICON_PACK_CONNECT_TIMEOUT_MS
-        socketTimeoutMillis = ICON_PACK_SOCKET_TIMEOUT_MS
-        requestTimeoutMillis = ICON_PACK_REQUEST_TIMEOUT_MS
+    with(RealIconPackRepository) {
+        configureDefaultHttpClient()
     }
     engine {
         config {

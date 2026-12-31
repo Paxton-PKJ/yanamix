@@ -52,12 +52,17 @@ internal fun crossServerCardPresentation(
     match: MediaMatch,
     evaluationState: CrossServerEpisodeEvaluationState,
 ): CrossServerCardPresentation {
-    val candidate = (evaluationState as? CrossServerEpisodeEvaluationState.Ready)
-        ?.evaluation
+    val evaluation = evaluationState.evaluationOrNull()
+    val candidate = evaluation
         ?.candidates
         ?.firstOrNull { it.match.ref == match.ref }
+    val isMatchChecking = evaluationState is CrossServerEpisodeEvaluationState.Checking &&
+        candidate == null &&
+        (evaluationState.checkingMatchRefs.isEmpty() || match.ref in evaluationState.checkingMatchRefs)
     val episodeIdentity = when (evaluationState) {
-        is CrossServerEpisodeEvaluationState.Checking -> evaluationState.seasonNumber to evaluationState.episodeNumber
+        is CrossServerEpisodeEvaluationState.Checking ->
+            candidate?.let { it.seasonNumber to it.episodeNumber }
+                ?: (evaluationState.seasonNumber to evaluationState.episodeNumber)
         is CrossServerEpisodeEvaluationState.Failed -> evaluationState.seasonNumber to evaluationState.episodeNumber
         is CrossServerEpisodeEvaluationState.Ready -> candidate?.let { it.seasonNumber to it.episodeNumber }
         CrossServerEpisodeEvaluationState.NotApplicable -> null
@@ -70,14 +75,14 @@ internal fun crossServerCardPresentation(
     }
     val statusKind = when {
         match.isCurrentServer -> null
-        evaluationState is CrossServerEpisodeEvaluationState.Checking -> CrossServerCardStatusKind.Checking
+        isMatchChecking -> CrossServerCardStatusKind.Checking
         evaluationState is CrossServerEpisodeEvaluationState.Failed -> CrossServerCardStatusKind.Unavailable
         availability is CrossServerEpisodeAvailability.Unavailable -> CrossServerCardStatusKind.Unavailable
         else -> null
     }
     val status = when {
         match.isCurrentServer -> UiText.Resource(AppStrings.details_cross_server_current)
-        evaluationState is CrossServerEpisodeEvaluationState.Checking ->
+        isMatchChecking ->
             UiText.Resource(AppStrings.details_cross_server_checking_server)
         evaluationState is CrossServerEpisodeEvaluationState.Failed ->
             UiText.Resource(AppStrings.details_cross_server_unavailable_detail, evaluationState.message)
@@ -88,10 +93,10 @@ internal fun crossServerCardPresentation(
     }
     val deliveryLabel = quality?.let { deliveryLabel(it.delivery) }
     val mediaInfoRows = quality?.let { mediaInfoRows(it) }.orEmpty()
-    val evaluation = (evaluationState as? CrossServerEpisodeEvaluationState.Ready)?.evaluation
     val isRecommended =
-        evaluation?.recommendedServerId == match.server.id &&
-        evaluation.recommendedEpisodeRef == candidate?.episodeRef
+        candidate != null &&
+        evaluation.recommendedServerId == match.server.id &&
+        evaluation.recommendedEpisodeRef == candidate.episodeRef
     val recommendationDescription = if (isRecommended) {
         evaluation.recommendationReason?.let { recommendationLabel(it) }
     } else {

@@ -171,6 +171,34 @@ class RetryContentLoadTest {
         assertEquals(1, attemptsFor(DomainError.StorageFailure("disk failed")))
     }
 
+    @Test
+    fun http408And429ResponseFailuresAreEligibleForAutomaticContentRetry() = runTest {
+        assertTrue(partition(DomainError.ResponseFailure("timeout", statusCode = 408)).hasRetryableContentFailure())
+        assertTrue(partition(DomainError.ResponseFailure("rate limited", statusCode = 429)).hasRetryableContentFailure())
+        assertFalse(partition(DomainError.ResponseFailure("bad request", statusCode = 400)).hasRetryableContentFailure())
+        assertFalse(partition(DomainError.ResponseFailure("not found", statusCode = 404)).hasRetryableContentFailure())
+        assertFalse(partition(DomainError.ResponseFailure("no status", statusCode = null)).hasRetryableContentFailure())
+
+        suspend fun attemptsFor(statusCode: Int?): Int {
+            var calls = 0
+            retryContentLoad(
+                initialFailureCount = 0,
+                isRetryableFailure = { it.hasRetryableContentFailure() },
+                delay = {},
+            ) {
+                calls += 1
+                partition(DomainError.ResponseFailure("http-$statusCode", statusCode = statusCode))
+            }
+            return calls
+        }
+
+        assertEquals(RetrySpec.maxRetries, attemptsFor(408))
+        assertEquals(RetrySpec.maxRetries, attemptsFor(429))
+        assertEquals(1, attemptsFor(400))
+        assertEquals(1, attemptsFor(404))
+        assertEquals(1, attemptsFor(null))
+    }
+
     private fun partition(error: DomainError): ServerPartition<String> = ServerPartition(
         server = ServerProfile(ServerId("server"), "Server", "https://example.invalid"),
         items = emptyList(),

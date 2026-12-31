@@ -194,6 +194,71 @@ class CacheMappersTest {
         assertNull(userState.toDetailUserState(scope))
     }
 
+    @Test
+    fun cachedMediaDetailPayloadDropsInvalidAndNonHttpExternalLinksOnRead() {
+        val rootState = cachedUserState(
+            watchedStatus = WatchStatus.Unwatched.name,
+            playbackPositionMs = null,
+            playbackDurationMs = null,
+            lastPlayedEpochMs = null,
+            isFavorite = 0L,
+        )
+        val seasonState = rootState.copy(media_id = "season-1")
+        val episodeState = rootState.copy(media_id = "episode-1")
+        val mixedLinks = listOf(
+            LinkPayload(name = "File", url = "file:///tmp/yanamix-scheme-marker.txt"),
+            LinkPayload(name = "Custom", url = "custom-scheme:yanamix-marker"),
+            LinkPayload(name = "Js", url = "javascript:alert(1)"),
+            LinkPayload(name = "Smb", url = "smb://nas/share/video.mkv"),
+            LinkPayload(name = "Malformed", url = "https:///missing-host"),
+            LinkPayload(name = "   ", url = "https://www.imdb.com/title/tt1234567/"),
+            LinkPayload(name = "IMDb", url = "  HTTPS://www.imdb.com/title/tt1234567/  "),
+            LinkPayload(name = "TVDB", url = "http://thetvdb.com/series/777"),
+        )
+        val payload = CachedMediaDetailPayload(
+            title = "Series 1",
+            type = MediaType.Series.name,
+            externalLinks = mixedLinks,
+            seasons = listOf(
+                SeasonPayload(
+                    id = "season-1",
+                    title = "Season 1",
+                    seasonNumber = 1,
+                    episodeCount = 1,
+                    externalLinks = mixedLinks,
+                ),
+            ),
+            episodes = listOf(
+                EpisodePayload(
+                    id = "episode-1",
+                    title = "Episode 1",
+                    seasonNumber = 1,
+                    episodeNumber = 1,
+                    externalLinks = mixedLinks,
+                ),
+            ),
+        )
+
+        val detail = assertNotNull(
+            payload.toDomain(
+                scope = scope,
+                mediaId = MediaId("media-1"),
+                userStates = mapOf(
+                    "media-1" to rootState,
+                    "season-1" to seasonState,
+                    "episode-1" to episodeState,
+                ),
+            ),
+        )
+        val expected = listOf(
+            me.paxton.yanamix.domain.media.ExternalLink("IMDb", "https://www.imdb.com/title/tt1234567/"),
+            me.paxton.yanamix.domain.media.ExternalLink("TVDB", "http://thetvdb.com/series/777"),
+        )
+        assertEquals(expected, detail.externalLinks)
+        assertEquals(expected, detail.seasons.single().externalLinks)
+        assertEquals(expected, detail.episodes.single().externalLinks)
+    }
+
     private val scope = CacheScope(ServerId("server-1"), UserId("user-1"))
 
     private fun cachedItem() = CachedMediaItem(

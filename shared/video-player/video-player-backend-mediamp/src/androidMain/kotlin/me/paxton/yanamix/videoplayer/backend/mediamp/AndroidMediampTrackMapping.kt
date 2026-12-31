@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import me.paxton.yanamix.domain.http.HttpHeaderValidationResult
+import me.paxton.yanamix.domain.http.validateHttpHeaders
 import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
@@ -68,11 +70,17 @@ internal class AndroidMediampTrackMapping(
         )
     }
 
-    fun mediaData(): UriMediaData = UriMediaData(
-        uri = source.uri,
-        headers = source.requiredHttpHeaders.toMap(),
-        extraFiles = MediaExtraFiles(subtitles = attachedSubtitles.map { it.second }),
-    )
+    fun mediaData(): UriMediaData {
+        val validatedHeaders = when (val validation = validateHttpHeaders(source.requiredHttpHeaders)) {
+            is HttpHeaderValidationResult.Valid -> validation.headers
+            is HttpHeaderValidationResult.Invalid -> throw IllegalArgumentException(validation.failure.safeReason)
+        }
+        return UriMediaData(
+            uri = source.uri,
+            headers = validatedHeaders,
+            extraFiles = MediaExtraFiles(subtitles = attachedSubtitles.map { it.second }),
+        )
+    }
 
     fun resolve(
         tracks: PlayerTracks,

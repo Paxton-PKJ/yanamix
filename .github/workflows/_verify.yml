@@ -3,10 +3,14 @@ name: Verification (reusable)
 on:
   workflow_call:
     inputs:
-      docs_only:
-        description: Allow a conservatively classified prose-only PR to skip Gradle; never skips push, dispatch or release verification
+      allow_pr_shortcuts:
+        description: Allow draft previews and allowlisted prose-only checks on pull_request events
         type: boolean
         default: false
+    outputs:
+      mode:
+        description: Verification scope selected for this event (full, docs or draft)
+        value: ${{ jobs.plan.outputs.mode }}
 
 # Callers, including release.yml, must grant these read permissions. No secrets
 # are accepted or inherited; baseline lookup uses only the job's read-only token.
@@ -21,7 +25,8 @@ jobs:
     permissions:
       contents: read
     outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+      mode: ${{ steps.scope.outputs.mode }}
+      reason: ${{ steps.scope.outputs.reason }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -49,17 +54,17 @@ jobs:
       - id: scope
         shell: pwsh
         env:
-          ALLOW_DOCS_ONLY: ${{ inputs.docs_only }}
+          ALLOW_PR_SHORTCUTS: ${{ inputs.allow_pr_shortcuts }}
         run: |
           $arguments = @('tools/ci/fetch_baseline.py', 'classify')
-          if ($env:ALLOW_DOCS_ONLY -eq 'true') { $arguments += '--allow-docs-only' }
+          if ($env:ALLOW_PR_SHORTCUTS -eq 'true') { $arguments += '--allow-pr-shortcuts' }
           python @arguments
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   regression:
     name: Regression (${{ matrix.target }})
     needs: plan
-    if: needs.plan.outputs.docs_only != 'true'
+    if: needs.plan.outputs.mode == 'full'
     runs-on: windows-2025
     permissions:
       contents: read
@@ -151,7 +156,9 @@ jobs:
 
   comparison:
     name: Aggregate reports and compare trusted dev baseline
-    if: always() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true'
+    # Compare failures, but don't start another Windows runner for a cancelled PR.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'full'
     needs: [plan, regression]
     runs-on: windows-2025
     permissions:
@@ -178,10 +185,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python tools/ci/fetch_baseline.py fetch --output ci-baseline
       - name: Aggregate both targets and compare available evidence
-        if: always()
+        if: ${{ !cancelled() }}
         run: python tools/ci/report_tests.py compare --current ci-current --baseline ci-baseline --output ci-comparison
       - name: Preserve comparison and baseline availability
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
           name: verify-comparison-${{ github.run_attempt }}
@@ -200,18 +207,26 @@ jobs:
       - shell: pwsh
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
-          DOCS_ONLY: ${{ needs.plan.outputs.docs_only }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          PR_SHORTCUTS: ${{ inputs.allow_pr_shortcuts && github.event_name == 'pull_request' }}
           REGRESSION_RESULT: ${{ needs.regression.result }}
           COMPARISON_RESULT: ${{ needs.comparison.result }}
         run: |
           if ($env:PLAN_RESULT -ne 'success') { throw 'CI helper tests or scope selection did not succeed' }
-          if ($env:DOCS_ONLY -eq 'true') {
+          if ($env:MODE -cin 'draft', 'docs') {
+            if ($env:PR_SHORTCUTS -ne 'true') { throw 'Caller requires full verification' }
             if ($env:REGRESSION_RESULT -ne 'skipped' -or $env:COMPARISON_RESULT -ne 'skipped') {
-              throw 'Unexpected docs-only job results'
+              throw "Unexpected job results for $env:MODE"
             }
-            'Prose-only PR: CI helper tests passed; Gradle regression was explicitly skipped by the conservative whitelist.' >> $env:GITHUB_STEP_SUMMARY
-          } else {
+            if ($env:MODE -ceq 'draft') {
+              'Draft preview only. Gradle regression has not run. Mark ready for review to trigger verification.' >> $env:GITHUB_STEP_SUMMARY
+            } else {
+              'Prose-only PR: CI helper tests passed; Gradle regression was explicitly skipped by the conservative whitelist.' >> $env:GITHUB_STEP_SUMMARY
+            }
+          } elseif ($env:MODE -ceq 'full') {
             if ($env:REGRESSION_RESULT -ne 'success' -or $env:COMPARISON_RESULT -ne 'success') {
               throw "Required jobs did not succeed: regression=$env:REGRESSION_RESULT comparison=$env:COMPARISON_RESULT"
             }
+          } else {
+            throw 'Missing or unexpected verification mode'
           }
