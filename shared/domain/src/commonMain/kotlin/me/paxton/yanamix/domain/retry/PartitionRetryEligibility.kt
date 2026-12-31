@@ -8,6 +8,6 @@ import me.paxton.yanamix.domain.error.DomainError
 fun <T> ServerPartition<T>.hasRetryableContentFailure(): Boolean =
     when (val error = (status as? PartitionStatus.Degraded)?.error) {
         is DomainError.NetworkFailure -> true
-        is DomainError.ResponseFailure -> error.statusCode in 500..599
+        is DomainError.ResponseFailure -> error.statusCode?.isTransientHttpStatus() == true
         else -> false
     }

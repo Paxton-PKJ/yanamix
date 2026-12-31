@@ -12,6 +12,7 @@ plugins {
 dependencies {
     implementation(project(":shared:app-shell"))
     implementation(project(":shared:data"))
+    implementation(project(":shared:platform:api"))
     implementation(project(":shared:platform:desktop"))
     implementation(project(":shared:danmaku:danmaku-ui"))
     implementation(project(":shared:video-player:video-player-api"))
@@ -39,7 +40,6 @@ dependencies {
     testImplementation(project(":shared:feature:player"))
     testImplementation(project(":shared:domain"))
     testImplementation(project(":shared:danmaku:danmaku-api"))
-    testImplementation(project(":shared:platform:api"))
     testImplementation(libs.junit)
     // A 轮记录的 Skiko 告警（Coil 3.5.0 的 skiko 依赖被提升到 0.150.1）不能只靠依赖图关闭：同窗测试
     // 用 Coil 3.5 在提升后的 Skiko 上真实解码本地图片并与 MediaMP surface 共存于同一 ComposeWindow。

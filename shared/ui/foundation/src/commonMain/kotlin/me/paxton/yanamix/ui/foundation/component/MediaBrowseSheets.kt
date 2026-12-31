@@ -80,7 +80,7 @@ data class MediaItemFilterOptions(
 )
 
 /**
- * 卡片样式选择 sheet 内容（收藏 [FavoritesDisplaySheet] / 搜索 DisplaySheet 同构）。
+ * 卡片样式选择 sheet 内容（收藏 / 搜索 / 库浏览共用）。
  * 外层由调用方包 [YanamixModalSheet]。
  */
 @Composable
@@ -108,10 +108,14 @@ fun MediaCardDisplayStyleSheet(
 }
 
 /**
- * 媒体筛选 sheet 内容（收藏 [FavoritesFilterSheet] 同构：多选行 + 子弹窗）。
+ * 媒体筛选 sheet 内容（收藏 / 搜索 / 库浏览共用：多选行 + 子弹窗）。
  * 外层由调用方包 [YanamixModalSheet]。
  *
- * @param showPlaybackFilter 是否显示播放状态字段（库「全部」可关，收藏可开）。
+ * @param showPlaybackFilter 是否显示播放状态字段（库「全部」可关，收藏与搜索可开）。
+ * @param onReset 点击重置按钮时的附加回调（例如重置搜索页独有的「仅收藏」开关）。
+ * @param extraControls 播放状态与元信息多选行之间的可选扩展控件槽位（例如搜索页「仅收藏」开关）。
+ * @param optionsLoadingMessage 非空时替代元信息多选行显示异步筛选项加载态文案。
+ * @param optionsErrorMessage 非空时替代元信息多选行显示异步筛选项错误态文案。
  */
 @Composable
 fun MediaItemFilterSheet(
@@ -121,9 +125,14 @@ fun MediaItemFilterSheet(
     onConfirm: () -> Unit,
     showPlaybackFilter: Boolean = true,
     strings: MediaBrowseSheetStrings = mediaBrowseSheetStrings(),
+    onReset: (() -> Unit)? = null,
+    extraControls: (@Composable () -> Unit)? = null,
+    optionsLoadingMessage: String? = null,
+    optionsErrorMessage: String? = null,
 ) {
     var draftFilter by remember(filter) { mutableStateOf(filter) }
     var activePicker by remember { mutableStateOf<MediaFilterPicker?>(null) }
+    val optionsReady = optionsLoadingMessage == null && optionsErrorMessage == null
 
     Column(
         modifier = Modifier
@@ -144,7 +153,10 @@ fun MediaItemFilterSheet(
             )
             YanamixTextButton(
                 text = strings.resetDefaults,
-                onClick = { draftFilter = MediaItemFilterState() },
+                onClick = {
+                    draftFilter = MediaItemFilterState()
+                    onReset?.invoke()
+                },
             )
             YanamixButton(
                 text = strings.confirm,
@@ -161,67 +173,86 @@ fun MediaItemFilterSheet(
                 onPlaybackChange = { draftFilter = draftFilter.copy(playback = it) },
             )
         }
-        MediaFilterPickerRow(
-            title = strings.genres,
-            selectedLabels = options.genres.filter { it in draftFilter.selectedGenres },
-            onClick = { activePicker = MediaFilterPicker.Genres },
-        )
-        MediaFilterPickerRow(
-            title = strings.tags,
-            selectedLabels = options.tags.filter { it in draftFilter.selectedTags },
-            onClick = { activePicker = MediaFilterPicker.Tags },
-        )
-        MediaFilterPickerRow(
-            title = strings.years,
-            selectedLabels = options.yearDecades
-                .filter { it in draftFilter.selectedYearDecades }
-                .map { strings.decadeLabel(it) } +
-                options.years.filter { it in draftFilter.selectedYears }.map { it.toString() },
-            onClick = { activePicker = MediaFilterPicker.Years },
-        )
-        MediaFilterPickerRow(
-            title = strings.officialRating,
-            selectedLabels = options.ratings.filter { it in draftFilter.selectedRatings },
-            onClick = { activePicker = MediaFilterPicker.Ratings },
-        )
+        extraControls?.invoke()
+        when {
+            optionsLoadingMessage != null -> Text(
+                text = optionsLoadingMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
+            )
+            optionsErrorMessage != null -> Text(
+                text = optionsErrorMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
+            )
+            else -> {
+                MediaFilterPickerRow(
+                    title = strings.genres,
+                    selectedLabels = options.genres.filter { it in draftFilter.selectedGenres },
+                    onClick = { activePicker = MediaFilterPicker.Genres },
+                )
+                MediaFilterPickerRow(
+                    title = strings.tags,
+                    selectedLabels = options.tags.filter { it in draftFilter.selectedTags },
+                    onClick = { activePicker = MediaFilterPicker.Tags },
+                )
+                MediaFilterPickerRow(
+                    title = strings.years,
+                    selectedLabels = options.yearDecades
+                        .filter { it in draftFilter.selectedYearDecades }
+                        .map { strings.decadeLabel(it) } +
+                        options.years.filter { it in draftFilter.selectedYears }.map { it.toString() },
+                    onClick = { activePicker = MediaFilterPicker.Years },
+                )
+                MediaFilterPickerRow(
+                    title = strings.officialRating,
+                    selectedLabels = options.ratings.filter { it in draftFilter.selectedRatings },
+                    onClick = { activePicker = MediaFilterPicker.Ratings },
+                )
+            }
+        }
     }
 
-    when (activePicker) {
-        MediaFilterPicker.Genres -> MediaMultiSelectDialog(
-            title = strings.genres,
-            items = options.genres,
-            selectedItems = draftFilter.selectedGenres,
-            confirmText = strings.confirm,
-            onSelectionChange = { draftFilter = draftFilter.copy(selectedGenres = it) },
-            onDismiss = { activePicker = null },
-        )
-        MediaFilterPicker.Tags -> MediaMultiSelectDialog(
-            title = strings.tags,
-            items = options.tags,
-            selectedItems = draftFilter.selectedTags,
-            confirmText = strings.confirm,
-            onSelectionChange = { draftFilter = draftFilter.copy(selectedTags = it) },
-            onDismiss = { activePicker = null },
-        )
-        MediaFilterPicker.Years -> MediaYearDialog(
-            decades = options.yearDecades,
-            years = options.years,
-            selectedDecades = draftFilter.selectedYearDecades,
-            selectedYears = draftFilter.selectedYears,
-            strings = strings,
-            onDecadeSelectionChange = { draftFilter = draftFilter.copy(selectedYearDecades = it) },
-            onYearSelectionChange = { draftFilter = draftFilter.copy(selectedYears = it) },
-            onDismiss = { activePicker = null },
-        )
-        MediaFilterPicker.Ratings -> MediaMultiSelectDialog(
-            title = strings.officialRating,
-            items = options.ratings,
-            selectedItems = draftFilter.selectedRatings,
-            confirmText = strings.confirm,
-            onSelectionChange = { draftFilter = draftFilter.copy(selectedRatings = it) },
-            onDismiss = { activePicker = null },
-        )
-        null -> Unit
+    if (optionsReady) {
+        when (activePicker) {
+            MediaFilterPicker.Genres -> MediaMultiSelectDialog(
+                title = strings.genres,
+                items = options.genres,
+                selectedItems = draftFilter.selectedGenres,
+                confirmText = strings.confirm,
+                onSelectionChange = { draftFilter = draftFilter.copy(selectedGenres = it) },
+                onDismiss = { activePicker = null },
+            )
+            MediaFilterPicker.Tags -> MediaMultiSelectDialog(
+                title = strings.tags,
+                items = options.tags,
+                selectedItems = draftFilter.selectedTags,
+                confirmText = strings.confirm,
+                onSelectionChange = { draftFilter = draftFilter.copy(selectedTags = it) },
+                onDismiss = { activePicker = null },
+            )
+            MediaFilterPicker.Years -> MediaYearDialog(
+                decades = options.yearDecades,
+                years = options.years,
+                selectedDecades = draftFilter.selectedYearDecades,
+                selectedYears = draftFilter.selectedYears,
+                strings = strings,
+                onDecadeSelectionChange = { draftFilter = draftFilter.copy(selectedYearDecades = it) },
+                onYearSelectionChange = { draftFilter = draftFilter.copy(selectedYears = it) },
+                onDismiss = { activePicker = null },
+            )
+            MediaFilterPicker.Ratings -> MediaMultiSelectDialog(
+                title = strings.officialRating,
+                items = options.ratings,
+                selectedItems = draftFilter.selectedRatings,
+                confirmText = strings.confirm,
+                onSelectionChange = { draftFilter = draftFilter.copy(selectedRatings = it) },
+                onDismiss = { activePicker = null },
+            )
+            null -> Unit
+        }
     }
 }
 
@@ -237,13 +268,14 @@ fun List<MediaItem>.toMediaItemFilterOptions(): MediaItemFilterOptions {
 }
 
 fun List<MediaItem>.applyMediaItemFilter(filter: MediaItemFilterState): List<MediaItem> =
-    filter { item ->
-        (filter.selectedGenres.isEmpty() || item.genres.any { it in filter.selectedGenres }) &&
-            (filter.selectedTags.isEmpty() || item.tags.any { it in filter.selectedTags }) &&
-            item.matchesYearFilter(filter) &&
-            (filter.selectedRatings.isEmpty() || item.contentRating in filter.selectedRatings) &&
-            item.matchesPlayback(filter.playback)
-    }
+    filter { item -> item.matchesMediaItemFilter(filter) }
+
+fun MediaItem.matchesMediaItemFilter(filter: MediaItemFilterState): Boolean =
+    (filter.selectedGenres.isEmpty() || genres.any { it in filter.selectedGenres }) &&
+        (filter.selectedTags.isEmpty() || tags.any { it in filter.selectedTags }) &&
+        matchesYearFilter(filter) &&
+        (filter.selectedRatings.isEmpty() || contentRating in filter.selectedRatings) &&
+        matchesPlayback(filter.playback)
 
 private fun MediaItem.matchesYearFilter(filter: MediaItemFilterState): Boolean {
     if (filter.selectedYears.isEmpty() && filter.selectedYearDecades.isEmpty()) return true
@@ -251,7 +283,7 @@ private fun MediaItem.matchesYearFilter(filter: MediaItemFilterState): Boolean {
     return year in filter.selectedYears || year.toYearDecade() in filter.selectedYearDecades
 }
 
-private fun MediaItem.matchesPlayback(filter: MediaPlaybackFilter): Boolean = when (filter) {
+fun MediaItem.matchesPlayback(filter: MediaPlaybackFilter): Boolean = when (filter) {
     MediaPlaybackFilter.All -> true
     MediaPlaybackFilter.Unwatched ->
         watchedState == null || watchedState?.status == WatchStatus.Unwatched
@@ -261,7 +293,7 @@ private fun MediaItem.matchesPlayback(filter: MediaPlaybackFilter): Boolean = wh
 
 private fun Int.toYearDecade(): Int = this / 10 * 10
 
-private fun Iterable<Int>.toYearDecades(): List<Int> =
+fun Iterable<Int>.toYearDecades(): List<Int> =
     map { it.toYearDecade() }.distinct().sortedDescending()
 
 private enum class MediaFilterPicker { Genres, Tags, Years, Ratings }

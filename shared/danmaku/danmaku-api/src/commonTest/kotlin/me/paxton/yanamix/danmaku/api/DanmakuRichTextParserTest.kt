@@ -80,4 +80,49 @@ class DanmakuRichTextParserTest {
             result,
         )
     }
+
+    @Test
+    fun fastPath_matchesRegexParsingAcrossRepresentativeInputs() {
+        val tagRegex = Regex("""\[(\w+)]""")
+        fun referenceParse(raw: String): DanmakuRichText {
+            if (raw.isBlank()) return emptyList()
+            val spans = mutableListOf<DanmakuSpan>()
+            var lastEnd = 0
+            for (match in tagRegex.findAll(raw)) {
+                if (match.range.first > lastEnd) {
+                    spans += DanmakuSpan.Text(raw.substring(lastEnd, match.range.first))
+                }
+                spans += DanmakuSpan.Emoji(match.groupValues[1])
+                lastEnd = match.range.last + 1
+            }
+            if (lastEnd < raw.length) {
+                spans += DanmakuSpan.Text(raw.substring(lastEnd))
+            }
+            return spans
+        }
+
+        val samples = listOf(
+            "",
+            "   \t\n ",
+            "plain text comment",
+            "  padded plain text  ",
+            "closing bracket only]text",
+            "中文弹幕内容 23333",
+            "[laugh]",
+            "前面[smile]后面",
+            "[a][b][c]",
+            "[]text",
+            "[unclosed tag",
+            "[a[b]]",
+            "text [123] [] [x[y]] end",
+        )
+
+        for (sample in samples) {
+            assertEquals(
+                expected = referenceParse(sample),
+                actual = DanmakuRichTextParser.parse(sample),
+                message = "Mismatch for input: <$sample>",
+            )
+        }
+    }
 }

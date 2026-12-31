@@ -30,6 +30,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.domain.http.HttpHeaderValidationResult
+import me.paxton.yanamix.domain.http.validateHttpHeaders
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
@@ -130,6 +132,15 @@ internal class AndroidMediampMediaPlayer(
             detach()
             tracks.clear()
             val merged = androidMediampTracks(media, source)
+            val headerValidation = validateHttpHeaders(source.requiredHttpHeaders)
+            if (headerValidation is HttpHeaderValidationResult.Invalid) {
+                return@command fail(
+                    PlayerError.MediaLoadFailed(
+                        "MediaMP rejected invalid HTTP headers.",
+                        headerValidation.failure.safeReason,
+                    ),
+                )
+            }
             val data = tracks.mediaData(source, merged)
             val next = Session(epoch.begin(), media, source, merged, data, source.selectedTracks.copy(sourceId = source.id))
             request = next

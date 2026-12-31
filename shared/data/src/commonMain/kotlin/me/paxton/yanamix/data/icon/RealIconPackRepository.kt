@@ -1,6 +1,8 @@
 package me.paxton.yanamix.data.icon
 
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
@@ -57,7 +59,9 @@ class RealIconPackRepository(
     }
 
     private val ownsHttpClient = httpClient == null
-    private val httpClient = httpClient ?: HttpClient()
+    internal val httpClient = httpClient ?: HttpClient {
+        configureDefaultHttpClient()
+    }
 
     fun close() {
         if (ownsHttpClient) httpClient.close()
@@ -892,7 +896,7 @@ class RealIconPackRepository(
     } catch (error: Throwable) {
         logFailure("fetch_pack", error)
         DomainResult.Failure(
-            DomainError.ExternalFailure(
+            DomainError.NetworkFailure(
                 message = "Failed to fetch icon pack.",
                 cause = error.toErrorCause(),
                 code = DomainErrorCode.IconPackRequestFailed(),
@@ -919,7 +923,7 @@ class RealIconPackRepository(
     } catch (error: Throwable) {
         logFailure("download_icon", error)
         DomainResult.Failure(
-            DomainError.ExternalFailure(
+            DomainError.NetworkFailure(
                 message = "Failed to download icon image.",
                 cause = "$url ${error.toErrorCause()}",
                 code = DomainErrorCode.IconPackIconDownloadFailed(),
@@ -1149,7 +1153,18 @@ class RealIconPackRepository(
     companion object {
         private const val iconPacksKey = "iconPacks.v1"
         const val DEFAULT_MAX_CONCURRENT_DOWNLOADS: Int = 4
+        // 图标包清单与图标下载默认 HTTP 超时（毫秒）：显式覆盖 OkHttp 隐式 10s 默认值；
+        // 不设 requestTimeoutMillis，避免大图标包/慢速连接在持续收字节时因总时长上限失败。
+        const val DEFAULT_CONNECT_TIMEOUT_MS: Long = 10_000L
+        const val DEFAULT_SOCKET_TIMEOUT_MS: Long = 30_000L
         private val json = DataJson.preferences
+
+        internal fun HttpClientConfig<*>.configureDefaultHttpClient() {
+            install(HttpTimeout) {
+                connectTimeoutMillis = DEFAULT_CONNECT_TIMEOUT_MS
+                socketTimeoutMillis = DEFAULT_SOCKET_TIMEOUT_MS
+            }
+        }
 
         fun iconPackIdFor(sourceUrl: String): IconPackId = IconPackId("icon-pack-${stableHash(sourceUrl)}")
     }

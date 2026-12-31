@@ -2,6 +2,8 @@ package me.paxton.yanamix.feature.servermanagement
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -819,10 +821,17 @@ class ServerManagementStateHolder(
             // 标记为刷新中
             updateCardDetails(serverId) { it.copy(isRefreshing = true) }
 
-            // 依次请求三项信息（顺序调用，不是并发）
-            val currentUserResult = serverRepo.currentUser(serverId)
-            val lastPlayedResult = mediaRepo.lastPlayedDate(serverId)
-            val countsResult = mediaRepo.collectionCounts(serverId)
+            // 并发请求三项独立卡片信息，缩短单次刷新等待时间
+            val (currentUserResult, lastPlayedResult, countsResult) = coroutineScope {
+                val currentUserDeferred = async { serverRepo.currentUser(serverId) }
+                val lastPlayedDeferred = async { mediaRepo.lastPlayedDate(serverId) }
+                val countsDeferred = async { mediaRepo.collectionCounts(serverId) }
+                Triple(
+                    currentUserDeferred.await(),
+                    lastPlayedDeferred.await(),
+                    countsDeferred.await(),
+                )
+            }
 
             // 提取数据
             val username = (currentUserResult as? DomainResult.Success)?.value?.profile?.displayName
