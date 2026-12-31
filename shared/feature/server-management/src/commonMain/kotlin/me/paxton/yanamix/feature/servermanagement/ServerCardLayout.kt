@@ -35,7 +35,6 @@ import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
 import me.paxton.yanamix.ui.strings.AppPlurals
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
-import me.paxton.yanamix.ui.strings.appStringResource
 import me.paxton.yanamix.ui.strings.resolveAppPluralString
 import me.paxton.yanamix.ui.strings.resolveAppString
 
@@ -421,45 +420,7 @@ internal data class ServerCardStatusStrings(
 )
 
 @Composable
-internal fun serverCardStatusStrings(): ServerCardStatusStrings {
-    val language = LocalAppDisplayLanguage.current
-    val localLabel = appStringResource(AppStrings.server_type_local)
-    val unknownLabel = appStringResource(AppStrings.server_type_unknown)
-    return ServerCardStatusStrings(
-        aggregation = appStringResource(AppStrings.server_card_aggregation),
-        pinned = appStringResource(AppStrings.server_card_pinned),
-        showUsername = appStringResource(AppStrings.server_card_show_username),
-        showLastPlayed = appStringResource(AppStrings.server_card_show_last_played),
-        signedOut = appStringResource(AppStrings.common_signed_out),
-        loginExpired = appStringResource(AppStrings.server_card_login_expired),
-        lastPlayedDays = { days ->
-            resolveAppString(
-                language,
-                AppStrings.server_card_last_played_days,
-                LocaleFormatters.formatInteger(days.coerceAtLeast(0L), language),
-            )
-        },
-        movies = appStringResource(AppStrings.server_card_movies),
-        series = appStringResource(AppStrings.server_card_series),
-        type = { type ->
-            when (type) {
-                ServerType.Emby -> "Emby"
-                ServerType.Jellyfin -> "Jellyfin"
-                ServerType.WebDav -> "WebDAV"
-                ServerType.Local -> localLabel
-                ServerType.Unknown -> unknownLabel
-            }
-        },
-        alternateLines = { count ->
-            resolveAppPluralString(
-                language,
-                AppPlurals.server_card_alternate_lines,
-                count,
-                LocaleFormatters.formatInteger(count, language),
-            )
-        },
-    )
-}
+internal fun serverCardStatusStrings(): ServerCardStatusStrings = resolveServerCardStatusStrings(LocalAppDisplayLanguage.current)
 
 internal fun resolveServerCardStatusStrings(
     language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,

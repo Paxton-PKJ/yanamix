@@ -184,7 +184,7 @@ internal fun MpvOptionsSettingsEntryContent(
             title = appStringResource(AppStrings.app_shell_discard_changes_title),
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = appStringResource(AppStrings.common_discard),
+                    primaryText = appStringResource(AppStrings.mpv_discard_changes),
                     onPrimaryClick = { showDiscardDialog = false; nav.goBack() },
                     dismissText = appStringResource(AppStrings.app_shell_keep_editing),
                     onDismissClick = { showDiscardDialog = false },

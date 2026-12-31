@@ -92,15 +92,11 @@
     <string name="app_shell_field_missing_server_for_library">Add and select a server before browsing libraries.</string>
     <string name="app_shell_field_page_failed">A page failed</string>
     <string name="app_shell_field_relogin">Sign in again</string>
-    <string name="app_shell_field_server_requires_login_template">Server “%s” is signed out. Sign in again to continue.</string>
     <string name="app_shell_field_settings_save_failed">Failed to save settings</string>
     <string name="app_shell_field_sidebar_remove_failed_prefix">Could not remove the server from the sidebar: </string>
     <string name="app_shell_field_sidebar_reorder_failed_prefix">Could not save the sidebar server order: </string>
     <string name="app_shell_field_sync">Sync</string>
-    <string name="app_shell_field_sync_failed_template">%d changes failed to sync</string>
-    <string name="app_shell_field_sync_failed_summary_template">%d sync failures</string>
     <string name="app_shell_field_sync_sheet_close">Close sync</string>
-    <string name="app_shell_field_sync_blocked_server_template">Server “%s” is paused because its login expired</string>
     <string name="app_shell_field_view">View</string>
     <string name="app_shell_go_to_servers">Go to servers</string>
     <string name="app_shell_keep_editing">Keep editing</string>
@@ -444,7 +440,7 @@
     <string name="error_membership_paging_limit">Server pagination exceeded the safety limit; cannot reconcile membership cache.</string>
     <string name="error_membership_paging_stalled">Server pagination did not advance; cannot reconcile membership cache.</string>
     <string name="error_membership_total_count_mismatch">Server returned an incomplete list; cannot reconcile membership cache.</string>
-    <string name="favorites_empty">No favorites yet</string>
+    <string name="favorites_empty">No favorites match the current filters</string>
     <string name="favorites_loading">Loading favorites...</string>
     <string name="favorites_title">Favorites</string>
     <string name="icon_management_add_pack">Add icon pack</string>
@@ -625,7 +621,7 @@
     <string name="media_type_series">Series</string>
     <string name="media_type_unknown">Unknown</string>
     <string name="media_year_present">Present</string>
-    <string name="mpv_options_editor_hint">This editor saves plain-text mpv parameters without format validation. Acceptance is decided by the player backend when it calls mpv.</string>
+    <string name="mpv_options_editor_hint">The editor saves plain text without validating it. Whether an option exists, its value is valid, or it can be set at the current stage is decided when the backend calls mpv.</string>
     <string name="navigation_close">Close navigation</string>
     <string name="navigation_open">Open navigation</string>
     <string name="person_details_external_links">External links</string>
@@ -982,4 +978,19 @@
         <item quantity="one">%1$d change failed to sync</item>
         <item quantity="other">%1$d changes failed to sync</item>
     </plurals>
+    <string name="diagnostics_fake_stage">Preview/test wiring uses fake data and a fake player.</string>
+    <string name="diagnostics_fake_player">Preview/test wiring uses a fake player.</string>
+    <string name="diagnostics_mediamp_desktop">Windows desktop uses the MediaMP mpv Render API backend, rendering video inside the main window\'s Compose canvas.</string>
+    <string name="diagnostics_mediamp_android">Android mobile and TV use the MediaMP ExoPlayer backend and its video surface.</string>
+    <string name="diagnostics_platform_fake">In-memory implementation (PlatformFakes)</string>
+    <string name="diagnostics_platform_android">Android implementation (shared/platform/android)</string>
+    <string name="diagnostics_platform_desktop">Desktop implementation (shared/platform/desktop)</string>
+    <string name="app_shell_open_servers">Open server management</string>
+    <string name="player_media_not_prepared">No media prepared for playback</string>
+    <string name="player_generic_error">A player error occurred</string>
+    <string name="filter_confirm">Confirm</string>
+    <string name="favorites_watched">Watched</string>
+    <string name="mpv_discard_changes">Discard</string>
+    <string name="danmaku_source_changed">The danmaku source has changed; this edit could not be saved.</string>
+    <string name="danmaku_source_not_saved">The danmaku source has not been saved or has been deleted.</string>
 </resources>

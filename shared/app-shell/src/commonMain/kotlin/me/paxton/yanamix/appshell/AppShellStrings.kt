@@ -74,31 +74,7 @@ internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this)
 }
 
 @Composable
-internal fun appShellStrings(): AppShellStrings = AppShellStrings(
-    language = LocalAppDisplayLanguage.current,
-    back = appStringResource(AppStrings.app_shell_field_back),
-    backToDetailsSource = appStringResource(AppStrings.app_shell_back_label_2),
-    exitPlayer = appStringResource(AppStrings.app_shell_back_label_3),
-    backToAbout = appStringResource(AppStrings.app_shell_back_to_about),
-    backToLibrary = appStringResource(AppStrings.app_shell_field_back_to_library),
-    missingServerForLibrary = appStringResource(AppStrings.app_shell_field_missing_server_for_library),
-    missingServerForSearch = appStringResource(AppStrings.app_shell_field_missing_server_for_search),
-    search = appStringResource(AppStrings.app_shell_nav_search),
-    servers = appStringResource(AppStrings.app_shell_nav_servers),
-    library = appStringResource(AppStrings.app_shell_nav_library),
-    settings = appStringResource(AppStrings.app_shell_nav_settings),
-    favorites = appStringResource(AppStrings.app_shell_field_favorites),
-    aggregateFavorites = appStringResource(AppStrings.app_shell_field_aggregate_favorites),
-    aggregateSearch = appStringResource(AppStrings.app_shell_field_aggregate_search),
-    missingServerForFavorites = appStringResource(AppStrings.app_shell_field_missing_server_for_favorites),
-    backToSettings = appStringResource(AppStrings.app_shell_field_back_to_settings),
-    aggregateHistory = appStringResource(AppStrings.app_shell_field_aggregate_history),
-    aggregationDisabled = appStringResource(AppStrings.app_shell_field_aggregation_disabled),
-    relogin = appStringResource(AppStrings.app_shell_field_relogin),
-    sync = appStringResource(AppStrings.app_shell_field_sync),
-    view = appStringResource(AppStrings.app_shell_field_view),
-    syncSheetClose = appStringResource(AppStrings.app_shell_field_sync_sheet_close),
-)
+internal fun appShellStrings(): AppShellStrings = resolveAppShellStrings(LocalAppDisplayLanguage.current)
 
 internal fun resolveAppShellStrings(
     language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,

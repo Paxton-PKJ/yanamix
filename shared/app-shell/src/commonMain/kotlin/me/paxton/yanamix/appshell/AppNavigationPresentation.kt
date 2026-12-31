@@ -42,7 +42,7 @@ internal fun appNavigationItems(
     activeTab: NavTab?,
     aggregationEnabled: Boolean,
     syncSnapshot: SyncQueueSnapshot?,
-    strings: AppShellStrings = AppShellStrings(),
+    strings: AppShellStrings = resolveAppShellStrings(),
 ): List<YanamixNavigationItem> = appNavigationItemsWithSyncBadge(
     activeTab = activeTab,
     aggregationEnabled = aggregationEnabled,
@@ -61,7 +61,7 @@ internal fun appNavigationItemsWithSyncBadge(
     activeTab: NavTab?,
     aggregationEnabled: Boolean,
     syncBadge: YanamixNavigationBadge?,
-    strings: AppShellStrings = AppShellStrings(),
+    strings: AppShellStrings = resolveAppShellStrings(),
 ): List<YanamixNavigationItem> = listOfNotNull(
     // 聚合模式开启时，搜索入口更名为“聚合搜索”（ADR-0042 聚合搜索 surface）。
     YanamixNavigationItem(

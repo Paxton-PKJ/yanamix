@@ -136,6 +136,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.strings.AppPlurals
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
@@ -2464,52 +2465,53 @@ private fun SearchUiState.withSuggestions(suggestions: SearchSuggestionUiState):
 }
 
 @Composable
-internal fun searchStrings(): SearchStrings {
-    val language = LocalAppDisplayLanguage.current
+internal fun searchStrings(): SearchStrings = resolveSearchStrings(LocalAppDisplayLanguage.current)
+
+internal fun resolveSearchStrings(language: AppDisplayLanguage): SearchStrings {
     return SearchStrings(
-        title = appStringResource(AppStrings.search_title),
-        keyword = appStringResource(AppStrings.search_keyword),
-        loading = appStringResource(AppStrings.search_loading),
-        loadingSuggestions = appStringResource(AppStrings.search_loading_suggestions),
-        idle = appStringResource(AppStrings.search_idle),
-        filter = appStringResource(AppStrings.common_filter),
-        sort = appStringResource(AppStrings.common_sort),
-        display = appStringResource(AppStrings.common_display_style),
-        confirm = appStringResource(AppStrings.common_confirm),
-        movies = appStringResource(AppStrings.common_media_movies),
-        series = appStringResource(AppStrings.common_media_series),
-        actors = appStringResource(AppStrings.common_media_actors),
-        type = appStringResource(AppStrings.common_filter_type),
-        tags = appStringResource(AppStrings.common_filter_tags),
-        years = appStringResource(AppStrings.common_filter_years),
-        decades = appStringResource(AppStrings.common_filter_decades),
-        officialRating = appStringResource(AppStrings.common_filter_official_rating),
-        playbackStatus = appStringResource(AppStrings.common_filter_playback_status),
-        favoriteOnly = appStringResource(AppStrings.search_favorite_only),
-        resetDefaults = appStringResource(AppStrings.common_reset_defaults),
-        sortDirection = appStringResource(AppStrings.common_sort_direction),
-        filteredEmpty = appStringResource(AppStrings.search_filtered_empty),
-        loadingFilterOptions = appStringResource(AppStrings.search_loading_filter_options),
-        actorResult = appStringResource(AppStrings.common_media_actors),
-        ongoingPresent = appStringResource(AppStrings.common_ongoing_present),
+        title = resolveAppString(language, AppStrings.search_title),
+        keyword = resolveAppString(language, AppStrings.search_keyword),
+        loading = resolveAppString(language, AppStrings.search_loading),
+        loadingSuggestions = resolveAppString(language, AppStrings.search_loading_suggestions),
+        idle = resolveAppString(language, AppStrings.search_idle),
+        filter = resolveAppString(language, AppStrings.common_filter),
+        sort = resolveAppString(language, AppStrings.common_sort),
+        display = resolveAppString(language, AppStrings.common_display_style),
+        confirm = resolveAppString(language, AppStrings.filter_confirm),
+        movies = resolveAppString(language, AppStrings.common_media_movies),
+        series = resolveAppString(language, AppStrings.common_media_series),
+        actors = resolveAppString(language, AppStrings.common_media_actors),
+        type = resolveAppString(language, AppStrings.common_filter_type),
+        tags = resolveAppString(language, AppStrings.common_filter_tags),
+        years = resolveAppString(language, AppStrings.common_filter_years),
+        decades = resolveAppString(language, AppStrings.common_filter_decades),
+        officialRating = resolveAppString(language, AppStrings.common_filter_official_rating),
+        playbackStatus = resolveAppString(language, AppStrings.common_filter_playback_status),
+        favoriteOnly = resolveAppString(language, AppStrings.search_favorite_only),
+        resetDefaults = resolveAppString(language, AppStrings.common_reset_defaults),
+        sortDirection = resolveAppString(language, AppStrings.common_sort_direction),
+        filteredEmpty = resolveAppString(language, AppStrings.search_filtered_empty),
+        loadingFilterOptions = resolveAppString(language, AppStrings.search_loading_filter_options),
+        actorResult = resolveAppString(language, AppStrings.common_media_actors),
+        ongoingPresent = resolveAppString(language, AppStrings.common_ongoing_present),
         empty = { query -> resolveAppString(language, AppStrings.search_empty_for_query, query) },
         resultCount = { count -> resolveAppPluralString(language, AppPlurals.search_result_count, count, count) },
         episodeCount = { count -> resolveAppPluralString(language, AppPlurals.common_episode_count, count, count) },
-        playbackAll = appStringResource(AppStrings.common_all),
-        playbackUnwatched = appStringResource(AppStrings.common_unwatched),
-        playbackInProgress = appStringResource(AppStrings.common_in_progress),
-        playbackWatched = appStringResource(AppStrings.common_watched),
-        playbackAny = appStringResource(AppStrings.common_any),
-        sortRelevance = appStringResource(AppStrings.search_sort_relevance),
-        sortTitle = appStringResource(AppStrings.search_sort_title),
-        sortYear = appStringResource(AppStrings.common_filter_years),
-        sortPlayback = appStringResource(AppStrings.common_filter_playback_status),
-        sortAscending = appStringResource(AppStrings.common_sort_ascending),
-        sortDescending = appStringResource(AppStrings.common_sort_descending),
-        styleList = appStringResource(AppStrings.common_style_list),
-        stylePosterGrid = appStringResource(AppStrings.common_style_poster_grid),
-        styleBackdropCards = appStringResource(AppStrings.common_style_backdrop_cards),
-        styleBannerCards = appStringResource(AppStrings.common_style_banner_cards),
+        playbackAll = resolveAppString(language, AppStrings.common_all),
+        playbackUnwatched = resolveAppString(language, AppStrings.common_unwatched),
+        playbackInProgress = resolveAppString(language, AppStrings.common_in_progress),
+        playbackWatched = resolveAppString(language, AppStrings.common_watched),
+        playbackAny = resolveAppString(language, AppStrings.common_any),
+        sortRelevance = resolveAppString(language, AppStrings.search_sort_relevance),
+        sortTitle = resolveAppString(language, AppStrings.search_sort_title),
+        sortYear = resolveAppString(language, AppStrings.common_filter_years),
+        sortPlayback = resolveAppString(language, AppStrings.common_filter_playback_status),
+        sortAscending = resolveAppString(language, AppStrings.common_sort_ascending),
+        sortDescending = resolveAppString(language, AppStrings.common_sort_descending),
+        styleList = resolveAppString(language, AppStrings.common_style_list),
+        stylePosterGrid = resolveAppString(language, AppStrings.common_style_poster_grid),
+        styleBackdropCards = resolveAppString(language, AppStrings.common_style_backdrop_cards),
+        styleBannerCards = resolveAppString(language, AppStrings.common_style_banner_cards),
     )
 }
 

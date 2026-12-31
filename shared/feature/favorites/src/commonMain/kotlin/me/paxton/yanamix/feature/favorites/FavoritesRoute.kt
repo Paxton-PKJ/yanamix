@@ -121,7 +121,9 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.strings.AppPlurals
+import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.ui.strings.AppStrings
 import me.paxton.yanamix.ui.strings.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.appStringResource
@@ -1444,40 +1446,41 @@ private fun BoxScope.posterBadges(result: SearchResult) {
 // region 文案（Compose Multiplatform string resources）
 
 @Composable
-internal fun favoritesStrings(): FavoritesStrings {
-    val language = LocalAppDisplayLanguage.current
+internal fun favoritesStrings(): FavoritesStrings = resolveFavoritesStrings(LocalAppDisplayLanguage.current)
+
+internal fun resolveFavoritesStrings(language: AppDisplayLanguage): FavoritesStrings {
     return FavoritesStrings(
-        title = appStringResource(AppStrings.favorites_title),
-        loading = appStringResource(AppStrings.favorites_loading),
-        empty = appStringResource(AppStrings.favorites_empty),
-        filter = appStringResource(AppStrings.common_filter),
-        display = appStringResource(AppStrings.common_display_style),
-        confirm = appStringResource(AppStrings.common_confirm),
-        resetDefaults = appStringResource(AppStrings.common_reset_defaults),
-        type = appStringResource(AppStrings.common_filter_type),
-        tags = appStringResource(AppStrings.common_filter_tags),
-        years = appStringResource(AppStrings.common_filter_years),
-        decades = appStringResource(AppStrings.common_filter_decades),
-        officialRating = appStringResource(AppStrings.common_filter_official_rating),
-        playbackStatus = appStringResource(AppStrings.common_filter_playback_status),
-        watched = appStringResource(AppStrings.common_watched),
-        ongoingPresent = appStringResource(AppStrings.common_ongoing_present),
+        title = resolveAppString(language, AppStrings.favorites_title),
+        loading = resolveAppString(language, AppStrings.favorites_loading),
+        empty = resolveAppString(language, AppStrings.favorites_empty),
+        filter = resolveAppString(language, AppStrings.common_filter),
+        display = resolveAppString(language, AppStrings.common_display_style),
+        confirm = resolveAppString(language, AppStrings.filter_confirm),
+        resetDefaults = resolveAppString(language, AppStrings.common_reset_defaults),
+        type = resolveAppString(language, AppStrings.common_filter_type),
+        tags = resolveAppString(language, AppStrings.common_filter_tags),
+        years = resolveAppString(language, AppStrings.common_filter_years),
+        decades = resolveAppString(language, AppStrings.common_filter_decades),
+        officialRating = resolveAppString(language, AppStrings.common_filter_official_rating),
+        playbackStatus = resolveAppString(language, AppStrings.common_filter_playback_status),
+        watched = resolveAppString(language, AppStrings.favorites_watched),
+        ongoingPresent = resolveAppString(language, AppStrings.common_ongoing_present),
         resultCount = { count -> resolveAppPluralString(language, AppPlurals.library_browser_result_count, count, count) },
         episodeCountFormatter = { count -> resolveAppPluralString(language, AppPlurals.common_episode_count, count, count) },
-        tabMovies = appStringResource(AppStrings.common_media_movies),
-        tabSeries = appStringResource(AppStrings.common_media_series),
-        tabActors = appStringResource(AppStrings.common_media_actors),
-        tabEpisodes = appStringResource(AppStrings.common_media_episodes),
-        tabSeasons = appStringResource(AppStrings.common_media_seasons),
-        styleList = appStringResource(AppStrings.common_style_list),
-        stylePosterGrid = appStringResource(AppStrings.common_style_poster_grid),
-        styleBackdropCards = appStringResource(AppStrings.common_style_backdrop_cards),
-        styleBannerCards = appStringResource(AppStrings.common_style_banner_cards),
-        playbackAll = appStringResource(AppStrings.common_all),
-        playbackUnwatched = appStringResource(AppStrings.common_unwatched),
-        playbackInProgress = appStringResource(AppStrings.common_in_progress),
-        playbackWatched = appStringResource(AppStrings.common_watched),
-        playbackAny = appStringResource(AppStrings.common_any),
+        tabMovies = resolveAppString(language, AppStrings.common_media_movies),
+        tabSeries = resolveAppString(language, AppStrings.common_media_series),
+        tabActors = resolveAppString(language, AppStrings.common_media_actors),
+        tabEpisodes = resolveAppString(language, AppStrings.common_media_episodes),
+        tabSeasons = resolveAppString(language, AppStrings.common_media_seasons),
+        styleList = resolveAppString(language, AppStrings.common_style_list),
+        stylePosterGrid = resolveAppString(language, AppStrings.common_style_poster_grid),
+        styleBackdropCards = resolveAppString(language, AppStrings.common_style_backdrop_cards),
+        styleBannerCards = resolveAppString(language, AppStrings.common_style_banner_cards),
+        playbackAll = resolveAppString(language, AppStrings.common_all),
+        playbackUnwatched = resolveAppString(language, AppStrings.common_unwatched),
+        playbackInProgress = resolveAppString(language, AppStrings.common_in_progress),
+        playbackWatched = resolveAppString(language, AppStrings.common_watched),
+        playbackAny = resolveAppString(language, AppStrings.common_any),
     )
 }
 

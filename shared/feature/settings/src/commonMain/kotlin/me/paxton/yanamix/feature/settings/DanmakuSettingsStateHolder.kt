@@ -25,6 +25,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 /**
  * 「弹幕」设置子页状态持有者（ADR-0039）。从 [SettingsStateHolder] 拆出弹幕域的全部职责：
@@ -72,15 +73,15 @@ class DanmakuSettingsStateHolder(
             val matchingIndices = sources.indices.filter { matches(sources[it]) }
             // 无持久化行 ID 时，外部增删相同键会让出现次序失效；显式报错，不能把编辑转给另一个重复源。
             check(matchingIndices.size == expectedCount) {
-                "The danmaku source has changed; this edit could not be saved."
+                resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.danmaku_source_changed)
             }
             return checkNotNull(matchingIndices.getOrNull(ordinal)) {
-                "The danmaku source has changed; this edit could not be saved."
+                resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.danmaku_source_changed)
             }
         }
 
         fun storedOccurrence(): Int = checkNotNull(occurrence) {
-            "The danmaku source has not been saved or has been deleted."
+            resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.danmaku_source_not_saved)
         }
     }
 

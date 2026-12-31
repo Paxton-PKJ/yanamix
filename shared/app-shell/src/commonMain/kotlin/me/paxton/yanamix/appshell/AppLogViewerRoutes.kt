@@ -1,5 +1,8 @@
 package me.paxton.yanamix.appshell
 
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -104,12 +107,12 @@ internal fun LogViewerEntryContent(
         null
     }
     PageBackAction(
-        backLabel = "返回设置",
+        backLabel = appStringResource(AppStrings.app_shell_back_to_settings),
         onBack = { nav.goBack() },
         layout = navigationLayout,
         contentPadding = padding,
         contentTopInset = windowContentTopPadding,
-        title = "日志查看器",
+        title = appStringResource(AppStrings.app_shell_log_viewer_window_title),
         trailingAction = { buttonTint ->
             val autoRefreshEnabled by holder.autoRefreshEnabled.collectAsState()
             val mpvAutoRefreshEnabled by
