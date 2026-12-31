@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.appshell.DesktopWindowChromeContentTopPadding
 import me.paxton.yanamix.appshell.DesktopWindowChromeOverlay
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
@@ -245,7 +246,9 @@ private fun launchDesktopApp(
             snapshotFlow { windowState.size }
                 .debounce(WindowSizePersistDebounceMs)
                 .collectLatest { size ->
-                    DesktopWindowGeometryStore.saveSize(size)
+                    withContext(Dispatchers.IO) {
+                        DesktopWindowGeometryStore.saveSize(size)
+                    }
                 }
         }
 
