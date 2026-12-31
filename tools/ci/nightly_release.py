@@ -154,21 +154,16 @@ def publish(plan, directory, client):
     tag, sha = info["tag"], info["sourceSha"]
     require(client.repository == info["repository"], "Repository mismatch")
     check_tip(client, sha)
-    client.require_draft_visibility(tag, sha)
+    notes = client.require_draft_visibility(tag, sha, previous_tag=plan.get("previousRelease", {}).get("tag"))
     check_reservation(client, plan)
     prefix = f"/repos/{client.repository}"
-    note_input = {"tag_name": tag, "target_commitish": sha}
-    if plan.get("previousRelease"):
-        note_input["previous_tag_name"] = plan["previousRelease"]["tag"]
-    notes, _ = client.request(prefix + "/releases/generate-notes", method="POST", data=note_input)
-    require(isinstance(notes.get("body"), str), "Release notes unavailable")
     # Create-only reservation. A failed upload retains this number and draft for review.
     client.request(prefix + "/git/refs", method="POST", data={"ref": "refs/tags/" + tag, "sha": sha})
     require(client.tag_commit(tag) == sha, "Reserved tag does not point to the verified source")
     draft, _ = client.request(prefix + "/releases", method="POST", data={
         "tag_name": tag, "target_commitish": sha, "name": "Yanamix " + tag,
         "draft": True, "prerelease": True, "make_latest": "false",
-        "body": f"Android Nightly · {sha}\n\n" + notes["body"]})
+        "body": f"Android Nightly · {sha}\n\n" + notes})
     require(draft.get("draft") is True and draft.get("prerelease") is True and draft.get("tag_name") == tag,
             "Unexpected Nightly draft identity")
     release.upload_assets(client, draft, directory)

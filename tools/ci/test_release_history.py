@@ -163,18 +163,21 @@ class NightlyHistoryTest(unittest.TestCase):
     def test_complete_draft_history_requires_effective_write_permission(self):
         client = object.__new__(release.GitHub)
         client.repository = REPOSITORY
-        with patch.object(client, "request", return_value=({"permissions": {"push": False}}, {})):
-            with self.assertRaisesRegex(ValueError, "draft"):
-                client.require_draft_visibility("v1.2.3", SHA)
-        with patch.object(client, "request", side_effect=[({"permissions": {"push": True}}, {}),
-                                                        RuntimeError("read-only token")]):
+        with patch.object(client, "request", side_effect=RuntimeError("read-only token")):
             with self.assertRaisesRegex(RuntimeError, "read-only token"):
                 client.require_draft_visibility("v1.2.3", SHA)
-        with patch.object(client, "request", side_effect=[({"permissions": {"push": True}}, {}),
-                                                        ({"name": "notes", "body": "body"}, {})]) as request:
-            client.require_draft_visibility("v1.2.3", SHA)
-            self.assertEqual(request.call_args.kwargs["method"], "POST")
-            self.assertTrue(request.call_args.args[0].endswith("/releases/generate-notes"))
+        for result in ({}, {"permissions": {"push": True}}, {"body": None}, []):
+            with self.subTest(result=result), patch.object(client, "request", return_value=(result, {})):
+                with self.assertRaisesRegex(ValueError, "draft"):
+                    client.require_draft_visibility("v1.2.3", SHA)
+
+    def test_actions_installation_can_prove_write_access_without_user_push_metadata(self):
+        client = object.__new__(release.GitHub)
+        client.repository = REPOSITORY
+        with patch.object(client, "request", return_value=({"name": "notes", "body": "body"}, {})) as request:
+            self.assertEqual(client.require_draft_visibility("v1.2.3", SHA), "body")
+            request.assert_called_once_with(f"/repos/{REPOSITORY}/releases/generate-notes", method="POST",
+                                            data={"tag_name": "v1.2.3", "target_commitish": SHA})
 
     def test_asset_pagination_does_not_assume_embedded_release_assets_are_complete(self):
         client = object.__new__(release.GitHub)
