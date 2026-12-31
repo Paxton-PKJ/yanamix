@@ -43,6 +43,8 @@ class SettingsStateHolder(
     )
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
     private var measurementGeneration: Long = 0L
+    private var audioLanguageEdited: Boolean = false
+    private var subtitleLanguageEdited: Boolean = false
 
     init {
         val generation = ++measurementGeneration
@@ -64,13 +66,19 @@ class SettingsStateHolder(
             )
         }
         scope.launch {
-            val preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey)
-            val preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey)
-            val current = _state.value as? SettingsUiState.Content ?: return@launch
-            _state.value = current.copy(
-                preferredAudioLanguage = preferredAudioLanguage,
-                preferredSubtitleLanguage = preferredSubtitleLanguage,
-            )
+            try {
+                val preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey)
+                val preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey)
+                val current = _state.value as? SettingsUiState.Content ?: return@launch
+                _state.value = current.copy(
+                    preferredAudioLanguage = if (audioLanguageEdited) current.preferredAudioLanguage else preferredAudioLanguage,
+                    preferredSubtitleLanguage = if (subtitleLanguageEdited) current.preferredSubtitleLanguage else preferredSubtitleLanguage,
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                writeErrors.reportRead(LogTag, "读取播放语言设置", error)
+            }
         }
         // 外观入口副标题跟随 SettingsRepository 主题模式 / 色源（调色板）/ AMOLED / 场景动态主题变化实时更新。
         scope.launch {
@@ -142,6 +150,7 @@ class SettingsStateHolder(
 
     fun selectPreferredAudioLanguage(languageCode: String?) {
         val current = _state.value as? SettingsUiState.Content ?: return
+        audioLanguageEdited = true
         _state.value = current.copy(preferredAudioLanguage = languageCode)
         scope.launchSettingsWrite(writeErrors, LogTag, "selectPreferredAudioLanguage") {
             settingsStore.writeString(PlaybackLanguageSettings.preferredAudioLanguageKey, languageCode)
@@ -150,6 +159,7 @@ class SettingsStateHolder(
 
     fun selectPreferredSubtitleLanguage(languageCode: String?) {
         val current = _state.value as? SettingsUiState.Content ?: return
+        subtitleLanguageEdited = true
         _state.value = current.copy(preferredSubtitleLanguage = languageCode)
         scope.launchSettingsWrite(writeErrors, LogTag, "selectPreferredSubtitleLanguage") {
             settingsStore.writeString(PlaybackLanguageSettings.preferredSubtitleLanguageKey, languageCode)

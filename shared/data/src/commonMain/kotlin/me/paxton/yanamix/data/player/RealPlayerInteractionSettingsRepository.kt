@@ -1,50 +1,87 @@
 package me.paxton.yanamix.data.player
 
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import me.paxton.yanamix.data.serialization.DataJson
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 /**
  * [PlayerInteractionSettingsRepository] 的持久化实现。结构镜像 [me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository]：
- * 配置以独立 `@Serializable` DTO 存于 [SettingsStore] 的单一字符串键；解码异常回退默认值（不伪造成功，仅在损坏数据下取默认）；
- * 写入后 `configWrites.tryEmit` 驱动 [observeConfig] 重新读取并发射。
+ * 配置以独立 `@Serializable` DTO 存于 [SettingsStore] 的单一字符串键；缺少初始配置返回默认值，
+ * 解码失败记录脱敏 Warning 并显式传播 [SerializationException]，绝不覆写存储原件；
+ * 写入后递增版本信号驱动 [observeConfig] 串行重新读取并发射。
  */
 class RealPlayerInteractionSettingsRepository(
     private val settingsStore: SettingsStore,
+    private val logger: AppLogger? = null,
 ) : PlayerInteractionSettingsRepository {
 
     private val json = DataJson.preferences
 
-    private val configWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    // 版本信号保留最新写入，每个观察者串行读取：慢的初始读取不能迟到覆盖新值。
+    private val configWrites = MutableStateFlow(0L)
+    private val writes = Mutex()
 
-    override suspend fun getConfig(): PlayerInteractionConfig {
+    private fun sanitizeAndLogDecodeFailure(
+        key: String,
+        message: String,
+        error: SerializationException,
+    ): SerializationException {
+        val errorType = error::class.simpleName ?: "SerializationException"
+        // 不透传原始 SerializationException（JsonDecodingException.message 会截入原始 JSON 片段）。
+        val summary = "$message (key=$key, type=$errorType)"
+        val sanitized = SerializationException(summary)
+        logger?.log(
+            LogLevel.Warning,
+            TAG,
+            summary,
+            cause = sanitized,
+            context = LogContext(domain = LogDomain.Playback),
+        )
+        return sanitized
+    }
+
+    private suspend fun readConfig(): PlayerInteractionConfig {
         val raw = settingsStore.readString(KEY_CONFIG) ?: return PlayerInteractionConfig()
         return try {
             json.decodeFromString<PlayerInteractionConfigDto>(raw).toDomain()
-        } catch (_: Exception) {
-            PlayerInteractionConfig()
+        } catch (error: SerializationException) {
+            throw sanitizeAndLogDecodeFailure(KEY_CONFIG, "播放器交互设置解码失败，存储原值未改动", error)
         }
     }
 
-    override suspend fun setConfig(config: PlayerInteractionConfig) {
+    override suspend fun getConfig(): PlayerInteractionConfig = readConfig()
+
+    override suspend fun setConfig(config: PlayerInteractionConfig) = writes.withLock {
+        writeConfig(config)
+    }
+
+    override suspend fun updateConfig(
+        transform: (PlayerInteractionConfig) -> PlayerInteractionConfig,
+    ): PlayerInteractionConfig = writes.withLock {
+        transform(readConfig()).also { writeConfig(it) }
+    }
+
+    private suspend fun writeConfig(config: PlayerInteractionConfig) {
         val dto = config.toDto()
         settingsStore.writeString(KEY_CONFIG, json.encodeToString(PlayerInteractionConfigDto.serializer(), dto))
-        configWrites.tryEmit(Unit)
+        configWrites.value += 1L
     }
 
-    override fun observeConfig(): Flow<PlayerInteractionConfig> {
-        val current = flow { emit(getConfig()) }
-        val onWrite = configWrites.map { getConfig() }
-        return merge(current, onWrite)
-    }
+    override fun observeConfig(): Flow<PlayerInteractionConfig> = configWrites.map { getConfig() }
 
     private companion object {
+        const val TAG = "RealPlayerInteractionSettingsRepository"
         const val KEY_CONFIG = "player.interaction.config"
     }
 }
