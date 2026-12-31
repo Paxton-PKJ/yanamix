@@ -18,6 +18,9 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -173,7 +176,7 @@ private fun launchDesktopApp(
     exitProcessOnExit: Boolean = startupProbe == null,
 ) {
     val playerDiskCacheDirectory = desktopDiskCacheDir()
-    val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val processScope = createDesktopProcessScope()
     val mpvLogStore = MpvLogStore(scope = processScope)
     val container = try {
         createYanamixApplication(
@@ -399,3 +402,22 @@ private fun launchDesktopApp(
 @Suppress("UNUSED_PARAMETER")
 internal fun shouldRenderMediampVideoSurface(interactiveWindowResize: Boolean): Boolean =
     true
+
+internal fun createDesktopProcessScope(
+    dispatcher: CoroutineDispatcher = Dispatchers.Main,
+    onFailure: (Throwable) -> Unit = ::reportDesktopProcessScopeFailureToStderr,
+): CoroutineScope {
+    val exceptionHandler = CoroutineExceptionHandler { _, failure ->
+        if (failure !is CancellationException) {
+            onFailure(failure)
+        }
+    }
+    return CoroutineScope(SupervisorJob() + dispatcher + exceptionHandler)
+}
+
+private fun reportDesktopProcessScopeFailureToStderr(failure: Throwable) {
+    System.err.println(
+        "[DesktopProcessScope] Uncaught failure in desktop process scope: ${failure::class.simpleName}: ${failure.message}",
+    )
+    failure.printStackTrace(System.err)
+}

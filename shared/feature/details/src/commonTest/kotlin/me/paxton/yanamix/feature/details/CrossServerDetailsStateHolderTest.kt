@@ -10,12 +10,14 @@ import kotlin.test.assertNull
 import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -62,8 +64,10 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -584,6 +588,601 @@ class CrossServerDetailsStateHolderTest {
         )
     }
 
+    // region Incremental per-server quality evaluation concurrency regressions
+
+    @Test
+    fun staggeredServerArrivalsEvaluateEachRemoteOnceAndNeverRevertReadyCardsToLoading() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val serverA = ServerId("remote-a")
+        val serverB = ServerId("remote-b")
+        val serverC = ServerId("remote-c")
+        val currentMatch = match(seriesRef, "Current", current = true)
+        val matchA = match(MediaRef(serverA, MediaId("series-a")), "Remote A")
+        val matchB = match(MediaRef(serverB, MediaId("series-b")), "Remote B")
+        val matchC = match(MediaRef(serverC, MediaId("series-c")), "Remote C")
+        val finder = StaggeredFindMatches(currentMatch, listOf(matchA, matchB, matchC))
+        val mediaRepo = FakeMediaRepository(seriesDetail())
+        val evaluator = IncrementalGateEvaluator()
+        val holder = DetailsStateHolder(
+            mediaRepo = mediaRepo,
+            playbackUseCase = ReadOnlyPlaybackUseCase(),
+            resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
+            trackSelectionRepository = EmptyTrackSelectionRepository(),
+            mediaUserDataUseCase = NoOpMediaUserDataUseCase(),
+            dataChangeBus = EmptyDataChangeBus(),
+            ref = seriesRef,
+            scope = scope,
+            aggregationEnabled = true,
+            findSameMediaAcrossServersUseCase = finder,
+            evaluateCrossServerEpisodeCopiesUseCase = evaluator,
+        )
+        scope.runCurrent()
+        holder.findSameMediaAcrossServers()
+        scope.runCurrent()
+
+        // Initialized arrives: current server is evaluated locally without remote calls.
+        assertEquals(0, mediaRepo.detailsCalls)
+        assertEquals(listOf(currentServerId), evaluator.evaluatedMatchServers)
+
+        // Remote A arrives and finishes first.
+        finder.emitPartition(ServerPartition(matchA.server, listOf(matchA), PartitionStatus.Success))
+        scope.runCurrent()
+        assertEquals(listOf(currentServerId, serverA), evaluator.evaluatedMatchServers)
+        evaluator.complete(
+            episodeOneRef,
+            serverA,
+            availableCandidate(matchA, episodeOneRef, EpisodeMediaDelivery.Direct, 1920, 1080),
+        )
+        scope.runCurrent()
+
+        val afterA = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(
+            CrossServerCardState.Match,
+            afterA.partitioned.partitions.first { it.server.id == serverA }.crossServerCardState(afterA.episodeEvaluation),
+        )
+
+        // Remote B arrives: Remote A must stay Match with its quality metadata while Remote B is Loading.
+        finder.emitPartition(ServerPartition(matchB.server, listOf(matchB), PartitionStatus.Success))
+        scope.runCurrent()
+        val whileBChecking = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(
+            CrossServerCardState.Match,
+            whileBChecking.partitioned.partitions.first { it.server.id == serverA }
+                .crossServerCardState(whileBChecking.episodeEvaluation),
+        )
+        assertEquals(
+            CrossServerCardState.Loading,
+            whileBChecking.partitioned.partitions.first { it.server.id == serverB }
+                .crossServerCardState(whileBChecking.episodeEvaluation),
+        )
+        val presentationAWhileBChecking = crossServerCardPresentation(matchA, whileBChecking.episodeEvaluation)
+        assertNull(presentationAWhileBChecking.statusKind)
+        assertEquals(1, presentationAWhileBChecking.mediaInfoRows.size)
+
+        // Remote C arrives while Remote B is still checking: Remote A still stays Match, no re-evaluation.
+        finder.emitPartition(ServerPartition(matchC.server, listOf(matchC), PartitionStatus.Success))
+        scope.runCurrent()
+        val whileBCChecking = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(
+            CrossServerCardState.Match,
+            whileBCChecking.partitioned.partitions.first { it.server.id == serverA }
+                .crossServerCardState(whileBCChecking.episodeEvaluation),
+        )
+        assertEquals(
+            CrossServerCardState.Loading,
+            whileBCChecking.partitioned.partitions.first { it.server.id == serverB }
+                .crossServerCardState(whileBCChecking.episodeEvaluation),
+        )
+        assertEquals(
+            CrossServerCardState.Loading,
+            whileBCChecking.partitioned.partitions.first { it.server.id == serverC }
+                .crossServerCardState(whileBCChecking.episodeEvaluation),
+        )
+
+        // Complete Remote B and Remote C.
+        evaluator.complete(
+            episodeOneRef,
+            serverB,
+            availableCandidate(matchB, episodeOneRef, EpisodeMediaDelivery.Transcoded, 3840, 2160),
+        )
+        evaluator.complete(
+            episodeOneRef,
+            serverC,
+            CrossServerEpisodeCandidate(
+                match = matchC,
+                episodeRef = null,
+                seasonNumber = 1,
+                episodeNumber = 1,
+                availability = CrossServerEpisodeAvailability.Unavailable(
+                    CrossServerEpisodeUnavailableReason.MissingEpisode,
+                ),
+            ),
+        )
+        scope.advanceUntilIdle()
+
+        val finalReady = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        val finalEvaluation = assertIs<CrossServerEpisodeEvaluationState.Ready>(finalReady.episodeEvaluation).evaluation
+        assertEquals(listOf(currentServerId, serverA, serverB, serverC), evaluator.evaluatedMatchServers)
+        assertEquals(0, evaluator.wholeListEvaluateCalls)
+        assertEquals(0, mediaRepo.detailsCalls)
+        assertEquals(listOf(currentServerId, serverA, serverB, serverC), finalEvaluation.candidates.map { it.match.server.id })
+        assertEquals(serverB, finalEvaluation.recommendedServerId)
+        assertEquals(
+            CrossServerCardState.Missing,
+            finalReady.partitioned.partitions.first { it.server.id == serverC }
+                .crossServerCardState(finalReady.episodeEvaluation),
+        )
+    }
+
+    @Test
+    fun switchingEpisodesMidIncrementalEvaluationCancelsPerServerJobsAndRejectsLateOldResults() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val serverA = ServerId("remote-a")
+        val serverB = ServerId("remote-b")
+        val currentMatch = match(seriesRef, "Current", current = true)
+        val matchA = match(MediaRef(serverA, MediaId("series-a")), "Remote A")
+        val matchB = match(MediaRef(serverB, MediaId("series-b")), "Remote B")
+        val finder = StaggeredFindMatches(currentMatch, listOf(matchA, matchB))
+        val evaluator = IncrementalGateEvaluator(
+            cancellationResistantServers = setOf(serverB),
+        )
+        val holder = holder(scope, evaluator, finder = finder)
+        scope.runCurrent()
+
+        finder.emitPartition(ServerPartition(matchA.server, listOf(matchA), PartitionStatus.Success))
+        finder.emitPartition(ServerPartition(matchB.server, listOf(matchB), PartitionStatus.Success))
+        scope.runCurrent()
+        assertEquals(listOf(currentServerId, serverA, serverB), evaluator.evaluatedMatchServers)
+
+        // Switch episodes while both remote jobs for episode 1 are in flight.
+        holder.selectEpisode(episodeTwoRef)
+        scope.runCurrent()
+
+        // Cancellable job for episode 1 was cancelled immediately.
+        assertEquals(listOf(episodeOneRef to serverA), evaluator.cancelledKeys)
+
+        // Complete episode 2 evaluations.
+        evaluator.complete(
+            episodeTwoRef,
+            serverA,
+            availableCandidate(matchA, episodeTwoRef, EpisodeMediaDelivery.Direct, 1920, 1080),
+        )
+        evaluator.complete(
+            episodeTwoRef,
+            serverB,
+            availableCandidate(matchB, episodeTwoRef, EpisodeMediaDelivery.Direct, 1280, 720),
+        )
+        scope.runCurrent()
+
+        // Late cancellation-resistant result from episode 1 arrives after episode 2 is ready.
+        evaluator.complete(
+            episodeOneRef,
+            serverB,
+            availableCandidate(matchB, episodeOneRef, EpisodeMediaDelivery.Direct, 3840, 2160),
+        )
+        scope.advanceUntilIdle()
+
+        val finalReady = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        val finalEvaluation = assertIs<CrossServerEpisodeEvaluationState.Ready>(finalReady.episodeEvaluation).evaluation
+        assertEquals(episodeTwoRef, finalEvaluation.sourceEpisodeRef)
+        assertEquals(serverA, finalEvaluation.recommendedServerId)
+        val candidateB = finalEvaluation.candidates.first { it.match.server.id == serverB }
+        assertEquals(1280, assertIs<CrossServerEpisodeAvailability.Available>(candidateB.availability).quality.width)
+    }
+
+    @Test
+    fun retryingOneDegradedServerCancelsAndReevaluatesOnlyThatServerKeepingSiblingsIntact() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val serverA = ServerId("remote-a")
+        val serverB = ServerId("remote-b")
+        val currentMatch = match(seriesRef, "Current", current = true)
+        val matchA = match(MediaRef(serverA, MediaId("series-a")), "Remote A")
+        val matchB = match(MediaRef(serverB, MediaId("series-b")), "Remote B")
+        val finder = StaggeredFindMatches(currentMatch, listOf(matchA, matchB))
+        val evaluator = IncrementalGateEvaluator()
+        val holder = holder(scope, evaluator, finder = finder)
+        scope.runCurrent()
+
+        finder.emitPartition(ServerPartition(matchA.server, listOf(matchA), PartitionStatus.Success))
+        finder.emitPartition(ServerPartition(matchB.server, listOf(matchB), PartitionStatus.Success))
+        scope.runCurrent()
+
+        evaluator.complete(
+            episodeOneRef,
+            serverA,
+            availableCandidate(matchA, episodeOneRef, EpisodeMediaDelivery.Direct, 1920, 1080),
+        )
+        evaluator.complete(
+            episodeOneRef,
+            serverB,
+            CrossServerEpisodeCandidate(
+                match = matchB,
+                episodeRef = null,
+                seasonNumber = 1,
+                episodeNumber = 1,
+                availability = CrossServerEpisodeAvailability.Unavailable(
+                    CrossServerEpisodeUnavailableReason.Network("offline"),
+                ),
+            ),
+        )
+        scope.runCurrent()
+
+        // Retry only degraded server B.
+        holder.retryCrossServerPartition(matchB.server)
+        scope.runCurrent()
+
+        val duringPartitionRetry = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(
+            CrossServerCardState.Match,
+            duringPartitionRetry.partitioned.partitions.first { it.server.id == serverA }
+                .crossServerCardState(duringPartitionRetry.episodeEvaluation),
+        )
+        assertEquals(
+            CrossServerCardState.Loading,
+            duringPartitionRetry.partitioned.partitions.first { it.server.id == serverB }
+                .crossServerCardState(duringPartitionRetry.episodeEvaluation),
+        )
+
+        // Complete server B's partition retry; only server B should be re-evaluated.
+        finder.completeRetry(serverB, ServerPartition(matchB.server, listOf(matchB), PartitionStatus.Success))
+        scope.runCurrent()
+
+        val duringEvalRetry = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(
+            CrossServerCardState.Match,
+            duringEvalRetry.partitioned.partitions.first { it.server.id == serverA }
+                .crossServerCardState(duringEvalRetry.episodeEvaluation),
+        )
+        assertEquals(
+            CrossServerCardState.Loading,
+            duringEvalRetry.partitioned.partitions.first { it.server.id == serverB }
+                .crossServerCardState(duringEvalRetry.episodeEvaluation),
+        )
+
+        evaluator.complete(
+            episodeOneRef,
+            serverB,
+            availableCandidate(matchB, episodeOneRef, EpisodeMediaDelivery.Direct, 3840, 2160),
+        )
+        scope.advanceUntilIdle()
+
+        val finalReady = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        val finalEvaluation = assertIs<CrossServerEpisodeEvaluationState.Ready>(finalReady.episodeEvaluation).evaluation
+        assertEquals(1, evaluator.evaluatedMatchServers.count { it == serverA })
+        assertEquals(2, evaluator.evaluatedMatchServers.count { it == serverB })
+        assertEquals(serverB, finalEvaluation.recommendedServerId)
+    }
+
+    @Test
+    fun changingRecommendationPreferencesReranksIncrementalCandidatesLocallyWithoutNewEvaluations() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val serverA = ServerId("remote-a")
+        val serverB = ServerId("remote-b")
+        val currentMatch = match(seriesRef, "Current", current = true)
+        val matchA = match(MediaRef(serverA, MediaId("series-a")), "Remote A")
+        val matchB = match(MediaRef(serverB, MediaId("series-b")), "Remote B")
+        val finder = StaggeredFindMatches(currentMatch, listOf(matchA, matchB))
+        val preferences = MutableStateFlow(CrossServerRecommendationPreferences())
+        val evaluator = IncrementalGateEvaluator(
+            currentQuality = EpisodeQualitySummary(
+                sourceId = "current",
+                delivery = EpisodeMediaDelivery.Transcoded,
+                width = 3840,
+                height = 2160,
+            ),
+        )
+        val holder = holder(scope, evaluator, preferences = preferences, finder = finder)
+        scope.runCurrent()
+
+        finder.emitPartition(ServerPartition(matchA.server, listOf(matchA), PartitionStatus.Success))
+        finder.emitPartition(ServerPartition(matchB.server, listOf(matchB), PartitionStatus.Success))
+        scope.runCurrent()
+
+        // Complete server A while server B is still checking.
+        evaluator.complete(
+            episodeOneRef,
+            serverA,
+            availableCandidate(matchA, episodeOneRef, EpisodeMediaDelivery.Direct, 1920, 1080),
+        )
+        scope.runCurrent()
+
+        val checkingBefore = assertIs<CrossServerEpisodeEvaluationState.Checking>(
+            assertIs<CrossServerMatchState.Ready>(
+                assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+            ).episodeEvaluation,
+        )
+        assertEquals(currentServerId, checkingBefore.evaluation?.recommendedServerId)
+        val callsBeforePrefChange = evaluator.evaluatedMatchServers.size
+
+        // Switch preset to DirectPlayback while server B is still checking.
+        preferences.value = CrossServerRecommendationPreferences(
+            basicPreset = CrossServerRecommendationPreset.DirectPlayback,
+        )
+        scope.runCurrent()
+
+        val checkingAfter = assertIs<CrossServerEpisodeEvaluationState.Checking>(
+            assertIs<CrossServerMatchState.Ready>(
+                assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+            ).episodeEvaluation,
+        )
+        assertEquals(serverA, checkingAfter.evaluation?.recommendedServerId)
+        assertEquals(callsBeforePrefChange, evaluator.evaluatedMatchServers.size)
+    }
+
+    @Test
+    fun forceRefreshReevaluatesOnlyCurrentServerWhenTracksRenegotiateAfterInitializedAndPreservesRemoteWork() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val serverA = ServerId("remote-a")
+        val serverB = ServerId("remote-b")
+        val currentMatch = match(seriesRef, "Current", current = true)
+        val matchA = match(MediaRef(serverA, MediaId("series-a")), "Remote A")
+        val matchB = match(MediaRef(serverB, MediaId("series-b")), "Remote B")
+        val finder = MultiRoundStaggeredFindMatches(currentMatch, listOf(matchA, matchB))
+        val playback = SequencedGatePlaybackUseCase()
+        val evaluator = IncrementalGateEvaluator(
+            currentQualityFromSources = { sources, _ ->
+                val source = sources.firstOrNull() ?: return@IncrementalGateEvaluator null
+                val video = source.tracks.video.firstOrNull()
+                EpisodeQualitySummary(
+                    sourceId = source.id,
+                    delivery = EpisodeMediaDelivery.Direct,
+                    width = video?.width,
+                    height = video?.height,
+                )
+            },
+        )
+        val holder = DetailsStateHolder(
+            mediaRepo = FakeMediaRepository(seriesDetail()),
+            playbackUseCase = playback,
+            resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
+            trackSelectionRepository = EmptyTrackSelectionRepository(),
+            mediaUserDataUseCase = NoOpMediaUserDataUseCase(),
+            dataChangeBus = EmptyDataChangeBus(),
+            ref = seriesRef,
+            scope = scope,
+            aggregationEnabled = true,
+            findSameMediaAcrossServersUseCase = finder,
+            evaluateCrossServerEpisodeCopiesUseCase = evaluator,
+        )
+        scope.runCurrent()
+
+        // Round 1: initial load completes with 1080p on current server and cross-server lookup completes.
+        playback.completeCall(0, mediaWithResolution(episodeOneRef, "src-1080", 1920, 1080))
+        scope.runCurrent()
+        holder.findSameMediaAcrossServers()
+        scope.runCurrent()
+        finder.openInitialized(round = 0)
+        scope.runCurrent()
+        finder.emitPartition(round = 0, ServerPartition(matchA.server, listOf(matchA), PartitionStatus.Success))
+        finder.emitPartition(round = 0, ServerPartition(matchB.server, listOf(matchB), PartitionStatus.Success))
+        scope.runCurrent()
+        evaluator.complete(
+            episodeOneRef,
+            serverA,
+            availableCandidate(matchA, episodeOneRef, EpisodeMediaDelivery.Direct, 2560, 1440),
+        )
+        evaluator.complete(
+            episodeOneRef,
+            serverB,
+            availableCandidate(matchB, episodeOneRef, EpisodeMediaDelivery.Direct, 1280, 720),
+        )
+        scope.runCurrent()
+
+        val initialEvaluation = assertIs<CrossServerEpisodeEvaluationState.Ready>(
+            assertIs<CrossServerMatchState.Ready>(
+                assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+            ).episodeEvaluation,
+        ).evaluation
+        assertEquals(serverA, initialEvaluation.recommendedServerId)
+
+        // Reset recorded calls before forceRefresh so Round 2 counts are isolated.
+        evaluator.evaluatedMatchServers.clear()
+        evaluator.cancelledKeys.clear()
+
+        // Round 2: forceRefresh preserves old 1080p sources + TrackPreviewState.Ready while renegotiating tracks.
+        holder.forceRefresh()
+        scope.runCurrent()
+
+        // 1) Initialized returns BEFORE track renegotiation finishes -> current server evaluates with stale 1080p.
+        finder.openInitialized(round = 1)
+        scope.runCurrent()
+
+        // 2) Remote B arrives and finishes (720p); Remote A arrives and stays in flight.
+        finder.emitPartition(round = 1, ServerPartition(matchB.server, listOf(matchB), PartitionStatus.Success))
+        finder.emitPartition(round = 1, ServerPartition(matchA.server, listOf(matchA), PartitionStatus.Success))
+        scope.runCurrent()
+        evaluator.complete(
+            episodeOneRef,
+            serverB,
+            availableCandidate(matchB, episodeOneRef, EpisodeMediaDelivery.Direct, 1280, 720),
+        )
+        scope.runCurrent()
+
+        assertEquals(1, evaluator.evaluatedMatchServers.count { it == currentServerId })
+        assertEquals(1, evaluator.evaluatedMatchServers.count { it == serverA })
+        assertEquals(1, evaluator.evaluatedMatchServers.count { it == serverB })
+
+        // 3) Track renegotiation now completes with upgraded 2160p sources -> applyResolvedTracks runs.
+        playback.completeCall(1, mediaWithResolution(episodeOneRef, "src-2160", 3840, 2160))
+        scope.runCurrent()
+
+        // Only current server should be re-evaluated; Remote A stays in flight and Remote B is untouched.
+        assertEquals(2, evaluator.evaluatedMatchServers.count { it == currentServerId })
+        assertEquals(1, evaluator.evaluatedMatchServers.count { it == serverA })
+        assertEquals(1, evaluator.evaluatedMatchServers.count { it == serverB })
+        assertEquals(emptyList(), evaluator.cancelledKeys)
+
+        // 4) Remote A (1440p) arrives last; ranking must use current server's refreshed 2160p, not stale 1080p.
+        evaluator.complete(
+            episodeOneRef,
+            serverA,
+            availableCandidate(matchA, episodeOneRef, EpisodeMediaDelivery.Direct, 2560, 1440),
+        )
+        scope.advanceUntilIdle()
+
+        val finalReady = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        val finalEvaluation = assertIs<CrossServerEpisodeEvaluationState.Ready>(finalReady.episodeEvaluation).evaluation
+        val currentCandidate = finalEvaluation.candidates.first { it.match.isCurrentServer }
+        val currentAvailability = assertIs<CrossServerEpisodeAvailability.CurrentServer>(currentCandidate.availability)
+        assertEquals(2160, currentAvailability.quality?.height)
+        assertEquals(currentServerId, finalEvaluation.recommendedServerId)
+        assertEquals(1, evaluator.evaluatedMatchServers.count { it == serverA })
+        assertEquals(1, evaluator.evaluatedMatchServers.count { it == serverB })
+    }
+
+    @Test
+    fun staleCurrentServerEvaluationCannotOverwriteNewerTrackRenegotiationResult() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val serverA = ServerId("remote-a")
+        val currentMatch = match(seriesRef, "Current", current = true)
+        val matchA = match(MediaRef(serverA, MediaId("series-a")), "Remote A")
+        val finder = MultiRoundStaggeredFindMatches(currentMatch, listOf(matchA))
+        val playback = SequencedGatePlaybackUseCase()
+        val evaluator = IncrementalGateEvaluator(
+            gateCurrentServer = true,
+            currentQualityFromSources = { sources, _ ->
+                val source = sources.firstOrNull() ?: return@IncrementalGateEvaluator null
+                val video = source.tracks.video.firstOrNull()
+                EpisodeQualitySummary(
+                    sourceId = source.id,
+                    delivery = EpisodeMediaDelivery.Direct,
+                    width = video?.width,
+                    height = video?.height,
+                )
+            },
+        )
+        val holder = DetailsStateHolder(
+            mediaRepo = FakeMediaRepository(seriesDetail()),
+            playbackUseCase = playback,
+            resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
+            trackSelectionRepository = EmptyTrackSelectionRepository(),
+            mediaUserDataUseCase = NoOpMediaUserDataUseCase(),
+            dataChangeBus = EmptyDataChangeBus(),
+            ref = seriesRef,
+            scope = scope,
+            aggregationEnabled = true,
+            findSameMediaAcrossServersUseCase = finder,
+            evaluateCrossServerEpisodeCopiesUseCase = evaluator,
+        )
+        scope.runCurrent()
+
+        // Round 1: initial 1080p load + lookup.
+        playback.completeCall(0, mediaWithResolution(episodeOneRef, "src-1080", 1920, 1080))
+        scope.runCurrent()
+        holder.findSameMediaAcrossServers()
+        scope.runCurrent()
+        finder.openInitialized(round = 0)
+        scope.runCurrent()
+        evaluator.completeCurrentServerCall(0)
+        finder.emitPartition(round = 0, ServerPartition(matchA.server, listOf(matchA), PartitionStatus.Success))
+        scope.runCurrent()
+        evaluator.complete(
+            episodeOneRef,
+            serverA,
+            availableCandidate(matchA, episodeOneRef, EpisodeMediaDelivery.Direct, 2560, 1440),
+        )
+        scope.runCurrent()
+
+        // Round 2: forceRefresh -> Initialized starts stale 1080p current-server eval (call index 1), left in flight.
+        holder.forceRefresh()
+        scope.runCurrent()
+        finder.openInitialized(round = 1)
+        scope.runCurrent()
+        finder.emitPartition(round = 1, ServerPartition(matchA.server, listOf(matchA), PartitionStatus.Success))
+        scope.runCurrent()
+        evaluator.complete(
+            episodeOneRef,
+            serverA,
+            availableCandidate(matchA, episodeOneRef, EpisodeMediaDelivery.Direct, 2560, 1440),
+        )
+        scope.runCurrent()
+
+        // Track renegotiation completes with 2160p -> starts newer current-server eval (call index 2).
+        playback.completeCall(1, mediaWithResolution(episodeOneRef, "src-2160", 3840, 2160))
+        scope.runCurrent()
+
+        // Complete newer 2160p eval first, then resume stale cancellation-resistant 1080p eval.
+        evaluator.completeCurrentServerCall(2)
+        scope.runCurrent()
+        evaluator.completeCurrentServerCall(1)
+        scope.advanceUntilIdle()
+
+        val finalEvaluation = assertIs<CrossServerEpisodeEvaluationState.Ready>(
+            assertIs<CrossServerMatchState.Ready>(
+                assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+            ).episodeEvaluation,
+        ).evaluation
+        val currentCandidate = finalEvaluation.candidates.first { it.match.isCurrentServer }
+        val currentAvailability = assertIs<CrossServerEpisodeAvailability.CurrentServer>(currentCandidate.availability)
+        assertEquals(2160, currentAvailability.quality?.height)
+        assertEquals(currentServerId, finalEvaluation.recommendedServerId)
+    }
+
+    private fun mediaWithResolution(
+        targetRef: MediaRef,
+        sourceId: String,
+        width: Int,
+        height: Int,
+    ): PlayerMedia {
+        val tracks = PlayerTracks(
+            video = listOf(PlayerVideoTrack(id = "v-$sourceId", width = width, height = height)),
+        )
+        return PlayerMedia(
+            id = targetRef.mediaId.value,
+            tracks = tracks,
+            sources = listOf(
+                PlayerMediaSource(
+                    id = sourceId,
+                    uri = "fake://$sourceId",
+                    delivery = PlayerMediaDelivery.Direct,
+                    tracks = tracks,
+                    selectedTracks = SelectedTrackState(sourceId = sourceId),
+                ),
+            ),
+        )
+    }
+
+    private fun availableCandidate(
+        match: MediaMatch,
+        sourceEpisodeRef: MediaRef,
+        delivery: EpisodeMediaDelivery,
+        width: Int,
+        height: Int,
+    ): CrossServerEpisodeCandidate = CrossServerEpisodeCandidate(
+        match = match,
+        episodeRef = MediaRef(match.server.id, MediaId("ep-${sourceEpisodeRef.mediaId.value}")),
+        seasonNumber = 1,
+        episodeNumber = if (sourceEpisodeRef == episodeOneRef) 1 else 2,
+        availability = CrossServerEpisodeAvailability.Available(
+            EpisodeQualitySummary(
+                sourceId = "src-${match.server.id.value}",
+                delivery = delivery,
+                width = width,
+                height = height,
+            ),
+        ),
+    )
+
+    // endregion
+
     /**
      * 本类绝大多数用例考察的是「查找已发起之后」的分区 / 评估行为，故这里替调用方走完 ADR-0055 的
      * 显式触发：先 [TestScope.runCurrent] 让 `load()` 提交 `Content`（此时卡片区是
@@ -908,10 +1507,16 @@ class CrossServerDetailsStateHolderTest {
     }
 
     private class FakeMediaRepository(private val detail: MediaDetail) : MediaRepository {
+        var detailsCalls = 0
+            private set
+
         override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
         override suspend fun search(query: me.paxton.yanamix.domain.media.SearchQuery) = error("not needed")
-        override suspend fun details(ref: MediaRef) = DomainResult.Success(detail)
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> {
+            detailsCalls++
+            return DomainResult.Success(detail)
+        }
         override fun observeDetails(ref: MediaRef): Flow<Resource<MediaDetail>> = flowOf(
             Resource(
                 value = detail,
@@ -992,6 +1597,184 @@ class CrossServerDetailsStateHolderTest {
     private class NoOpMediaUserDataUseCase : MediaUserDataUseCase {
         override suspend fun markWatched(ref: MediaRef) = DomainResult.Success(Unit)
         override suspend fun markUnwatched(ref: MediaRef) = DomainResult.Success(Unit)
+    }
+
+    private class IncrementalGateEvaluator(
+        private val currentQuality: EpisodeQualitySummary? = null,
+        private val cancellationResistantServers: Set<ServerId> = emptySet(),
+        private val currentQualityFromSources: ((List<PlayerMediaSource>, UserTrackSelection?) -> EpisodeQualitySummary?)? = null,
+        private val gateCurrentServer: Boolean = false,
+    ) : EvaluateCrossServerEpisodeCopiesUseCase {
+        override val supportsIncrementalEvaluation: Boolean = true
+
+        val evaluatedMatchServers = mutableListOf<ServerId>()
+        val cancelledKeys = mutableListOf<Pair<MediaRef, ServerId>>()
+        var wholeListEvaluateCalls = 0
+            private set
+        private val continuations = mutableMapOf<Pair<MediaRef, ServerId>, Continuation<DomainResult<CrossServerEpisodeCandidate>>>()
+        private val currentServerContinuations =
+            mutableListOf<Pair<Continuation<DomainResult<CrossServerEpisodeCandidate>>, CrossServerEpisodeCandidate>>()
+
+        override suspend fun evaluate(
+            currentSeriesRef: MediaRef,
+            selectedEpisodeRef: MediaRef,
+            seriesMatches: List<MediaMatch>,
+            currentSources: List<PlayerMediaSource>,
+            currentUserSelection: UserTrackSelection?,
+            preferences: CrossServerRecommendationPreferences,
+        ): DomainResult<CrossServerEpisodeEvaluation> {
+            wholeListEvaluateCalls++
+            error("incremental evaluation must not fall back to whole-list evaluate")
+        }
+
+        override suspend fun evaluateMatch(
+            sourceDetail: MediaDetail,
+            selectedEpisodeRef: MediaRef,
+            match: MediaMatch,
+            currentSources: List<PlayerMediaSource>,
+            currentUserSelection: UserTrackSelection?,
+        ): DomainResult<CrossServerEpisodeCandidate> {
+            evaluatedMatchServers += match.server.id
+            if (match.isCurrentServer) {
+                val episode = sourceDetail.episodes.firstOrNull { it.id == selectedEpisodeRef.mediaId }
+                val quality = currentQualityFromSources?.invoke(currentSources, currentUserSelection) ?: currentQuality
+                val candidate = CrossServerEpisodeCandidate(
+                    match = match,
+                    episodeRef = selectedEpisodeRef,
+                    seasonNumber = episode?.seasonNumber,
+                    episodeNumber = episode?.episodeNumber,
+                    availability = CrossServerEpisodeAvailability.CurrentServer(quality),
+                )
+                if (gateCurrentServer) {
+                    return suspendCoroutine { continuation ->
+                        currentServerContinuations += continuation to candidate
+                    }
+                }
+                return DomainResult.Success(candidate)
+            }
+            val key = selectedEpisodeRef to match.server.id
+            return if (match.server.id in cancellationResistantServers) {
+                suspendCoroutine { continuation -> continuations[key] = continuation }
+            } else {
+                suspendCancellableCoroutine { continuation ->
+                    continuations[key] = continuation
+                    continuation.invokeOnCancellation { cancelledKeys += key }
+                }
+            }
+        }
+
+        fun complete(
+            sourceEpisodeRef: MediaRef,
+            serverId: ServerId,
+            candidate: CrossServerEpisodeCandidate,
+        ) {
+            continuations.remove(sourceEpisodeRef to serverId)!!.resume(DomainResult.Success(candidate))
+        }
+
+        fun completeCurrentServerCall(index: Int) {
+            val (continuation, candidate) = currentServerContinuations[index]
+            continuation.resume(DomainResult.Success(candidate))
+        }
+    }
+
+    private class SequencedGatePlaybackUseCase : PlaybackUseCase {
+        private val gates = mutableListOf<CompletableDeferred<DomainResult<PlayerMedia>>>()
+
+        override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> {
+            val deferred = CompletableDeferred<DomainResult<PlayerMedia>>()
+            gates += deferred
+            return deferred.await()
+        }
+
+        fun completeCall(index: Int, media: PlayerMedia) {
+            gates[index].complete(DomainResult.Success(media))
+        }
+
+        override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = error("not needed")
+        override suspend fun reportStarted(session: PlaybackSessionRef, position: kotlin.time.Duration) = error("not needed")
+        override suspend fun reportProgress(session: PlaybackSessionRef, position: kotlin.time.Duration, reason: PlaybackProgressReason, isPaused: Boolean) = error("not needed")
+        override suspend fun reportCompleted(session: PlaybackSessionRef, position: kotlin.time.Duration) = error("not needed")
+        override suspend fun reportStopped(session: PlaybackSessionRef, position: kotlin.time.Duration) = error("not needed")
+        override suspend fun close(session: PlaybackSessionRef) = error("not needed")
+    }
+
+    private class MultiRoundStaggeredFindMatches(
+        private val currentMatch: MediaMatch,
+        private val remoteMatches: List<MediaMatch>,
+    ) : FindSameMediaAcrossServersUseCase {
+        private val initializedGates = mutableListOf<CompletableDeferred<Unit>>()
+        private val roundUpdates = mutableListOf<MutableSharedFlow<ServerPartitionUpdate<MediaMatch>>>()
+
+        override fun findSameMedia(currentDetail: MediaDetail): Flow<DomainResult<ServerPartitionUpdate<MediaMatch>>> {
+            val initializedGate = CompletableDeferred<Unit>()
+            val updates = MutableSharedFlow<ServerPartitionUpdate<MediaMatch>>(extraBufferCapacity = 16)
+            initializedGates += initializedGate
+            roundUpdates += updates
+            return flow {
+                initializedGate.await()
+                emit(
+                    DomainResult.Success(
+                        ServerPartitionUpdate.Initialized(
+                            ServerPartitioned(
+                                listOf(ServerPartition(currentMatch.server, listOf(currentMatch), PartitionStatus.Success)) +
+                                    remoteMatches.map { ServerPartition(it.server, emptyList(), PartitionStatus.Loading) },
+                            ),
+                        ),
+                    ),
+                )
+                updates.take(remoteMatches.size).collect { emit(DomainResult.Success(it)) }
+            }
+        }
+
+        override suspend fun findSameMediaPartition(
+            currentDetail: MediaDetail,
+            server: ServerProfile,
+        ): ServerPartition<MediaMatch> = error("not needed")
+
+        fun openInitialized(round: Int) {
+            initializedGates[round].complete(Unit)
+        }
+
+        fun emitPartition(round: Int, partition: ServerPartition<MediaMatch>) {
+            roundUpdates[round].tryEmit(ServerPartitionUpdate.Updated(partition))
+        }
+    }
+
+    private class StaggeredFindMatches(
+        private val currentMatch: MediaMatch,
+        private val remoteMatches: List<MediaMatch>,
+    ) : FindSameMediaAcrossServersUseCase {
+        private val updates = MutableSharedFlow<ServerPartitionUpdate<MediaMatch>>(extraBufferCapacity = 16)
+        private val retryContinuations = mutableMapOf<ServerId, Continuation<ServerPartition<MediaMatch>>>()
+
+        override fun findSameMedia(currentDetail: MediaDetail): Flow<DomainResult<ServerPartitionUpdate<MediaMatch>>> = flow {
+            emit(
+                DomainResult.Success(
+                    ServerPartitionUpdate.Initialized(
+                        ServerPartitioned(
+                            listOf(ServerPartition(currentMatch.server, listOf(currentMatch), PartitionStatus.Success)) +
+                                remoteMatches.map { ServerPartition(it.server, emptyList(), PartitionStatus.Loading) },
+                        ),
+                    ),
+                ),
+            )
+            updates.collect { emit(DomainResult.Success(it)) }
+        }
+
+        override suspend fun findSameMediaPartition(
+            currentDetail: MediaDetail,
+            server: ServerProfile,
+        ): ServerPartition<MediaMatch> = suspendCoroutine { continuation ->
+            retryContinuations[server.id] = continuation
+        }
+
+        fun emitPartition(partition: ServerPartition<MediaMatch>) {
+            updates.tryEmit(ServerPartitionUpdate.Updated(partition))
+        }
+
+        fun completeRetry(serverId: ServerId, partition: ServerPartition<MediaMatch>) {
+            retryContinuations.remove(serverId)!!.resume(partition)
+        }
     }
 
     private class EmptyDataChangeBus : DataChangeBus {

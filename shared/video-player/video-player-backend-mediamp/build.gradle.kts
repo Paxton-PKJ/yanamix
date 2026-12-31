@@ -15,6 +15,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
+            implementation(projects.shared.domain)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             api(libs.koin.core)
             implementation(libs.kotlinx.coroutines.core)

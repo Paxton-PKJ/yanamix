@@ -35,13 +35,21 @@ import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.ui.adaptive.LocalOrientationUi
+import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.strings.ProvideAppDisplayLanguage
 import me.paxton.yanamix.ui.strings.UiText
 import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import org.junit.Rule
@@ -308,6 +316,88 @@ class DetailsActionsAndTrackPickerDesktopTest {
             "Inline zh-Hans track picker must preserve fullwidth colon '：'",
         )
         maybeSaveScreenshot("details-track-picker-360dp.png")
+    }
+
+    @Test
+    fun actionRowUsesPassedMemoizedVersionDisplayNamesInPortraitAndLandscape() {
+        val source1 = PlayerMediaSource(
+            id = "src-1",
+            uri = "https://example.com/src-1",
+            path = "/media/Show.S01E01.1080p.WEB-DL.mkv",
+            tracks = PlayerTracks(
+                audio = listOf(PlayerAudioTrack(id = "aud-1", displayName = "Japanese 5.1")),
+            ),
+        )
+        val source2 = PlayerMediaSource(
+            id = "src-2",
+            uri = "https://example.com/src-2",
+            path = "/media/Show.S01E01.2160p.WEB-DL.mkv",
+            tracks = PlayerTracks(
+                audio = listOf(PlayerAudioTrack(id = "aud-1", displayName = "Japanese 5.1")),
+            ),
+        )
+        val contentState = DetailsUiState.Content(
+            detail = MediaDetail(
+                ref = MediaRef(ServerId("srv-1"), MediaId("movie-1")),
+                title = "Show",
+                type = MediaType.Movie,
+            ),
+            sources = listOf(source1, source2),
+            selectedTracks = me.paxton.yanamix.domain.playback.UserTrackSelection(
+                preferredSourceId = "src-1",
+                audioTrackId = "aud-1",
+            ),
+            trackPreviewState = TrackPreviewState.Ready,
+            playbackButton = PlaybackButtonState(text = UiText.Raw("播放"), enabled = true),
+            playbackTargetRef = MediaRef(ServerId("srv-1"), MediaId("movie-1")),
+        )
+        val memoizedNames = mapOf(
+            "src-1" to "Memoized-1080p",
+            "src-2" to "Memoized-2160p",
+        )
+
+        composeRule.setContent {
+            ProvideAppDisplayLanguage(AppDisplayLanguage.SimplifiedChinese) {
+                MaterialTheme(colorScheme = DarkColorScheme) {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        CompositionLocalProvider(LocalOrientationUi provides OrientationUi.PortraitUi) {
+                            Surface(modifier = Modifier.width(360.dp).padding(8.dp)) {
+                                ActionRow(
+                                    state = contentState,
+                                    versionDisplayNames = memoizedNames,
+                                    onPlay = { _, _, _ -> },
+                                    onSelectAudioTrack = {},
+                                    onSelectSubtitleTrack = {},
+                                    onSelectSource = {},
+                                )
+                            }
+                        }
+                        CompositionLocalProvider(LocalOrientationUi provides OrientationUi.LandscapeUi) {
+                            Surface(modifier = Modifier.width(720.dp).padding(8.dp)) {
+                                ActionRow(
+                                    state = contentState,
+                                    versionDisplayNames = memoizedNames,
+                                    onPlay = { _, _, _ -> },
+                                    onSelectAudioTrack = {},
+                                    onSelectSubtitleTrack = {},
+                                    onSelectSource = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertTrue(
+            composeRule.onAllNodesWithText("Memoized-1080p").fetchSemanticsNodes().isNotEmpty(),
+            "Portrait ActionRow must display the passed memoized version display name",
+        )
+        assertTrue(
+            composeRule.onAllNodesWithText("版本：Memoized-1080p").fetchSemanticsNodes().isNotEmpty(),
+            "Landscape ActionRow must display the passed memoized version display name",
+        )
     }
 
     private fun maybeSaveScreenshot(fileName: String) {

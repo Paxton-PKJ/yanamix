@@ -12,6 +12,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 class CacheQueryPlanTest {
     @Test
@@ -165,8 +168,22 @@ class CacheQueryPlanTest {
     }
 
     @Test
+    fun pendingOperationQueriesUseCompositeIndexesWithoutFullTableScans() {
+        val directory = createTempDirectory("query-plan-pending-op-fresh-v16")
+        val driver = createDesktopCacheDriver(directory.toAbsolutePath().toString(), noOpLogger())
+        try {
+            assertEquals(16L, driver.singleLong("PRAGMA user_version"))
+            assertPendingOperationQueryPlans(driver)
+        } finally {
+            driver.close()
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun upgradedSchemaThirteenDatabaseRetainsCompositeIndexesAndQueryPlans() {
-        val database = createTempDirectory("query-plan-upgraded-v13").resolve("cache.db")
+        val directory = createTempDirectory("query-plan-upgraded-v13")
+        val database = directory.resolve("cache.db")
         Files.copy(File("src/commonMain/sqldelight/databases/1.db").toPath(), database)
         val driver = JdbcSqliteDriver("jdbc:sqlite:${database.toAbsolutePath()}")
         try {
@@ -176,7 +193,7 @@ class CacheQueryPlanTest {
             driver.execute(null, "PRAGMA user_version = 12", 0, null)
             initializeDesktopCacheSchema(driver, databaseExisted = true)
 
-            assertEquals(15L, driver.singleLong("PRAGMA user_version"))
+            assertEquals(16L, driver.singleLong("PRAGMA user_version"))
             val existingIndexes = driver.executeQuery(
                 identifier = null,
                 sql = "SELECT name FROM sqlite_master WHERE type = 'index'",
@@ -193,6 +210,8 @@ class CacheQueryPlanTest {
             assertTrue("CachedMediaImage_scope_source_idx" in existingIndexes)
             assertTrue("CachedMediaDetailRef_scope_version_ref_idx" in existingIndexes)
             assertTrue("CachedPersonDetailRef_scope_version_kind_ref_idx" in existingIndexes)
+            assertTrue("PendingOperation_state_id_idx" in existingIndexes)
+            assertTrue("PendingOperation_coalesce_id_idx" in existingIndexes)
 
             // Verify PR #29's composite indexes and effective user state query plans on the upgraded DB.
             assertQueryResultImageAndEffectiveUserStateQueryPlans(driver)
@@ -259,9 +278,130 @@ class CacheQueryPlanTest {
                 personBackfillPlan.any { it.contains("SCAN CachedPersonDetail") || it.contains("SCAN d") || it.contains("SCAN r") },
                 "Person backfill must not table-scan: $personBackfillPlan",
             )
+
+            // Verify PendingOperation state/coalesce composite indexes on the upgraded DB.
+            assertPendingOperationQueryPlans(driver)
         } finally {
             driver.close()
+            directory.toFile().deleteRecursively()
         }
+    }
+
+    private fun assertPendingOperationQueryPlans(driver: SqlDriver) {
+        val cache = YanamixCache(driver)
+        val pendingOps = cache.pendingOperationQueries
+
+        // Seed multi-state rows (Pending, InFlight, Failed) so query plans reflect populated tables.
+        for (i in 0 until 20) {
+            val coalesceKey = "server-0:user-0:media-$i:SetProgress"
+            pendingOps.insert(
+                server_id = "server-0",
+                user_id = "user-0",
+                entity_id = "media-$i",
+                op_kind = "SetProgress",
+                payload = """{"positionMs":${i * 1000},"durationMs":60000,"lastPlayedEpochMs":1000}""",
+                coalesce_key = coalesceKey,
+                created_at_epoch_ms = 1_000L + i,
+                updated_at_epoch_ms = 1_000L + i,
+            )
+            if (i % 3 != 0) {
+                val id = pendingOps.selectPendingByCoalesceKey(coalesceKey).executeAsOne().id
+                pendingOps.markInFlight(2_000L + i, id)
+                if (i % 3 == 2) {
+                    pendingOps.markFailed(3_000L + i, 3_000L + i, "Network", "timeout", id)
+                }
+            }
+        }
+
+        val statements = mutableListOf<Pair<String, String>>()
+        val parameterCounts = mutableListOf<Int>()
+        var currentLabel = ""
+        val recording = object : SqlDriver by driver {
+            override fun execute(
+                identifier: Int?,
+                sql: String,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<Long> {
+                statements += currentLabel to sql
+                parameterCounts += parameters
+                return driver.execute(identifier, sql, parameters, binders)
+            }
+
+            override fun <R> executeQuery(
+                identifier: Int?,
+                sql: String,
+                mapper: (SqlCursor) -> QueryResult<R>,
+                parameters: Int,
+                binders: (SqlPreparedStatement.() -> Unit)?,
+            ): QueryResult<R> {
+                statements += currentLabel to sql
+                parameterCounts += parameters
+                return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+            }
+        }
+        val recordedPendingOps = YanamixCache(recording).pendingOperationQueries
+
+        // State-indexed queries (expected: PendingOperation_state_id_idx)
+        currentLabel = "selectPending"
+        recordedPendingOps.selectPending().executeAsList()
+        currentLabel = "selectFailed"
+        recordedPendingOps.selectFailed().executeAsList()
+        currentLabel = "selectInFlight"
+        recordedPendingOps.selectInFlight().executeAsList()
+        currentLabel = "countPending"
+        recordedPendingOps.countPending().executeAsOne()
+
+        // Coalesce-indexed read queries (expected: PendingOperation_coalesce_id_idx)
+        currentLabel = "selectPendingAndFailedByCoalesceKey"
+        recordedPendingOps.selectPendingAndFailedByCoalesceKey("server-0:user-0:media-0:SetProgress").executeAsList()
+        currentLabel = "selectActiveByCoalesceKeyExcept"
+        recordedPendingOps.selectActiveByCoalesceKeyExcept("server-0:user-0:media-0:SetProgress", 999_999L).executeAsOneOrNull()
+
+        // State-indexed and coalesce-indexed write queries
+        currentLabel = "resetInFlight"
+        recordedPendingOps.resetInFlight(4_000L)
+        currentLabel = "deleteFailedByCoalesceKey"
+        recordedPendingOps.deleteFailedByCoalesceKey("server-0:user-0:media-nonexistent:SetProgress")
+        currentLabel = "deletePendingAndFailedByCoalesceKey"
+        recordedPendingOps.deletePendingAndFailedByCoalesceKey("server-0:user-0:media-nonexistent:SetProgress")
+        currentLabel = "clearPendingAndFailed"
+        recordedPendingOps.clearPendingAndFailed()
+
+        assertEquals(10, statements.size)
+        val expectedIndexByLabel = mapOf(
+            "selectPending" to "PendingOperation_state_id_idx",
+            "selectFailed" to "PendingOperation_state_id_idx",
+            "selectInFlight" to "PendingOperation_state_id_idx",
+            "countPending" to "PendingOperation_state_id_idx",
+            "resetInFlight" to "PendingOperation_state_id_idx",
+            "clearPendingAndFailed" to "PendingOperation_state_id_idx",
+            "selectPendingAndFailedByCoalesceKey" to "PendingOperation_coalesce_id_idx",
+            "deletePendingAndFailedByCoalesceKey" to "PendingOperation_coalesce_id_idx",
+            "deleteFailedByCoalesceKey" to "PendingOperation_coalesce_id_idx",
+            "selectActiveByCoalesceKeyExcept" to "PendingOperation_coalesce_id_idx",
+        )
+
+        statements.forEachIndexed { idx, (label, sql) ->
+            val expectedIndex = expectedIndexByLabel.getValue(label)
+            val plan = driver.queryPlan(sql, List(parameterCounts[idx]) { "fixture" })
+            assertTrue(
+                plan.any { it.contains("SEARCH PendingOperation") && it.contains(expectedIndex) },
+                "$label must SEARCH PendingOperation via $expectedIndex: $plan",
+            )
+            assertFalse(
+                plan.any { it.contains("SCAN PendingOperation") },
+                "$label must not SCAN PendingOperation: $plan",
+            )
+            assertFalse(
+                plan.any { it.contains("TEMP B-TREE") },
+                "$label must not use TEMP B-TREE: $plan",
+            )
+        }
+    }
+
+    private fun noOpLogger(): AppLogger = object : AppLogger {
+        override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
     }
 
     private fun assertQueryResultImageAndEffectiveUserStateQueryPlans(driver: SqlDriver) {

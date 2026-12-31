@@ -351,11 +351,23 @@ internal class DesktopMediampMediaPlayer(
                         fail(PlayerError.MediaLoadFailed("Media ${media.id} has no playable sources.")),
                     )
                 }
+            val loadSession = try {
+                buildMediampLoadSession(media, source, startPosition)
+            } catch (error: IllegalArgumentException) {
+                currentMedia = null
+                session = null
+                loadEpoch.invalidate()
+                cancelSessionObservers()
+                cancelNetworkStatsCollector()
+                return@executeLoad SessionValidation.Rejected(
+                    fail(PlayerError.MediaLoadFailed("Media ${media.id} has invalid HTTP headers.", error.message)),
+                )
+            }
             setVideoEnhancementVideoSize(
                 media.tracks.video.firstOrNull()?.width,
                 media.tracks.video.firstOrNull()?.height,
             )
-            SessionValidation.Valid(media, buildMediampLoadSession(media, source, startPosition))
+            SessionValidation.Valid(media, loadSession)
         }
 
     /**
@@ -409,9 +421,10 @@ internal class DesktopMediampMediaPlayer(
                 applyPreloadTrackProperty("aid", selected.audioTrackId?.let(newSession::mpvAudioId) ?: "auto")
                 applyPreloadTrackProperty("sid", selected.subtitleTrackId?.let(newSession::mpvSubtitleId) ?: "auto")
 
+                val validatedHeaders = validateDesktopMediampHttpHeaders(newSession.httpHeaders)
                 val mediaData = UriMediaData(
                     uri = newSession.uri,
-                    headers = newSession.httpHeaders,
+                    headers = validatedHeaders,
                     extraFiles = MediaExtraFiles.EMPTY,
                 )
                 PreparedLoad.Ready(
@@ -684,7 +697,14 @@ internal class DesktopMediampMediaPlayer(
                 actionFailure(PlayerError.InvalidState("Source $sourceId is not available in the current media.")),
             )
         // 与 backend-mpv 语义一致：换清晰度为整体重载（startPosition=null，从头解码）。
-        SessionValidation.Valid(media, buildMediampLoadSession(media, source, startPosition = null))
+        val loadSession = try {
+            buildMediampLoadSession(media, source, startPosition = null)
+        } catch (error: IllegalArgumentException) {
+            return@executeLoad SessionValidation.Rejected(
+                actionFailure(PlayerError.MediaLoadFailed("Source $sourceId has invalid HTTP headers.", error.message)),
+            )
+        }
+        SessionValidation.Valid(media, loadSession)
     }
 
     private suspend fun updateSelectedTracksLocked(

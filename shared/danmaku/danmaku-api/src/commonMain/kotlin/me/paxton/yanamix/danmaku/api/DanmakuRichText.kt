@@ -13,6 +13,7 @@ object DanmakuRichTextParser {
 
     fun parse(raw: String): DanmakuRichText {
         if (raw.isBlank()) return emptyList()
+        if ('[' !in raw) return listOf(DanmakuSpan.Text(raw))
 
         val spans = mutableListOf<DanmakuSpan>()
         var lastEnd = 0
