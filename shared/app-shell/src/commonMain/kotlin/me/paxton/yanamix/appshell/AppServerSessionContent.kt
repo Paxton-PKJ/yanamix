@@ -1,8 +1,5 @@
 package me.paxton.yanamix.appshell
 
-import me.paxton.yanamix.ui.strings.AppStrings
-import me.paxton.yanamix.ui.strings.appStringResource
-
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -17,6 +14,8 @@ import androidx.compose.ui.Modifier
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.state.EmptyState
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 internal data class ActiveServerContentTarget<T : Any>(
     val server: ServerProfile?,
@@ -99,7 +98,7 @@ internal fun ServerBoundContent(
 internal fun MissingServerContent(
     message: String,
     onOpenServerManagement: () -> Unit,
-    actionLabel: String = appStringResource(AppStrings.app_shell_open_servers),
+    actionLabel: String = appStringResource(AppStrings.app_shell_open_server_management),
 ) {
     EmptyState(
         message = message,

@@ -23,8 +23,8 @@ import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.strings.AppStrings
-import me.paxton.yanamix.ui.strings.resolveAppString
 import me.paxton.yanamix.ui.strings.appStringResource
+import me.paxton.yanamix.ui.strings.resolveAppString
 
 data class PlatformDiagnosticsUiState(
     val serverDataSource: String,
@@ -49,8 +49,14 @@ val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
     mediaDataSource = "FakeMediaRepository",
     playbackHistorySource = "FakePlaybackHistoryRepository",
     playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
-    stageDescription = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.diagnostics_fake_stage),
-    platformType = resolveAppString(AppLanguageSettings.lockedDisplayLanguage, AppStrings.diagnostics_platform_fake),
+    stageDescription = resolveAppString(
+        AppLanguageSettings.lockedDisplayLanguage,
+        AppStrings.diagnostics_fake_stage_description,
+    ),
+    platformType = resolveAppString(
+        AppLanguageSettings.lockedDisplayLanguage,
+        AppStrings.diagnostics_platform_fake,
+    ),
     tokenStoreType = "FakeTokenStore",
     settingsStoreType = "FakeSettingsStore",
     secureStorageType = "FakeSecureStorage",

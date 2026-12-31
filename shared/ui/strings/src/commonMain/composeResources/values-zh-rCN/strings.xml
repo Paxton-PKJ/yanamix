@@ -964,16 +964,16 @@
     <plurals name="sync_failed_changes_count">
         <item quantity="other">%1$d 项更改同步失败</item>
     </plurals>
-    <string name="diagnostics_fake_stage">预览/测试装配使用假数据与假播放器。</string>
-    <string name="diagnostics_fake_player">预览/测试装配使用假播放器。</string>
+    <string name="diagnostics_fake_stage_description">预览/测试装配使用假数据与假播放器。</string>
+    <string name="diagnostics_fake_player_stage_description">预览/测试装配使用假播放器。</string>
     <string name="diagnostics_mediamp_desktop">Windows 桌面使用 MediaMP mpv Render API 后端，视频渲染于主窗口 Compose 画布内。</string>
     <string name="diagnostics_mediamp_android">Android 手机与 TV 使用 MediaMP ExoPlayer 后端及其视频组件。</string>
     <string name="diagnostics_platform_fake">内存假实现 (PlatformFakes)</string>
     <string name="diagnostics_platform_android">Android 实现 (shared/platform/android)</string>
     <string name="diagnostics_platform_desktop">Desktop 实现 (shared/platform/desktop)</string>
-    <string name="app_shell_open_servers">打开服务器管理</string>
-    <string name="player_media_not_prepared">未准备播放媒体</string>
-    <string name="player_generic_error">播放器发生错误</string>
+    <string name="app_shell_open_server_management">打开服务器管理</string>
+    <string name="player_media_not_ready">未准备播放媒体</string>
+    <string name="player_error_generic">播放器发生错误</string>
     <string name="filter_confirm">确认</string>
     <string name="favorites_watched">已播放</string>
     <string name="mpv_discard_changes">放弃</string>

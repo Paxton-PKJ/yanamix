@@ -978,16 +978,16 @@
         <item quantity="one">%1$d change failed to sync</item>
         <item quantity="other">%1$d changes failed to sync</item>
     </plurals>
-    <string name="diagnostics_fake_stage">Preview/test wiring uses fake data and a fake player.</string>
-    <string name="diagnostics_fake_player">Preview/test wiring uses a fake player.</string>
+    <string name="diagnostics_fake_stage_description">Preview/test wiring uses fake data and a fake player.</string>
+    <string name="diagnostics_fake_player_stage_description">Preview/test wiring uses a fake player.</string>
     <string name="diagnostics_mediamp_desktop">Windows desktop uses the MediaMP mpv Render API backend, rendering video inside the main window\'s Compose canvas.</string>
     <string name="diagnostics_mediamp_android">Android mobile and TV use the MediaMP ExoPlayer backend and its video surface.</string>
-    <string name="diagnostics_platform_fake">In-memory implementation (PlatformFakes)</string>
+    <string name="diagnostics_platform_fake">In-memory fake implementation (PlatformFakes)</string>
     <string name="diagnostics_platform_android">Android implementation (shared/platform/android)</string>
     <string name="diagnostics_platform_desktop">Desktop implementation (shared/platform/desktop)</string>
-    <string name="app_shell_open_servers">Open server management</string>
-    <string name="player_media_not_prepared">No media prepared for playback</string>
-    <string name="player_generic_error">A player error occurred</string>
+    <string name="app_shell_open_server_management">Open Server Management</string>
+    <string name="player_media_not_ready">No media prepared for playback</string>
+    <string name="player_error_generic">Player encountered an error</string>
     <string name="filter_confirm">Confirm</string>
     <string name="favorites_watched">Watched</string>
     <string name="mpv_discard_changes">Discard</string>

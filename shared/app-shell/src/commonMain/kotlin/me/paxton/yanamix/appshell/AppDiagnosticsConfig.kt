@@ -25,7 +25,7 @@ data class PlayerBackendDiagnosticsConfig(
             stageKey = key,
         )
 
-        fun fake() = localized("FakeMediaPlayer (video-player-backend-fake)", AppStrings.diagnostics_fake_player)
+        fun fake() = localized("FakeMediaPlayer (video-player-backend-fake)", AppStrings.diagnostics_fake_player_stage_description)
 
         fun mediamp() = localized("MediampMediaPlayer (video-player-backend-mediamp)", AppStrings.diagnostics_mediamp_desktop)
 

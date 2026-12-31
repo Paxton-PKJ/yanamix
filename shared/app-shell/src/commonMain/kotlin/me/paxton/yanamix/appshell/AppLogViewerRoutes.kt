@@ -1,8 +1,5 @@
 package me.paxton.yanamix.appshell
 
-import me.paxton.yanamix.ui.strings.AppStrings
-import me.paxton.yanamix.ui.strings.appStringResource
-
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +29,8 @@ import me.paxton.yanamix.platform.api.logging.LogStorage
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 import org.koin.compose.koinInject
 import me.paxton.yanamix.platform.api.file.canRevealDirectory
 import me.paxton.yanamix.platform.api.file.revealDirectory
