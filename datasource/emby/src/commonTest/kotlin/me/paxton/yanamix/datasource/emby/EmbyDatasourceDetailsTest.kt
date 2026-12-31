@@ -117,6 +117,46 @@ class EmbyDatasourceDetailsTest {
     }
 
     @Test
+    fun detailsDropsNonHttpAndMalformedExternalUrlsWhileKeepingValidLinks() = runTest {
+        val response = """
+            {
+              "Items": [
+                {
+                  "Id": "movie-ext-filter",
+                  "Name": "Filter Test Movie",
+                  "Type": "Movie",
+                  "ExternalUrls": [
+                    { "Name": "IMDb", "Url": "file:///tmp/yanamix-scheme-marker.txt" },
+                    { "Name": "TheMovieDb", "Url": "custom-scheme:yanamix-marker" },
+                    { "Name": "JS", "Url": "javascript:alert(1)" },
+                    { "Name": "SMB", "Url": "smb://server/share/file" },
+                    { "Name": "SchemeRelative", "Url": "//evil.example/path" },
+                    { "Name": "MissingHost", "Url": "https:///path" },
+                    { "Name": "EmbeddedSpace", "Url": "https://example.com/bad url" },
+                    { "Name": "ValidHttps", "Url": "  HTTPS://www.imdb.com/title/tt1234567/  " },
+                    { "Name": "ValidHttp", "Url": "http://thetvdb.com/series/777" }
+                  ],
+                  "UserData": { "Played": false, "PlayCount": 0 }
+                }
+              ],
+              "TotalRecordCount": 1
+            }
+        """
+        val datasource = datasourceWith { response }
+
+        val result = datasource.details(session(), MediaRef(serverId, MediaId("movie-ext-filter")))
+
+        val detail = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.MediaDetail>>(result).value
+        assertEquals(
+            listOf(
+                ExternalLink("ValidHttps", "https://www.imdb.com/title/tt1234567/"),
+                ExternalLink("ValidHttp", "http://thetvdb.com/series/777"),
+            ),
+            detail.externalLinks,
+        )
+    }
+
+    @Test
     fun detailsMapsEpisodeParentLogoAsLogoWhenEpisodeHasNoOwnLogo() = runTest {
         val datasource = datasourceWith { detailEpisodeWithParentLogoResponse }
 
