@@ -742,6 +742,54 @@ class PlayerDanmakuObservationTest {
         }
     }
 
+    @Test
+    fun leavingCompositionCancelsSupervisedChildScopeAndInFlightDanmakuCoroutines() = runComposeUiTest {
+        val delegate = FakeDanmakuSettingsRepository()
+        val bindingStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var bindingCancelled = false
+        val repository = object : DanmakuSettingsRepository by delegate {
+            override suspend fun getBinding(serverId: String, mediaId: String): String? {
+                bindingStarted.complete(Unit)
+                try {
+                    kotlinx.coroutines.CompletableDeferred<Unit>().await()
+                } catch (cancellation: CancellationException) {
+                    bindingCancelled = true
+                    throw cancellation
+                }
+                return null
+            }
+        }
+        val readFailures = mutableListOf<Pair<String, Throwable>>()
+        var mounted by mutableStateOf(true)
+        val player = FakeMediaPlayer()
+        val useCase = FakeDanmakuUseCase()
+        val media = testMedia(id = "ep-dispose", title = "DisposeShow")
+        val mediaRef = testRef("srv-1", "ep-dispose")
+
+        setContent {
+            if (mounted) {
+                val controller = rememberPlayerDanmakuController(
+                    player = player,
+                    media = media,
+                    mediaRef = mediaRef,
+                    danmakuUseCase = useCase,
+                    settingsRepository = repository,
+                    danmakuFontStore = FontStore,
+                    onSettingsReadFailure = { op, err -> readFailures += op to err },
+                )
+                Text(controller.panelState.config.enabled.toString())
+            }
+        }
+        waitForIdle()
+        assertTrue(bindingStarted.isCompleted, "Precondition: getBinding coroutine must be in flight")
+
+        runOnIdle { mounted = false }
+        waitForIdle()
+
+        assertTrue(bindingCancelled, "Leaving composition must cancel in-flight getBinding coroutine")
+        assertTrue(readFailures.isEmpty(), "Composition disposal cancellation must not report read failure")
+    }
+
     private class CountingRepository : DanmakuSettingsRepository by FakeDanmakuSettingsRepository() {
         val config = MutableStateFlow(DanmakuConfig(enabled = false))
         val fonts = MutableStateFlow<List<DanmakuFontEntry>>(emptyList())

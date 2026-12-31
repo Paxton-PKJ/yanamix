@@ -76,9 +76,17 @@ internal class FakeDanmakuUseCase(
     var onManualFetch: suspend (String, String) -> DomainResult<DanmakuResolveOutcome> = { _, _ ->
         DomainResult.Success(DanmakuResolveOutcome.Empty)
     },
+    var onSearch: suspend (DanmakuSearchQuery) -> DomainResult<List<DanmakuSourceSearchResult>> = {
+        DomainResult.Success(emptyList())
+    },
+    var onCountDanmaku: suspend (String, String) -> DomainResult<Int> = { _, _ ->
+        DomainResult.Success(0)
+    },
 ) : DanmakuUseCase {
     val resolveQueries = mutableListOf<DanmakuSearchQuery>()
     val manualFetchIds = mutableListOf<Pair<String, String>>()
+    val searchQueries = mutableListOf<DanmakuSearchQuery>()
+    val countRequests = mutableListOf<Pair<String, String>>()
 
     override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> {
         resolveQueries += query
@@ -90,11 +98,15 @@ internal class FakeDanmakuUseCase(
         return onManualFetch(providerId, episodeId)
     }
 
-    override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> =
-        DomainResult.Success(emptyList())
+    override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> {
+        searchQueries += query
+        return onSearch(query)
+    }
 
-    override suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int> =
-        DomainResult.Success(0)
+    override suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int> {
+        countRequests += providerId to episodeId
+        return onCountDanmaku(providerId, episodeId)
+    }
 }
 
 /**
