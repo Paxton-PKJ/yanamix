@@ -1,4 +1,4 @@
-"""Read-only GitHub baseline lookup, source identities and PR verification scope.
+"""Read-only GitHub baseline lookup, source identities and conservative docs selection.
 
 Only successful verify.yml push runs on the default dev branch can supply a
 baseline. Commit and tree IDs must both match exactly. ZIP members are read by
@@ -6,7 +6,6 @@ fixed names into memory; archives are never extracted or executed.
 """
 
 import argparse
-from dataclasses import dataclass
 import hashlib
 import html
 import io
@@ -17,7 +16,7 @@ import re
 import subprocess
 import sys
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import zipfile
 
@@ -57,66 +56,17 @@ def docs_only(paths):
                                (path.endswith(".md") and path.startswith(DOC_DIRS)) for path in paths)
 
 
-# Observation only. Never use this prediction to prune the regression matrix.
-KMP_SOURCE = r"(?:shared/[^/]+(?:/[^/]+)?|datasource/[^/]+)/src/"
-PLATFORM_SOURCES = {
-    "desktop": re.compile(rf"(?:app/desktop/src/(?:main|test)|{KMP_SOURCE}desktop(?:Main|Test))/kotlin/.+\.kt"),
-    "android": re.compile(rf"(?:app/android-(?:mobile|tv)/src/main|{KMP_SOURCE}android(?:Main|HostTest))/kotlin/.+\.kt"),
-}
-
-
-@dataclass(frozen=True)
-class Scope:
-    mode: str
-    reason: str
-    paths: tuple[str, ...] = ()
-
-    @property
-    def prediction(self):
-        if docs_only(self.paths):
-            return "none"
-        for target, pattern in PLATFORM_SOURCES.items():
-            if self.paths and all(pattern.fullmatch(path) for path in self.paths):
-                return target
-        return "both"
-
-
 def classify(allow, event):
     if not allow or os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
-        return Scope("full", "Full verification requested")
-    pr = event["pull_request"]
-    draft = pr.get("draft")
-    action = event["action"]
-    if type(draft) is not bool or (action == "ready_for_review" and draft) or (
-            action == "converted_to_draft" and not draft):
-        raise ValueError("Missing or inconsistent pull request draft status")
-    base = full_sha(pr["base"]["sha"])
+        return False
+    base = full_sha(event["pull_request"]["base"]["sha"])
     head = full_sha(os.environ["GITHUB_SHA"])
     if git("rev-parse", "HEAD") != head:
         raise ValueError("Checkout HEAD does not match GITHUB_SHA")
     # --no-renames includes both the deletion and addition when code is moved
     # into a prose directory; a rename must not hide a changed build input.
     raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, head])
-    paths = tuple(part.decode("utf-8") for part in raw.split(b"\0") if part)
-    if draft:
-        return Scope("draft", "Draft PR, preview only", paths)
-    if docs_only(paths):
-        return Scope("docs", "Only allowlisted prose files changed", paths)
-    return Scope("full", "Changes require both regression targets", paths)
-
-
-def publish_scope(scope):
-    # Keep untrusted filenames out of workflow outputs, commands and Markdown.
-    for path in scope.paths:
-        print("Changed path:", quote(path))
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-        stream.write(f"mode={scope.mode}\nreason={scope.reason}\n")
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            stream.write(f"Verification: **{scope.mode}** — {scope.reason}.\n\n")
-            if scope.paths:
-                stream.write(f"Prediction only: {scope.prediction} ({len(scope.paths)} paths). "
-                             "This does not change the regression matrix. See the scope log for paths.\n")
+    return docs_only([part.decode("utf-8") for part in raw.split(b"\0") if part])
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -283,7 +233,7 @@ def main(argv=None):
     downloader = commands.add_parser("fetch")
     downloader.add_argument("--output", type=Path, required=True)
     selector = commands.add_parser("classify")
-    selector.add_argument("--allow-pr-shortcuts", action="store_true")
+    selector.add_argument("--allow-docs-only", action="store_true")
     manifest = commands.add_parser("identity")
     manifest.add_argument("--target", choices=TARGETS, required=True)
     manifest.add_argument("--output", type=Path, required=True)
@@ -298,7 +248,9 @@ def main(argv=None):
         else:
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
             if args.command == "classify":
-                publish_scope(classify(args.allow_pr_shortcuts, event))
+                selected = classify(args.allow_docs_only, event)
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+                    stream.write(f"docs_only={str(selected).lower()}\n")
             else:
                 if list(args.output.rglob("summary.json")):
                     raise ValueError("Baseline output already contains summaries; refusing to mix runs")

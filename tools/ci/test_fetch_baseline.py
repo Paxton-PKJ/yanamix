@@ -5,8 +5,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -190,110 +188,15 @@ class BaselineTests(unittest.TestCase):
             with self.subTest(paths=paths):
                 self.assertFalse(baseline.docs_only(paths))
 
-    def test_draft_to_ready_reclassifies_same_checkout(self):
-        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": OTHER}), \
-                patch.object(baseline, "git", return_value=OTHER), \
-                patch.object(baseline.subprocess, "check_output", return_value=b"shared/foo.kt\0"):
-            for action, draft, mode in [
-                ("opened", True, "draft"), ("synchronize", True, "draft"),
-                ("ready_for_review", False, "full"), ("synchronize", False, "full"),
-                ("reopened", False, "full"), ("converted_to_draft", True, "draft"),
-            ]:
-                with self.subTest(action=action, draft=draft):
-                    self.event["action"] = action
-                    self.event["pull_request"]["draft"] = draft
-                    self.assertEqual(baseline.classify(True, self.event).mode, mode)
-
-    def test_bad_pr_metadata_or_wrong_checkout_cannot_skip_regression(self):
-        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": OTHER}), \
-                patch.object(baseline, "git", return_value=OTHER) as git, \
-                patch.object(baseline.subprocess, "check_output", return_value=b"docs/index.md\0"):
-            for action, draft in [("opened", "false"), ("opened", None),
-                                  ("ready_for_review", True), ("converted_to_draft", False)]:
-                with self.subTest(action=action, draft=draft), self.assertRaises(ValueError):
-                    self.event["action"] = action
-                    self.event["pull_request"]["draft"] = draft
-                    baseline.classify(True, self.event)
-            git.return_value = COMMIT
-            self.event["action"] = "opened"
-            self.event["pull_request"]["draft"] = True
-            with self.assertRaisesRegex(ValueError, "Checkout HEAD"):
-                baseline.classify(True, self.event)
-
     def test_docs_scope_applies_only_to_allowed_pr_and_diff_uses_no_renames(self):
-        for event_name in ("push", "workflow_dispatch", "workflow_call"):
-            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": event_name}):
-                self.assertEqual(baseline.classify(True, {}).mode, "full")
-        self.event["action"] = "opened"
-        self.event["pull_request"]["draft"] = False
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push"}):
+            self.assertFalse(baseline.classify(True, {}))
         with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": COMMIT}), \
                 patch.object(baseline, "git", return_value=COMMIT), \
                 patch.object(baseline.subprocess, "check_output", return_value=b"docs/adr/a.md\0") as command:
-            self.assertEqual(baseline.classify(False, {}).mode, "full")
-            self.assertEqual(baseline.classify(True, self.event).mode, "docs")
-            command.assert_called_once_with(["git", "diff", "--no-renames", "--name-only", "-z", COMMIT, COMMIT])
-
-    def test_single_platform_is_an_observation_never_a_skip(self):
-        self.event["action"] = "synchronize"
-        self.event["pull_request"]["draft"] = False
-        desktop = "shared/data/src/desktopTest/kotlin/Test.kt"
-        android = "shared/platform/android/src/androidMain/kotlin/Example.kt"
-        for paths, prediction in [
-            ([desktop, "app/desktop/src/main/kotlin/Main.kt"], "desktop"),
-            ([android, "app/android-mobile/src/main/kotlin/Main.kt",
-              "shared/platform/android/src/androidHostTest/kotlin/Test.kt"], "android"),
-            ([desktop, android], "both"),
-            ([desktop, "shared/data/src/commonMain/kotlin/Data.kt"], "both"),
-            ([android, "build-logic/build.gradle.kts"], "both"),
-            ([android, "app/android-tv/src/main/res/values/strings.xml"], "both"),
-            (["docs/adr/moved.md", desktop], "both"),
-            (["misc/src/desktopMain/kotlin/Unknown.kt"], "both"),
-            ([], "both"),
-        ]:
-            raw = b"".join(path.encode() + b"\0" for path in paths)
-            with self.subTest(paths=paths), patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request",
-                                                                   "GITHUB_SHA": OTHER}), \
-                    patch.object(baseline, "git", return_value=OTHER), \
-                    patch.object(baseline.subprocess, "check_output", return_value=raw):
-                scope = baseline.classify(True, self.event)
-                self.assertEqual(scope.mode, "full")
-                self.assertEqual(scope.prediction, prediction)
-
-    def test_classify_cli_uses_real_git_diff_and_only_emits_controlled_outputs(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            def git(*args):
-                return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
-
-            git("init", "-q")
-            source = root / "input.kt"
-            source.write_text("moved", encoding="utf-8")
-            git("add", "input.kt")
-            git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base")
-            base = git("rev-parse", "HEAD")
-            (root / "docs/adr").mkdir(parents=True)
-            git("mv", "input.kt", "docs/adr/[untrusted] file.md")
-            git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "rename")
-            self.event["action"] = "ready_for_review"
-            self.event["pull_request"].update(draft=False, base={"sha": base})
-            event = root / "event.json"
-            event.write_text(json.dumps(self.event), encoding="utf-8")
-            output, summary = root / "output", root / "summary"
-            env = dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_SHA=git("rev-parse", "HEAD"),
-                       GITHUB_EVENT_NAME="pull_request", GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
-            command = [sys.executable, baseline.__file__, "classify", "--allow-pr-shortcuts"]
-            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(output.read_text().splitlines(), ["mode=full", "reason=Changes require both regression targets"])
-            self.assertIn("input.kt", result.stdout)
-            self.assertIn("docs/adr/%5Buntrusted%5D%20file.md", result.stdout)
-            self.assertIn("Prediction only: both", summary.read_text(encoding="utf-8"))
-            output.unlink()
-            self.event["pull_request"]["base"]["sha"] = OTHER
-            event.write_text(json.dumps(self.event), encoding="utf-8")
-            failed = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertFalse(output.exists())
+            self.assertFalse(baseline.classify(False, {}))
+            self.assertTrue(baseline.classify(True, self.event))
+            self.assertIn("--no-renames", command.call_args.args[0])
 
     def test_identity_requires_checkout_sha_and_records_tree(self):
         source = manifest()

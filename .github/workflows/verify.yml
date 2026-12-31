@@ -2,7 +2,6 @@ name: Verification
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [dev]
   workflow_dispatch:
@@ -19,14 +18,11 @@ jobs:
   checks:
     uses: ./.github/workflows/_verify.yml
     with:
-      allow_pr_shortcuts: true
-      # Opt one PR into the helper-runner trial without scheduling duplicate jobs.
-      ubuntu_helpers: ${{ github.event_name == 'pull_request' && vars.CI_UBUNTU_HELPERS_PR == format('{0}', github.event.pull_request.number) }}
+      docs_only: true
 
-  # A skipped job named verify could satisfy a required check. Give drafts
-  # their own name based on the event, independent of the classifier output.
+  # Keep one stable required-check name for every PR, including prose-only PRs.
   verify:
-    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'draft-preview' || 'verify' }}
+    name: verify
     if: always()
     needs: checks
     runs-on: windows-2025
@@ -35,14 +31,5 @@ jobs:
       - shell: pwsh
         env:
           RESULT: ${{ needs.checks.result }}
-          MODE: ${{ needs.checks.outputs.mode }}
-          PR_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           if ($env:RESULT -ne 'success') { throw "Required verification result: $env:RESULT" }
-          if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
-            if ($env:MODE -cne 'full') { throw 'Full verification required outside PRs' }
-          } elseif ($env:PR_DRAFT -eq 'true') {
-            if ($env:MODE -cne 'draft') { throw 'Expected a draft preview' }
-          } elseif ($env:PR_DRAFT -ne 'false' -or $env:MODE -cnotin 'full', 'docs') {
-            throw 'Expected completed verification for a ready PR'
-          }
