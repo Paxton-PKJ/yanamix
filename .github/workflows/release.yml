@@ -93,7 +93,8 @@ jobs:
         run: python tools/ci/release_tools.py prepare --artifacts release-input/packages --manifest release-input/release-manifest.json --staging release-staging
       - name: Check signing isolation with offline fixtures
         shell: pwsh
-        run: ./tools/tests/test_release_sign.ps1
+        # Isolate the expected nonzero native exit in the negative test from the Actions shell.
+        run: pwsh -NoProfile -NonInteractive -File ./tools/tests/test_release_sign.ps1
       - name: Align, sign and verify Android APKs
         shell: pwsh
         env:
