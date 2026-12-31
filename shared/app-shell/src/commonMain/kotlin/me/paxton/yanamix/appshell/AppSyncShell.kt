@@ -85,7 +85,7 @@ internal fun ObserveAppSyncFeedback(
                 ?: serverId
             snackbarManager.show(
                 AppSnackbarMessage(
-                    text = formatSyncBlockedServer(serverName),
+                    text = strings.syncBlockedServer(serverName),
                     severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     // ADR-0072 决策 F：动作「查看」→ 开同步中心；重新登录入口在 sheet 的分组头。
                     actionLabel = strings.view,
@@ -108,7 +108,7 @@ internal fun ObserveAppSyncFeedback(
         if (newlyFailed.isNotEmpty()) {
             snackbarManager.show(
                 AppSnackbarMessage(
-                    text = formatSyncFailed(newlyFailed.size),
+                    text = strings.syncFailed(newlyFailed.size),
                     severity = me.paxton.yanamix.ui.foundation.component.AppSnackbarSeverity.Error,
                     actionLabel = strings.view,
                     duration = androidx.compose.material3.SnackbarDuration.Long,

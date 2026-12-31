@@ -23,9 +23,6 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
-import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
-import yanamix.shared.ui.foundation.generated.resources.Res
-import yanamix.shared.ui.foundation.generated.resources.server_alternate_lines_count
 import kotlin.time.Clock
 import kotlin.time.Instant
 import me.paxton.yanamix.domain.server.ServerProfile
@@ -463,30 +460,6 @@ internal fun serverCardStatusStrings(
             alternateLines = { "${LocaleFormatters.formatInteger(it, language)} alternate ${if (it == 1) "line" else "lines"}" },
         )
     }
-
-@Composable
-internal fun serverCardAlternateLinesText(count: Int): String =
-    appPluralStringResource(Res.plurals.server_alternate_lines_count, count, count)
-
-@Composable
-internal fun rememberServerCardStatusStrings(server: ServerProfile): ServerCardStatusStrings {
-    val base = serverCardStatusStrings()
-    val alternateLinesCount = server.alternateLines.size
-    val resolvedAlternateLines = if (alternateLinesCount > 0) {
-        serverCardAlternateLinesText(alternateLinesCount)
-    } else {
-        null
-    }
-    return if (resolvedAlternateLines == null) {
-        base
-    } else {
-        base.copy(
-            alternateLines = { count ->
-                if (count == alternateLinesCount) resolvedAlternateLines else base.alternateLines(count)
-            },
-        )
-    }
-}
 
 internal fun serverCardLabels(
     server: ServerProfile,

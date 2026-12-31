@@ -1,9 +1,7 @@
 package me.paxton.yanamix.feature.librarybrowser
 
 import androidx.compose.animation.AnimatedContent
-import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
-import yanamix.shared.ui.foundation.generated.resources.Res
-import yanamix.shared.ui.foundation.generated.resources.item_count
+import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.slideInHorizontally
@@ -942,6 +940,7 @@ private fun libraryBrowserStrings(): LibraryBrowserStrings =
             emptyMediaList = "暂无媒体",
             filter = "筛选",
             display = "样式",
+            resultCountTemplate = "%d 项",
         )
         else -> LibraryBrowserStrings(
             loading = "Loading media...",
@@ -962,6 +961,7 @@ private fun libraryBrowserStrings(): LibraryBrowserStrings =
             emptyMediaList = "No media",
             filter = "Filter",
             display = "Display",
+            resultCountTemplate = "%d items",
         )
     }
 
@@ -984,6 +984,7 @@ private data class LibraryBrowserStrings(
     val emptyMediaList: String,
     val filter: String,
     val display: String,
+    val resultCountTemplate: String,
 ) {
     fun tabLabel(tab: LibraryBrowserTab): String = when (tab) {
         LibraryBrowserTab.All -> all
@@ -995,6 +996,6 @@ private data class LibraryBrowserStrings(
         LibraryBrowserTab.Folders -> folders
     }
 
-    @Composable
-    fun resultCount(count: Int): String = appPluralStringResource(Res.plurals.item_count, count, count)
+    fun resultCount(count: Int): String =
+        resultCountTemplate.replace("%d", LocaleFormatters.formatInteger(count))
 }

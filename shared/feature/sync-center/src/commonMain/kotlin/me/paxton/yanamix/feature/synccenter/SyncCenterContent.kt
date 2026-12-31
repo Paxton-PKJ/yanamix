@@ -19,11 +19,8 @@ import me.paxton.yanamix.data.sync.PendingOperationState
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
-import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
-import yanamix.shared.ui.foundation.generated.resources.Res
-import yanamix.shared.ui.foundation.generated.resources.sync_center_retained_in_flight
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -307,14 +304,7 @@ private val clearConfirmBodyText: String get() = localizedAppText(simplifiedChin
 private val inFlightStatusText: String get() = localizedAppText(simplifiedChinese = "正在发送", english = "Sending")
 
 /** 确认框正文第二句：「N 项正在发送，不会被清除」。 */
-@Composable
-private fun retainedInFlightText(count: Int): String =
-    appPluralStringResource(
-        resource = Res.plurals.sync_center_retained_in_flight,
-        quantity = count,
-        count,
-        inFlightStatusText,
-    )
+private fun retainedInFlightText(count: Int): String = localizedAppText(simplifiedChinese = "$count 项$inFlightStatusText，不会被清除", english = "$count item(s) $inFlightStatusText, will not be cleared")
 
 /** 集数标记：`S2E3`（季集齐全）/ `E3`（只有集号）/ 无（构不成标记）。 */
 private fun episodeMarker(seasonNumber: Long?, episodeNumber: Long?): String? = when {

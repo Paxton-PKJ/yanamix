@@ -1,9 +1,6 @@
 package me.paxton.yanamix.feature.details
 
 import androidx.compose.animation.core.animateFloatAsState
-import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
-import yanamix.shared.ui.foundation.generated.resources.Res as FoundationRes
-import yanamix.shared.ui.foundation.generated.resources.season_unplayed_episodes_count
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -478,14 +475,11 @@ private fun seasonCardLabel(
         }
     }
 
-@Composable
 private fun seasonUnplayedCountLabel(appDisplayLanguage: AppDisplayLanguage, count: Int): String =
-    appPluralStringResource(
-        resource = FoundationRes.plurals.season_unplayed_episodes_count,
-        quantity = count,
-        count,
-        language = appDisplayLanguage,
-    )
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "剩余 $count 集未观看"
+        else -> "$count episodes unwatched"
+    }
 
 @Composable
 private fun SeasonUnplayedCountBadge(

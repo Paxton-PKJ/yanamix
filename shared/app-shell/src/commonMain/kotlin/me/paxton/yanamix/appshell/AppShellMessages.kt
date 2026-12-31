@@ -1,22 +1,6 @@
 package me.paxton.yanamix.appshell
 
-import androidx.compose.runtime.Composable
 import me.paxton.yanamix.domain.error.DomainError
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.i18n.getAppPluralString
-import me.paxton.yanamix.ui.foundation.i18n.getAppString
-import yanamix.shared.ui.foundation.generated.resources.Res
-import yanamix.shared.ui.foundation.generated.resources.app_shell_page_failed
-import yanamix.shared.ui.foundation.generated.resources.app_shell_server_requires_login
-import yanamix.shared.ui.foundation.generated.resources.app_shell_settings_save_failed
-import yanamix.shared.ui.foundation.generated.resources.app_shell_sidebar_remove_failed
-import yanamix.shared.ui.foundation.generated.resources.app_shell_sidebar_reorder_failed
-import yanamix.shared.ui.foundation.generated.resources.app_shell_sync_blocked_server
-import yanamix.shared.ui.foundation.generated.resources.sync_failed_changes_count
-import yanamix.shared.ui.foundation.generated.resources.sync_failed_summary_count
 
 internal fun DomainError.toDisplayMessage(): String = when (this) {
     is DomainError.ExternalFailure ->
@@ -36,65 +20,38 @@ internal data class AppShellStrings(
     val aggregateFavorites: String,
     val aggregateSearch: String,
     val aggregationDisabled: String,
+    val sidebarRemoveFailedPrefix: String,
+    val sidebarReorderFailedPrefix: String,
+    /** 与设置页（聚合 / 媒体库设置）既有的保存失败文案相同。 */
+    val settingsSaveFailed: String,
+    val pageFailed: String,
+    val serverRequiresLoginTemplate: String,
     val relogin: String,
+    val syncFailedSummaryTemplate: String,
+    val syncBlockedServerTemplate: String,
     /** 同步中心导航项标签（ADR-0072 决策 G）。 */
     val sync: String,
     /** Snackbar 动作标签「查看」：把用户带到同步中心（决策 F）。 */
     val view: String,
     /** side sheet 遮罩的无障碍描述（决策 E：foundation 的 scrimContentDescription 无默认值）。 */
     val syncSheetClose: String,
-)
+    val syncFailedTemplate: String,
+) {
+    fun sidebarRemoveFailed(detail: String): String = sidebarRemoveFailedPrefix + detail
 
-internal suspend fun formatSidebarRemoveFailed(
-    detail: String,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = getAppString(Res.string.app_shell_sidebar_remove_failed, detail, language = language)
+    fun sidebarReorderFailed(detail: String): String = sidebarReorderFailedPrefix + detail
 
-internal suspend fun formatSidebarReorderFailed(
-    detail: String,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = getAppString(Res.string.app_shell_sidebar_reorder_failed, detail, language = language)
+    /** 与 AggregationSettingsScreen 的「$saveFailed: $error」同一格式。 */
+    fun settingsSaveFailed(detail: String): String = "$settingsSaveFailed: $detail"
 
-/** 与 AggregationSettingsScreen 的「$saveFailed: $error」同一格式。 */
-internal suspend fun formatSettingsSaveFailed(
-    detail: String,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = getAppString(Res.string.app_shell_settings_save_failed, detail, language = language)
+    fun pageFailed(detail: String): String = "$pageFailed: $detail"
 
-internal suspend fun formatPageFailed(
-    detail: String,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = getAppString(Res.string.app_shell_page_failed, detail, language = language)
+    fun serverRequiresLogin(serverName: String): String = serverRequiresLoginTemplate.replace("%s", serverName)
 
-@Composable
-internal fun serverRequiresLoginText(serverName: String): String =
-    appStringResource(Res.string.app_shell_server_requires_login, serverName)
+    fun syncFailedSummary(count: Int): String = syncFailedSummaryTemplate.replace("%d", count.toString())
 
-internal suspend fun formatServerRequiresLogin(
-    serverName: String,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = getAppString(Res.string.app_shell_server_requires_login, serverName, language = language)
+    fun syncBlockedServer(serverName: String): String = syncBlockedServerTemplate.replace("%s", serverName)
 
-@Composable
-internal fun syncFailedSummaryText(count: Int): String =
-    appPluralStringResource(Res.plurals.sync_failed_summary_count, count, count)
-
-internal suspend fun formatSyncFailedSummary(
-    count: Int,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = getAppPluralString(Res.plurals.sync_failed_summary_count, count, count, language = language)
-
-internal suspend fun formatSyncBlockedServer(
-    serverName: String,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = getAppString(Res.string.app_shell_sync_blocked_server, serverName, language = language)
-
-/** 新出现的失败行一次性提示（ADR-0072 决策 F）。 */
-@Composable
-internal fun syncFailedText(count: Int): String =
-    appPluralStringResource(Res.plurals.sync_failed_changes_count, count, count)
-
-internal suspend fun formatSyncFailed(
-    count: Int,
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String = getAppPluralString(Res.plurals.sync_failed_changes_count, count, count, language = language)
+    /** 新出现的失败行一次性提示（ADR-0072 决策 F）。 */
+    fun syncFailed(count: Int): String = syncFailedTemplate.replace("%d", count.toString())
+}

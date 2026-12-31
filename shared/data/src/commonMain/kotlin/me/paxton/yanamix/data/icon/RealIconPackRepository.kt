@@ -313,13 +313,8 @@ class RealIconPackRepository(
                 if (affected.isNotEmpty() && !clearServerIcons) {
                     return@withStorageErrorMapping DomainResult.Failure(
                         DomainError.Validation(
-                            message = if (affected.size == 1) {
-                                "This icon pack is used by 1 server."
-                            } else {
-                                "This icon pack is used by ${affected.size} servers."
-                            },
+                            message = "This icon pack is used by ${affected.size} servers.",
                             code = DomainErrorCode.IconPackOccupiedByServers(affected.size),
-                            detail = DomainError.ValidationDetail.IconPackOccupiedByServers(affected.size),
                         ),
                     )
                 }

@@ -134,10 +134,7 @@ internal class AppSidebarServerActions(
                 },
                 onFailure = { error ->
                     sidebarServers = previous
-                    val detail = error.toDisplayMessage()
-                    appScope.launch {
-                        sidebarServersError = formatSidebarRemoveFailed(detail)
-                    }
+                    sidebarServersError = strings.sidebarRemoveFailed(error.toDisplayMessage())
                 },
             ),
         )
@@ -154,10 +151,7 @@ internal class AppSidebarServerActions(
                 onSuccess = {},
                 onFailure = { error ->
                     sidebarServers = previous
-                    val detail = error.toDisplayMessage()
-                    appScope.launch {
-                        sidebarServersError = formatSidebarReorderFailed(detail)
-                    }
+                    sidebarServersError = strings.sidebarReorderFailed(error.toDisplayMessage())
                 },
             ),
         )

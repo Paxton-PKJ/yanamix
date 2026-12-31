@@ -13,17 +13,12 @@ import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.domain.error.DomainErrorCode
-import me.paxton.yanamix.ui.foundation.i18n.getAppPluralString
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
-import yanamix.shared.ui.foundation.generated.resources.Res
-import yanamix.shared.ui.foundation.generated.resources.icon_pack_occupied_by_servers
 
 class IconManagementStateHolder(
     private val iconPackRepository: IconPackRepository,
     private val mode: IconManagementMode,
     private val scope: CoroutineScope,
-    private val displayLanguage: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ) {
     private val cachingIconKeys = mutableSetOf<String>()
     private var nextOperationId: Long = 0L
@@ -198,9 +193,7 @@ class IconManagementStateHolder(
             }
             is DomainResult.Failure -> {
                 if (version < appliedListVersion) return
-                val displayMessage = result.error.toDisplayMessage(displayLanguage)
-                if (version < appliedListVersion) return
-                _state.value = IconManagementUiState.Error(displayMessage)
+                _state.value = IconManagementUiState.Error(result.error.toDisplayMessage())
             }
         }
     }
@@ -296,37 +289,18 @@ class IconManagementStateHolder(
 
     private fun cacheKey(packId: IconPackId, iconName: String): String = "${packId.value}:$iconName"
 
-    private suspend fun showError(error: DomainError, operationId: Long? = null) {
-        val displayMessage = error.toDisplayMessage(displayLanguage)
+    private fun showError(error: DomainError, operationId: Long? = null) {
         val latest = contentOrNull()
         val finishOperation = finishOperationIfActive(operationId)
         _state.value = latest?.copy(
             operation = if (finishOperation) IconManagementOperation.Idle else latest.operation,
             updatingPackId = if (finishOperation) null else latest.updatingPackId,
-            message = displayMessage,
-        ) ?: IconManagementUiState.Error(displayMessage)
+            message = error.toDisplayMessage(),
+        ) ?: IconManagementUiState.Error(error.toDisplayMessage())
     }
 }
 
-internal suspend fun DomainError.toDisplayMessage(
-    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
-): String {
-    val occupiedCount = when (val errorCode = code) {
-        is DomainErrorCode.IconPackOccupiedByServers -> errorCode.serverCount
-        else -> (this as? DomainError.Validation)
-            ?.let { it.detail as? DomainError.ValidationDetail.IconPackOccupiedByServers }
-            ?.serverCount
-    }
-    if (occupiedCount != null) {
-        return getAppPluralString(
-            resource = Res.plurals.icon_pack_occupied_by_servers,
-            quantity = occupiedCount,
-            occupiedCount,
-            language = language,
-        )
-    }
-    return presentDomainError(this, language)
-}
+private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
 private fun iconManagementStateStrings(): IconManagementStateStrings =
     when (AppLanguageSettings.lockedDisplayLanguage) {

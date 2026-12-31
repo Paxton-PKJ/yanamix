@@ -112,7 +112,7 @@ private fun ServerReloginContent(
     onRelogin: () -> Unit,
 ) {
     MissingServerContent(
-        message = serverRequiresLoginText(serverName),
+        message = strings.serverRequiresLogin(serverName),
         actionLabel = strings.relogin,
         onOpenServerManagement = onRelogin,
     )

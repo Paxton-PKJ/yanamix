@@ -1,9 +1,6 @@
 package me.paxton.yanamix.feature.logviewer
 
 import androidx.compose.foundation.background
-import me.paxton.yanamix.ui.foundation.i18n.appPluralStringResource
-import yanamix.shared.ui.foundation.generated.resources.Res
-import yanamix.shared.ui.foundation.generated.resources.log_entry_count
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -384,7 +381,7 @@ private fun OperationCard(
 
                     // 条数紧跟在末尾流式排布，不用 weight 顶到行尾——FlowRow 折行后 weight 会让占位符
                     // 吃掉整行剩余宽度，把条数挤到独占一行。
-                    SubtleLabel(appPluralStringResource(Res.plurals.log_entry_count, node.entryCount, node.entryCount))
+                    SubtleLabel(localizedAppText("${node.entryCount} 条", "${node.entryCount} logs"))
                 }
             }
 
