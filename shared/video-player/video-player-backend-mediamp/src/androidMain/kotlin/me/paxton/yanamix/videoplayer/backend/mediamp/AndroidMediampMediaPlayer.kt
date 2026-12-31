@@ -18,6 +18,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +63,10 @@ import org.openani.mediamp.source.UriMediaData
  * Android MediaMP transport adapter. Constructed on Main; every subsequent native access is
  * confined to Main as well. The injected ExoPlayerMediampPlayerSurface owns the video output.
  * A load opens eagerly with playback intent, independently of surface marker notifications.
+ *
+ * Desktop-only optional interfaces (`PlayerScreenshotSupport`, `PlayerStatsOverlayVisibilitySupport`,
+ * and `VideoEnhancementSupport`) are intentionally omitted on Android and remain gated by
+ * [PlayerCapabilities] / runtime interface checks rather than stub implementations.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class AndroidMediampMediaPlayer(
@@ -94,6 +100,7 @@ internal class AndroidMediampMediaPlayer(
 
     private var session: Session? = null
     private val attachments = AndroidMediampAttachments<AnalyticsListener>()
+    private val bufferingTracker = AndroidMediampBufferingTracker()
     private var desiredPlaying = true
     private var downloadRate: Long? = null
     private var releaseResult: PlayerResult<Unit>? = null
@@ -347,6 +354,7 @@ internal class AndroidMediampMediaPlayer(
                     // Close the gate first so late callbacks never read the released player.
                     epoch.release()
                     eventDispatcher.endSession()
+                    bufferingTracker.reset()
                     emitBuffering()
                     delegate.close()
                 }
@@ -396,7 +404,20 @@ internal class AndroidMediampMediaPlayer(
             }
             launch(start = CoroutineStart.UNDISPATCHED) {
                 combine(delegate.currentPositionMillis, delegate.mediaProperties) { position, _ -> position }.collect {
-                    if (epoch.owns(active.epoch) && !epoch.loading) emitPosition(active.epoch)
+                    if (epoch.owns(active.epoch) && !epoch.loading) {
+                        emitPosition(active.epoch)
+                        emitBufferingIfChanged(active.epoch)
+                    }
+                }
+            }
+            // Refresh forward bufferedPosition on Main.immediate so timeline buffer progress
+            // advances smoothly even while paused (cancelled automatically on session detach).
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                while (currentCoroutineContext().isActive && epoch.owns(active.epoch)) {
+                    delay(ANDROID_BUFFER_POLL_INTERVAL_MILLIS)
+                    if (epoch.owns(active.epoch) && !epoch.loading) {
+                        emitBufferingIfChanged(active.epoch)
+                    }
                 }
             }
             delegate.features[MediampPlaybackSpeed.Key]?.let { feature ->
@@ -447,6 +468,7 @@ internal class AndroidMediampMediaPlayer(
         eventDispatcher.endSession()
         session = null
         downloadRate = null
+        bufferingTracker.reset()
         attachments.detach { native.removeAnalyticsListener(it) }
     }
 
@@ -482,16 +504,45 @@ internal class AndroidMediampMediaPlayer(
     private fun emitPosition(sessionEpoch: Long) =
         emitForSession(sessionEpoch, PlayerEvent.PositionChanged(position(delegate.currentPositionMillis.value)))
 
-    private fun emitBuffering(sessionEpoch: Long? = null, allowEndedSession: Boolean = false) {
-        val event = PlayerEvent.BufferingChanged(
-            PlayerBufferingState(
-                isBuffering = epoch.loading || (epoch.current != null && delegate.state.value.isBuffering),
-                // ExoPlayer's bufferedPosition is only a forward extent; it does not prove the
-                // public API's locally seekable ranges (evicted data must not be advertised).
-                cachedRanges = null,
-                downloadRateBytesPerSec = downloadRate,
-            ),
+    private fun currentBufferingState(
+        sessionEpoch: Long?,
+        allowEndedSession: Boolean,
+    ): PlayerBufferingState {
+        val isLoaded = !allowEndedSession &&
+            sessionEpoch != null &&
+            epoch.owns(sessionEpoch) &&
+            loaded()
+        val currentPos = if (isLoaded) native.currentPosition else C.TIME_UNSET
+        val bufferedPos = if (isLoaded) native.bufferedPosition else C.TIME_UNSET
+        return bufferingTracker.buildState(
+            isLoading = epoch.loading,
+            hasActiveEpoch = epoch.current != null,
+            isLoaded = isLoaded,
+            engineIsBuffering = epoch.current != null && delegate.state.value.isBuffering,
+            currentPositionMillis = currentPos,
+            bufferedPositionMillis = bufferedPos,
+            downloadRateBytesPerSec = downloadRate,
         )
+    }
+
+    private fun emitBuffering(sessionEpoch: Long? = null, allowEndedSession: Boolean = false) {
+        val state = currentBufferingState(sessionEpoch, allowEndedSession)
+        bufferingTracker.record(state)
+        dispatchBuffering(state, sessionEpoch, allowEndedSession)
+    }
+
+    private fun emitBufferingIfChanged(sessionEpoch: Long) {
+        val state = currentBufferingState(sessionEpoch, allowEndedSession = false)
+        val changed = bufferingTracker.takeIfChanged(state) ?: return
+        dispatchBuffering(changed, sessionEpoch, allowEndedSession = false)
+    }
+
+    private fun dispatchBuffering(
+        state: PlayerBufferingState,
+        sessionEpoch: Long?,
+        allowEndedSession: Boolean,
+    ) {
+        val event = PlayerEvent.BufferingChanged(state)
         when {
             sessionEpoch != null && allowEndedSession -> eventDispatcher.emitTerminalForSession(sessionEpoch, event)
             sessionEpoch != null -> emitForSession(sessionEpoch, event)
@@ -567,6 +618,9 @@ internal class AndroidMediampMediaPlayer(
 }
 
 private const val ANDROID_MEDIAMP_LOG_TAG = "YanamixMediamp"
+
+/** UI refresh cadence for forward bufferedPosition sampling on Main.immediate (matches desktop 1s cadence). */
+private const val ANDROID_BUFFER_POLL_INTERVAL_MILLIS = 1_000L
 
 private fun logAndroidMediampBackgroundError(message: String, cause: Throwable) {
     try {
