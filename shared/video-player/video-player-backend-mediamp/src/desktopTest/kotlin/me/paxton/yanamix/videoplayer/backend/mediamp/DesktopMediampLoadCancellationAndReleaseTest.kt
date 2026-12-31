@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
@@ -505,6 +506,44 @@ class DesktopMediampLoadCancellationAndReleaseTest {
                     fake.shutdown()
                 }
             }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun switchingEpisodesCannotAttributeAnInProgressPlayingEventToTheNextEpisode() = runBlocking {
+        val fake = FakeMediampPlayer()
+        val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+        val publishing = CompletableDeferred<Unit>()
+        val resumePublication = CountDownLatch(1)
+        try {
+            assertIs<PlayerResult.Success<Unit>>(player.load(sampleMedia("ep1", "s1"), null))
+            val firstEpoch = player.currentSessionSnapshot().sessionEpoch
+            // 同步订阅者让旧观察协程停在状态已写入、StateChanged 尚未入总线的位置。
+            val observer = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                player.state.first { state ->
+                    if (state != PlayerState.Playing) return@first false
+                    publishing.complete(Unit)
+                    resumePublication.await()
+                    true
+                }
+            }
+            fake.stateFlow.value = MediampState(MediaStatus.Ready, playWhenReady = true, isBuffering = false)
+            publishing.await()
+            val replacement = async(start = CoroutineStart.UNDISPATCHED) {
+                player.load(sampleMedia("ep2", "s2"), null)
+            }
+            assertTrue(player.isLoadInProgressForTest())
+            resumePublication.countDown()
+            observer.join()
+            assertIs<PlayerResult.Success<Unit>>(replacement.await())
+            val next = player.currentSessionSnapshot()
+            assertEquals(firstEpoch + 1, next.sessionEpoch)
+            assertEquals(PlayerState.Ready, player.state.value)
+            assertFalse(next.playingObserved, "第二集尚未起播，不能继承上一集的 Playing")
+        } finally {
+            resumePublication.countDown()
+            player.release()
+            fake.shutdown()
         }
     }
 

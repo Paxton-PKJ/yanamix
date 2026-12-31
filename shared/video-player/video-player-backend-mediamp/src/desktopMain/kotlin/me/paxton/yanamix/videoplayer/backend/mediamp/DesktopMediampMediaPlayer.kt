@@ -382,16 +382,13 @@ internal class DesktopMediampMediaPlayer(
             val openJob = Job(callerJob)
             val epochId = loadEpoch.begin(openJob)
             try {
-                // 会话边界：首载 / 换集 / 换清晰度都经本路径，故这一处即覆盖全部「新一次播放」。
-                // 放在最前面（transitionTo(Loading) 之前）：mpv 在 loadfile 早期就会发解析类日志，晚打点会把
-                // 它们记到上一次会话里。
-                logSink.beginSession(media.title ?: media.id)
-                eventBus.beginSession()
                 currentMedia = null
                 session = null
-                // 先取消并等待上一会话的全部观察协程与速率订阅，再清空速率并发出 Loading：
-                // 既防止旧会话观察协程在换集窗口内发出过期事件/状态，也保证旧速率不会跨过媒体边界。
+                // 旧观察协程可能已经通过代际检查，正在发布 StateChanged。等它退出后再切换
+                // 总线，避免把旧集的 Playing 计入新集快照。日志边界仍早于 Loading 和 loadfile。
                 cancelSessionObservers()
+                logSink.beginSession(media.title ?: media.id)
+                eventBus.beginSession()
                 // 新媒体＝全新的临时文件预算：mpv 在媒体关闭时删除缓存文件，上一集的用量不该拖累下一集。
                 // 若上一集触达上限关闭过落盘，这里需重新开启，否则整个会话只有第一集能用磁盘缓存。
                 if (diskCacheCutOff) {
@@ -980,8 +977,9 @@ internal class DesktopMediampMediaPlayer(
      */
     private suspend fun cancelSessionObservers() {
         val job = sessionObserversJob ?: return
-        sessionObserversJob = null
         job.cancelAndJoin()
+        // 等待被调用方取消时，下一条装载命令仍需等同一组观察协程退出。
+        sessionObserversJob = null
     }
 
     /**
