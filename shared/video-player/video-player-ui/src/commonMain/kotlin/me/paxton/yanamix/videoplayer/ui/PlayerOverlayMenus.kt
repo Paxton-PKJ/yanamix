@@ -40,6 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -131,7 +134,8 @@ private fun SourceMenuItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
             .padding(horizontal = spacingM, vertical = spacingS),
     ) {
         Text(
@@ -576,6 +580,7 @@ private fun PlayerMenuItem(
     YanamixDropdownMenuItem(
         text = text,
         subtitle = subtitle,
+        selected = selected,
         onClick = onClick,
         textColor = if (selected) {
             MaterialTheme.colorScheme.primary

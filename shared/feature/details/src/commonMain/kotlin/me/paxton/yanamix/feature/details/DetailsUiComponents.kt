@@ -25,8 +25,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.component.rememberNestedControlScale
@@ -34,6 +37,8 @@ import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 /**
  * 按当前主题明暗给出的中性前景基色（暗色主题白、亮色主题黑）。
@@ -63,6 +68,7 @@ internal fun DetailsCardCornerButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val scale = rememberNestedControlScale(interactionSource)
+    val loadingState = appStringResource(AppStrings.a11y_state_loading)
     var focusReturnRequest by remember { mutableStateOf(0L) }
     LaunchedEffect(focusReturnRequest) {
         if (focusReturnRequest > 0L) {
@@ -87,6 +93,7 @@ internal fun DetailsCardCornerButton(
             .hoverable(interactionSource, enabled = enabled && !loading)
             .clickable(
                 enabled = enabled && !loading,
+                role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
@@ -94,7 +101,12 @@ internal fun DetailsCardCornerButton(
                     focusReturnRequest++
                 },
             )
-            .semantics { this.contentDescription = contentDescription },
+            .semantics {
+                this.contentDescription = contentDescription
+                if (loading) {
+                    this.stateDescription = loadingState
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
@@ -121,6 +133,6 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
         text = text,
         style = MaterialTheme.typography.titleMedium,
         color = textColor,
-        modifier = modifier,
+        modifier = modifier.semantics { heading() },
     )
 }

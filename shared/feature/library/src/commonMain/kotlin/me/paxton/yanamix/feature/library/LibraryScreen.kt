@@ -73,6 +73,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -809,6 +810,7 @@ internal fun ServerBadge(
             modifier = Modifier
                 .weight(if (hasPartialFailure) 1.2f else 1f, fill = false)
                 .clickable(
+                    role = Role.Button,
                     onClick = onManageClick,
                     onClickLabel = strings.openManager,
                 )

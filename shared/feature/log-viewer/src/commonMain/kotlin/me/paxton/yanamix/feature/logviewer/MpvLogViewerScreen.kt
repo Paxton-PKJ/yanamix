@@ -46,6 +46,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -318,8 +321,21 @@ private fun MpvSessionCard(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val expandedState = appStringResource(
+                if (expanded) AppStrings.a11y_state_expanded else AppStrings.a11y_state_collapsed,
+            )
+            val toggleActionLabel = appStringResource(
+                if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
+            )
             Column(
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = toggleActionLabel,
+                        onClick = onToggle,
+                    )
+                    .semantics { stateDescription = expandedState },
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
@@ -333,9 +349,7 @@ private fun MpvSessionCard(
                         } else {
                             Icons.AutoMirrored.Filled.KeyboardArrowRight
                         },
-                        contentDescription = appStringResource(
-                            if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
-                        ),
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -420,8 +434,21 @@ private fun MpvModuleCard(
             modifier = Modifier.fillMaxWidth().padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val expandedState = appStringResource(
+                if (expanded) AppStrings.a11y_state_expanded else AppStrings.a11y_state_collapsed,
+            )
+            val toggleActionLabel = appStringResource(
+                if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
+            )
             Row(
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = toggleActionLabel,
+                        onClick = onToggle,
+                    )
+                    .semantics { stateDescription = expandedState },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -431,9 +458,7 @@ private fun MpvModuleCard(
                     } else {
                         Icons.AutoMirrored.Filled.KeyboardArrowRight
                     },
-                    contentDescription = appStringResource(
-                        if (expanded) AppStrings.log_viewer_collapse else AppStrings.log_viewer_expand,
-                    ),
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )

@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.Image
@@ -327,6 +328,7 @@ private fun DetailsContent(
                 label = "detailsOverview",
             ) { overview ->
                 if (overview != null) {
+                    val expandOverviewLabel = appStringResource(AppStrings.a11y_details_overview_expand)
                     Column(modifier = horizontal) {
                         Spacer(Modifier.height(spacingM))
                         Text(
@@ -337,7 +339,12 @@ private fun DetailsContent(
                             color = rememberDetailsHeroContentColor(emphasized = false),
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 600.dp).clickable { showOverviewSheet = true },
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = expandOverviewLabel,
+                                ) { showOverviewSheet = true },
                         )
                     }
                 }

@@ -980,4 +980,16 @@
     <string name="mpv_discard_changes">放棄</string>
     <string name="danmaku_source_changed">彈幕來源目標已變更，無法儲存本次修改</string>
     <string name="danmaku_source_not_saved">彈幕來源尚未儲存或已被刪除</string>
+    <string name="a11y_state_expanded">已展開</string>
+    <string name="a11y_state_collapsed">已折疊</string>
+    <string name="a11y_state_loading">正在載入</string>
+    <string name="a11y_state_value_expanded">%1$s，已展開</string>
+    <string name="a11y_state_value_collapsed">%1$s，已折疊</string>
+    <string name="a11y_open_external_link">在外部瀏覽器中開啟 %1$s</string>
+    <string name="a11y_details_overview_expand">檢視完整簡介</string>
+    <string name="a11y_episode_jump_dismiss">關閉選集跳轉選擇器</string>
+    <string name="a11y_player_episodes_dismiss">關閉選集清單</string>
+    <string name="a11y_player_timeline_label">播放進度</string>
+    <string name="a11y_player_timeline_state">%1$s / %2$s</string>
+    <string name="mpv_options_editor_label">mpv 參數</string>
 </resources>

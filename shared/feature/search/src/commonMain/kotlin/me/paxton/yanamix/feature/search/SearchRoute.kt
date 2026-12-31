@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -48,6 +50,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -248,6 +254,8 @@ private fun SearchScopeButton(
     YanamixActionSurface(
         onClick = onClick,
         contentDescription = title,
+        selected = selected,
+        toggleableState = ToggleableState(selected),
         shape = RoundedCornerShape(100.dp),
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
@@ -883,7 +891,14 @@ private fun FavoriteOnlyRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = spacingL, vertical = spacingS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -891,7 +906,7 @@ private fun FavoriteOnlyRow(
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.weight(1f),
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -903,21 +918,31 @@ private fun SortSheet(
     onSortChange: (SearchSortOption, SearchSortDirection) -> Unit,
 ) {
     SheetContent(title = strings.sort) {
-        SearchSortOption.entries.forEach { option ->
-            YanamixSelectionRow(
-                title = strings.sortLabel(option),
-                selected = option == sortOption,
-                onClick = { onSortChange(option, sortDirection) },
-            )
+        Column(
+            modifier = Modifier.selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            SearchSortOption.entries.forEach { option ->
+                YanamixSelectionRow(
+                    title = strings.sortLabel(option),
+                    selected = option == sortOption,
+                    onClick = { onSortChange(option, sortDirection) },
+                )
+            }
         }
         SheetSectionTitle(strings.sortDirection)
-        SearchSortDirection.entries.forEach { direction ->
-            YanamixSelectionRow(
-                title = strings.directionLabel(direction),
-                selected = direction == sortDirection,
-                enabled = sortOption != SearchSortOption.Relevance && sortOption != SearchSortOption.Playback,
-                onClick = { onSortChange(sortOption, direction) },
-            )
+        Column(
+            modifier = Modifier.selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            SearchSortDirection.entries.forEach { direction ->
+                YanamixSelectionRow(
+                    title = strings.directionLabel(direction),
+                    selected = direction == sortDirection,
+                    enabled = sortOption != SearchSortOption.Relevance && sortOption != SearchSortOption.Playback,
+                    onClick = { onSortChange(sortOption, direction) },
+                )
+            }
         }
         Spacer(modifier = Modifier.height(spacingL))
     }
@@ -932,7 +957,9 @@ private fun SheetContent(
         Text(
             text = title,
             style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+            modifier = Modifier
+                .padding(horizontal = spacingL, vertical = spacingS)
+                .semantics { heading() },
         )
         content()
     }
@@ -943,7 +970,9 @@ private fun SheetSectionTitle(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.titleSmall,
-        modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+        modifier = Modifier
+            .padding(horizontal = spacingL, vertical = spacingS)
+            .semantics { heading() },
     )
 }
 

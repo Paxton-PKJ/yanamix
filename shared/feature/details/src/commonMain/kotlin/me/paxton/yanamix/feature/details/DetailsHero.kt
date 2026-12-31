@@ -39,6 +39,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -238,7 +241,8 @@ internal fun DetailsHeroBackdrop(
                         contentDescription = detail.title,
                         modifier = Modifier
                             .heightIn(min = 56.dp, max = logoMaxHeight)
-                            .widthIn(max = logoMaxWidth),
+                            .widthIn(max = logoMaxWidth)
+                            .semantics { heading() },
                         contentScale = ContentScale.Fit,
                         loadingContent = { DetailsLogoText(detail.title) },
                         errorContent = { DetailsLogoText(detail.title) },
@@ -277,6 +281,7 @@ private fun DetailsLogoText(title: String) {
         style = MaterialTheme.typography.headlineMedium,
         color = textColor,
         fontWeight = FontWeight.Bold,
+        modifier = Modifier.semantics { heading() },
     )
 }
 
@@ -454,6 +459,7 @@ private fun DetailsGenreLabel(
             .padding(horizontal = spacingXS, vertical = 2.dp)
             .hoverable(interactionSource)
             .clickable(
+                role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,

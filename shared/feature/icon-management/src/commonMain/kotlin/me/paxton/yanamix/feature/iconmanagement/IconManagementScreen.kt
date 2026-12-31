@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -49,6 +50,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.icon.IconPack
@@ -468,7 +470,10 @@ private fun IconPackTabStrip(
     // 只保留底部 1dp 分隔线作为标签条与内容区的边界。
     Column(modifier = modifier.fillMaxWidth().testTag(IconPackTabStripTestTag)) {
         LazyRow(
-            modifier = Modifier.fillMaxWidth().height(IconPackTabHeight + IconPackTabShadowRoom),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IconPackTabHeight + IconPackTabShadowRoom)
+                .selectableGroup(),
             state = lazyListState,
             // LazyRow 会裁掉超出自身边界的绘制。标签若紧贴标签条边界，首/末标签的抬升阴影就会被裁掉，
             // 故左右与上方各留出阴影余量；底部不留：标签本就贴着标签条底边与内容区相接，不应向下投影。
@@ -566,9 +571,17 @@ private fun IconPackTab(
             .width(220.dp)
             .height(IconPackTabHeight),
     ) {
+        val updatingStateDescription = if (updating) {
+            appStringResource(AppStrings.a11y_state_loading)
+        } else {
+            null
+        }
         YanamixActionSurface(
             onClick = onSelectPack,
             modifier = Modifier.fillMaxSize(),
+            role = Role.Tab,
+            selected = selected,
+            stateDescription = updatingStateDescription,
             shape = tabShape,
             color = tabColor,
             contentColor = contentColor,

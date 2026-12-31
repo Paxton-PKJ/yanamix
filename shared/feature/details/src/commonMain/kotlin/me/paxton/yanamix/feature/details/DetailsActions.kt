@@ -38,6 +38,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
@@ -305,13 +309,19 @@ internal fun PlayButton(
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(percent = 50)
+    val loadingLabel = appStringResource(AppStrings.a11y_state_loading)
     Box(
         modifier = modifier
             .heightIn(min = buttonMinHeight)
             .clip(shape)
             .background(MaterialTheme.colorScheme.primary)
             .alpha(if (button.enabled) 1f else 0.38f)
-            .clickable(enabled = button.enabled, onClick = onClick),
+            .clickable(enabled = button.enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                if (button.resolving) {
+                    contentDescription = loadingLabel
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         // 进度填充：按 position/duration 百分比，duration 缺失则不填；与外层共享胶囊裁剪。
@@ -347,7 +357,8 @@ internal fun PlayButton(
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             modifier = Modifier
                 .matchParentSize()
-                .clipToProgressSide(animatedFraction, filled = true),
+                .clipToProgressSide(animatedFraction, filled = true)
+                .clearAndSetSemantics {},
         )
     }
 }

@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -38,6 +40,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -58,6 +63,8 @@ fun YanamixListItem(
     onClick: (() -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
+    role: Role = Role.Button,
+    stateDescription: String? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
@@ -92,7 +99,9 @@ fun YanamixListItem(
             onClick = onClick,
             modifier = modifier.fillMaxWidth(),
             enabled = enabled,
+            role = role,
             contentDescription = title,
+            stateDescription = stateDescription,
             color = containerColor,
             contentColor = contentColor,
             contentPadding = contentPadding,
@@ -117,6 +126,8 @@ fun YanamixSettingsRow(
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
+    role: Role = Role.Button,
+    stateDescription: String? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
@@ -127,6 +138,8 @@ fun YanamixSettingsRow(
         enabled = enabled,
         onClick = onClick,
         trailingContent = trailingContent,
+        role = role,
+        stateDescription = stateDescription,
         containerColor = containerColor,
         contentColor = contentColor,
         contentPadding = contentPadding,
@@ -146,23 +159,41 @@ fun YanamixSwitchRow(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
-    YanamixSettingsRow(
-        title = title,
-        summary = summary,
-        enabled = enabled,
-        onClick = { onCheckedChange(!checked) },
-        trailingContent = {
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
+    YanamixSurfaceContainer(
+        modifier = modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
                 enabled = enabled,
-            )
-        },
-        containerColor = containerColor,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            ),
+        color = containerColor,
         contentColor = contentColor,
         contentPadding = contentPadding,
-        modifier = modifier,
-    )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.bodyLarge)
+                if (summary != null) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled,
+            )
+        }
+    }
 }
 
 @Composable
@@ -177,12 +208,15 @@ fun YanamixCheckboxRow(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
-    YanamixActionSurface(
-        onClick = { onCheckedChange(!checked) },
-        modifier = modifier.fillMaxWidth(),
-        enabled = enabled,
-        role = Role.Checkbox,
-        contentDescription = title,
+    YanamixSurfaceContainer(
+        modifier = modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            ),
         color = containerColor,
         contentColor = contentColor,
         contentPadding = contentPadding,
@@ -220,12 +254,15 @@ fun YanamixSelectionRow(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
-    YanamixActionSurface(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
-        enabled = enabled,
-        role = Role.RadioButton,
-        contentDescription = title,
+    YanamixSurfaceContainer(
+        modifier = modifier
+            .fillMaxWidth()
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
         color = containerColor,
         contentColor = contentColor,
         contentPadding = contentPadding,
@@ -361,6 +398,7 @@ fun YanamixSliderRow(
                 }
                 if (editable && displayValue != null && displayToValue != null) {
                     SliderValueField(
+                        label = title,
                         text = editText,
                         suffix = displaySuffix,
                         enabled = enabled,
@@ -392,6 +430,11 @@ fun YanamixSliderRow(
                     )
                 }
             }
+            val sliderValueDescription = if (editable && displayValue != null) {
+                "${displayValue(sliderPosition)}$displaySuffix"
+            } else {
+                valueLabel
+            }
             Slider(
                 value = sliderPosition,
                 onValueChange = { newPos ->
@@ -407,7 +450,15 @@ fun YanamixSliderRow(
                         onValueChange(newPos)
                     }
                 },
-                modifier = Modifier.fillMaxWidth().padding(top = spacingS),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = spacingS)
+                    .semantics {
+                        contentDescription = title
+                        if (sliderValueDescription != null) {
+                            stateDescription = sliderValueDescription
+                        }
+                    },
                 enabled = enabled,
                 valueRange = valueRange,
                 steps = steps,
@@ -427,6 +478,7 @@ fun YanamixSliderRow(
 // 用 TextFieldValue 承载文本 + 选区：获得焦点时默认全选，使点击输入直接覆盖旧值（需求）。
 @Composable
 private fun SliderValueField(
+    label: String,
     text: String,
     suffix: String,
     enabled: Boolean,
@@ -434,6 +486,7 @@ private fun SliderValueField(
     onFocusChange: (Boolean) -> Unit,
     onImeDone: () -> Unit,
 ) {
+    val fieldDescription = if (suffix.isNotEmpty()) "$label ($suffix)" else label
     // 本地 TextFieldValue 持有选区；文本本身仍以外部 [text] 为准（外部变化时同步，光标置于末尾）。
     var fieldValue by remember { mutableStateOf(TextFieldValue(text)) }
     if (fieldValue.text != text) {
@@ -479,7 +532,8 @@ private fun SliderValueField(
                         justFocused = false
                     }
                     onFocusChange(focusState.isFocused)
-                },
+                }
+                .semantics { contentDescription = fieldDescription },
         )
         if (suffix.isNotEmpty()) {
             Text(

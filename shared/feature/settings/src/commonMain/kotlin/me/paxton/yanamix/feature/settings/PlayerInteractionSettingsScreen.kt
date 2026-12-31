@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -15,6 +16,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import kotlin.math.roundToInt
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.ui.adaptive.InputProfile
@@ -213,6 +218,12 @@ private fun InteractionToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -220,7 +231,7 @@ private fun InteractionToggleRow(
             Text(text = title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
             Text(text = summary, style = MaterialTheme.typography.bodySmall, color = summaryColor)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -241,6 +252,8 @@ private fun InteractionMultiplierRow(
     } else {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
     }
+    val sliderLabel = appStringResource(AppStrings.interaction_speed_up_rate)
+    val formattedValue = formatMultiplier(multiplier)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -252,12 +265,12 @@ private fun InteractionMultiplierRow(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = appStringResource(AppStrings.interaction_speed_up_rate),
+                text = sliderLabel,
                 style = MaterialTheme.typography.bodyLarge,
                 color = labelColor,
             )
             Text(
-                text = formatMultiplier(multiplier),
+                text = formattedValue,
                 style = MaterialTheme.typography.bodyLarge,
                 color = valueColor,
             )
@@ -268,6 +281,10 @@ private fun InteractionMultiplierRow(
             valueRange = MIN_MULTIPLIER..MAX_MULTIPLIER,
             steps = MULTIPLIER_STEPS,
             enabled = enabled,
+            modifier = Modifier.semantics {
+                contentDescription = sliderLabel
+                stateDescription = formattedValue
+            },
         )
     }
 }

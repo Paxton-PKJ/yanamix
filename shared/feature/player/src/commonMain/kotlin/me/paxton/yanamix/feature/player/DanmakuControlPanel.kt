@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -63,6 +64,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -157,7 +164,10 @@ internal fun DanmakuControlPanel(
                 text = appStringResource(AppStrings.player_danmaku_settings_title),
                 style = MaterialTheme.typography.headlineLarge,
                 color = Color.White,
-                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, bottom = 2.dp)
+                    .semantics { heading() },
             )
         }
 
@@ -394,7 +404,7 @@ private fun GroupCard(
                             text = title,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).semantics { heading() },
                         )
                         if (titleActionContentDescription != null && onTitleAction != null) {
                             YanamixIconButton(
@@ -596,6 +606,7 @@ private fun SliderRowContent(
     onValueChangeFinished: (() -> Unit)?,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
+        val formattedValue = valueFormat(value)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -606,7 +617,7 @@ private fun SliderRowContent(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = valueFormat(value),
+                text = formattedValue,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -620,6 +631,10 @@ private fun SliderRowContent(
             onValueChange = onValueChange,
             valueRange = valueRange,
             onValueChangeFinished = onValueChangeFinished,
+            modifier = Modifier.semantics {
+                contentDescription = label
+                stateDescription = formattedValue
+            },
         )
     }
 }
@@ -646,11 +661,16 @@ private fun FontSelectorRow(
     // 选中项显示名：命中已导入字体取其 family 名，否则（null 或已被删除）显示「默认」。
     val selectedName = fonts.find { it.id == selectedFontId }?.displayName
         ?: appStringResource(AppStrings.player_danmaku_font_default)
+    val dropdownState = appStringResource(
+        if (expanded) AppStrings.a11y_state_value_expanded else AppStrings.a11y_state_value_collapsed,
+        selectedName,
+    )
     Box {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = true }
+                .clickable(role = Role.DropdownList) { expanded = true }
+                .semantics { stateDescription = dropdownState }
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -673,6 +693,7 @@ private fun FontSelectorRow(
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text(appStringResource(AppStrings.player_danmaku_font_default)) },
+                modifier = Modifier.semantics { selected = selectedFontId == null },
                 onClick = {
                     onSelect(null)
                     expanded = false
@@ -681,6 +702,7 @@ private fun FontSelectorRow(
             fonts.forEach { font ->
                 DropdownMenuItem(
                     text = { Text(font.displayName) },
+                    modifier = Modifier.semantics { selected = selectedFontId == font.id },
                     onClick = {
                         onSelect(font.id)
                         expanded = false
@@ -697,18 +719,20 @@ private fun OffsetRow(
     onOffsetChange: (Long) -> Unit,
 ) {
     val offsetSeconds = offsetMs / 1000.0
+    val offsetLabel = appStringResource(AppStrings.player_danmaku_offset)
+    val formattedOffset = "${LocaleFormatters.formatDecimal(offsetSeconds, fractionDigits = 1)}s"
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = appStringResource(AppStrings.player_danmaku_offset),
+                text = offsetLabel,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${LocaleFormatters.formatDecimal(offsetSeconds, fractionDigits = 1)}s",
+                text = formattedOffset,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -734,7 +758,12 @@ private fun OffsetRow(
                 value = offsetMs.toFloat(),
                 onValueChange = { onOffsetChange(it.toLong()) },
                 valueRange = OFFSET_MIN_MS.toFloat()..OFFSET_MAX_MS.toFloat(),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics {
+                        contentDescription = offsetLabel
+                        stateDescription = formattedOffset
+                    },
             )
             YanamixIconButton(
                 onClick = { onOffsetChange((offsetMs + OFFSET_STEP_MS).coerceAtMost(OFFSET_MAX_MS)) },
@@ -1336,7 +1365,7 @@ private fun AddFilterDialog(
                         Text(
                             text = appStringResource(AppStrings.player_danmaku_add_filter),
                             style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).semantics { heading() },
                         )
                         YanamixIconButton(
                             onClick = onDismiss,
@@ -1352,7 +1381,13 @@ private fun AddFilterDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = isRegex,
+                                role = Role.Switch,
+                                onValueChange = { isRegex = it },
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -1362,7 +1397,7 @@ private fun AddFilterDialog(
                         )
                         androidx.compose.material3.Switch(
                             checked = isRegex,
-                            onCheckedChange = { isRegex = it },
+                            onCheckedChange = null,
                         )
                     }
                     // 校验提示：正则非法 / 重复。二者互斥优先提示正则非法（重复只在合法模式下才有意义）。
