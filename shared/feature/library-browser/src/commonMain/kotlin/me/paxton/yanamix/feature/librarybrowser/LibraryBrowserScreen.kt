@@ -83,6 +83,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
 import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.toMediaItemFilterOptions
+import me.paxton.yanamix.ui.foundation.component.yanamixFocusRing
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.media.episodeCountIfSeriesOrSeason
 import me.paxton.yanamix.ui.foundation.media.imageUrl
@@ -351,25 +352,31 @@ private fun LibraryBrowserTabRow(
 }
 
 @Composable
-private fun LibraryBrowserTabLabel(
+internal fun LibraryBrowserTabLabel(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
-    val highlighted = isHovered || isFocused || isPressed
+    val highlighted = isHovered || isPressed
     val shape = RoundedCornerShape(spacingXS)
     val plate = when {
         highlighted -> MaterialTheme.colorScheme.cardHighlightShadow
         else -> Color.Transparent
     }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
             .background(plate, shape)
+            .yanamixFocusRing(
+                focused = isFocused,
+                shape = shape,
+                inset = true,
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
