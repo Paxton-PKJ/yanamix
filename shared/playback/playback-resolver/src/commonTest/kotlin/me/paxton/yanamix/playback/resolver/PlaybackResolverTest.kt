@@ -2,6 +2,7 @@ package me.paxton.yanamix.playback.resolver
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.datasource.api.DatasourceSubtitleTrack
@@ -298,5 +299,51 @@ class PlaybackResolverTest {
         val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
         // "eng" matches audio-2; subtitle has no eng so falls back to default-marked (none) → null.
         assertEquals("audio-2", source.selectedTracks.audioTrackId)
+    }
+
+    @Test
+    fun rejectsMalformedRequiredHttpHeadersWithoutLeakingValues() {
+        val secret = "resolver-secret-token"
+        val malformedCases = listOf(
+            mapOf("X-Test" to "$secret\r\nX-Injected: marker"),
+            mapOf("X-Test" to "$secret\rX-Injected: marker"),
+            mapOf("X-Test" to "$secret\nX-Injected: marker"),
+            mapOf("X-Null" to "$secret\u0000after"),
+            mapOf("X-Ctrl" to "$secret\u001Fctrl"),
+            mapOf("Bad:Name" to secret),
+            mapOf("Bad:Name\r\nX-Name-Injected" to secret),
+            mapOf("" to secret),
+        )
+
+        for (headers in malformedCases) {
+            val result = resolver.resolve(
+                playback = datasourcePlaybackFixture(
+                    sources = listOf(directPlaybackSourceFixture(requiredHttpHeaders = headers)),
+                ),
+                capabilities = fakePlayerCapabilities(),
+            )
+            val failure = assertIs<DomainResult.Failure>(result)
+            val error = assertIs<PlaybackError.ResolverFailure>(failure.error)
+            assertFalse(error.message.contains(secret), "Raw header value must not appear in failure message")
+            assertFalse(error.message.contains("X-Injected"))
+            assertFalse(error.message.contains("X-Name-Injected"))
+        }
+    }
+
+    @Test
+    fun preservesValidCustomRfc9110HeadersIncludingCommas() {
+        val headers = mapOf(
+            "X-Reverse-Proxy_Auth" to "token-1, token-2",
+            "User-Agent" to "Yanamix/1.0 (Linux; Android 14)",
+        )
+        val result = resolver.resolve(
+            playback = datasourcePlaybackFixture(
+                sources = listOf(directPlaybackSourceFixture(requiredHttpHeaders = headers)),
+            ),
+            capabilities = fakePlayerCapabilities(),
+        )
+
+        val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
+        assertEquals(headers, source.requiredHttpHeaders)
     }
 }

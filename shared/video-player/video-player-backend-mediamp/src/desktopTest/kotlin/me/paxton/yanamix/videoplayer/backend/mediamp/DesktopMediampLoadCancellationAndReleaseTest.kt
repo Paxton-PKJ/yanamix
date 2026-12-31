@@ -860,6 +860,74 @@ class DesktopMediampLoadCancellationAndReleaseTest {
         }
     }
 
+    @Test(timeout = 30_000)
+    fun loadAndSelectSourceRejectInvalidHttpHeadersBeforeSetMediaData() {
+        runBlocking {
+            val fake = FakeMediampPlayer()
+            val setMediaDataCalls = AtomicInteger(0)
+            fake.onSetMediaData = { _, _, _ ->
+                setMediaDataCalls.incrementAndGet()
+            }
+            val player = DesktopMediampMediaPlayer(fake, mediampWindowsCapabilities())
+            try {
+                val secret = "desktop-player-secret-token"
+                val invalidMedia = PlayerMedia(
+                    id = "ep-bad",
+                    title = "ep-bad",
+                    duration = 60.seconds,
+                    sources = listOf(
+                        PlayerMediaSource(
+                            id = "s-bad",
+                            uri = "https://example.test/bad.mkv",
+                            requiredHttpHeaders = mapOf("X-Comma" to "$secret,X-Injected: 1"),
+                        ),
+                    ),
+                )
+                val loadResult = player.load(invalidMedia, null)
+                val loadError = assertIs<PlayerError.MediaLoadFailed>(
+                    assertIs<PlayerResult.Failure>(loadResult).error,
+                )
+                assertEquals(0, setMediaDataCalls.get(), "setMediaData must never be called for invalid headers")
+                assertFalse(loadError.message.contains(secret))
+                assertFalse(loadError.cause.orEmpty().contains(secret))
+
+                val validThenBadSourceMedia = PlayerMedia(
+                    id = "ep-mixed",
+                    title = "ep-mixed",
+                    duration = 60.seconds,
+                    sources = listOf(
+                        PlayerMediaSource(
+                            id = "s-good",
+                            uri = "https://example.test/good.mkv",
+                            requiredHttpHeaders = mapOf(
+                                "User-Agent" to "Yanamix/1.0, Desktop",
+                                "X-Emby-Token" to "clean-token",
+                            ),
+                        ),
+                        PlayerMediaSource(
+                            id = "s-crlf",
+                            uri = "https://example.test/crlf.mkv",
+                            requiredHttpHeaders = mapOf("X-Test" to "$secret\r\nX-Injected: 1"),
+                        ),
+                    ),
+                )
+                assertIs<PlayerResult.Success<Unit>>(player.load(validThenBadSourceMedia, null))
+                assertEquals(1, setMediaDataCalls.get())
+
+                val switchResult = player.selectSource("s-crlf")
+                val switchError = assertIs<PlayerError.MediaLoadFailed>(
+                    assertIs<PlayerResult.Failure>(switchResult).error,
+                )
+                assertEquals(1, setMediaDataCalls.get(), "selectSource must not call setMediaData for invalid headers")
+                assertFalse(switchError.message.contains(secret))
+                assertFalse(switchError.cause.orEmpty().contains(secret))
+            } finally {
+                player.release()
+                fake.shutdown()
+            }
+        }
+    }
+
     private fun sampleMedia(id: String, sourceId: String): PlayerMedia = PlayerMedia(
         id = id,
         title = id,
