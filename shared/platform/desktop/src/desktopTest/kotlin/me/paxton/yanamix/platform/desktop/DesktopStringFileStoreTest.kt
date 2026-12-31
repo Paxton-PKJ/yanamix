@@ -1,10 +1,16 @@
 package me.paxton.yanamix.platform.desktop
 
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -12,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import me.paxton.yanamix.platform.api.file.AtomicFileWriter
 import me.paxton.yanamix.platform.api.storage.CachingTokenStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import org.koin.core.annotation.KoinInternalApi
@@ -72,6 +79,117 @@ class DesktopStringFileStoreTest {
         val reloaded = DesktopStringFileStore(file)
         assertEquals("v1-updated", reloaded.read("k1"))
         assertNull(reloaded.read("k2"))
+    }
+
+    @Test
+    fun injectedTempWriteFailureLeavesPriorSettingsIntactAndRemovesTempFile() = runBlocking {
+        val dir = createTempDirectory("yanamix-string-store-write-fail").toFile()
+        try {
+            val file = File(dir, "settings.properties")
+            val shouldFail = AtomicBoolean(false)
+            val createdTemps = mutableListOf<Path>()
+            val writer = AtomicFileWriter(
+                createTempFile = { parentDir, prefix, suffix ->
+                    Files.createTempFile(parentDir, prefix, suffix).also(createdTemps::add)
+                },
+                writeAndSync = { tempPath, write ->
+                    if (shouldFail.get()) {
+                        Files.writeString(tempPath, "partial-corrupted=tru")
+                        throw IOException("Simulated temp-file write failure")
+                    }
+                    AtomicFileWriter.Default.let {
+                        Files.newOutputStream(tempPath).use(write)
+                    }
+                },
+            )
+            val store = DesktopStringFileStore(file, writer)
+            store.write("emby.servers", """{"servers":[{"id":"s1"}]}""")
+            store.write("theme.mode", "dark")
+
+            shouldFail.set(true)
+            assertFailsWith<IOException> {
+                store.write("theme.mode", "light")
+            }
+
+            // In-memory snapshot remains unchanged after failed write.
+            assertEquals("dark", store.read("theme.mode"))
+            assertEquals("""{"servers":[{"id":"s1"}]}""", store.read("emby.servers"))
+
+            // On-disk settings.properties remains intact and no temp files are left behind.
+            val reloaded = DesktopStringFileStore(file)
+            assertEquals("dark", reloaded.read("theme.mode"))
+            assertEquals("""{"servers":[{"id":"s1"}]}""", reloaded.read("emby.servers"))
+            assertTrue(createdTemps.all { !Files.exists(it) }, "Leftover temp files must be deleted")
+            assertEquals(listOf("settings.properties"), dir.list()?.toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun injectedMoveFailureLeavesPriorSettingsIntactAndRemovesTempFile() = runBlocking {
+        val dir = createTempDirectory("yanamix-string-store-move-fail").toFile()
+        try {
+            val file = File(dir, "settings.properties")
+            val shouldFailMove = AtomicBoolean(false)
+            val createdTemps = mutableListOf<Path>()
+            val writer = AtomicFileWriter(
+                createTempFile = { parentDir, prefix, suffix ->
+                    Files.createTempFile(parentDir, prefix, suffix).also(createdTemps::add)
+                },
+                moveFile = { source, target, options ->
+                    if (shouldFailMove.get()) {
+                        throw IOException("Simulated atomic move failure")
+                    }
+                    Files.move(source, target, *options)
+                },
+                isWindows = false,
+            )
+            val store = DesktopStringFileStore(file, writer)
+            store.write("emby.servers", """{"servers":[{"id":"s1"}]}""")
+
+            shouldFailMove.set(true)
+            assertFailsWith<IOException> {
+                store.write("emby.servers", """{"servers":[{"id":"s2"}]}""")
+            }
+
+            assertEquals("""{"servers":[{"id":"s1"}]}""", store.read("emby.servers"))
+            val reloaded = DesktopStringFileStore(file)
+            assertEquals("""{"servers":[{"id":"s1"}]}""", reloaded.read("emby.servers"))
+            assertTrue(createdTemps.all { !Files.exists(it) }, "Leftover temp files must be deleted")
+            assertEquals(listOf("settings.properties"), dir.list()?.toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun desktopSettingsStoreReadBooleanReturnsNullForMalformedOrTruncatedValues() = runBlocking {
+        val dir = createTempDirectory("yanamix-settings-boolean").toFile()
+        try {
+            val file = File(dir, "settings.properties")
+            file.writeText(
+                """
+                valid.true=true
+                valid.false=false
+                truncated=tru
+                empty=
+                invalid.word=yes
+                invalid.number=1
+                """.trimIndent(),
+            )
+            val settingsStore = DesktopSettingsStore(file, AtomicFileWriter.Default)
+
+            assertEquals(true, settingsStore.readBoolean("valid.true"))
+            assertEquals(false, settingsStore.readBoolean("valid.false"))
+            assertNull(settingsStore.readBoolean("truncated"))
+            assertNull(settingsStore.readBoolean("empty"))
+            assertNull(settingsStore.readBoolean("invalid.word"))
+            assertNull(settingsStore.readBoolean("invalid.number"))
+            assertNull(settingsStore.readBoolean("missing"))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @OptIn(KoinInternalApi::class)
