@@ -1,10 +1,10 @@
 package me.paxton.yanamix.data.player
 
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
@@ -14,25 +14,36 @@ import org.koin.dsl.module
 class RealPlayerEngineSettingsRepository(
     private val settingsStore: SettingsStore,
 ) : PlayerEngineSettingsRepository {
-    private val writes = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    // 版本信号保留最新写入，每个观察者串行读取：慢的初始读取不能迟到覆盖新值。
+    private val settingsWrites = MutableStateFlow(0L)
+    private val writes = Mutex()
 
-    override suspend fun getSettings(): PlayerEngineSettings = PlayerEngineSettings(
+    private suspend fun readSettings(): PlayerEngineSettings = PlayerEngineSettings(
         videoEnhancementMode = settingsStore.readString(KEY_ENHANCEMENT)
             ?.let { value -> VideoEnhancementMode.entries.firstOrNull { it.name == value } }
             ?: VideoEnhancementMode.Off,
         mpvOptionsText = settingsStore.readString(KEY_MPV_OPTIONS).orEmpty(),
     )
 
-    override suspend fun setSettings(settings: PlayerEngineSettings) {
-        settingsStore.writeString(KEY_ENHANCEMENT, settings.videoEnhancementMode.name)
-        settingsStore.writeString(KEY_MPV_OPTIONS, settings.mpvOptionsText)
-        writes.tryEmit(Unit)
+    override suspend fun getSettings(): PlayerEngineSettings = readSettings()
+
+    override suspend fun setSettings(settings: PlayerEngineSettings) = writes.withLock {
+        writeSettings(settings)
     }
 
-    override fun observeSettings(): Flow<PlayerEngineSettings> = merge(
-        flow { emit(getSettings()) },
-        writes.map { getSettings() },
-    )
+    override suspend fun updateSettings(
+        transform: (PlayerEngineSettings) -> PlayerEngineSettings,
+    ): PlayerEngineSettings = writes.withLock {
+        transform(readSettings()).also { writeSettings(it) }
+    }
+
+    private suspend fun writeSettings(settings: PlayerEngineSettings) {
+        settingsStore.writeString(KEY_ENHANCEMENT, settings.videoEnhancementMode.name)
+        settingsStore.writeString(KEY_MPV_OPTIONS, settings.mpvOptionsText)
+        settingsWrites.value += 1L
+    }
+
+    override fun observeSettings(): Flow<PlayerEngineSettings> = settingsWrites.map { getSettings() }
 
     private companion object {
         const val KEY_ENHANCEMENT = "player.video_enhancement"
