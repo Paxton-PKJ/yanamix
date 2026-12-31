@@ -63,7 +63,7 @@ fun desktopPlatformModule(): Module = module {
 	single { CachingTokenStore(DesktopTokenStore(get())) }.onClose { it?.close() } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
-	single { DesktopSystemAppearanceProvider() }.onClose { it?.close() } bind SystemAppearanceProvider::class
+	single { DesktopSystemAppearanceProvider(logger = get()) }.onClose { it?.close() } bind SystemAppearanceProvider::class
 	single { DesktopNetworkMonitor(logger = get()) }.onClose { it?.close() } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
 	// 日志跨进程存活（ADR-0068「一条阶段间依赖」）：内存段容量沿用原先的 2000，另落盘到 logs 目录。
