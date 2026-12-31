@@ -73,7 +73,7 @@ internal fun parseStrictHttpOrigin(rawUrl: String): EmbyHttpOrigin? {
     return EmbyHttpOrigin(scheme = scheme, host = host, effectivePort = port)
 }
 
-internal fun sanitizeEmbyHttpHeaders(
+internal fun scopeEmbySensitiveHeaders(
     headers: Map<String, String>,
     targetUrl: String,
     allowedOriginUrl: String?,
@@ -82,12 +82,11 @@ internal fun sanitizeEmbyHttpHeaders(
     val targetOrigin = parseStrictHttpOrigin(targetUrl)
     val allowedOrigin = allowedOriginUrl?.let(::parseStrictHttpOrigin)
     val allowSensitive = targetOrigin != null && (allowedOrigin == null || targetOrigin == allowedOrigin)
+    if (allowSensitive) return LinkedHashMap(headers)
     return buildMap {
-        for ((rawName, value) in headers) {
-            if (!isValidHttpHeaderName(rawName)) continue
-            if (!isValidHttpHeaderValue(value)) continue
-            if (!allowSensitive && rawName.lowercase() in SENSITIVE_HEADER_NAMES) continue
-            put(rawName, value)
+        for ((name, value) in headers) {
+            if (name.lowercase() in SENSITIVE_HEADER_NAMES) continue
+            put(name, value)
         }
     }
 }
@@ -104,21 +103,6 @@ private fun isValidHostName(host: String): Boolean {
     for (label in labels) {
         if (label.isEmpty() || label.startsWith('-') || label.endsWith('-')) return false
         if (!label.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }) return false
-    }
-    return true
-}
-
-private fun isValidHttpHeaderName(name: String): Boolean {
-    if (name.isEmpty()) return false
-    return name.all { ch ->
-        ch in '!'..'~' && ch !in "()<>@,;:\\\"/[]?={}"
-    }
-}
-
-private fun isValidHttpHeaderValue(value: String): Boolean {
-    for (i in value.indices) {
-        val ch = value[i]
-        if (ch == '\r' || ch == '\n' || ch == '\u0000') return false
     }
     return true
 }

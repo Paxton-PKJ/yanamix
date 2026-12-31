@@ -312,23 +312,35 @@ internal fun ServerPartition<MediaMatch>.crossServerCardState(
         val match = items.firstOrNull() ?: return CrossServerCardState.NotFound
         if (match.isCurrentServer) return CrossServerCardState.Match
         when (evaluationState) {
-            is CrossServerEpisodeEvaluationState.Checking -> CrossServerCardState.Loading
-            is CrossServerEpisodeEvaluationState.Failed -> CrossServerCardState.Degraded
-            is CrossServerEpisodeEvaluationState.Ready -> when (
-                val availability = evaluationState.evaluation.candidates
-                    .firstOrNull { it.match.ref == match.ref }
-                    ?.availability
-            ) {
-                is CrossServerEpisodeAvailability.Unavailable -> when (availability.reason) {
-                    CrossServerEpisodeUnavailableReason.MissingEpisode -> CrossServerCardState.Missing
-                    else -> CrossServerCardState.Degraded
+            is CrossServerEpisodeEvaluationState.Checking -> {
+                val candidate = evaluationState.evaluation
+                    ?.candidates
+                    ?.firstOrNull { it.match.ref == match.ref }
+                when {
+                    candidate != null -> candidate.availability.toCrossServerCardState()
+                    evaluationState.checkingMatchRefs.isEmpty() || match.ref in evaluationState.checkingMatchRefs ->
+                        CrossServerCardState.Loading
+                    else -> CrossServerCardState.Match
                 }
-                else -> CrossServerCardState.Match
             }
+            is CrossServerEpisodeEvaluationState.Failed -> CrossServerCardState.Degraded
+            is CrossServerEpisodeEvaluationState.Ready -> evaluationState.evaluation.candidates
+                .firstOrNull { it.match.ref == match.ref }
+                ?.availability
+                ?.toCrossServerCardState()
+                ?: CrossServerCardState.Match
             CrossServerEpisodeEvaluationState.NotApplicable -> CrossServerCardState.Match
         }
     }
     is PartitionStatus.Degraded -> CrossServerCardState.Degraded
+}
+
+private fun CrossServerEpisodeAvailability.toCrossServerCardState(): CrossServerCardState = when (this) {
+    is CrossServerEpisodeAvailability.Unavailable -> when (reason) {
+        CrossServerEpisodeUnavailableReason.MissingEpisode -> CrossServerCardState.Missing
+        else -> CrossServerCardState.Degraded
+    }
+    else -> CrossServerCardState.Match
 }
 
 internal fun List<ServerPartition<MediaMatch>>.stableOrderByCrossServerCardState(
@@ -350,6 +362,8 @@ sealed interface CrossServerEpisodeEvaluationState {
         val sourceEpisodeRef: MediaRef,
         val seasonNumber: Int?,
         val episodeNumber: Int?,
+        val checkingMatchRefs: Set<MediaRef> = emptySet(),
+        val evaluation: CrossServerEpisodeEvaluation? = null,
     ) : CrossServerEpisodeEvaluationState
 
     data class Ready(val evaluation: CrossServerEpisodeEvaluation) : CrossServerEpisodeEvaluationState
@@ -360,4 +374,12 @@ sealed interface CrossServerEpisodeEvaluationState {
         val episodeNumber: Int?,
         val message: String,
     ) : CrossServerEpisodeEvaluationState
+}
+
+internal fun CrossServerEpisodeEvaluationState.evaluationOrNull(): CrossServerEpisodeEvaluation? = when (this) {
+    is CrossServerEpisodeEvaluationState.Ready -> evaluation
+    is CrossServerEpisodeEvaluationState.Checking -> evaluation
+    CrossServerEpisodeEvaluationState.NotApplicable,
+    is CrossServerEpisodeEvaluationState.Failed,
+    -> null
 }

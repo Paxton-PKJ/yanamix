@@ -356,7 +356,7 @@ internal class DesktopMediampMediaPlayer(
                 }
             val validatedSession = try {
                 buildMediampLoadSession(media, source, startPosition)
-            } catch (_: IllegalArgumentException) {
+            } catch (error: IllegalArgumentException) {
                 currentMedia = null
                 session = null
                 lastLoadedOrigin = null
@@ -365,7 +365,7 @@ internal class DesktopMediampMediaPlayer(
                 cancelNetworkStatsCollector()
                 clearMpvHttpHeaderFields()
                 return@executeLoad SessionValidation.Rejected(
-                    fail(PlayerError.MediaLoadFailed("Media ${media.id} has an invalid playback source URI.")),
+                    fail(PlayerError.MediaLoadFailed("Media ${media.id} failed playback security validation.", error.message)),
                 )
             }
             setVideoEnhancementVideoSize(
@@ -432,9 +432,10 @@ internal class DesktopMediampMediaPlayer(
                 }
                 lastLoadedOrigin = newOrigin
 
+                val validatedHeaders = validateDesktopMediampHttpHeaders(newSession.httpHeaders)
                 val mediaData = UriMediaData(
                     uri = newSession.uri,
-                    headers = newSession.httpHeaders,
+                    headers = validatedHeaders,
                     extraFiles = MediaExtraFiles.EMPTY,
                 )
                 PreparedLoad.Ready(
@@ -723,9 +724,9 @@ internal class DesktopMediampMediaPlayer(
         // 与 backend-mpv 语义一致：换清晰度为整体重载（startPosition=null，从头解码）。
         val validatedSession = try {
             buildMediampLoadSession(media, source, startPosition = null)
-        } catch (_: IllegalArgumentException) {
+        } catch (error: IllegalArgumentException) {
             return@executeLoad SessionValidation.Rejected(
-                actionFailure(PlayerError.MediaLoadFailed("Source $sourceId has an invalid playback source URI.")),
+                actionFailure(PlayerError.MediaLoadFailed("Source $sourceId failed playback security validation.", error.message)),
             )
         }
         SessionValidation.Valid(media, validatedSession)

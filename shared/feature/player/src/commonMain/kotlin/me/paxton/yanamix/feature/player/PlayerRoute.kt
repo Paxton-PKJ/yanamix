@@ -30,6 +30,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
@@ -56,6 +58,8 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -218,8 +222,11 @@ fun PlayerRoute(
     // Player interaction/overlay preferences (gesture toggles, overlay info clusters, long-press speed).
     // Observed live so a change made in the settings subpage takes effect on the open player at once;
     // observeConfig() first-emits the current config, so the overlay never renders with stale defaults.
-    val interactionConfig by playerInteractionSettingsRepository.observeConfig()
-        .collectAsState(initial = PlayerInteractionConfig())
+    // Guarded with remember + Flow.catch so storage/decode failures log sanitized errors and keep
+    // PlayerInteractionConfig() as the safe fallback without crashing player composition.
+    val interactionConfig by remember(playerInteractionSettingsRepository, appLogger) {
+        observePlayerInteractionConfig(playerInteractionSettingsRepository, appLogger)
+    }.collectAsState(initial = PlayerInteractionConfig())
 
     // 悬停预览取图入口：把 provider 绑定到**当前** mediaRef，overlay 只看到 (位置) -> URL?。
     // 绑定在 mediaRef 上是媒体切换隔离的关键：换集后 mediaRef 变化 → 重建 lambda → 旧集的在途
@@ -980,14 +987,28 @@ private suspend fun closeQueueSafely(
     }
 }
 
+internal fun observePlayerInteractionConfig(
+    repository: PlayerInteractionSettingsRepository,
+    appLogger: AppLogger?,
+): Flow<PlayerInteractionConfig> = repository.observeConfig().catch { error ->
+    if (error is CancellationException) throw error
+    val errorType = error::class.simpleName ?: "Throwable"
+    appLogger?.log(
+        LogLevel.Error,
+        PlayerRouteLogTag,
+        "设置读取失败: 读取播放器交互设置 (type=$errorType)",
+        cause = null,
+        context = LogContext(domain = LogDomain.Playback),
+    )
+}
+
 internal suspend fun updateVideoEnhancementMode(
     repository: PlayerEngineSettingsRepository,
     mode: VideoEnhancementMode,
     appLogger: AppLogger?,
 ) {
     try {
-        val current = repository.getSettings()
-        repository.setSettings(current.copy(videoEnhancementMode = mode))
+        repository.updateSettings { it.copy(videoEnhancementMode = mode) }
         logVideoEnhancementChange(appLogger, mode)
     } catch (error: CancellationException) {
         throw error

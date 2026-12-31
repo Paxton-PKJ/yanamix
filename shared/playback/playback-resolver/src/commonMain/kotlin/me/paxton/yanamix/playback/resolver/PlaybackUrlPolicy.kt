@@ -69,18 +69,17 @@ internal fun parsePlaybackHttpOrigin(rawUrl: String): PlaybackHttpOrigin? {
     return PlaybackHttpOrigin(scheme = scheme, host = host, effectivePort = port)
 }
 
-internal fun sanitizePlaybackHttpHeaders(
+internal fun scopePlaybackSensitiveHeaders(
     headers: Map<String, String>,
     targetOrigin: PlaybackHttpOrigin,
     allowedOrigin: PlaybackHttpOrigin?,
 ): Map<String, String> {
     if (headers.isEmpty()) return emptyMap()
     val allowSensitive = allowedOrigin == null || targetOrigin == allowedOrigin
+    if (allowSensitive) return LinkedHashMap(headers)
     return buildMap {
         for ((name, value) in headers) {
-            if (!isValidHttpHeaderName(name)) continue
-            if (!isValidHttpHeaderValue(value)) continue
-            if (!allowSensitive && name.lowercase() in SENSITIVE_HEADER_NAMES) continue
+            if (name.lowercase() in SENSITIVE_HEADER_NAMES) continue
             put(name, value)
         }
     }
@@ -98,21 +97,6 @@ private fun isValidHostName(host: String): Boolean {
     for (label in labels) {
         if (label.isEmpty() || label.startsWith('-') || label.endsWith('-')) return false
         if (!label.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }) return false
-    }
-    return true
-}
-
-private fun isValidHttpHeaderName(name: String): Boolean {
-    if (name.isEmpty()) return false
-    return name.all { ch ->
-        ch in '!'..'~' && ch !in "()<>@,;:\\\"/[]?={}"
-    }
-}
-
-private fun isValidHttpHeaderValue(value: String): Boolean {
-    for (i in value.indices) {
-        val ch = value[i]
-        if (ch == '\r' || ch == '\n' || ch == '\u0000') return false
     }
     return true
 }

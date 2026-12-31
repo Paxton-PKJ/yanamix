@@ -8,6 +8,8 @@ import me.paxton.yanamix.datasource.api.DatasourceVideoTrack
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
+import me.paxton.yanamix.domain.http.HttpHeaderValidationResult
+import me.paxton.yanamix.domain.http.validateHttpHeaders
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
@@ -38,9 +40,22 @@ class DefaultPlaybackResolver : PlaybackResolver {
             )
         }
 
-        val sources = playback.sources
-            .mapNotNull { source -> source.toPlayerSourceOrNull(preference, capabilities, userSelection, expectedOrigin) }
-            .orderByPreference(preference, capabilities)
+        val mappedSources = mutableListOf<PlayerMediaSource>()
+        for (source in playback.sources) {
+            val validatedHeaders = when (val validation = validateHttpHeaders(source.requiredHttpHeaders)) {
+                is HttpHeaderValidationResult.Valid -> validation.headers
+                is HttpHeaderValidationResult.Invalid -> {
+                    return DomainResult.Failure(
+                        PlaybackError.ResolverFailure(
+                            "Playback source ${source.id} for media ${playback.mediaId.value} has invalid HTTP headers: ${validation.failure.safeReason}"
+                        )
+                    )
+                }
+            }
+            source.toPlayerSourceOrNull(preference, capabilities, userSelection, expectedOrigin, validatedHeaders)
+                ?.let { mappedSources += it }
+        }
+        val sources = mappedSources.orderByPreference(preference, capabilities)
         if (sources.isEmpty()) {
             return DomainResult.Failure(
                 PlaybackError.ResolverFailure("No valid playback sources remain for media ${playback.mediaId.value}.")
@@ -64,6 +79,7 @@ private fun DatasourcePlaybackSource.toPlayerSourceOrNull(
     capabilities: PlayerCapabilities,
     userSelection: UserTrackSelection?,
     expectedOrigin: PlaybackHttpOrigin?,
+    validatedHeaders: Map<String, String>,
 ): PlayerMediaSource? {
     val sourceOrigin = parsePlaybackHttpOrigin(uri) ?: return null
     if (expectedOrigin != null && sourceOrigin != expectedOrigin) return null
@@ -93,8 +109,8 @@ private fun DatasourcePlaybackSource.toPlayerSourceOrNull(
         sizeBytes = sizeBytes,
         tracks = tracks,
         selectedTracks = tracks.selectedTrackState(id, preference, capabilities, userSelection),
-        requiredHttpHeaders = sanitizePlaybackHttpHeaders(
-            headers = requiredHttpHeaders,
+        requiredHttpHeaders = scopePlaybackSensitiveHeaders(
+            headers = validatedHeaders,
             targetOrigin = sourceOrigin,
             allowedOrigin = expectedOrigin,
         ),

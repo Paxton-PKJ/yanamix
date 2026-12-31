@@ -23,6 +23,7 @@ import me.paxton.yanamix.datasource.emby.dto.EmbyExternalUrlDto
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.ExternalLink
+import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreId
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -415,10 +416,10 @@ private fun EmbyBaseItemDto.toMediaChapters(
     )
 }
 
-// Emby BaseItemDto.ExternalUrls 原样透传为领域 ExternalLink；name/url 任一为空的项丢弃，不自造 URL。
+// Emby BaseItemDto.ExternalUrls 校验为合法 HTTP(S) 外链后映射为领域 ExternalLink；name 为空或 url 非法/非 HTTP(S) 的项丢弃，不自造 URL。
 private fun List<EmbyExternalUrlDto>.toExternalLinks(): List<ExternalLink> = mapNotNull { dto ->
     val name = dto.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-    val url = dto.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    val url = dto.url?.let(::sanitizeExternalHttpUrl) ?: return@mapNotNull null
     ExternalLink(name = name, url = url)
 }
 

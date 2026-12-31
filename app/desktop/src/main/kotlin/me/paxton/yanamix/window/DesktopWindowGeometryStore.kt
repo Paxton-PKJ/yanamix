@@ -3,6 +3,7 @@ package me.paxton.yanamix.window
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowPosition
+import me.paxton.yanamix.platform.api.file.AtomicFileWriter
 import me.paxton.yanamix.platform.desktop.DesktopAppPaths
 import java.io.File
 import java.util.Properties
@@ -24,10 +25,40 @@ internal object DesktopWindowGeometryStore {
     /** 独立日志窗口（ADR-0049）。 */
     const val LogViewerWindowKey = "logViewer."
 
-    private val storeFile: File
-        get() = File(DesktopAppPaths().configDirectory, FileName)
+    private val delegate = DesktopWindowGeometryFileStore(
+        storeFileProvider = { File(DesktopAppPaths().configDirectory, FileName) },
+    )
 
-    fun loadSize(minimum: DpSize, key: String = MainWindowKey): DpSize? {
+    fun loadSize(minimum: DpSize, key: String = MainWindowKey): DpSize? =
+        delegate.loadSize(minimum, key)
+
+    fun saveSize(size: DpSize, key: String = MainWindowKey) =
+        delegate.saveSize(size, key)
+
+    /**
+     * 一次写入尺寸 + 位置。
+     *
+     * 合并成单次读改写而非分别调 [saveSize] / [savePosition]：每次 [writeProperties] 都要整文件 load + store，
+     * 分两次调用就是两轮完整磁盘 I/O。独立窗口的位置随拖动逐像素变化，触发远比主窗口的「仅尺寸」频繁。
+     */
+    fun saveGeometry(size: DpSize, position: WindowPosition, key: String) =
+        delegate.saveGeometry(size, position, key)
+
+    /**
+     * 一次读出尺寸与位置，避免开窗时两次整文件读取。
+     *
+     * 不校验位置是否落在当前显示器范围内：显示器拓扑可能在两次运行之间变化，但把「记住的位置」在拓扑变化后
+     * 静默改掉会让用户以为设置没生效。越界的窗口由用户自行拖回，与系统对其它应用的行为一致。
+     */
+    fun loadGeometry(minimum: DpSize, key: String): Pair<DpSize?, Pair<Float, Float>?> =
+        delegate.loadGeometry(minimum, key)
+}
+
+internal class DesktopWindowGeometryFileStore(
+    private val storeFileProvider: () -> File,
+    private val atomicFileWriter: AtomicFileWriter = AtomicFileWriter.Default,
+) {
+    fun loadSize(minimum: DpSize, key: String = DesktopWindowGeometryStore.MainWindowKey): DpSize? {
         val properties = readProperties() ?: return null
         val width = properties.getProperty("${key}widthDp")?.toFloatOrNull() ?: return null
         val height = properties.getProperty("${key}heightDp")?.toFloatOrNull() ?: return null
@@ -36,7 +67,7 @@ internal object DesktopWindowGeometryStore {
         return DpSize(width.dp, height.dp)
     }
 
-    fun saveSize(size: DpSize, key: String = MainWindowKey) {
+    fun saveSize(size: DpSize, key: String = DesktopWindowGeometryStore.MainWindowKey) {
         val width = size.width.value
         val height = size.height.value
         if (!width.isFinite() || !height.isFinite()) return
@@ -47,12 +78,6 @@ internal object DesktopWindowGeometryStore {
         }
     }
 
-    /**
-     * 一次写入尺寸 + 位置。
-     *
-     * 合并成单次读改写而非分别调 [saveSize] / [savePosition]：每次 [writeProperties] 都要整文件 load + store，
-     * 分两次调用就是两轮完整磁盘 I/O。独立窗口的位置随拖动逐像素变化，触发远比主窗口的「仅尺寸」频繁。
-     */
     fun saveGeometry(size: DpSize, position: WindowPosition, key: String) {
         val width = size.width.value
         val height = size.height.value
@@ -72,12 +97,6 @@ internal object DesktopWindowGeometryStore {
         }
     }
 
-    /**
-     * 一次读出尺寸与位置，避免开窗时两次整文件读取。
-     *
-     * 不校验位置是否落在当前显示器范围内：显示器拓扑可能在两次运行之间变化，但把「记住的位置」在拓扑变化后
-     * 静默改掉会让用户以为设置没生效。越界的窗口由用户自行拖回，与系统对其它应用的行为一致。
-     */
     fun loadGeometry(minimum: DpSize, key: String): Pair<DpSize?, Pair<Float, Float>?> {
         val properties = readProperties() ?: return null to null
         val width = properties.getProperty("${key}widthDp")?.toFloatOrNull()
@@ -98,8 +117,8 @@ internal object DesktopWindowGeometryStore {
     }
 
     private fun readProperties(): Properties? = synchronized(writeLock) {
-        // 与写入同锁：否则读取可能撞上另一方 outputStream() 的截断瞬间，读到空/残缺文件。
-        val file = storeFile
+        // 与写入同锁：保持进程内读改写串行，避免读到未提交的并发更新。
+        val file = storeFileProvider()
         if (!file.isFile) return@synchronized null
         runCatching {
             Properties().also { properties ->
@@ -110,19 +129,18 @@ internal object DesktopWindowGeometryStore {
 
     private fun writeProperties(key: String, mutate: (Properties) -> Unit) {
         // 整个「读 → 改 → 写」必须串行：本文件现在有多个写入方（主窗口在 EDT 上写、独立日志窗口在
-        // Dispatchers.IO 上写，且后者有防抖、关窗、离开组合三个触发点）。file.outputStream() 会先截断，
-        // 若另一个写入方此刻正在 load，它会读到空/残缺文件、Properties.load 照样成功但少了键，随后把
-        // 自己那份写回——结果是另一个窗口的几何被静默抹掉（不抛异常，故 onFailure 也不会有任何提示）。
+        // Dispatchers.IO 上写，且后者有防抖、关窗、离开组合三个触发点）。写入通过 AtomicFileWriter
+        // 先落同目录临时文件、flush + sync 后原子替换目标，避免崩溃或 I/O 异常截断已有配置。
         synchronized(writeLock) {
             runCatching {
-                val file = storeFile
+                val file = storeFileProvider()
                 file.parentFile?.mkdirs()
                 val properties = Properties()
                 if (file.isFile) {
                     file.inputStream().use(properties::load)
                 }
                 mutate(properties)
-                file.outputStream().use { output ->
+                atomicFileWriter.write(file) { output ->
                     properties.store(output, "Yanamix desktop window geometry")
                 }
             }.onFailure { error ->

@@ -11,7 +11,7 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 class AndroidMediampUrlSecurityTest {
     @Test
-    fun mediaDataExcludesUnsafeAndCrossOriginSubtitlesAndSanitizesHeaders() {
+    fun mediaDataExcludesUnsafeAndCrossOriginSubtitlesAndRejectsMalformedHeaders() {
         val tracks = PlayerTracks(
             subtitles = listOf(
                 PlayerSubtitleTrack("1", codec = "srt", url = "https://emby.example.test/sub.srt", isExternal = true),
@@ -32,8 +32,6 @@ class AndroidMediampUrlSecurityTest {
             tracks = tracks,
             requiredHttpHeaders = mapOf(
                 "X-Emby-Token" to "ok-token",
-                "X-Injected" to "bad\r\nHeader: evil",
-                "Bad Name" to "value",
             ),
         )
 
@@ -53,6 +51,16 @@ class AndroidMediampUrlSecurityTest {
             AndroidMediampTrackProblem.InvalidSubtitleUri,
             (resolution as AndroidMediampTrackResolution.Failure).issue.problem,
         )
+
+        val badHeaderMaps = listOf(
+            mapOf("X-Emby-Token" to "ok-token", "X-Injected" to "bad\r\nHeader: evil"),
+            mapOf("Bad Name" to "value"),
+        )
+        badHeaderMaps.forEach { badHeaders ->
+            assertFailsWith<IllegalArgumentException> {
+                AndroidMediampTrackMapping(source.copy(requiredHttpHeaders = badHeaders), tracks).mediaData()
+            }
+        }
     }
 
     @Test

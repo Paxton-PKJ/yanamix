@@ -711,6 +711,10 @@ class PlayerRouteAutoNextTest {
 
         override suspend fun setConfig(config: PlayerInteractionConfig) = Unit
 
+        override suspend fun updateConfig(
+            transform: (PlayerInteractionConfig) -> PlayerInteractionConfig,
+        ): PlayerInteractionConfig = transform(PlayerInteractionConfig())
+
         override fun observeConfig(): Flow<PlayerInteractionConfig> = flowOf(PlayerInteractionConfig())
     }
 }

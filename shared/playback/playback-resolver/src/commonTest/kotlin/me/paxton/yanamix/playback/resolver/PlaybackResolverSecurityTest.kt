@@ -38,7 +38,7 @@ class PlaybackResolverSecurityTest {
     }
 
     @Test
-    fun filtersMalformedHeadersAndUnvalidatedExternalSubtitles() {
+    fun filtersUnvalidatedExternalSubtitlesWhilePreservingValidHeaders() {
         val result = resolver.resolve(
             playback = datasourcePlaybackFixture(
                 sources = listOf(
@@ -54,9 +54,6 @@ class PlaybackResolverSecurityTest {
                         ),
                         requiredHttpHeaders = mapOf(
                             "X-Emby-Token" to "valid-token",
-                            "X-CrLf" to "good\r\nEvil: injected",
-                            "X-Lf" to "good\nEvil: injected",
-                            "Bad Header" to "value",
                         ),
                     ),
                 ),
@@ -68,6 +65,55 @@ class PlaybackResolverSecurityTest {
         val source = media.sources.single()
         assertEquals(mapOf("X-Emby-Token" to "valid-token"), source.requiredHttpHeaders)
         assertEquals(listOf("embedded", "valid-ext"), source.tracks.subtitles.map { it.id })
+    }
+
+    @Test
+    fun rejectsMalformedHeadersFailClosedInsteadOfSilentlyFiltering() {
+        val malformedHeaders = listOf(
+            mapOf("X-Emby-Token" to "valid-token", "X-CrLf" to "good\r\nEvil: injected"),
+            mapOf("X-Lf" to "good\nEvil: injected"),
+            mapOf("Bad Header" to "value"),
+        )
+        malformedHeaders.forEach { headers ->
+            val result = resolver.resolve(
+                playback = datasourcePlaybackFixture(
+                    sources = listOf(
+                        directPlaybackSourceFixture(
+                            uri = "https://emby.example.test/Videos/1/stream.mp4",
+                            requiredHttpHeaders = headers,
+                        ),
+                    ),
+                ).copy(originUrl = "https://emby.example.test"),
+                capabilities = fakePlayerCapabilities(),
+            )
+            val failure = assertIs<DomainResult.Failure>(result)
+            assertIs<PlaybackError.ResolverFailure>(failure.error)
+        }
+    }
+
+    @Test
+    fun allowsExplicitlyConfiguredLanOriginForStreamAndSubtitles() {
+        val result = resolver.resolve(
+            playback = datasourcePlaybackFixture(
+                sources = listOf(
+                    directPlaybackSourceFixture(
+                        uri = "http://192.168.1.50:8096/Videos/1/stream.mp4",
+                        subtitleTracks = listOf(
+                            DatasourceSubtitleTrack("lan-ext", "srt", "zho", "LAN", url = "http://192.168.1.50:8096/sub.srt", external = true),
+                            DatasourceSubtitleTrack("other-lan", "srt", "eng", "OtherLAN", url = "http://192.168.1.51:8096/sub.srt", external = true),
+                        ),
+                        requiredHttpHeaders = mapOf("X-Emby-Token" to "lan-token"),
+                    ),
+                ),
+            ).copy(originUrl = "http://192.168.1.50:8096"),
+            capabilities = fakePlayerCapabilities(),
+        )
+
+        val media = assertIs<DomainResult.Success<PlayerMedia>>(result).value
+        val source = media.sources.single()
+        assertEquals("http://192.168.1.50:8096/Videos/1/stream.mp4", source.uri)
+        assertEquals(mapOf("X-Emby-Token" to "lan-token"), source.requiredHttpHeaders)
+        assertEquals(listOf("lan-ext"), source.tracks.subtitles.map { it.id })
     }
 
     @Test
@@ -96,10 +142,10 @@ class PlaybackResolverSecurityTest {
     }
 
     @Test
-    fun sanitizePlaybackHttpHeadersDropsSensitiveHeadersOffOrigin() {
+    fun scopePlaybackSensitiveHeadersDropsSensitiveHeadersOffOrigin() {
         val targetOrigin = parsePlaybackHttpOrigin("https://cdn.example.invalid/stream.mp4")!!
         val allowedOrigin = parsePlaybackHttpOrigin("https://emby.example.test")!!
-        val sanitized = sanitizePlaybackHttpHeaders(
+        val scoped = scopePlaybackSensitiveHeaders(
             headers = mapOf(
                 "X-Emby-Token" to "secret",
                 "Authorization" to "Bearer secret",
@@ -109,6 +155,6 @@ class PlaybackResolverSecurityTest {
             targetOrigin = targetOrigin,
             allowedOrigin = allowedOrigin,
         )
-        assertEquals(mapOf("Accept" to "*/*"), sanitized)
+        assertEquals(mapOf("Accept" to "*/*"), scoped)
     }
 }

@@ -1,5 +1,7 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import me.paxton.yanamix.domain.http.HttpHeaderValidationResult
+import me.paxton.yanamix.domain.http.validateHttpHeaders
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
@@ -94,6 +96,12 @@ private fun isValidDesktopLocalSubtitlePath(rawPath: String): Boolean {
     return isWindowsDrivePath || isPosixAbsolutePath
 }
 
+internal fun validateDesktopMediampHttpHeaders(headers: Map<String, String>): Map<String, String> =
+    when (val validation = validateHttpHeaders(headers, rejectCommasExceptUserAgentAndReferer = true)) {
+        is HttpHeaderValidationResult.Valid -> validation.headers
+        is HttpHeaderValidationResult.Invalid -> throw IllegalArgumentException(validation.failure.safeReason)
+    }
+
 internal fun buildMediampLoadSession(
     media: PlayerMedia,
     source: PlayerMediaSource,
@@ -103,6 +111,7 @@ internal fun buildMediampLoadSession(
         ?: throw IllegalArgumentException(
             "Playback source URI must be a valid http/https URL without userinfo, a local file:/// URI, or an av://lavfi: source.",
         )
+    val checkedHeaders = validateDesktopMediampHttpHeaders(source.requiredHttpHeaders)
     val validatedSubtitles = source.tracks.subtitles.filter { subtitle ->
         val rawUrl = subtitle.url
         if (rawUrl == null) {
@@ -112,7 +121,7 @@ internal fun buildMediampLoadSession(
         }
     }
     val validatedHeaders = when (sourceTarget) {
-        is DesktopMediampSourceTarget.Http -> sanitizeMediampHttpHeaders(source.requiredHttpHeaders)
+        is DesktopMediampSourceTarget.Http -> checkedHeaders
         DesktopMediampSourceTarget.LocalFile, DesktopMediampSourceTarget.LavfiSynthetic -> emptyMap()
     }
     val validatedTracks = source.tracks.copy(subtitles = validatedSubtitles)

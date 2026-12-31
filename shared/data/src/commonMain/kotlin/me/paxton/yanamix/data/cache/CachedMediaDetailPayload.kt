@@ -12,6 +12,7 @@ import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.ExternalLink
+import me.paxton.yanamix.domain.media.sanitizeExternalHttpUrl
 import me.paxton.yanamix.domain.media.MediaChapter
 import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -235,7 +236,7 @@ internal fun CachedMediaDetailPayload.toDomain(
         externalIds = externalIds.entries.associate { (name, id) ->
             (ExternalIdSource.entries.firstOrNull { it.name == name } ?: return null) to id
         },
-        externalLinks = externalLinks.map { it.toDomain() },
+        externalLinks = externalLinks.mapNotNull { it.toDomain() },
         images = images.map { it.toDomain() ?: return null },
         credits = credits.map { it.toDomain(scope) ?: return null },
         watchedState = rootUserState.watchedState,
@@ -246,7 +247,11 @@ internal fun CachedMediaDetailPayload.toDomain(
     )
 }
 
-private fun LinkPayload.toDomain() = ExternalLink(name = name, url = url)
+private fun LinkPayload.toDomain(): ExternalLink? {
+    val cleanName = name.takeIf { it.isNotBlank() } ?: return null
+    val cleanUrl = sanitizeExternalHttpUrl(url) ?: return null
+    return ExternalLink(name = cleanName, url = cleanUrl)
+}
 
 internal fun ImagePayload.toDomain(): MediaImage? {
     val imageKind = MediaImageKind.entries.firstOrNull { it.name == kind } ?: return null
@@ -322,7 +327,7 @@ private fun SeasonPayload.toDomain(
         communityRating = communityRating,
         overview = overview,
         images = images.map { it.toDomain() ?: return null },
-        externalLinks = externalLinks.map { it.toDomain() },
+        externalLinks = externalLinks.mapNotNull { it.toDomain() },
         watchedState = userState.watchedState,
         isFavorite = userState.isFavorite,
         unplayedItemCount = unplayedItemCount,
@@ -345,7 +350,7 @@ private fun EpisodePayload.toDomain(
         watchedState = userState.watchedState,
         isFavorite = userState.isFavorite,
         dateCreated = dateCreatedEpochMs?.let { Instant.fromEpochMilliseconds(it) },
-        externalLinks = externalLinks.map { it.toDomain() },
+        externalLinks = externalLinks.mapNotNull { it.toDomain() },
         chapters = chapters.map { it.toDomain() },
     )
 }

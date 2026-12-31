@@ -23,7 +23,6 @@ import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
-import me.paxton.yanamix.data.danmaku.redactDanmakuEpisodeIdForLog
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
@@ -276,41 +275,27 @@ internal fun rememberPlayerDanmakuController(
         }
     }
 
-    // 加载某源 Tab 内所有条目的弹幕数量（search/bangumi 不返回逐集数，须对单集额外 fetch）。
-    // 只在用户切到该源 Tab 时触发，跳过已有状态的条目，并发拉取；单条失败不影响其他条。
-    val onLoadCounts: (String) -> Unit = { providerId ->
-        val source = panelState.manualSearchResults.find { it.providerId == providerId }
-        if (source != null) {
-            val pending = source.matches.filter { match ->
-                DanmakuPanelState.countKey(match.providerId, match.episodeId) !in panelState.manualCounts
-            }
-            if (pending.isNotEmpty()) {
-                panelState.beginCounts(
-                    pending.map { DanmakuPanelState.countKey(it.providerId, it.episodeId) },
-                )
-                pending.forEach { match ->
-                    val key = DanmakuPanelState.countKey(match.providerId, match.episodeId)
-                    coroutineScope.launch {
-                        // 每条数量查询各自一个 trace（不共用）：它们是并发的独立取数，共用 trace 会把几十条
-                        // 混进一个节点、各自的 HTTP 子节点无从对应到具体条目。
-                        withNewTrace {
-                            when (val result = danmakuUseCase.countDanmaku(match.providerId, match.episodeId)) {
-                                is DomainResult.Success -> panelState.countSuccess(key, result.value)
-                                is DomainResult.Failure -> {
-                                    panelState.countFailure(key)
-                                    logger?.log(
-                                        LogLevel.Warning,
-                                        TAG,
-                                        "弹幕数量拉取失败: providerId=${match.providerId}, episodeId=${redactDanmakuEpisodeIdForLog(match.episodeId)}, ${result.error.message}",
-                                        context = danmakuUiLogContext(),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    // 手动选集数量加载协调器：按当前搜索代数与激活源 Tab 作用域管理在途协程，使用有界并发信号量（默认 4）
+    // 与批量状态回写，切 Tab、弹窗关闭、面板销毁或新搜索/重置时立即取消旧任务并拒绝过期写入。
+    val countLoader = remember(coroutineScope, danmakuUseCase, panelState, logger) {
+        PlayerDanmakuCountLoader(
+            scope = coroutineScope,
+            useCase = danmakuUseCase,
+            panelState = panelState,
+            logger = logger,
+        )
+    }
+    LaunchedEffect(countLoader, panelState.manualSearchGeneration) {
+        countLoader.onSearchGenerationChanged(panelState.manualSearchGeneration)
+    }
+    DisposableEffect(countLoader) {
+        onDispose { countLoader.dispose() }
+    }
+    val onLoadCounts: (ManualCountLoadRequest) -> Unit = { request ->
+        countLoader.requestCounts(request)
+    }
+    val onActiveManualTabChanged: (String?) -> Unit = { providerId ->
+        countLoader.onActiveTabChanged(providerId)
     }
 
     // 手动选集：委托给装载协调器（按 match 来源的 providerId 路由 fetch；用发起请求时捕获的 mediaRef 持久化绑定）。
@@ -356,6 +341,7 @@ internal fun rememberPlayerDanmakuController(
             onManualSearch = onManualSearch,
             onManualSelect = onManualSelect,
             onLoadCounts = onLoadCounts,
+            onActiveManualTabChanged = onActiveManualTabChanged,
             onAddBlocklistEntry = onAddBlocklistEntry,
             onRemoveBlocklistEntry = onRemoveBlocklistEntry,
             onToggleBlocklistEntry = onToggleBlocklistEntry,

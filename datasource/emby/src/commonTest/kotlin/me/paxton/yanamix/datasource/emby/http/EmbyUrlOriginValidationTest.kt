@@ -96,23 +96,42 @@ class EmbyUrlOriginValidationTest {
     }
 
     @Test
-    fun resolveUrlAllowsLoopbackOnlyWhenExplicitlyConfiguredAsOrigin() {
-        val client = EmbyHttpClient(
+    fun resolveUrlAllowsLoopbackAndLanOnlyWhenExplicitlyConfiguredAsOrigin() {
+        val loopbackClient = EmbyHttpClient(
             rawBaseUrl = "http://127.0.0.1:8096/emby",
             clientProfile = profile,
         )
 
         assertEquals(
             "http://127.0.0.1:8096/Videos/1/stream.mp4",
-            client.resolveUrl("http://127.0.0.1:8096/Videos/1/stream.mp4"),
+            loopbackClient.resolveUrl("http://127.0.0.1:8096/Videos/1/stream.mp4"),
         )
         assertEquals(
             "http://127.0.0.1:8096/emby/Videos/1/stream.mp4",
-            client.resolveUrl("/emby/Videos/1/stream.mp4"),
+            loopbackClient.resolveUrl("/emby/Videos/1/stream.mp4"),
         )
-        assertNull(client.resolveUrl("http://127.0.0.1:9999/internal-probe"))
-        assertNull(client.resolveUrl("http://localhost:8096/Videos/1/stream.mp4"))
-        assertNull(client.resolveUrl("http://192.168.1.20:8096/Videos/1/stream.mp4"))
+        assertNull(loopbackClient.resolveUrl("http://127.0.0.1:9999/internal-probe"))
+        assertNull(loopbackClient.resolveUrl("http://localhost:8096/Videos/1/stream.mp4"))
+        assertNull(loopbackClient.resolveUrl("http://192.168.1.20:8096/Videos/1/stream.mp4"))
+
+        val lanClient = EmbyHttpClient(
+            rawBaseUrl = "http://192.168.1.50:8096/emby",
+            clientProfile = profile,
+        )
+        assertEquals(
+            "http://192.168.1.50:8096/emby/Videos/1/stream.mp4",
+            lanClient.resolveUrl("Videos/1/stream.mp4"),
+        )
+        assertEquals(
+            "http://192.168.1.50:8096/Videos/1/Subtitles/2/Stream.srt",
+            lanClient.resolveUrl("/Videos/1/Subtitles/2/Stream.srt"),
+        )
+        assertEquals(
+            "http://192.168.1.50:8096/Videos/1/stream.mp4",
+            lanClient.resolveUrl("http://192.168.1.50:8096/Videos/1/stream.mp4"),
+        )
+        assertNull(lanClient.resolveUrl("http://192.168.1.51:8096/Videos/1/stream.mp4"))
+        assertNull(lanClient.resolveUrl("http://192.168.1.50:8097/Videos/1/stream.mp4"))
     }
 
     @Test
@@ -151,7 +170,7 @@ class EmbyUrlOriginValidationTest {
     }
 
     @Test
-    fun playbackDropsUnsafeExternalSubtitlesAndSanitizesHeadersWhileKeepingSameOriginStream() = runTest {
+    fun playbackDropsUnsafeExternalSubtitlesWhileKeepingSameOriginStreamAndValidHeaders() = runTest {
         val datasource = datasourceWith(
             """
             {
@@ -161,9 +180,7 @@ class EmbyUrlOriginValidationTest {
                   "Id": "source-ok",
                   "DirectStreamUrl": "/emby/Videos/movie-1/stream.mp4?Static=true",
                   "RequiredHttpHeaders": {
-                    "X-Emby-Token": "marker-token",
-                    "X-Bad-Header": "ok\r\nInjected: bad",
-                    "Bad Name": "value"
+                    "X-Emby-Token": "marker-token"
                   },
                   "MediaStreams": [
                     {
@@ -216,36 +233,53 @@ class EmbyUrlOriginValidationTest {
     }
 
     @Test
-    fun sanitizeEmbyHttpHeadersScopesSensitiveHeadersToConfiguredOrigin() {
+    fun playbackFailsClosedOnMalformedHeadersInsteadOfSilentlyFiltering() = runTest {
+        val datasource = datasourceWith(
+            """
+            {
+              "PlaySessionId": "session-bad-headers",
+              "MediaSources": [
+                {
+                  "Id": "source-bad-headers",
+                  "DirectStreamUrl": "/emby/Videos/movie-1/stream.mp4?Static=true",
+                  "RequiredHttpHeaders": {
+                    "X-Emby-Token": "marker-token",
+                    "X-Bad-Header": "ok\r\nInjected: bad"
+                  }
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        val result = datasource.playback(session(), DatasourcePlaybackRequest(ref))
+
+        val failure = assertIs<DatasourceResult.Failure>(result)
+        assertIs<DatasourceError.ResponseFailure>(failure.error)
+    }
+
+    @Test
+    fun scopeEmbySensitiveHeadersScopesSensitiveHeadersToConfiguredOrigin() {
         val headers = mapOf(
             "X-Emby-Token" to "secret-token",
             "Authorization" to "MediaBrowser Token=secret",
             "Cookie" to "session=secret",
             "User-Agent" to "Yanamix",
-            "X-Injected" to "bad\r\nvalue",
         )
 
-        val crossOrigin = sanitizeEmbyHttpHeaders(
+        val crossOrigin = scopeEmbySensitiveHeaders(
             headers = headers,
             targetUrl = "https://other.example.test/stream.mp4",
             allowedOriginUrl = "https://emby.example.test",
         )
         assertEquals(mapOf("User-Agent" to "Yanamix"), crossOrigin)
 
-        val sameOrigin = sanitizeEmbyHttpHeaders(
+        val sameOrigin = scopeEmbySensitiveHeaders(
             headers = headers,
             targetUrl = "https://emby.example.test/stream.mp4",
             allowedOriginUrl = "https://emby.example.test",
         )
-        assertEquals(
-            mapOf(
-                "X-Emby-Token" to "secret-token",
-                "Authorization" to "MediaBrowser Token=secret",
-                "Cookie" to "session=secret",
-                "User-Agent" to "Yanamix",
-            ),
-            sameOrigin,
-        )
+        assertEquals(headers, sameOrigin)
     }
 
     private fun datasourceWith(response: String): EmbyDatasource = EmbyDatasource(

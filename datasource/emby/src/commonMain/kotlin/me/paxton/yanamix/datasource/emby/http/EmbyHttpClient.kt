@@ -1,6 +1,8 @@
 package me.paxton.yanamix.datasource.emby.http
 
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.call.HttpClientCall
 import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpSend
@@ -26,6 +28,7 @@ import io.ktor.http.fromHttpToGmtDate
 import io.ktor.http.isSuccess
 import io.ktor.http.takeFrom
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.util.AttributeKey
 import io.ktor.utils.io.errors.IOException
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -38,6 +41,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewRequest
+import me.paxton.yanamix.platform.api.network.HttpOrigin
 import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 
 internal data class ServerDatedResponse<out T>(
@@ -163,9 +167,14 @@ internal class EmbyHttpClient(
         // 重定向跳转与最终响应聚成同一个「请求」子节点。
         var responseStatus: HttpStatusCode? = null
         try {
+            val requestUrl = buildUrl(request)
+            val initialOrigin = requestUrl.toHttpOrigin()
             val response = ktorClient.request {
                 method = request.method
-                url(buildUrl(request))
+                url(requestUrl)
+                if (initialOrigin != null) {
+                    attributes.put(EmbyInitialOriginKey, initialOrigin)
+                }
                 headers {
                     requestHeaders.forEach { (name, value) -> append(name, value) }
                 }
@@ -199,9 +208,14 @@ internal class EmbyHttpClient(
         val requestHeaders = EmbyHeaders.build(clientProfile, authContext)
         var responseStatus: HttpStatusCode? = null
         try {
+            val requestUrl = buildUrl(request)
+            val initialOrigin = requestUrl.toHttpOrigin()
             val response = ktorClient.request {
                 method = request.method
-                url(buildUrl(request))
+                url(requestUrl)
+                if (initialOrigin != null) {
+                    attributes.put(EmbyInitialOriginKey, initialOrigin)
+                }
                 headers {
                     requestHeaders.forEach { (name, value) -> append(name, value) }
                 }
@@ -251,6 +265,12 @@ internal class EmbyHttpClient(
 
         // 引擎与并发上限由 createEmbyKtorClient 决定：EmbyDatasource 的全部请求共用这一个客户端。
         fun createDefaultKtorClient(logger: AppLogger? = null): HttpClient = createEmbyKtorClient {
+            configureEmbyKtorClient()
+        }.also { client ->
+            client.installEmbyHttpSendInterceptors(logger)
+        }
+
+        internal fun HttpClientConfig<*>.configureEmbyKtorClient() {
             expectSuccess = false
             install(ContentNegotiation) {
                 json(embyJson)
@@ -279,62 +299,106 @@ internal class EmbyHttpClient(
             // 许多 Emby 部署会把入口地址（如 http→https、裸域名→/emby 子路径、反向代理统一入口）
             // 通过 307/308 重定向到真实服务地址。Ktor 的 HttpRedirect 默认 checkHttpMethod=true，
             // 只对 GET/HEAD 跟随重定向，导致 POST /Users/AuthenticateByName 等登录请求直接以 307 失败。
-            // 307/308 在协议语义上要求保持原方法与请求体，这里关闭方法校验以让登录/上报等 POST 也能跟随重定向。
+            // 307/308 在协议语义上要求保持原方法与请求体，这里关闭方法校验以让登录/上报等 POST 也能跟随重定向；
+            // 跨域凭据保护与非安全方法阻断由下方 HttpSend 拦截器逐跳执行，且禁止 HTTPS 降级到 HTTP。
             install(HttpRedirect) {
                 checkHttpMethod = false
+                allowHttpsDowngrade = false
             }
-        }.also { client ->
-            // 用 HttpSend 拦截器替代 Ktor Logging 插件：Logging 把一次请求拆成不透明的
-            // "REQUEST:" / "RESPONSE:" 两条字符串，展示层无法结构化取用状态码。HttpSend 拦截器对
-            // HttpRedirect 跟随的「每一跳」都会各触发一次，execute(request) 返回后即可同步拿到该跳的
-            // call.response.status，故能为每一跳（含 307 重定向、最终 200）各输出一条
-            // 「METHOD url → status」结构化日志：状态码写入 message 便于展示层「HTTP请求」后直接显示，
-            // 同一逻辑请求的多跳共享同一 requestId（execute 已包 withNewRequest），在日志查看器聚成一个
-            // 请求子节点，重定向跳转可见。logger 为空时不装拦截器（测试/无日志场景）。
-            if (logger != null) {
-                client.plugin(HttpSend).intercept { requestBuilder ->
-                    // 传输层失败（连接超时/被拒、DNS 解析失败、TLS 握手失败、socket 超时等）会在 execute()
-                    // 内即抛异常。原实现把日志写在 execute() 之后，这类「请求已发起但未拿到响应」的失败便完全
-                    // 不写 HTTP 日志——外层 EmbyHttpClient.execute 又把异常 catch 成 Failure，操作照常走完，
-                    // 于是日志查看器里该操作节点看不到任何网络请求子节点（本次修复的根因）。这里在异常向上抛出
-                    // 前补记一条失败 HTTP 日志，使失败请求也能挂到操作节点下、失败原因显式可见（AGENTS：错误应
-                    // 显式暴露、区分网络失败/超时/状态码错误）。不吞异常、不改重定向/重试/超时逻辑；成功路径不变。
-                    // 失败无 HTTP 状态码，故不写 extras[EXTRA_HTTP_STATUS]（展示层不渲染状态码 chip，符合事实）。
-                    val call = try {
-                        execute(requestBuilder)
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Throwable) {
-                        logger.log(
-                            LogLevel.Warning,
-                            tag = "EmbyHttpClient",
-                            message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
-                            cause = error,
-                            // 传输层不写 domain / operation（ADR-0048）：同一 client 实例同时服务连接、
-                            // 媒体库、搜索、播放上报，无从判断本次请求属于哪个域。日志查看器按所在操作
-                            // 节点冒泡得出域，并按 requestId 非空派生「传输」层标签。
-                            context = LogContext(),
-                        )
-                        throw error
+        }
+
+        internal fun HttpClient.installEmbyHttpSendInterceptors(logger: AppLogger? = null) {
+            // HttpSend 拦截器对 HttpRedirect 跟随的「每一跳」都会各触发一次：
+            // 1. 跨域跳转保护：相对首跳 origin 发生跨域（非同主机 http→https 升级）时，安全方法剥离
+            //    X-Emby-Token / X-Emby-Authorization / Authorization；POST 等非安全方法在发送请求体前阻断。
+            // 2. 结构化逐跳日志（logger 非空时）：记录每一跳（含 307/308 与最终状态码或阻断/失败原因），
+            //    共享同一 requestId 便于在日志查看器聚成同一请求子节点。
+            plugin(HttpSend).intercept { requestBuilder ->
+                val hopOrigin = requestBuilder.url.build().toHttpOrigin()
+                val initialOrigin = requestBuilder.attributes.getOrNull(EmbyInitialOriginKey)
+                    ?: hopOrigin?.also { requestBuilder.attributes.put(EmbyInitialOriginKey, it) }
+
+                suspend fun executeGuarded(): HttpClientCall {
+                    val sameOrUpgradedOrigin = initialOrigin != null &&
+                        hopOrigin != null &&
+                        initialOrigin.isSameOriginOrHttpsUpgrade(hopOrigin)
+                    if (!sameOrUpgradedOrigin) {
+                        if (requestBuilder.method in safeRedirectMethods) {
+                            requestBuilder.headers.remove(EmbyHeaders.token)
+                            requestBuilder.headers.remove(EmbyHeaders.authorization)
+                            requestBuilder.headers.remove(HttpHeaders.Authorization)
+                        } else {
+                            throw CrossOriginRedirectBlockedException(
+                                method = requestBuilder.method,
+                                targetOrigin = hopOrigin?.normalized ?: "unknown-origin",
+                            )
+                        }
                     }
-                    val method = call.request.method.value
-                    val url = call.request.url.toString()
-                    val status = call.response.status.value
-                    logger.log(
-                        LogLevel.Verbose,
-                        tag = "EmbyHttpClient",
-                        message = "$method $url → $status",
-                        context = LogContext(
-                            // 同上：传输层不写 domain / operation。状态码写入 extras，供日志查看器
-                            // 渲染成独立标签（chip），无需从 message 文本解析。
-                            extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
-                        ),
-                    )
-                    call
+                    return execute(requestBuilder)
                 }
+
+                if (logger == null) {
+                    return@intercept executeGuarded()
+                }
+                // 传输层失败（连接超时/被拒、DNS 解析失败、TLS 握手失败、socket 超时或跨域重定向阻断等）
+                // 会在 executeGuarded() 内即抛异常。这里在异常向上抛出前补记一条失败 HTTP 日志，
+                // 使失败请求也能挂到操作节点下、失败原因显式可见。不吞异常、不泄露凭据。
+                val call = try {
+                    executeGuarded()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    logger.log(
+                        LogLevel.Warning,
+                        tag = "EmbyHttpClient",
+                        message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
+                        cause = error,
+                        // 传输层不写 domain / operation（ADR-0048）：同一 client 实例同时服务连接、
+                        // 媒体库、搜索、播放上报，无从判断本次请求属于哪个域。日志查看器按所在操作
+                        // 节点冒泡得出域，并按 requestId 非空派生「传输」层标签。
+                        context = LogContext(),
+                    )
+                    throw error
+                }
+                val method = call.request.method.value
+                val url = call.request.url.toString()
+                val status = call.response.status.value
+                logger.log(
+                    LogLevel.Verbose,
+                    tag = "EmbyHttpClient",
+                    message = "$method $url → $status",
+                    context = LogContext(
+                        // 同上：传输层不写 domain / operation。状态码写入 extras，供日志查看器
+                        // 渲染成独立标签（chip），无需从 message 文本解析。
+                        extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
+                    ),
+                )
+                call
             }
         }
     }
+}
+
+internal class CrossOriginRedirectBlockedException(
+    method: HttpMethod,
+    targetOrigin: String,
+) : IllegalStateException("Blocked cross-origin redirect for ${method.value} request to $targetOrigin.")
+
+private val EmbyInitialOriginKey = AttributeKey<HttpOrigin>("EmbyInitialRequestOrigin")
+
+private val safeRedirectMethods = setOf(
+    HttpMethod.Get,
+    HttpMethod.Head,
+    HttpMethod.Options,
+)
+
+internal fun Url.toHttpOrigin(): HttpOrigin? = protocolOrNull?.let { protocol ->
+    HttpOrigin.from(
+        scheme = protocol.name,
+        host = host,
+        port = port,
+        defaultPort = protocol.defaultPort,
+    )
 }
 
 internal val embyJson: Json = Json {

@@ -93,7 +93,7 @@ class MediampUrlSecurityTest {
     }
 
     @Test
-    fun buildMediampLoadSessionFiltersUnsafeExternalSubtitlesAndSanitizesHeaders() {
+    fun buildMediampLoadSessionFiltersUnsafeExternalSubtitlesAndRejectsMalformedHeaders() {
         val embedded = PlayerSubtitleTrack(id = "1", language = "zho")
         val sameOrigin = PlayerSubtitleTrack(
             id = "2",
@@ -132,8 +132,6 @@ class MediampUrlSecurityTest {
             selectedTracks = SelectedTrackState(subtitleTrackId = "3", sourceId = "src-1"),
             requiredHttpHeaders = mapOf(
                 "X-Emby-Token" to "valid-token",
-                "X-Bad" to "v1\r\nInjected: bad",
-                "Invalid Header" to "v2",
             ),
         )
         val media = PlayerMedia(id = "m-1", sources = listOf(source))
@@ -144,6 +142,19 @@ class MediampUrlSecurityTest {
         assertEquals(listOf("1", "2"), session.tracks.subtitles.map { it.id })
         assertEquals(null, session.selectedTracks.subtitleTrackId)
         assertEquals(mapOf("X-Emby-Token" to "valid-token"), session.httpHeaders)
+
+        // Malformed or comma-bearing non-UA/Referer headers must fail closed instead of being silently filtered.
+        val badHeaderMaps = listOf(
+            mapOf("X-Emby-Token" to "valid-token", "X-Bad" to "v1\r\nInjected: bad"),
+            mapOf("Invalid Header" to "v2"),
+            mapOf("X-Custom" to "a,b"),
+        )
+        badHeaderMaps.forEach { badHeaders ->
+            val badSource = source.copy(requiredHttpHeaders = badHeaders)
+            assertFailsWith<IllegalArgumentException> {
+                buildMediampLoadSession(PlayerMedia(id = "m-bad", sources = listOf(badSource)), badSource, startPosition = null)
+            }
+        }
     }
 
     @Test
