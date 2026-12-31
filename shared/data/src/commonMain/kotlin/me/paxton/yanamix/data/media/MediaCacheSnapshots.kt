@@ -424,38 +424,46 @@ internal class MediaCacheSnapshots(
     }
 
     private fun selectNextEpisodes(allItems: List<MediaItem>): Set<MediaItem> {
-        val maxWatchedEpisodeBySeries = HashMap<MediaRef, Int>()
-        val unwatchedCandidatesBySeries = HashMap<MediaRef, MutableList<MediaItem>>()
+        val maxWatchedBySeries = HashMap<MediaRef, EpisodeOrderKey>()
+        val unwatchedCandidatesBySeries = HashMap<MediaRef, MutableList<Pair<MediaItem, EpisodeOrderKey>>>()
         for (item in allItems) {
+            if (item.type != MediaType.Episode) continue
             val seriesRef = item.seriesRef ?: continue
+            val seasonNumber = item.seasonNumber
+            if (seasonNumber != null && seasonNumber <= 0) continue
+            val episodeNumber = item.episodeNumber ?: continue
+            val orderKey = EpisodeOrderKey(seasonNumber ?: 0, episodeNumber)
             val status = item.watchedState?.status
             if (status == WatchStatus.Watched) {
                 if (!item.hasResumeActivity()) {
-                    val episodeNumber = item.episodeNumber ?: Int.MIN_VALUE
-                    val previous = maxWatchedEpisodeBySeries[seriesRef]
-                    if (previous == null || episodeNumber > previous) {
-                        maxWatchedEpisodeBySeries[seriesRef] = episodeNumber
+                    val previous = maxWatchedBySeries[seriesRef]
+                    if (previous == null || orderKey > previous) {
+                        maxWatchedBySeries[seriesRef] = orderKey
                     }
                 }
             } else {
-                unwatchedCandidatesBySeries.getOrPut(seriesRef) { mutableListOf() }.add(item)
+                unwatchedCandidatesBySeries.getOrPut(seriesRef) { mutableListOf() }.add(item to orderKey)
             }
         }
-        if (maxWatchedEpisodeBySeries.isEmpty()) return emptySet()
-        val nextEpisodes = HashSet<MediaItem>(maxWatchedEpisodeBySeries.size)
-        for ((seriesRef, maxEpisode) in maxWatchedEpisodeBySeries) {
+        if (maxWatchedBySeries.isEmpty()) return emptySet()
+        val nextEpisodes = HashSet<MediaItem>(maxWatchedBySeries.size)
+        for ((seriesRef, maxWatchedKey) in maxWatchedBySeries) {
             val seriesCandidates = unwatchedCandidatesBySeries[seriesRef] ?: continue
-            var best: MediaItem? = null
-            var bestEpisodeNumber = Int.MAX_VALUE
-            for (candidate in seriesCandidates) {
-                val episodeNumber = candidate.episodeNumber ?: Int.MIN_VALUE
-                if (episodeNumber > maxEpisode && (best == null || episodeNumber < bestEpisodeNumber)) {
-                    best = candidate
-                    bestEpisodeNumber = episodeNumber
+            var bestItem: MediaItem? = null
+            var bestKey: EpisodeOrderKey? = null
+            for ((candidate, candidateKey) in seriesCandidates) {
+                if (candidateKey <= maxWatchedKey) continue
+                val currentBestKey = bestKey
+                val isBetter = currentBestKey == null ||
+                    candidateKey < currentBestKey ||
+                    (candidateKey == currentBestKey && candidate.ref.mediaId.value < bestItem!!.ref.mediaId.value)
+                if (isBetter) {
+                    bestItem = candidate
+                    bestKey = candidateKey
                 }
             }
-            if (best != null) {
-                nextEpisodes += best
+            if (bestItem != null) {
+                nextEpisodes += bestItem
             }
         }
         return nextEpisodes
@@ -1160,6 +1168,17 @@ internal class MediaCacheSnapshots(
         val generation: SqlCacheLifecycle.ReadGeneration,
         val entries: Map<String, CachedDecodedMediaDetail>,
     )
+
+    private data class EpisodeOrderKey(
+        val seasonNumber: Int,
+        val episodeNumber: Int,
+    ) : Comparable<EpisodeOrderKey> {
+        override fun compareTo(other: EpisodeOrderKey): Int {
+            val seasonCompare = seasonNumber.compareTo(other.seasonNumber)
+            if (seasonCompare != 0) return seasonCompare
+            return episodeNumber.compareTo(other.episodeNumber)
+        }
+    }
 
     private data class DecodedPersonDetail(
         val payload: CachedPersonDetailPayload,
