@@ -77,8 +77,11 @@ def release_channel(version: str) -> str:
     return "preview" if re.search(r"-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*)$", version) else "stable"
 
 
-def artifact_version(versions: dict, variant: str, nightly_code: str) -> str:
-    return f'{versions["yanamix-app"]}-nightly.{nightly_version_code(nightly_code)}' if variant == "nightly" else versions["yanamix-app"]
+def artifact_version(versions: dict, variant: str, commit: str) -> str:
+    if variant != "nightly":
+        return versions["yanamix-app"]
+    require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), "Nightly requires the full source SHA")
+    return f'{versions["yanamix-app"]}-nightly.{commit[:12]}'
 
 
 def pe_machine(source: BinaryIO) -> int:
@@ -222,7 +225,7 @@ def sdk_build_tools() -> Path:
     return max(candidates, key=lambda p: tuple(map(int, p.name.split("."))))
 
 
-def inspect_android(path: Path, target: str, variant: str, versions: dict, nightly_code: str = "") -> dict:
+def inspect_android(path: Path, target: str, variant: str, versions: dict, nightly_code: str = "", *, commit: str = "") -> dict:
     facts = inspect_apk_contents(path, variant)
     tools = sdk_build_tools()
     result = subprocess.run([str(tools / "aapt2.exe"), "dump", "badging", str(path)], check=True, capture_output=True, text=True, encoding="utf-8")
@@ -230,7 +233,7 @@ def inspect_android(path: Path, target: str, variant: str, versions: dict, night
     application_id = APPLICATION_IDS[target] + (".nightly" if variant == "nightly" else "")
     version_code = nightly_version_code(nightly_code) if variant == "nightly" else int(versions["yanamix-android-versionCode"])
     require(identity["application_id"] == application_id, f"APK application ID mismatch: {identity}")
-    require(identity["version"] == artifact_version(versions, variant, nightly_code), "APK versionName mismatch")
+    require(identity["version"] == artifact_version(versions, variant, commit), "APK versionName mismatch")
     require(identity["version_code"] == version_code, "APK versionCode mismatch")
     require(identity["debuggable"] == (variant == "debug"), "APK debuggable flag mismatch")
     if variant == "debug":
@@ -266,11 +269,11 @@ def package(root: Path, target: str, variant: str, commit: str, official: bool, 
         # share the numeric catalog version and application identity with Stable.
         ref = os.environ.get("GITHUB_REF", "")
         channel = release_channel(ref.removeprefix("refs/tags/v") if ref.startswith("refs/tags/v") else versions["yanamix-app"])
-    version = artifact_version(versions, variant, nightly_code)
+    version = artifact_version(versions, variant, commit)
     if target.startswith("android-"):
         apk_dir = root / f"app/{target}/build/outputs/apk/{variant}"
         source = exactly_one(sorted(apk_dir.glob("*.apk")), f"{target} {variant} APK")
-        facts = inspect_android(source, target, variant, versions, nightly_code)
+        facts = inspect_android(source, target, variant, versions, nightly_code, commit=commit)
         image = None
         extension = ".apk"
         task = f":app:{target}:assemble{variant.title()}"
@@ -297,7 +300,8 @@ def package(root: Path, target: str, variant: str, commit: str, official: bool, 
             facts["signature"]["scope"] = "msi-and-application-launcher"
             facts["msi_product_code"] = properties["ProductCode"]
     signature = facts["signature"]["status"]
-    name = f"Yanamix-{version}-{target}-{variant}-{commit[:12]}-{signature}{extension}"
+    name = (f"Yanamix-{version}-{target}-{signature}{extension}" if variant == "nightly" else
+            f"Yanamix-{version}-{target}-{variant}-{commit[:12]}-{signature}{extension}")
     output = root / "build/ci-packages" / target
     require(not output.exists(), f"Preserve previous staged package: {output}")
     output.mkdir(parents=True)

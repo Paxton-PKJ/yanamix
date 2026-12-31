@@ -20,14 +20,15 @@ def nightly_fixture():
     packages = []
     blobs = {}
     for target in ("android-mobile", "android-tv"):
-        name = f"Yanamix-nightly-20261231.12-{target}.apk"
+        name = f"Yanamix-nightly-20261231-aaaaaaaaaaaa-{target}.apk"
         blobs[name] = target.encode()
         checksum = hashlib.sha256(blobs[name]).hexdigest()
         packages.append({"target": target, "file": name, "sha256": checksum,
                          "signature": {"target": target, "sha256": checksum,
                                        "verification": "apksigner verify", "certificate_sha256": ["b" * 64]}})
     manifest = {"schema_version": 1, "channel": "nightly", "official": False,
-                "tag": "nightly-20261231.12", "versionCode": 12, "sourceSha": SHA, "sourceTree": SHA,
+                "tag": "nightly-20261231-aaaaaaaaaaaa", "versionCode": 12, "sourceSha": SHA, "sourceTree": SHA,
+                "version": "1.0.0-nightly.aaaaaaaaaaaa",
                 "androidCertificateSha256": "b" * 64, "prerelease": True,
                 "repository": REPOSITORY, "runId": "7", "runAttempt": "2",
                 "workflowRef": REPOSITORY + "/.github/workflows/nightly.yml@refs/heads/dev",
@@ -73,7 +74,7 @@ class NightlyHistoryTest(unittest.TestCase):
                 client.require_draft_visibility.assert_not_called()
 
     def test_official_key_must_differ_from_the_nightly_key(self):
-        nightly = [{"tag_name": "nightly-20261231.1"}]
+        nightly = [{"tag_name": "nightly-20261231-aaaaaaaaaaaa"}]
         with patch.dict(release.os.environ, ANDROID_CERT_SHA256="a"*64, NIGHTLY_ANDROID_CERT_SHA256=""):
             release.check_android_signers("official", [])
             with self.assertRaisesRegex(ValueError, "NIGHTLY_ANDROID_CERT_SHA256"):
@@ -83,20 +84,20 @@ class NightlyHistoryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "different"):
                     release.check_android_signers(channel, nightly)
 
-    def test_nightly_number_requires_a_valid_date_and_canonical_android_number(self):
-        self.assertEqual(release.nightly_number("nightly-20240229.2100000000"), 2100000000)
-        self.assertIsNone(release.nightly_number("v1.2.3"))
-        self.assertIsNone(release.nightly_number("unrecognized"))
-        for tag in ("nightly-20230229.1", "nightly-20261301.1", "nightly-20261231.0",
-                    "nightly-20261231.01", "nightly-20261231.2100000001", "nightly-anything",
-                    "nightly-20261231.+1", "nightly-20261231.1\n"):
+    def test_nightly_requires_a_valid_date_and_canonical_commit_prefix(self):
+        self.assertEqual(release.nightly_commit("nightly-20240229-0123456789ab"), "0123456789ab")
+        self.assertIsNone(release.nightly_commit("v1.2.3"))
+        self.assertIsNone(release.nightly_commit("unrecognized"))
+        for tag in ("nightly-20230229-0123456789ab", "nightly-20261301-0123456789ab", "nightly-20261231.1",
+                    "nightly-20261231-0123456789a", "nightly-20261231-123456789ABC", "nightly-anything",
+                    "nightly-20261231-0123456789az", "nightly-20261231-aaaaaaaaaaaa\n"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Nightly"):
-                release.nightly_number(tag)
+                release.nightly_commit(tag)
 
     def test_release_notes_use_last_published_stable_not_nightly_or_draft(self):
         items = [{"tag_name": "v1.0.0", "draft": False, "prerelease": False, "published_at": "2026-10-01T00:00:00Z"},
                  {"tag_name": "v1.0.1", "draft": False, "prerelease": False, "published_at": "2026-10-05T00:00:00Z"},
-                 {"tag_name": "v1.1.0", "draft": True}, {"tag_name": "nightly-20261231.9", "draft": False},
+                 {"tag_name": "v1.1.0", "draft": True}, {"tag_name": "nightly-20261231-aaaaaaaaaaaa", "draft": False},
                  {"tag_name": "v1.1.0-rc.1", "draft": False, "prerelease": True}]
         self.assertEqual(release.last_published_stable(items), "v1.0.1")
         self.assertIsNone(release.last_published_stable(items[2:]))
@@ -156,8 +157,8 @@ class NightlyHistoryTest(unittest.TestCase):
 
     def test_duplicate_nightly_number_across_dates_cannot_be_hidden(self):
         client, item, _, _ = nightly_fixture()
-        with patch.object(release, "validate_nightly_release", return_value={}), self.assertRaisesRegex(ValueError, "duplicate Nightly"):
-            release.official_history(client, [item, {"tag_name": "nightly-20261230.12"}])
+        with patch.object(release, "validate_nightly_release", return_value={"versionCode": 12}), self.assertRaisesRegex(ValueError, "duplicate Nightly"):
+            release.official_history(client, [item, {"tag_name": "nightly-20261230-bbbbbbbbbbbb"}])
 
     def test_complete_draft_history_requires_effective_write_permission(self):
         client = object.__new__(release.GitHub)
@@ -188,11 +189,11 @@ class NightlyHistoryTest(unittest.TestCase):
         tag_sha = "b" * 40
         with patch.object(client, "request", side_effect=[({"object": {"type": "tag", "sha": tag_sha}}, {}),
                                                         ({"sha": tag_sha, "object": {"type": "commit", "sha": SHA}}, {})]):
-            self.assertEqual(client.tag_commit("nightly-20261231.12"), SHA)
+            self.assertEqual(client.tag_commit("nightly-20261231-aaaaaaaaaaaa"), SHA)
         with patch.object(client, "request", side_effect=[({"object": {"type": "tag", "sha": tag_sha}}, {}),
                                                         ({"sha": tag_sha, "object": {"type": "tag", "sha": tag_sha}}, {})]):
             with self.assertRaisesRegex(ValueError, "unresolvable"):
-                client.tag_commit("nightly-20261231.12")
+                client.tag_commit("nightly-20261231-aaaaaaaaaaaa")
 
     def test_nightly_missing_assets_and_source_fail_with_diagnostics(self):
         client, item, _, _ = nightly_fixture()

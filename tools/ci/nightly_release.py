@@ -40,8 +40,8 @@ def authorize(plan):
                 "androidCertificateSha256": certificate}
     for key, value in expected.items():
         require(type(plan.get(key)) is type(value) and plan[key] == value, f"Nightly plan mismatch: {key}")
-    require(type(plan["code"]) is int and release.nightly_number(plan["tag"]) == plan["code"],
-            "Nightly tag and sequence mismatch")
+    require(type(plan["code"]) is int and 1 <= plan["code"] <= nightly.MAX_CODE and
+            release.nightly_commit(plan["tag"]) == source[:12], "Nightly tag or install code mismatch")
     evidence = plan["verification"]
     require(evidence["sha"] == source and evidence["tree"] == plan["tree"], "Wrong regression source")
     if plan["decision"] == "verify":
@@ -53,7 +53,7 @@ def authorize(plan):
 
 
 def version(plan):
-    return packages.artifact_version(packages.read_versions(Path.cwd()), "nightly", str(plan["code"]))
+    return packages.artifact_version(packages.read_versions(Path.cwd()), "nightly", plan["sha"])
 
 
 def prepare(plan, artifacts, staging):
@@ -78,7 +78,7 @@ def prepare(plan, artifacts, staging):
             require(type(metadata.get(key)) is type(value) and metadata[key] == value,
                     f"Nightly input mismatch: {target} {key}")
         require(metadata["signature"]["status"] == "unsigned", "Expected unsigned Nightly APK")
-        packages.inspect_android(apk, target, "nightly", catalog, str(plan["code"]))
+        packages.inspect_android(apk, target, "nightly", catalog, str(plan["code"]), commit=plan["sha"])
         destination = staging / target
         destination.mkdir(parents=True)
         shutil.copyfile(apk, destination / "unsigned.apk")
@@ -141,7 +141,7 @@ def check_reservation(client, plan, draft_id=None):
     require((previous[2]["sourceSha"] if previous else "") == plan["base_sha"] and
             (previous[1]["tag_name"] if previous else None) == plan.get("previousRelease", {}).get("tag"),
             "Nightly comparison base changed since planning")
-    drafts = [r for r in releases if r["draft"] and release.nightly_number(r["tag_name"]) is not None]
+    drafts = [r for r in releases if r["draft"] and release.nightly_commit(r["tag_name"]) is not None]
     if draft_id is None:
         require(not drafts, "Review the existing Nightly draft before continuing")
     else:

@@ -21,7 +21,14 @@ class YanamixAndroidApplicationConventionPlugin : Plugin<Project> {
             }
             value.toInt()
         }
-        val nightlyVersionName = nightlyCode?.let { "${version("yanamix-app")}-nightly.$it" }
+        val nightlySource = providers.gradleProperty("yanamix.nightlySourceSha").orNull
+        require((nightlyCode == null) == (nightlySource == null)) {
+            "Set yanamix.nightlyVersionCode and yanamix.nightlySourceSha together"
+        }
+        val nightlyVersionName = nightlySource?.let { sha ->
+            require(sha.matches(Regex("[0-9a-f]{40}"))) { "Nightly requires a full source commit SHA" }
+            "${version("yanamix-app")}-nightly.${sha.take(12)}"
+        }
 
         extensions.configure<ApplicationExtension> {
             namespace = "me.paxton.yanamix"

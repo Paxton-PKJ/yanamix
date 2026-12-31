@@ -130,6 +130,7 @@ jobs:
           $arguments = @($task, '--console=plain', '--stacktrace')
           if ($env:PACKAGE_CHANNEL -eq 'nightly') {
             $arguments += "-Pyanamix.nightlyVersionCode=$env:PACKAGE_NIGHTLY_CODE"
+            $arguments += "-Pyanamix.nightlySourceSha=$env:GITHUB_SHA"
             if ($env:PACKAGE_TARGET.StartsWith('android-')) {
               $arguments += @('--no-configuration-cache', '--init-script', 'tools/ci/build-model.init.gradle',
                 ':app:android-mobile:processNightlyMainManifest', ':app:android-tv:processNightlyMainManifest')
@@ -142,7 +143,7 @@ jobs:
           if ($gradleExit -ne 0) { exit $gradleExit }
       - name: Verify Nightly identities and both merged manifests
         if: inputs.channel == 'nightly' && startsWith(matrix.target, 'android-')
-        run: python tools/ci/check_build_model.py --nightly-version-code $env:PACKAGE_NIGHTLY_CODE
+        run: python tools/ci/check_build_model.py --nightly-version-code $env:PACKAGE_NIGHTLY_CODE --nightly-source-sha $env:GITHUB_SHA
       - name: Inspect MSI identity and embedded cabinets
         if: matrix.target == 'windows-msi'
         run: |

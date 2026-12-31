@@ -217,13 +217,13 @@ class PackageInspectionTest(unittest.TestCase):
                 apk_dir = self.root / f"app/{target}/build/outputs/apk/nightly"
                 apk_dir.mkdir(parents=True)
                 apk(apk_dir / "nightly-unsigned.apk")
-                badging = f"package: name='{packages.APPLICATION_IDS[target]}.nightly' versionCode='42' versionName='1.0.0-nightly.42'\n"
+                badging = f"package: name='{packages.APPLICATION_IDS[target]}.nightly' versionCode='42' versionName='1.0.0-nightly.aaaaaaaaaaaa'\n"
                 with patch.object(packages, "sdk_build_tools", return_value=self.root), patch.object(
                     packages.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=badging)):
                     output = packages.package(self.root, target, "nightly", COMMIT, False, "11", "2",
                                               channel="nightly", nightly_code="42")
                 info = json.loads((output / "build-info.json").read_text(encoding="utf-8"))
-                self.assertEqual(info["version"], "1.0.0-nightly.42")
+                self.assertEqual(info["version"], "1.0.0-nightly.aaaaaaaaaaaa")
                 self.assertEqual(info["version_code"], 42)
                 self.assertEqual(info["channel"], "nightly")
                 self.assertFalse(info["debuggable"])
@@ -234,15 +234,22 @@ class PackageInspectionTest(unittest.TestCase):
     def test_nightly_rejects_official_identity_wrong_version_code_and_debuggable(self):
         path = self.root / "nightly.apk"
         apk(path)
-        valid = "package: name='me.paxton.yanamix.tv.nightly' versionCode='42' versionName='1.0.0-nightly.42'\n"
+        valid = "package: name='me.paxton.yanamix.tv.nightly' versionCode='42' versionName='1.0.0-nightly.aaaaaaaaaaaa'\n"
         for badging, message in ((valid.replace(".tv.nightly", ".tv"), "application ID"),
                                  (valid.replace("versionCode='42'", "versionCode='2'"), "versionCode"),
-                                 (valid.replace("1.0.0-nightly.42", "1.0.0"), "versionName"),
+                                 (valid.replace("1.0.0-nightly.aaaaaaaaaaaa", "1.0.0"), "versionName"),
                                  (valid + "application-debuggable\n", "debuggable")):
             with self.subTest(message=message), patch.object(packages, "sdk_build_tools", return_value=self.root), patch.object(
                 packages.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=badging)):
                 with self.assertRaisesRegex(ValueError, message):
-                    packages.inspect_android(path, "android-tv", "nightly", VERSIONS, nightly_code="42")
+                    packages.inspect_android(path, "android-tv", "nightly", VERSIONS, nightly_code="42", commit=COMMIT)
+
+    def test_nightly_version_uses_source_not_install_order(self):
+        for invalid in ("", "a" * 12, "z" * 40):
+            with self.assertRaises(ValueError):
+                packages.artifact_version(VERSIONS, "nightly", invalid)
+        self.assertEqual(packages.artifact_version(VERSIONS, "nightly", "0123456789abcdef" + "0"*24),
+                         "1.0.0-nightly.0123456789ab")
 
     def test_nightly_rejects_signed_apk(self):
         path = self.root / "nightly.apk"
@@ -292,7 +299,7 @@ class PackageInspectionTest(unittest.TestCase):
                 identity.assert_called_once_with(image / "me.paxton.yanamix.exe", "1.0.0")
                 info = json.loads((output / "build-info.json").read_text(encoding="utf-8"))
                 self.assertEqual(info["channel"], channel)
-                self.assertEqual(info["version"], "1.0.0-nightly.42" if channel == "nightly" else "1.0.0")
+                self.assertEqual(info["version"], "1.0.0-nightly.aaaaaaaaaaaa" if channel == "nightly" else "1.0.0")
                 with zipfile.ZipFile(output / info["payload"]["filename"]) as archive:
                     data = archive.read("Yanamix/portable.json")
                     self.assertEqual(json.loads(data.decode("utf-8")), {"schema_version": 1, "channel": marker})

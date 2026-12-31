@@ -52,7 +52,7 @@ class HistoryClient:
 
     def __init__(self):
         self.history = []
-        self.tag_pages = [[]]
+        self.tag_pages = None
         self.queries = []
 
     def releases(self):
@@ -61,13 +61,16 @@ class HistoryClient:
     def request(self, path):
         self.queries.append(path)
         page = int(path.rsplit("page=", 1)[1])
-        return self.tag_pages[page - 1] if page <= len(self.tag_pages) else [], {}
+        pages = self.tag_pages if self.tag_pages is not None else [[
+            {"name": item["tag_name"], "commit": {"sha": item["info"]["sourceSha"]}}
+            for item in self.history if "info" in item]]
+        return pages[page - 1] if page <= len(pages) else [], {}
 
 
-def published(sha=OTHER, number=8):
-    tag = f"nightly-20261230.{number}"
+def published(sha=OTHER, number=1):
+    tag = f"nightly-20261230-{sha[:12]}"
     return {"id": number, "tag_name": tag, "draft": False, "prerelease": True,
-            "published_at": "2026-12-30T20:17:00Z", "html_url": f"https://github.com/{REPOSITORY}/releases/tag/{tag}",
+            "published_at": f"2026-12-30T20:17:{number:02d}Z", "html_url": f"https://github.com/{REPOSITORY}/releases/tag/{tag}",
             "info": {"channel": "nightly", "sourceSha": sha, "sourceTree": TREE,
                      "repository": REPOSITORY, "versionCode": number, "tag": tag,
                      "packages": [{"target": target, "signature": {"certificate_sha256": [CERT]}}
@@ -96,7 +99,7 @@ class PlanningTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan["decision"], "build")
         self.assertEqual((plan["sha"], plan["tree"], plan["base_sha"]), (COMMIT, TREE, ""))
-        self.assertEqual((plan["tag"], plan["code"]), ("nightly-20270101.1", 1))
+        self.assertEqual((plan["tag"], plan["code"]), ("nightly-20270101-aaaaaaaaaaaa", 1))
         self.assertEqual(plan["targets"], list(nightly.TARGETS))
         self.assertEqual(plan["verification"]["run_attempt"], "2")
         self.assertIn("/attempts/2", plan["verification"]["url"])
@@ -131,11 +134,11 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(self.plan()["decision"], "build")
 
     def test_only_the_latest_published_nightly_may_skip(self):
-        self.history.history = [published(COMMIT, 7), published(OTHER, 8)]
+        self.history.history = [published(COMMIT, 1), published(OTHER, 2)]
         with patch.object(nightly.subprocess, "check_output", return_value=b"app/code.kt\0"):
             self.assertEqual(self.plan()["decision"], "build")
 
-    def test_history_identity_failure_and_duplicate_sequence_are_errors(self):
+    def test_history_identity_failure_and_wrong_tag_target_are_errors(self):
         item = published(COMMIT)
         self.history.history = [item]
         for key, value in (("repository", "other/repo"), ("sourceSha", "short"),
@@ -149,26 +152,30 @@ class PlanningTests(unittest.TestCase):
         with patch.object(release_tools, "validate_nightly_release", side_effect=ValueError("damaged history")):
             with self.assertRaisesRegex(ValueError, "damaged history"):
                 self.plan()
-        self.history.tag_pages = [[{"name": "nightly-20261231.8"}], []]
-        with self.assertRaisesRegex(ValueError, "reused"):
+        self.history.tag_pages = [[{"name": item["tag_name"], "commit": {"sha": OTHER}}], []]
+        with self.assertRaisesRegex(ValueError, "commit"):
+            self.plan()
+        self.history.tag_pages = [[]]
+        with self.assertRaisesRegex(ValueError, "missing"):
             self.plan()
 
     def test_published_history_is_highest_trusted_public_sequence_not_draft(self):
-        first, draft = published(OTHER, 8), published(COMMIT, 12)
+        first, draft = published(OTHER, 1), published(COMMIT, 2)
         draft.update(draft=True, published_at=None)
         self.history.history = [draft, first]
         with patch.object(nightly.subprocess, "check_output", return_value=b"app/code.kt\0"):
             plan = self.plan()
         self.assertEqual(plan["base_sha"], OTHER)
-        self.assertEqual(plan["code"], 13)
+        self.assertEqual(plan["code"], 3)
 
     def test_all_retained_tag_pages_and_visible_drafts_reserve_global_numbers(self):
+        item = published(number=2)
         self.history.tag_pages = [[{"name": f"v1.0.{i}"} for i in range(100)],
-                                  [{"name": "nightly-20260101.99"}], []]
-        item = published(number=103)
+                                  [{"name": "nightly-20260101-bbbbbbbbbbbb", "commit": {"sha": TREE}},
+                                   {"name": item["tag_name"], "commit": {"sha": OTHER}}], []]
         item.update(draft=True, published_at=None)
         self.history.history = [item]
-        self.assertEqual(self.plan()["code"], 104)
+        self.assertEqual(self.plan()["code"], 3)
         self.assertEqual(len(self.history.queries), 3)
 
     def test_invalid_and_unknown_history_or_exhausted_numbers_fail_closed(self):
@@ -178,8 +185,7 @@ class PlanningTests(unittest.TestCase):
                 self.history.history = [{"tag_name": tag}]
                 self.plan()
         self.history.history = []
-        self.history.tag_pages = [[{"name": "nightly-20261231.2100000000"}], []]
-        with self.assertRaisesRegex(ValueError, "exhausted"):
+        with patch.object(nightly, "history", return_value=(2100000000, None)), self.assertRaisesRegex(ValueError, "exhausted"):
             self.plan()
 
     def test_source_event_checkout_repository_default_tree_are_verified(self):
