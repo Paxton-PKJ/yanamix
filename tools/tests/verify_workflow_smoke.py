@@ -120,9 +120,10 @@ class ReleaseSmokeTest(unittest.TestCase):
                  dict(base, MODE="draft"), dict(base, MODE="draft", ENABLED="true"),
                  dict(base, MODE="publish", ENABLED="true"), dict(base, MODE="publish", ENABLED="true", AUTO_PUBLISH="true"),
                  dict(base, MODE="draft", ENABLED="true", OFFICIAL_CERT="A" * 64),
-                 dict(base, MODE="draft", ENABLED="true", OFFICIAL_CERT="")]
+                 dict(base, MODE="draft", ENABLED="true", OFFICIAL_CERT=""),
+                 dict(base, MODE="draft", ENABLED="true", OFFICIAL_CERT="invalid")]
         self.assertEqual(outcomes({"steps": jobs["plan"]["steps"][:1]}, cases),
-                         ["pass", "pass", "fail", "fail", "pass", "fail", "pass", "fail", "fail"])
+                         ["pass", "pass", "fail", "fail", "pass", "fail", "pass", "fail", "pass", "fail"])
 
     def test_signers_have_isolated_environments_and_only_final_jobs_write(self):
         for name, environment, writer in (("nightly.yml", "nightly", "publish"), ("release.yml", "release", "draft")):

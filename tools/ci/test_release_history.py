@@ -58,6 +58,7 @@ class NightlyHistoryTest(unittest.TestCase):
             with self.subTest(tag=tag), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 environment = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_TYPE": "tag", "REF_PROTECTED": "true",
+                               "ANDROID_CERT_SHA256": "a" * 64, "NIGHTLY_ANDROID_CERT_SHA256": "b" * 64,
                                "WINDOWS_DISTRIBUTION_APPROVED": "true", "GITHUB_REF_NAME": tag,
                                "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_RUN_ID": "8", "GITHUB_RUN_ATTEMPT": "1",
                                "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/.github/workflows/release.yml@refs/tags/{tag}",
@@ -70,6 +71,17 @@ class NightlyHistoryTest(unittest.TestCase):
                 self.assertEqual(manifest["historyVisibility"], "preliminary-read-only")
                 self.assertEqual((root / "output").read_text(), f"sha={SHA}\nchannel={channel}\n")
                 client.require_draft_visibility.assert_not_called()
+
+    def test_official_key_must_differ_from_the_nightly_key(self):
+        nightly = [{"tag_name": "nightly-20261231.1"}]
+        with patch.dict(release.os.environ, ANDROID_CERT_SHA256="a"*64, NIGHTLY_ANDROID_CERT_SHA256=""):
+            release.check_android_signers("official", [])
+            with self.assertRaisesRegex(ValueError, "NIGHTLY_ANDROID_CERT_SHA256"):
+                release.check_android_signers("official", nightly)
+        with patch.dict(release.os.environ, ANDROID_CERT_SHA256="a"*64, NIGHTLY_ANDROID_CERT_SHA256="A"*64):
+            for channel in ("official", "nightly"):
+                with self.assertRaisesRegex(ValueError, "different"):
+                    release.check_android_signers(channel, nightly)
 
     def test_nightly_number_requires_a_valid_date_and_canonical_android_number(self):
         self.assertEqual(release.nightly_number("nightly-20240229.2100000000"), 2100000000)
@@ -203,6 +215,7 @@ class NightlyHistoryTest(unittest.TestCase):
         client.require_draft_visibility.assert_not_called()
         client.releases.assert_not_called()
 
+    @patch.dict(release.os.environ, ANDROID_CERT_SHA256="a" * 64, NIGHTLY_ANDROID_CERT_SHA256="b" * 64)
     def test_final_recheck_rejects_new_draft_and_higher_official_code(self):
         manifest = {"tag": "v1.2.3", "version": "1.2.3", "versionCode": 10,
                     "channel": "stable", "prerelease": False, "sourceSha": SHA,
@@ -222,6 +235,7 @@ class NightlyHistoryTest(unittest.TestCase):
                     release.recheck_official_release(client, manifest)
             client.require_draft_visibility.assert_called_with("v1.2.3", SHA)
 
+    @patch.dict(release.os.environ, ANDROID_CERT_SHA256="a" * 64, NIGHTLY_ANDROID_CERT_SHA256="b" * 64)
     def test_final_recheck_accepts_nightly_only_history_and_checks_current_code(self):
         client, item, _, _ = nightly_fixture()
         client.releases.return_value = [item]

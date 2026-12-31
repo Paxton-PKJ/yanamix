@@ -40,6 +40,18 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def check_android_signers(channel: str, releases: list[dict]) -> None:
+    """Only an unused channel may have no configured signing identity yet."""
+    require(channel in ("nightly", "official"), "Unknown Android signing channel")
+    official = os.environ.get("ANDROID_CERT_SHA256", "").lower()
+    nightly = os.environ.get("NIGHTLY_ANDROID_CERT_SHA256", "").lower()
+    if official or channel == "official" or any(TAG.fullmatch(r["tag_name"]) for r in releases):
+        require(re.fullmatch(r"[0-9a-f]{64}", official), "Expected ANDROID_CERT_SHA256 for the official channel")
+    if nightly or channel == "nightly" or any(nightly_number(r["tag_name"]) is not None for r in releases):
+        require(re.fullmatch(r"[0-9a-f]{64}", nightly), "Expected NIGHTLY_ANDROID_CERT_SHA256 for Nightly")
+    require(official != nightly, "Nightly and official Android signers must be different")
+
+
 def version_values(catalog: bytes) -> tuple[str, int]:
     versions = tomllib.loads(catalog.decode("utf-8"))["versions"]
     version = versions["yanamix-app"]
@@ -357,6 +369,7 @@ def recheck_official_release(client: GitHub, manifest: dict) -> str | None:
     # proving the effective token's permission, and recompute official ordering.
     client.require_draft_visibility(manifest["tag"], source)
     releases = client.releases()
+    check_android_signers("official", releases)
     previous = official_history(client, releases)
     catalog = git("show", f"{source}:gradle/libs.versions.toml").encode("utf-8")
     checked = validate_version(manifest["tag"], catalog, previous)
@@ -384,7 +397,9 @@ def gate(output: Path) -> None:
     require_dev_source(commit)
     client = GitHub()
     require(client.tag_commit(tag) == commit, "pushed tag changed before authorization")
-    previous = official_history(client, client.releases())
+    releases = client.releases()
+    check_android_signers("official", releases)
+    previous = official_history(client, releases)
     manifest = validate_version(tag, Path("gradle/libs.versions.toml").read_bytes(), previous)
     manifest.update({"schema_version": 1, "sourceSha": commit, "repository": os.environ["GITHUB_REPOSITORY"],
                      "sourceTree": git("rev-parse", "HEAD^{tree}"),

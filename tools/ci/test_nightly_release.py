@@ -84,11 +84,24 @@ class NightlyReleaseTests(unittest.TestCase):
 
     def test_real_mode_needs_explicit_approval_and_distinct_certificate(self):
         for overrides in ({"NIGHTLY_RELEASE_ENABLED": "false"}, {"NIGHTLY_MODE": "build"},
-                          {"NIGHTLY_ANDROID_CERT_SHA256": ""}, {"ANDROID_CERT_SHA256": CERT}, {"ANDROID_CERT_SHA256": ""},
+                          {"NIGHTLY_ANDROID_CERT_SHA256": ""}, {"ANDROID_CERT_SHA256": CERT}, {"ANDROID_CERT_SHA256": "bad"},
                           {"NIGHTLY_MODE": "publish", "NIGHTLY_AUTO_PUBLISH": "false"}):
             with self.subTest(overrides=overrides), patch.dict(os.environ, overrides), self.assertRaises(ValueError):
                 self.prepare()
         self.assertFalse(self.work.exists())
+
+    def test_unassigned_official_key_only_before_official_release_history(self):
+        with patch.dict(os.environ, ANDROID_CERT_SHA256=""):
+            self.signed()
+            client, changes = self.publisher()
+            client.releases.return_value = [{"draft": True, "tag_name": "v1.0.0-rc.1"}]
+            with self.assertRaisesRegex(ValueError, "ANDROID_CERT_SHA256"):
+                publish.publish(self.plan, self.output, client)
+            self.assertEqual(changes, [])
+            client.releases.return_value = []
+            with patch.object(release, "upload_assets"):
+                publish.publish(self.plan, self.output, client)
+            self.assertTrue(changes[-1][2]["draft"])
 
     def test_wrong_signer_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "certificate"):

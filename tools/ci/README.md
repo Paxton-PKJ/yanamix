@@ -70,7 +70,7 @@ Windows ZIP 将 `portable.json` 放在 EXE 旁，程序以实际启动器目录�
 ### 启用顺序
 
 1. 先合入受信任的 dev，分别执行 `plan` 和 `build`。确认手机和 TV 的包名分别为 `me.paxton.yanamix.nightly`、`me.paxton.yanamix.tv.nightly`。两者共享递增 N，系统版本为 `<yanamix-app>-nightly.N`。在隔离设备验证官方版共存、两版覆盖、登录、权限及数据隔离。
-2. 限制 `nightly-*` 标签的创建者并禁止更新和删除，确认最终作业的受控身份可创建标签。将 `nightly` 环境限制为 dev，配置审批。仅在此环境保存 `NIGHTLY_ANDROID_KEYSTORE_BASE64`、`NIGHTLY_ANDROID_KEYSTORE_PASSWORD`、`NIGHTLY_ANDROID_KEY_ALIAS`、`NIGHTLY_ANDROID_KEY_PASSWORD`。独立备份固定的 Nightly 签名材料，演练恢复。仓库变量 `NIGHTLY_ANDROID_CERT_SHA256` 与 `ANDROID_CERT_SHA256` 填入不同的公开证书 SHA-256 指纹，均为 64 位十六进制，无冒号。计划阶段也要能读取它们。
+2. 限制 `nightly-*` 标签的创建者并禁止更新和删除，确认最终作业的受控身份可创建标签。将 `nightly` 环境限制为 dev，配置审批。仅在此环境保存 `NIGHTLY_ANDROID_KEYSTORE_BASE64`、`NIGHTLY_ANDROID_KEYSTORE_PASSWORD`、`NIGHTLY_ANDROID_KEY_ALIAS`、`NIGHTLY_ANDROID_KEY_PASSWORD`。独立备份固定的 Nightly 签名材料，演练恢复。仓库变量 `NIGHTLY_ANDROID_CERT_SHA256` 填入公开证书 SHA-256 指纹，64 位十六进制，无冒号。尚未启用且没有历史发行或草稿的官方渠道可暂不配置 `ANDROID_CERT_SHA256`，首个官方版本必须配置。两个渠道的指纹必须不同，计划和发布作业均应能读取已配置的指纹。
 3. 确认可下载范围后打开 `NIGHTLY_RELEASE_ENABLED`，手动执行 `draft`。**公开仓库的 Actions 中间产物可能在草稿公开前即可下载**。需要保密时保持关闭。检查两个签名 APK、`build-info.json`、`SHA256SUMS.txt`、来源、证书、升级和回退说明。首版由维护者人工发布为预发布，并确认 Latest 未变化。
 4. 再运行 `plan` 验证相同来源会跳过，按需启用计划与自动公开。保留审批时签名和写入可能等待审批。Nightly 仅用手机和 TV，不随 Windows 分发开关扩大范围。
 

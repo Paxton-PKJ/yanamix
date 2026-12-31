@@ -37,6 +37,8 @@ jobs:
       - name: Validate release authorization, source ancestry and versionCode
         id: gate
         env:
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+          NIGHTLY_ANDROID_CERT_SHA256: ${{ vars.NIGHTLY_ANDROID_CERT_SHA256 }}
           GH_TOKEN: ${{ github.token }}
           REF_PROTECTED: ${{ github.ref_protected }}
           WINDOWS_DISTRIBUTION_APPROVED: ${{ vars.WINDOWS_DISTRIBUTION_APPROVED }}
@@ -142,6 +144,7 @@ jobs:
           path: release-final
       - name: Create unpublished release and upload signed assets
         env:
+          NIGHTLY_ANDROID_CERT_SHA256: ${{ vars.NIGHTLY_ANDROID_CERT_SHA256 }}
           ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
           WINDOWS_CERT_SHA256: ${{ vars.WINDOWS_CERT_SHA256 }}
           GH_TOKEN: ${{ github.token }}

@@ -45,7 +45,9 @@ jobs:
           if ($env:MODE -cnotin 'plan', 'build', 'draft', 'publish') { throw 'Unknown mode' }
           if ($env:MODE -cin 'draft', 'publish') {
             if ($env:ENABLED -cne 'true') { throw 'Nightly release is not approved' }
-            if ($env:NIGHTLY_CERT -notmatch '\A[0-9a-f]{64}\z' -or $env:OFFICIAL_CERT -notmatch '\A[0-9a-f]{64}\z' -or $env:NIGHTLY_CERT -eq $env:OFFICIAL_CERT) {
+            if ($env:NIGHTLY_CERT -notmatch '\A[0-9a-f]{64}\z' -or
+                ($env:OFFICIAL_CERT -and $env:OFFICIAL_CERT -notmatch '\A[0-9a-f]{64}\z') -or
+                $env:NIGHTLY_CERT -eq $env:OFFICIAL_CERT) {
               throw 'A distinct Nightly certificate fingerprint is required'
             }
           }

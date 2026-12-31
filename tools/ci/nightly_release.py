@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -32,10 +31,7 @@ def authorize(plan):
             os.environ["GITHUB_WORKFLOW_REF"] == repository + "/.github/workflows/nightly.yml@refs/heads/dev",
             "Nightly requires a trusted dev workflow and checkout")
     certificate = os.environ.get("NIGHTLY_ANDROID_CERT_SHA256", "").lower()
-    official = os.environ.get("ANDROID_CERT_SHA256", "").lower()
-    require(re.fullmatch(r"[0-9a-f]{64}", certificate) and
-            re.fullmatch(r"[0-9a-f]{64}", official) and certificate != official,
-            "A distinct Nightly certificate fingerprint is required")
+    release.check_android_signers("nightly", [])
     expected = {"schema_version": 1, "channel": "nightly", "sha": source,
                 "tree": release.git("rev-parse", "HEAD^{tree}"), "repository": repository,
                 "runId": os.environ["GITHUB_RUN_ID"], "runAttempt": os.environ["GITHUB_RUN_ATTEMPT"],
@@ -138,6 +134,7 @@ def check_tip(client, source):
 
 def check_reservation(client, plan, draft_id=None):
     releases = client.releases()
+    release.check_android_signers("nightly", releases)
     highest, previous = nightly.history(client, releases)
     require(highest == plan["code"] - (1 if draft_id is None else 0),
             "Nightly sequence already reserved or stale")
