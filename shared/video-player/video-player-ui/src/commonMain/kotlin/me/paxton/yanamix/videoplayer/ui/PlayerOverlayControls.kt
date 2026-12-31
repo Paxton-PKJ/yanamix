@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +85,7 @@ internal fun PlayerOverlayControls(
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
     onMenuExpandedChange: (Boolean) -> Unit = {},
+    closeMenusSignal: Int = 0,
     episodeLabel: String? = null,
     showEpisodeNavigation: Boolean = false,
     onPlayPrevious: (() -> Unit)? = null,
@@ -144,6 +146,7 @@ internal fun PlayerOverlayControls(
             isFullscreen = isFullscreen,
             onToggleFullscreen = onToggleFullscreen,
             onMenuExpandedChange = onMenuExpandedChange,
+            closeMenusSignal = closeMenusSignal,
             overlayViewportSize = overlayViewportSize,
             showEpisodeNavigation = showEpisodeNavigation,
             onPlayPrevious = onPlayPrevious,
@@ -172,6 +175,7 @@ private fun PlayerControlRow(
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
     onMenuExpandedChange: (Boolean) -> Unit,
+    closeMenusSignal: Int,
     overlayViewportSize: IntSize,
     onToggleStats: (() -> Unit)? = null,
     isFullscreen: Boolean = false,
@@ -194,6 +198,12 @@ private fun PlayerControlRow(
     fun setExpandedMenu(menu: PlayerOptionMenu, expanded: Boolean) {
         expandedMenu = if (expanded) menu else null
         onMenuExpandedChange(expandedMenu != null)
+    }
+    LaunchedEffect(closeMenusSignal) {
+        if (closeMenusSignal > 0 && expandedMenu != null) {
+            expandedMenu = null
+            onMenuExpandedChange(false)
+        }
     }
 
     Row(

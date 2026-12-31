@@ -1,0 +1,271 @@
+package me.paxton.yanamix.videoplayer.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.dp
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.LocalInputMode
+import me.paxton.yanamix.ui.foundation.shortcut.DesktopShortcutRegistry
+import me.paxton.yanamix.ui.foundation.shortcut.LocalDesktopShortcutRegistry
+import me.paxton.yanamix.ui.foundation.shortcut.ShortcutKeyEvent
+import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+
+@OptIn(ExperimentalTestApi::class)
+class PlayerOverlayKeyboardShortcutsTest {
+
+    private fun pressAndRelease(
+        registry: DesktopShortcutRegistry,
+        key: Key,
+        isShiftPressed: Boolean = false,
+    ): Boolean {
+        val down = registry.dispatch(
+            ShortcutKeyEvent(
+                key = key,
+                type = KeyEventType.KeyDown,
+                isShiftPressed = isShiftPressed,
+            ),
+        )
+        registry.dispatch(
+            ShortcutKeyEvent(
+                key = key,
+                type = KeyEventType.KeyUp,
+                isShiftPressed = isShiftPressed,
+            ),
+        )
+        return down
+    }
+
+    @Test
+    fun playbackShortcutsTriggerCallbacksIgnoreToggleRepeatsAndClampSeeks() = runComposeUiTest {
+        val registry = DesktopShortcutRegistry()
+        var playPauseCount = 0
+        var fullscreenCount = 0
+        var statsCount = 0
+        var prevCount = 0
+        var nextCount = 0
+        val seeks = mutableListOf<Duration>()
+        var currentPosition = PlayerPosition(position = 30.seconds, duration = 100.seconds)
+
+        setContent {
+            CompositionLocalProvider(
+                LocalInputMode provides InputMode.Pointer,
+                LocalDesktopShortcutRegistry provides registry,
+            ) {
+                Box(Modifier.background(Color.Black).size(900.dp, 600.dp)) {
+                    PlayerOverlayContent(
+                        state = PlayerState.Paused,
+                        positionProvider = { currentPosition },
+                        buffering = PlayerBufferingState(isBuffering = false),
+                        tracks = PlayerTracks(),
+                        selected = SelectedTrackState(),
+                        sources = emptyList(),
+                        commandError = null,
+                        onPlayPause = { playPauseCount++ },
+                        onSeek = { seeks += it },
+                        onStop = {},
+                        onExit = {},
+                        onVideoSelected = {},
+                        onAudioSelected = {},
+                        onSubtitleSelected = {},
+                        onSourceSelected = {},
+                        onToggleStats = { statsCount++ },
+                        isFullscreen = false,
+                        onToggleFullscreen = { fullscreenCount++ },
+                        showEpisodeNavigation = true,
+                        onPlayPrevious = { prevCount++ },
+                        onPlayNext = { nextCount++ },
+                        pageLock = PlayerPageLockState(),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        // Space and K toggle play/pause; held repeat KeyDown is ignored but consumed.
+        assertTrue(registry.dispatch(ShortcutKeyEvent(key = Key.Spacebar, type = KeyEventType.KeyDown)))
+        assertTrue(registry.dispatch(ShortcutKeyEvent(key = Key.Spacebar, type = KeyEventType.KeyDown)))
+        registry.dispatch(ShortcutKeyEvent(key = Key.Spacebar, type = KeyEventType.KeyUp))
+        assertTrue(pressAndRelease(registry, Key.K))
+        assertEquals(2, playPauseCount)
+
+        // Left/Right seek 5s, J/L seek 10s, clamped to [0, duration].
+        assertTrue(pressAndRelease(registry, Key.DirectionLeft))
+        assertTrue(pressAndRelease(registry, Key.DirectionRight))
+        assertTrue(pressAndRelease(registry, Key.J))
+        assertTrue(pressAndRelease(registry, Key.L))
+        currentPosition = PlayerPosition(position = 3.seconds, duration = 100.seconds)
+        assertTrue(pressAndRelease(registry, Key.DirectionLeft))
+        currentPosition = PlayerPosition(position = 95.seconds, duration = 100.seconds)
+        assertTrue(pressAndRelease(registry, Key.L))
+        assertEquals(
+            listOf(25.seconds, 35.seconds, 20.seconds, 40.seconds, 0.seconds, 100.seconds),
+            seeks,
+        )
+
+        // F toggles fullscreen, I toggles stats, Shift+P/N switch episodes.
+        assertTrue(pressAndRelease(registry, Key.F))
+        assertTrue(pressAndRelease(registry, Key.I))
+        assertTrue(pressAndRelease(registry, Key.P, isShiftPressed = true))
+        assertTrue(pressAndRelease(registry, Key.N, isShiftPressed = true))
+        assertEquals(1, fullscreenCount)
+        assertEquals(1, statsCount)
+        assertEquals(1, prevCount)
+        assertEquals(1, nextCount)
+    }
+
+    @Test
+    fun escapeExitsFullscreenBeforeFallingThroughToBackStackAndClosesMenuFirst() = runComposeUiTest {
+        val registry = DesktopShortcutRegistry()
+        var isFullscreen by mutableStateOf(true)
+        var exitCount = 0
+        var backStackHandled = 0
+
+        registry.registerHandler(me.paxton.yanamix.ui.foundation.shortcut.ShortcutScope.BackStack) { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                backStackHandled++
+                true
+            } else {
+                false
+            }
+        }
+
+        setContent {
+            CompositionLocalProvider(
+                LocalInputMode provides InputMode.Pointer,
+                LocalDesktopShortcutRegistry provides registry,
+            ) {
+                Box(Modifier.background(Color.Black).size(900.dp, 600.dp)) {
+                    PlayerOverlayContent(
+                        state = PlayerState.Paused,
+                        positionProvider = { PlayerPosition(position = 10.seconds, duration = 100.seconds) },
+                        buffering = PlayerBufferingState(isBuffering = false),
+                        tracks = PlayerTracks(
+                            audio = listOf(PlayerAudioTrack(id = "a1", displayName = "Japanese", language = "ja")),
+                        ),
+                        selected = SelectedTrackState(),
+                        sources = emptyList(),
+                        commandError = null,
+                        onPlayPause = {},
+                        onSeek = {},
+                        onStop = {},
+                        onExit = { exitCount++ },
+                        onVideoSelected = {},
+                        onAudioSelected = {},
+                        onSubtitleSelected = {},
+                        onSourceSelected = {},
+                        isFullscreen = isFullscreen,
+                        onToggleFullscreen = { isFullscreen = !isFullscreen },
+                        pageLock = PlayerPageLockState(),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        // Open audio track menu first; first Escape closes the menu without exiting fullscreen.
+        onNodeWithContentDescription("音轨").performClick()
+        waitForIdle()
+        assertTrue(pressAndRelease(registry, Key.Escape))
+        waitForIdle()
+        assertTrue(isFullscreen, "Escape should close open player menu before exiting fullscreen")
+        assertEquals(0, backStackHandled)
+
+        // Second Escape exits fullscreen while keeping player open.
+        assertTrue(pressAndRelease(registry, Key.Escape))
+        waitForIdle()
+        assertFalse(isFullscreen, "Escape in fullscreen should exit fullscreen first")
+        assertEquals(0, backStackHandled)
+        assertEquals(0, exitCount)
+
+        // Third Escape (now windowed) falls through to BackStack.
+        assertTrue(pressAndRelease(registry, Key.Escape))
+        waitForIdle()
+        assertEquals(1, backStackHandled)
+    }
+
+    @Test
+    fun pageLockAndFocusedTextInputSuppressPlayerShortcuts() = runComposeUiTest {
+        val registry = DesktopShortcutRegistry()
+        val lockState = PlayerPageLockState()
+        var playPauseCount = 0
+        var fullscreenCount = 0
+        var seekCount = 0
+
+        setContent {
+            CompositionLocalProvider(
+                LocalInputMode provides InputMode.Pointer,
+                LocalDesktopShortcutRegistry provides registry,
+            ) {
+                Box(Modifier.background(Color.Black).size(900.dp, 600.dp)) {
+                    PlayerOverlayContent(
+                        state = PlayerState.Paused,
+                        positionProvider = { PlayerPosition(position = 20.seconds, duration = 100.seconds) },
+                        buffering = PlayerBufferingState(isBuffering = false),
+                        tracks = PlayerTracks(),
+                        selected = SelectedTrackState(),
+                        sources = emptyList(),
+                        commandError = null,
+                        onPlayPause = { playPauseCount++ },
+                        onSeek = { seekCount++ },
+                        onStop = {},
+                        onExit = {},
+                        onVideoSelected = {},
+                        onAudioSelected = {},
+                        onSubtitleSelected = {},
+                        onSourceSelected = {},
+                        isFullscreen = true,
+                        onToggleFullscreen = { fullscreenCount++ },
+                        pageLock = lockState,
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        // Focused text input suppresses playback shortcuts.
+        val token = Any()
+        registry.setTextInputFocused(token, focused = true)
+        assertFalse(pressAndRelease(registry, Key.Spacebar))
+        assertFalse(pressAndRelease(registry, Key.F))
+        assertFalse(pressAndRelease(registry, Key.J))
+        assertEquals(0, playPauseCount)
+        assertEquals(0, fullscreenCount)
+        assertEquals(0, seekCount)
+        registry.setTextInputFocused(token, focused = false)
+
+        // Page lock suppresses all player shortcuts and Escape.
+        lockState.lock()
+        waitForIdle()
+        assertFalse(pressAndRelease(registry, Key.Spacebar))
+        assertFalse(pressAndRelease(registry, Key.F))
+        assertFalse(pressAndRelease(registry, Key.DirectionRight))
+        assertFalse(pressAndRelease(registry, Key.Escape))
+        assertEquals(0, playPauseCount)
+        assertEquals(0, fullscreenCount)
+        assertEquals(0, seekCount)
+    }
+}

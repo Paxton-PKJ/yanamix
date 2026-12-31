@@ -67,6 +67,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import me.paxton.yanamix.ui.foundation.shortcut.desktopTextInputShortcutGuard
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -647,6 +648,7 @@ private fun EpisodeJumpInputField(
         modifier = Modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
+            .desktopTextInputShortcutGuard()
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyUp &&
                     (event.key == Key.Enter || event.key == Key.NumPadEnter)

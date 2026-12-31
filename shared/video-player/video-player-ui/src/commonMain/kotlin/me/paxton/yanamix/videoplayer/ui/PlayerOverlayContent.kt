@@ -28,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -41,6 +43,8 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.foundation.shortcut.DesktopShortcutHandler
+import me.paxton.yanamix.ui.foundation.shortcut.ShortcutScope
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
@@ -205,6 +209,7 @@ fun PlayerOverlayContent(
     var visibilityState by remember { mutableStateOf(OverlayVisibilityState.Visible) }
     var interactionVersion by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var closeMenusSignal by remember { mutableIntStateOf(0) }
     var overlayViewportSize by remember { mutableStateOf(IntSize.Zero) }
     // overlay 根在其所属 Compose 窗口内的左上角坐标（物理像素）。Popup 的定位以**所属窗口**坐标系为准，
     // 而本 overlay 在不同后端下相对窗口的位置不同：mpv 后端 overlay 独占一个正好覆盖视频区的窗口，原点即
@@ -229,6 +234,15 @@ fun PlayerOverlayContent(
     // （State 身份稳定，读 .value 恒为最新），避免换集/参数变化后手势仍用旧值。
     // 位置 provider 同样经 rememberUpdatedState 透传；这里只保存 provider，不在组合期读取位置值。
     val positionProviderState = rememberUpdatedState(positionProvider)
+    val stateValue = rememberUpdatedState(state)
+    val pageLockState = rememberUpdatedState(pageLock)
+    val onPlayPauseState = rememberUpdatedState(onPlayPause)
+    val isFullscreenState = rememberUpdatedState(isFullscreen)
+    val onToggleFullscreenState = rememberUpdatedState(onToggleFullscreen)
+    val onToggleStatsState = rememberUpdatedState(onToggleStats)
+    val showEpisodeNavigationState = rememberUpdatedState(showEpisodeNavigation)
+    val onPlayPreviousState = rememberUpdatedState(onPlayPrevious)
+    val onPlayNextState = rememberUpdatedState(onPlayNext)
     val brightnessState = rememberUpdatedState(brightnessFraction)
     val volumeState = rememberUpdatedState(volumeFraction)
     val onSeekState = rememberUpdatedState(onSeek)
@@ -281,6 +295,152 @@ fun PlayerOverlayContent(
             visibilityState == OverlayVisibilityState.FadingOut
         ) {
             visibilityState = OverlayVisibilityState.Visible
+        }
+    }
+
+    fun seekByDelta(deltaMs: Long) {
+        val snapshot = positionProviderState.value()
+        val currentMs = snapshot.position.inWholeMilliseconds
+        val durationMs = snapshot.duration?.inWholeMilliseconds
+        val targetMs = (currentMs + deltaMs).let { candidate ->
+            if (durationMs != null && durationMs > 0L) {
+                candidate.coerceIn(0L, durationMs)
+            } else {
+                candidate.coerceAtLeast(0L)
+            }
+        }
+        onUserInteraction()
+        onSeekState.value(targetMs.milliseconds)
+    }
+
+    // Priority 2: Dismiss open player menus, side sheets, or speed wheel on Escape.
+    DesktopShortcutHandler(
+        scope = ShortcutScope.PlayerMenuOrSheet,
+        enabled = inputProfile == InputProfile.Pointer && !pageLock.isLocked && (menuExpanded || speedWheelExpanded),
+    ) { event ->
+        if (pageLockState.value.isLocked) return@DesktopShortcutHandler false
+        if (event.type == KeyEventType.KeyDown && event.isUnmodified && event.key == Key.Escape) {
+            if (!event.isRepeat) {
+                if (menuExpanded) {
+                    closeMenusSignal += 1
+                    menuExpanded = false
+                }
+                if (speedWheelExpanded) {
+                    speedWheelExpanded = false
+                }
+                onUserInteraction()
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    // Priority 3: Desktop player overlay playback controls and fullscreen Escape.
+    DesktopShortcutHandler(
+        scope = ShortcutScope.PlayerOverlay,
+        enabled = inputProfile == InputProfile.Pointer && !pageLock.isLocked,
+    ) { event ->
+        if (pageLockState.value.isLocked) return@DesktopShortcutHandler false
+        if (event.type != KeyEventType.KeyDown) return@DesktopShortcutHandler false
+        when {
+            event.isUnmodified -> when (event.key) {
+                Key.Spacebar, Key.K -> {
+                    if (stateValue.value == PlayerState.Released) return@DesktopShortcutHandler false
+                    if (!event.isRepeat) {
+                        onUserInteraction()
+                        onPlayPauseState.value()
+                    }
+                    true
+                }
+
+                Key.DirectionLeft -> {
+                    if (stateValue.value == PlayerState.Released) return@DesktopShortcutHandler false
+                    seekByDelta(-5_000L)
+                    true
+                }
+
+                Key.DirectionRight -> {
+                    if (stateValue.value == PlayerState.Released) return@DesktopShortcutHandler false
+                    seekByDelta(5_000L)
+                    true
+                }
+
+                Key.J -> {
+                    if (stateValue.value == PlayerState.Released) return@DesktopShortcutHandler false
+                    seekByDelta(-10_000L)
+                    true
+                }
+
+                Key.L -> {
+                    if (stateValue.value == PlayerState.Released) return@DesktopShortcutHandler false
+                    seekByDelta(10_000L)
+                    true
+                }
+
+                Key.F -> {
+                    val toggleFullscreen = onToggleFullscreenState.value ?: return@DesktopShortcutHandler false
+                    if (!event.isRepeat) {
+                        onUserInteraction()
+                        toggleFullscreen()
+                    }
+                    true
+                }
+
+                Key.I -> {
+                    val toggleStats = onToggleStatsState.value ?: return@DesktopShortcutHandler false
+                    if (!event.isRepeat) {
+                        onUserInteraction()
+                        toggleStats()
+                    }
+                    true
+                }
+
+                Key.Escape -> {
+                    val toggleFullscreen = onToggleFullscreenState.value
+                    if (isFullscreenState.value && toggleFullscreen != null) {
+                        if (!event.isRepeat) {
+                            onUserInteraction()
+                            toggleFullscreen()
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                else -> false
+            }
+
+            event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed -> when (event.key) {
+                Key.P -> {
+                    val playPrevious = onPlayPreviousState.value
+                    if (!showEpisodeNavigationState.value || playPrevious == null) {
+                        return@DesktopShortcutHandler false
+                    }
+                    if (!event.isRepeat) {
+                        onUserInteraction()
+                        playPrevious()
+                    }
+                    true
+                }
+
+                Key.N -> {
+                    val playNext = onPlayNextState.value
+                    if (!showEpisodeNavigationState.value || playNext == null) {
+                        return@DesktopShortcutHandler false
+                    }
+                    if (!event.isRepeat) {
+                        onUserInteraction()
+                        playNext()
+                    }
+                    true
+                }
+
+                else -> false
+            }
+
+            else -> false
         }
     }
 
@@ -491,6 +651,7 @@ fun PlayerOverlayContent(
                         menuExpanded = expanded
                         onUserInteraction()
                     },
+                    closeMenusSignal = closeMenusSignal,
                     episodeLabel = episodeLabel,
                     showEpisodeNavigation = showEpisodeNavigation,
                     onPlayPrevious = onPlayPrevious?.let { play ->
