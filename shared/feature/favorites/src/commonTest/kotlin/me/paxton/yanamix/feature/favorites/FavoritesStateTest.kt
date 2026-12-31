@@ -54,6 +54,9 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
+import me.paxton.yanamix.ui.foundation.component.MediaPlaybackFilter
 
 class FavoritesStateTest {
     private val serverId = ServerId("server-1")
@@ -73,12 +76,12 @@ class FavoritesStateTest {
     fun filtersByGenreTagYearRatingAndPlayback() {
         val filtered = applyFavoritesResultView(
             results = sampleMediaResults(),
-            filter = FavoritesFilterState(
+            filter = MediaItemFilterState(
                 selectedGenres = setOf("Crime"),
                 selectedTags = setOf("Crime"),
                 selectedYears = setOf(2008),
                 selectedRatings = setOf("TV-MA"),
-                playback = FavoritesPlaybackFilter.InProgress,
+                playback = MediaPlaybackFilter.InProgress,
             ),
         )
 
@@ -89,18 +92,106 @@ class FavoritesStateTest {
     fun yearDecadeFilterMatchesByDecade() {
         val filtered = applyFavoritesResultView(
             results = sampleMediaResults(),
-            filter = FavoritesFilterState(selectedYearDecades = setOf(2000)),
+            filter = MediaItemFilterState(selectedYearDecades = setOf(2000)),
         )
 
         assertEquals(listOf("Breaking Bad"), filtered.mapTitle())
     }
 
     @Test
-    fun displayStyleStorageRoundTrips() {
-        FavoritesDisplayStyle.entries.forEach { style ->
-            assertEquals(style, FavoritesDisplayStyle.fromStorageValue(style.storageValue))
+    fun playbackFilterPreservesUnwatchedVsNullParityAndPersonHandling() {
+        val noRecord = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("no-record")),
+                title = "No Record",
+                type = MediaType.Movie,
+                watchedState = null,
+            ),
+        )
+        val explicitUnwatched = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("unwatched")),
+                title = "Explicit Unwatched",
+                type = MediaType.Movie,
+                watchedState = watched("unwatched", WatchStatus.Unwatched),
+            ),
+        )
+        val inProgress = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("in-progress")),
+                title = "In Progress",
+                type = MediaType.Movie,
+                watchedState = watched("in-progress", WatchStatus.InProgress),
+            ),
+        )
+        val watchedItem = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("watched")),
+                title = "Watched",
+                type = MediaType.Movie,
+                watchedState = watched("watched", WatchStatus.Watched),
+            ),
+        )
+        val person = SearchResult.Person(
+            PersonSearchItem(
+                ref = PersonRef(serverId, PersonId("actor-1"), "Bryan Cranston"),
+                name = "Bryan Cranston",
+            ),
+        )
+        val all = listOf(noRecord, explicitUnwatched, inProgress, watchedItem, person)
+
+        assertEquals(
+            listOf("No Record", "Explicit Unwatched", "In Progress", "Watched", "Bryan Cranston"),
+            applyFavoritesResultView(all, MediaItemFilterState(playback = MediaPlaybackFilter.All)).mapTitle(),
+        )
+        assertEquals(
+            listOf("No Record", "Explicit Unwatched", "Bryan Cranston"),
+            applyFavoritesResultView(all, MediaItemFilterState(playback = MediaPlaybackFilter.Unwatched)).mapTitle(),
+        )
+        assertEquals(
+            listOf("In Progress"),
+            applyFavoritesResultView(all, MediaItemFilterState(playback = MediaPlaybackFilter.InProgress)).mapTitle(),
+        )
+        assertEquals(
+            listOf("Watched"),
+            applyFavoritesResultView(all, MediaItemFilterState(playback = MediaPlaybackFilter.Watched)).mapTitle(),
+        )
+    }
+
+    @Test
+    fun displayStyleStorageRoundTripsAndPersistsPerTab() {
+        assertEquals(
+            listOf("list", "poster_grid", "backdrop_cards", "banner_cards"),
+            MediaCardDisplayStyle.entries.map { it.storageValue },
+        )
+        MediaCardDisplayStyle.entries.forEach { style ->
+            assertEquals(style, MediaCardDisplayStyle.fromStorageValue(style.storageValue))
         }
-        assertNull(FavoritesDisplayStyle.fromStorageValue("unknown"))
+        assertNull(MediaCardDisplayStyle.fromStorageValue("unknown"))
+
+        val stored = mutableMapOf(
+            "favorites.movies.displayStyle" to "backdrop_cards",
+            "favorites.series.displayStyle" to "banner_cards",
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = RecordingFavoritesRepository(sampleMediaResults()),
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+            readSetting = { key -> stored[key] },
+            writeSetting = { key, value ->
+                if (value == null) stored.remove(key) else stored[key] = value
+            },
+        )
+
+        assertEquals(MediaCardDisplayStyle.BackdropCards, holder.state.value.displayStyleFor(FavoritesTab.Movies))
+        assertEquals(MediaCardDisplayStyle.BannerCards, holder.state.value.displayStyleFor(FavoritesTab.Series))
+        assertEquals(MediaCardDisplayStyle.PosterGrid, holder.state.value.displayStyleFor(FavoritesTab.Actors))
+
+        holder.updateDisplayStyle(MediaCardDisplayStyle.List)
+        assertEquals("list", stored["favorites.movies.displayStyle"])
+        assertEquals(MediaCardDisplayStyle.List, holder.state.value.displayStyleFor(FavoritesTab.Movies))
     }
 
     @Test

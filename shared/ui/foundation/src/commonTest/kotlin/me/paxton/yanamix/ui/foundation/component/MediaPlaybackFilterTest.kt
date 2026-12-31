@@ -2,6 +2,8 @@ package me.paxton.yanamix.ui.foundation.component
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -58,6 +60,19 @@ class MediaPlaybackFilterTest {
 
         assertEquals(listOf("watched"), items.filterBy(MediaPlaybackFilter.Watched).ids())
         assertEquals(emptyList(), items.filterBy(MediaPlaybackFilter.Unwatched).ids())
+    }
+
+    @Test
+    fun singleItemHelpersMatchListFilterUnwatchedVsNullSemantics() {
+        assertTrue(noRecord.matchesPlayback(MediaPlaybackFilter.Unwatched))
+        assertTrue(unwatched.matchesPlayback(MediaPlaybackFilter.Unwatched))
+        assertFalse(inProgress.matchesPlayback(MediaPlaybackFilter.Unwatched))
+        assertFalse(watched.matchesPlayback(MediaPlaybackFilter.Unwatched))
+
+        assertTrue(noRecord.matchesMediaItemFilter(MediaItemFilterState(playback = MediaPlaybackFilter.Unwatched)))
+        assertTrue(unwatched.matchesMediaItemFilter(MediaItemFilterState(playback = MediaPlaybackFilter.Unwatched)))
+        assertFalse(watched.matchesMediaItemFilter(MediaItemFilterState(playback = MediaPlaybackFilter.Unwatched)))
+        assertTrue(watched.matchesMediaItemFilter(MediaItemFilterState(playback = MediaPlaybackFilter.Watched)))
     }
 
     private fun List<MediaItem>.filterBy(playback: MediaPlaybackFilter): List<MediaItem> =
