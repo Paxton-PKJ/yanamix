@@ -21,28 +21,6 @@ import me.paxton.yanamix.ui.adaptive.LayoutProfile
 import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.i18n.resolveAppString
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_adaptive_layout_size
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_fake_data_and_player_stage
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_input_mode
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_layout_profile
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_media_data
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_navigation_orientation
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_network_state
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_platform_capabilities
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_platform_fake
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_playback_history
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_player
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_section_adaptive_layout
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_section_data_sources
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_section_directories
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_section_stage
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_server_data
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_tv_mode
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_ui_form_factor
-import me.paxton.yanamix.ui.foundation.resources.diagnostics_window_size
 
 data class PlatformDiagnosticsUiState(
     val serverDataSource: String,
@@ -62,24 +40,23 @@ data class PlatformDiagnosticsUiState(
     val downloadsDirectory: String,
 )
 
-val FakePlatformDiagnosticsUiState: PlatformDiagnosticsUiState
-    get() = PlatformDiagnosticsUiState(
-        serverDataSource = "FakeServerRepository",
-        mediaDataSource = "FakeMediaRepository",
-        playbackHistorySource = "FakePlaybackHistoryRepository",
-        playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
-        stageDescription = resolveAppString(Res.string.diagnostics_fake_data_and_player_stage),
-        platformType = resolveAppString(Res.string.diagnostics_platform_fake),
-        tokenStoreType = "FakeTokenStore",
-        settingsStoreType = "FakeSettingsStore",
-        secureStorageType = "FakeSecureStorage",
-        networkMonitorType = "FakeNetworkMonitor",
-        networkState = "Online / Unknown",
-        fileSystemType = "FakeAppFileSystem",
-        cacheDirectory = "cache",
-        settingsDirectory = "settings",
-        downloadsDirectory = "downloads",
-    )
+val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
+    serverDataSource = "FakeServerRepository",
+    mediaDataSource = "FakeMediaRepository",
+    playbackHistorySource = "FakePlaybackHistoryRepository",
+    playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
+    stageDescription = "预览/测试装配使用假数据与假播放器。",
+    platformType = "内存假实现 (PlatformFakes)",
+    tokenStoreType = "FakeTokenStore",
+    settingsStoreType = "FakeSettingsStore",
+    secureStorageType = "FakeSecureStorage",
+    networkMonitorType = "FakeNetworkMonitor",
+    networkState = "Online / Unknown",
+    fileSystemType = "FakeAppFileSystem",
+    cacheDirectory = "cache",
+    settingsDirectory = "settings",
+    downloadsDirectory = "downloads",
+)
 
 @Composable
 fun DiagnosticsRoute(
@@ -104,40 +81,40 @@ fun DiagnosticsRoute(
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
-        Section(appStringResource(Res.string.diagnostics_section_adaptive_layout)) {
-            InfoRow(appStringResource(Res.string.diagnostics_window_size), windowSizeClass.name)
-            InfoRow(appStringResource(Res.string.diagnostics_layout_profile), layoutProfile.name)
-            InfoRow(appStringResource(Res.string.diagnostics_input_mode), inputProfile.name)
-            InfoRow(appStringResource(Res.string.diagnostics_adaptive_layout_size), adaptiveLayoutSize.name)
-            InfoRow(appStringResource(Res.string.diagnostics_ui_form_factor), uiFormFactor.name)
-            InfoRow(appStringResource(Res.string.diagnostics_tv_mode), isTv.toString())
-            InfoRow(appStringResource(Res.string.diagnostics_navigation_orientation), orientationUi.name)
+        Section("自适应布局") {
+            InfoRow("窗口尺寸", windowSizeClass.name)
+            InfoRow("布局策略", layoutProfile.name)
+            InfoRow("输入模式", inputProfile.name)
+            InfoRow("布局档位", adaptiveLayoutSize.name)
+            InfoRow("运行形态", uiFormFactor.name)
+            InfoRow("TV 形态", isTv.toString())
+            InfoRow("导航形态", orientationUi.name)
         }
 
-        Section(appStringResource(Res.string.diagnostics_section_data_sources)) {
-            InfoRow(appStringResource(Res.string.diagnostics_server_data), platformDiagnostics.serverDataSource)
-            InfoRow(appStringResource(Res.string.diagnostics_media_data), platformDiagnostics.mediaDataSource)
-            InfoRow(appStringResource(Res.string.diagnostics_playback_history), platformDiagnostics.playbackHistorySource)
-            InfoRow(appStringResource(Res.string.diagnostics_player), platformDiagnostics.playerBackend)
-            InfoRow(appStringResource(Res.string.diagnostics_platform_capabilities), platformDiagnostics.platformType)
+        Section("数据来源") {
+            InfoRow("服务器数据", platformDiagnostics.serverDataSource)
+            InfoRow("媒体数据", platformDiagnostics.mediaDataSource)
+            InfoRow("播放历史", platformDiagnostics.playbackHistorySource)
+            InfoRow("播放器", platformDiagnostics.playerBackend)
+            InfoRow("平台能力", platformDiagnostics.platformType)
         }
 
-        Section(appStringResource(Res.string.diagnostics_platform_capabilities)) {
+        Section("平台能力") {
             InfoRow("TokenStore", platformDiagnostics.tokenStoreType)
             InfoRow("SettingsStore", platformDiagnostics.settingsStoreType)
             InfoRow("SecureStorage", platformDiagnostics.secureStorageType)
             InfoRow("NetworkMonitor", platformDiagnostics.networkMonitorType)
-            InfoRow(appStringResource(Res.string.diagnostics_network_state), platformDiagnostics.networkState)
+            InfoRow("网络状态", platformDiagnostics.networkState)
             InfoRow("AppFileSystem", platformDiagnostics.fileSystemType)
         }
 
-        Section(appStringResource(Res.string.diagnostics_section_directories)) {
+        Section("文件目录") {
             InfoRow("Cache", platformDiagnostics.cacheDirectory)
             InfoRow("Settings", platformDiagnostics.settingsDirectory)
             InfoRow("Downloads", platformDiagnostics.downloadsDirectory)
         }
 
-        Section(appStringResource(Res.string.diagnostics_section_stage)) {
+        Section("阶段说明") {
             Text(
                 text = platformDiagnostics.stageDescription,
                 style = MaterialTheme.typography.bodyMedium,

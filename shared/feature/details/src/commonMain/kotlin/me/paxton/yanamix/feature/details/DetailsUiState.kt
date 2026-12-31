@@ -25,9 +25,6 @@ import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.data.sync.PendingOperationRecord
-import me.paxton.yanamix.ui.foundation.i18n.resolveAppString
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.details_playback_play
 
 sealed interface DetailsUiState {
     data object Loading : DetailsUiState
@@ -232,7 +229,7 @@ sealed interface DetailsUiState {
 }
 
 data class PlaybackButtonState(
-    val text: String = resolveAppString(Res.string.details_playback_play),
+    val text: String = "播放",
     val progressFraction: Float? = null,
     val enabled: Boolean = false,
     /**

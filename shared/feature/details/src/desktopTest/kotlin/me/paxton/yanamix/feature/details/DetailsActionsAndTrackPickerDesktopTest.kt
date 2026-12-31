@@ -296,7 +296,7 @@ class DetailsActionsAndTrackPickerDesktopTest {
         composeRule.onNodeWithText("English (SRT)").assertIsDisplayed()
         // Inline non-CJK segments use ASCII colon with space; zh-Hans preserves fullwidth colon.
         assertTrue(
-            composeRule.onAllNodesWithText("Version: 4K HDR").fetchSemanticsNodes().isNotEmpty(),
+            composeRule.onAllNodesWithText("版本: 4K HDR").fetchSemanticsNodes().isNotEmpty(),
             "Inline English track picker should format segment with ': '",
         )
         assertTrue(

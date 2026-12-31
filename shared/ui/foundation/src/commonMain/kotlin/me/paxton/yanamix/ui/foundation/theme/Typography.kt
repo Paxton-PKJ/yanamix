@@ -7,11 +7,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import org.jetbrains.compose.resources.Font
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.misans_bold
-import me.paxton.yanamix.ui.foundation.resources.misans_medium
-import me.paxton.yanamix.ui.foundation.resources.misans_regular
-import me.paxton.yanamix.ui.foundation.resources.misans_semibold
+import yanamix.shared.ui.foundation.generated.resources.Res
+import yanamix.shared.ui.foundation.generated.resources.misans_bold
+import yanamix.shared.ui.foundation.generated.resources.misans_medium
+import yanamix.shared.ui.foundation.generated.resources.misans_regular
+import yanamix.shared.ui.foundation.generated.resources.misans_semibold
 
 /**
  * 应用字体：MiSans（小米开源黑体），随包内置于 foundation 模块的 composeResources/font 下，

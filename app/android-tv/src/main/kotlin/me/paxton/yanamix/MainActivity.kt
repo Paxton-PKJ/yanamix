@@ -29,7 +29,9 @@ class MainActivity : ComponentActivity() {
                 playerBackendModule = app.playerBackendModule,
                 playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.mediampAndroid(),
                 playerVideoSurface = { player, modifier -> MediampVideoSurface(player, modifier) },
-                platformDiagnosticsConfig = PlatformDiagnosticsConfig.androidTv(),
+                platformDiagnosticsConfig = PlatformDiagnosticsConfig.android(
+                    platformType = "Android TV 实现 (shared/platform/android)",
+                ),
                 inputMode = InputMode.Remote,
                 uiFormFactor = UiFormFactor.Tv,
                 systemBackHandler = { enabled, onBack ->

@@ -46,10 +46,6 @@ import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.details_favorite_add
-import me.paxton.yanamix.ui.foundation.resources.details_favorite_added
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -257,9 +253,7 @@ internal fun FavoriteButton(
     val isFavorite = state.detail.isFavorite
     YanamixIconButton(
         onClick = onToggleFavorite,
-        contentDescription = appStringResource(
-            if (isFavorite) Res.string.details_favorite_added else Res.string.details_favorite_add,
-        ),
+        contentDescription = if (isFavorite) "已收藏" else "收藏",
     ) {
         Icon(
             imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,

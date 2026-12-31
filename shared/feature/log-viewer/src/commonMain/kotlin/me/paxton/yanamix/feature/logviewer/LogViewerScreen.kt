@@ -1,13 +1,5 @@
 package me.paxton.yanamix.feature.logviewer
 
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.common_collapse
-import me.paxton.yanamix.ui.foundation.resources.common_expand
-import me.paxton.yanamix.ui.foundation.resources.log_viewer_count
-import me.paxton.yanamix.ui.foundation.resources.log_viewer_count_filtered
-import me.paxton.yanamix.ui.foundation.resources.log_viewer_empty
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -94,17 +86,9 @@ fun LogViewerScreen(
             }
 
             is LogViewerUiState.Content -> {
-                val filterLevel = state.filterLevel
                 Text(
-                    text = if (filterLevel != null) {
-                        appStringResource(
-                            Res.string.log_viewer_count_filtered,
-                            state.totalCount,
-                            filterLevel.localizedDisplayName(),
-                        )
-                    } else {
-                        appStringResource(Res.string.log_viewer_count, state.totalCount)
-                    },
+                    text = "共 ${state.totalCount} 条日志" +
+                            (state.filterLevel?.let { " · 筛选：${it.displayName}" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -117,7 +101,7 @@ fun LogViewerScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = appStringResource(Res.string.log_viewer_empty),
+                            text = "暂无日志",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -270,9 +254,11 @@ private fun OperationCard(
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = appStringResource(
-                            if (expanded) Res.string.common_collapse else Res.string.common_expand,
-                        ),
+                        contentDescription = if (expanded) {
+                            localizedAppText("收起", "Collapse")
+                        } else {
+                            localizedAppText("展开", "Expand")
+                        },
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -448,9 +434,11 @@ private fun RequestGroupCard(
             ) {
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = appStringResource(
-                        if (expanded) Res.string.common_collapse else Res.string.common_expand,
-                    ),
+                    contentDescription = if (expanded) {
+                        localizedAppText("收起", "Collapse")
+                    } else {
+                        localizedAppText("展开", "Expand")
+                    },
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
@@ -563,7 +551,7 @@ private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
             log.context?.extras?.get(LogContext.EXTRA_SERVER_NAME)?.let { serverName ->
                 TintedChip(text = serverName, color = MaterialTheme.colorScheme.secondary)
             }
-            SubtleLabel(log.level.localizedDisplayName())
+            SubtleLabel(log.level.displayName)
             SubtleLabel(formatTimestamp(log.timestamp))
             Spacer(Modifier.weight(1f))
             SubtleLabel(log.tag)
@@ -622,7 +610,7 @@ private fun LogEntryCard(log: LogEntry, modifier: Modifier = Modifier) {
                     }
 
                     Text(
-                        text = log.level.localizedDisplayName(),
+                        text = log.level.displayName,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = log.level.color,
@@ -686,6 +674,15 @@ private fun LogEntryCard(log: LogEntry, modifier: Modifier = Modifier) {
         }
     }
 }
+
+private val LogLevel.displayName: String
+    get() = when (this) {
+        LogLevel.Verbose -> "详细"
+        LogLevel.Debug -> "调试"
+        LogLevel.Info -> "信息"
+        LogLevel.Warning -> "警告"
+        LogLevel.Error -> "错误"
+    }
 
 // ---- 标签体系（ADR-0048）：域 / 层 / 状态码 / 缓存 四类带底 chip + 弱化次位文字 ----
 //

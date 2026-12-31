@@ -29,9 +29,6 @@ import me.paxton.yanamix.platform.api.logging.LogStorage
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.log_viewer_title
 import org.koin.compose.koinInject
 import me.paxton.yanamix.platform.api.file.canRevealDirectory
 import me.paxton.yanamix.platform.api.file.revealDirectory
@@ -107,12 +104,12 @@ internal fun LogViewerEntryContent(
         null
     }
     PageBackAction(
-        backLabel = appShellStrings().backToSettings,
+        backLabel = "返回设置",
         onBack = { nav.goBack() },
         layout = navigationLayout,
         contentPadding = padding,
         contentTopInset = windowContentTopPadding,
-        title = appStringResource(Res.string.log_viewer_title),
+        title = "日志查看器",
         trailingAction = { buttonTint ->
             val autoRefreshEnabled by holder.autoRefreshEnabled.collectAsState()
             val mpvAutoRefreshEnabled by

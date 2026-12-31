@@ -1,14 +1,5 @@
 package me.paxton.yanamix.feature.logviewer
 
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.common_all
-import me.paxton.yanamix.ui.foundation.resources.common_cancel
-import me.paxton.yanamix.ui.foundation.resources.log_viewer_clear_confirm
-import me.paxton.yanamix.ui.foundation.resources.log_viewer_clear_logs
-import me.paxton.yanamix.ui.foundation.resources.log_viewer_clear_message
-import me.paxton.yanamix.ui.foundation.resources.log_viewer_filter_level
-
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -213,7 +204,7 @@ fun LogViewerTrailingActions(
                 IconButton(onClick = { showFilterMenu = true }) {
                     Icon(
                         imageVector = Icons.Default.FilterList,
-                        contentDescription = appStringResource(Res.string.log_viewer_filter_level),
+                        contentDescription = localizedAppText("筛选日志等级", "Filter log level"),
                     )
                 }
 
@@ -222,7 +213,7 @@ fun LogViewerTrailingActions(
                     onDismissRequest = { showFilterMenu = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text(appStringResource(Res.string.common_all)) },
+                        text = { Text("全部") },
                         onClick = {
                             onFilterLevelSelected(null)
                             showFilterMenu = false
@@ -230,7 +221,7 @@ fun LogViewerTrailingActions(
                     )
                     LogLevel.entries.forEach { level ->
                         DropdownMenuItem(
-                            text = { Text(level.localizedDisplayName()) },
+                            text = { Text(level.displayName) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = level.icon,
@@ -252,7 +243,7 @@ fun LogViewerTrailingActions(
         IconButton(onClick = { showClearDialog = true }) {
             Icon(
                 imageVector = Icons.Default.Delete,
-                contentDescription = appStringResource(Res.string.log_viewer_clear_logs),
+                contentDescription = localizedAppText("清空日志", "Clear logs"),
             )
         }
     }
@@ -260,23 +251,32 @@ fun LogViewerTrailingActions(
     if (showClearDialog) {
         YanamixDialog(
             onDismissRequest = { showClearDialog = false },
-            title = appStringResource(Res.string.log_viewer_clear_logs),
+            title = "清空日志",
             confirmButton = {
                 YanamixDialogActions(
-                    primaryText = appStringResource(Res.string.log_viewer_clear_confirm),
+                    primaryText = "确认清空",
                     onPrimaryClick = {
                         showClearDialog = false
                         onClearLogs()
                     },
-                    dismissText = appStringResource(Res.string.common_cancel),
+                    dismissText = "取消",
                     onDismissClick = { showClearDialog = false },
                 )
             },
         ) {
-            Text(appStringResource(Res.string.log_viewer_clear_message))
+            Text("确定要清空所有日志吗？此操作不可撤销。")
         }
     }
 }
+
+private val LogLevel.displayName: String
+    get() = when (this) {
+        LogLevel.Verbose -> "详细"
+        LogLevel.Debug -> "调试"
+        LogLevel.Info -> "信息"
+        LogLevel.Warning -> "警告"
+        LogLevel.Error -> "错误"
+    }
 
 private val LogLevel.icon: androidx.compose.ui.graphics.vector.ImageVector
     @Composable get() = when (this) {

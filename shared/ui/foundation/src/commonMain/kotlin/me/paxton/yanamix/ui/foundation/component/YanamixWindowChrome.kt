@@ -1,12 +1,5 @@
 package me.paxton.yanamix.ui.foundation.component
 
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.window_close
-import me.paxton.yanamix.ui.foundation.resources.window_maximize
-import me.paxton.yanamix.ui.foundation.resources.window_minimize
-import me.paxton.yanamix.ui.foundation.resources.window_restore
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,6 +26,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 data class YanamixWindowControlBounds(
     val left: Float,
@@ -80,7 +74,7 @@ fun YanamixDesktopWindowControlsOverlay(
         Row(verticalAlignment = Alignment.CenterVertically) {
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphMinimize,
-                contentDescription = appStringResource(Res.string.window_minimize),
+                contentDescription = localizedAppText("最小化窗口", "Minimize window"),
                 onBoundsChanged = { updateButtonBounds("min", it) },
                 onClick = onMinimize,
             )
@@ -90,15 +84,17 @@ fun YanamixDesktopWindowControlsOverlay(
                 } else {
                     DesktopWindowControlGlyphMaximize
                 },
-                contentDescription = appStringResource(
-                    if (isMaximized) Res.string.window_restore else Res.string.window_maximize,
-                ),
+                contentDescription = if (isMaximized) {
+                    localizedAppText("还原窗口", "Restore window")
+                } else {
+                    localizedAppText("最大化窗口", "Maximize window")
+                },
                 onBoundsChanged = { updateButtonBounds("max", it) },
                 onClick = onToggleMaximize,
             )
             DesktopWindowControlButton(
                 glyph = DesktopWindowControlGlyphClose,
-                contentDescription = appStringResource(Res.string.window_close),
+                contentDescription = localizedAppText("关闭窗口", "Close window"),
                 isClose = true,
                 onBoundsChanged = { updateButtonBounds("close", it) },
                 onClick = onClose,

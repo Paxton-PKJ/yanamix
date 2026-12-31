@@ -262,7 +262,7 @@ private fun launchDesktopApp(
             } catch (t: Throwable) {
                 // 显式暴露失败原因而非静默吞掉：接管失败时窗口回退为系统标准标题栏（可见、可用），
                 // 不伪造成功，也不让应用崩溃。
-                System.err.println("Failed to install Windows custom title bar; falling back to system title bar: ${t.message}")
+                System.err.println("安装 Windows 自定义标题栏失败，回退系统标题栏：${t.message}")
                 t.printStackTrace()
                 null
             }

@@ -12,7 +12,13 @@ plugins {
 
 tasks.register<Exec>("checkUiI18n") {
     group = "verification"
-    description = "Verify UI modules contain no unexempted hardcoded CJK strings and Compose string bundles stay in parity."
+    description = "Verify UI modules contain no unexempted hardcoded CJK UI strings and shared/ui/strings Compose resource bundles stay in parity."
     val isWindows = System.getProperty("os.name").lowercase().contains("windows")
-    commandLine(if (isWindows) "python" else "python3", "tools/ci/check_ui_i18n.py")
+    val command = mutableListOf(if (isWindows) "python" else "python3", "tools/ci/check_ui_i18n.py")
+    providers.gradleProperty("uiI18nBaseRef").orNull
+        ?.takeIf { it.isNotBlank() }
+        ?.let { baseRef ->
+            command += listOf("--base-ref", baseRef)
+        }
+    commandLine(command)
 }

@@ -25,10 +25,6 @@ import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
-import me.paxton.yanamix.ui.foundation.i18n.resolveAppString
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.server_connection_test_success
-import me.paxton.yanamix.ui.foundation.resources.server_signed_out
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -114,17 +110,16 @@ class ServerManagementStateHolder(
             when (val result = serverRepo.testConnection(serverUrl)) {
                 is DomainResult.Success -> {
                     val latest = currentContent() ?: previous
-                    val successText = resolveAppString(Res.string.server_connection_test_success)
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
                         dialogMessage = ServerManagementDialogMessage(
-                            text = successText,
+                            text = "连接测试成功",
                             type = ServerManagementDialogMessageType.Success,
                         ),
                     ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
                         dialogMessage = ServerManagementDialogMessage(
-                            text = successText,
+                            text = "连接测试成功",
                             type = ServerManagementDialogMessageType.Success,
                         ),
                     )
@@ -219,7 +214,7 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.logout(server.id)) {
                 is DomainResult.Success -> {
-                    load(message = resolveAppString(Res.string.server_signed_out))
+                    load(message = "已退出登录")
                     onLoggedOut()
                 }
                 is DomainResult.Failure -> {

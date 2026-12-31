@@ -1,11 +1,5 @@
 package me.paxton.yanamix.ui.foundation.component
 
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.nav_collapse_label
-import me.paxton.yanamix.ui.foundation.resources.nav_collapse_sidebar
-import me.paxton.yanamix.ui.foundation.resources.nav_expand_sidebar
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDp
@@ -170,12 +164,10 @@ internal fun SideNavigation(
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val baseLabelStyle = LocalTextStyle.current
-    val collapseLabel = appStringResource(Res.string.nav_collapse_label)
     val effectiveMaxExpandedWidth = maxExpandedWidth.coerceAtLeast(SideNavigationExpandedWidth)
     val expandedWidth = remember(
         items,
         backLabel,
-        collapseLabel,
         contentOverlap,
         effectiveMaxExpandedWidth,
         density,
@@ -185,7 +177,7 @@ internal fun SideNavigation(
         // 服务器长名称统一由单行省略号收尾。
         val labelTexts = buildList {
             if (backLabel != null) add(backLabel)
-            add(collapseLabel)
+            add("收起")
             items.forEach { add(it.label) }
         }
         val maxLabelWidth = with(density) {
@@ -404,15 +396,13 @@ private fun SideNavigationToggle(
     SideNavigationActionSurface(
         selected = false,
         enabled = true,
-        contentDescription = appStringResource(
-            if (expanded) Res.string.nav_collapse_sidebar else Res.string.nav_expand_sidebar,
-        ),
+        contentDescription = if (expanded) "收起侧边栏" else "展开侧边栏",
         onClick = { onExpandedChange(!expanded) },
         currentWidth = currentWidth,
         itemHeight = itemHeight,
         labelAlpha = labelAlpha,
         contentOverlap = contentOverlap,
-        label = { NavigationSingleLineText(text = appStringResource(Res.string.nav_collapse_label)) },
+        label = { NavigationSingleLineText(text = "收起") },
         icon = {
             Crossfade(
                 targetState = expanded,

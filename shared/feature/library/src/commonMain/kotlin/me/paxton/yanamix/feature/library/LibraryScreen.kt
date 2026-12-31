@@ -145,13 +145,6 @@ import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.common_next_page
-import me.paxton.yanamix.ui.foundation.resources.common_previous_page
-import me.paxton.yanamix.ui.foundation.resources.library_empty
-import me.paxton.yanamix.ui.foundation.resources.library_loading
-import me.paxton.yanamix.ui.foundation.resources.library_title
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
@@ -278,11 +271,11 @@ fun LibraryScreen(
         } else {
             when (state) {
                 is LibraryUiState.Loading -> LoadingState(
-                    message = appStringResource(Res.string.library_loading),
+                    message = "正在加载媒体库…",
                     visibilityDelay = PageEntryLoadingIndicatorDelay,
                 )
                 is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-                is LibraryUiState.Empty -> EmptyState(message = appStringResource(Res.string.library_empty))
+                is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
                 // Content / Partial 已由上面的单点分支处理，不会走到这里。
                 is LibraryUiState.Content, is LibraryUiState.Partial -> Unit
             }
@@ -620,7 +613,7 @@ private fun LibraryContent(
                 Column {
                     // 分类 rail 标题可点 + `>` chevron 提示：点击打开分类管理弹窗（与服务器胶囊左分区同路径）。
                     SectionHeader(
-                        title = appStringResource(Res.string.library_title),
+                        title = "媒体库",
                         titleStyle = sectionTitleStyle,
                         titleColor = sectionTitleColor,
                         onTitleClick = onManageCategories,
@@ -2487,8 +2480,8 @@ private fun CarouselArrowButton(
         CarouselDirection.RIGHT -> Icons.Filled.ChevronRight
     }
     val contentDesc = when (direction) {
-        CarouselDirection.LEFT -> appStringResource(Res.string.common_previous_page)
-        CarouselDirection.RIGHT -> appStringResource(Res.string.common_next_page)
+        CarouselDirection.LEFT -> "上一页"
+        CarouselDirection.RIGHT -> "下一页"
     }
 
     Box(

@@ -1,9 +1,0 @@
-<resources>
-    <!-- Diagnostics (Traditional Chinese variants) -->
-    <string name="diagnostics_fake_player_stage">預覽/測試裝配使用假播放器。</string>
-    <string name="diagnostics_mediamp_desktop_stage">Windows 桌面使用 MediaMP mpv Render API 後端，影片繪製於主視窗 Compose 畫布內。</string>
-    <string name="diagnostics_mediamp_android_stage">Android 手機與 TV 使用 MediaMP ExoPlayer 後端及其影片元件。</string>
-    <string name="diagnostics_fake_data_and_player_stage">預覽/測試裝配使用假資料與假播放器。</string>
-    <string name="diagnostics_fake_data_stage_combined">預覽/測試裝配使用假資料。%1$s</string>
-    <string name="diagnostics_emby_stage_combined">正式入口接入真實 Emby 資料來源、播放業務 facade 與目前播放器後端。%1$s</string>
-</resources>

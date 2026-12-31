@@ -1,9 +1,5 @@
 package me.paxton.yanamix.ui.foundation.component
 
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.nav_close_navigation
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -62,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.Image
 import kotlin.math.roundToInt
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
 import me.paxton.yanamix.ui.foundation.theme.FrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
@@ -468,7 +465,6 @@ fun YanamixNavigationScaffold(
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                val closeNavigationLabel = appStringResource(Res.string.nav_close_navigation)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -481,7 +477,7 @@ fun YanamixNavigationScaffold(
                             }
                         }
                         .semantics {
-                            contentDescription = closeNavigationLabel
+                            contentDescription = localizedAppText("关闭导航", "Close navigation")
                         },
                 )
             }

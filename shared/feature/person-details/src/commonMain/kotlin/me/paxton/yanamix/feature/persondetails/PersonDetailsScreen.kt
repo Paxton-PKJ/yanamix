@@ -52,17 +52,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
-import me.paxton.yanamix.ui.foundation.i18n.appStringResource
-import me.paxton.yanamix.ui.foundation.i18n.resolveAppString
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.person_details_external_links
-import me.paxton.yanamix.ui.foundation.resources.person_details_loading
-import me.paxton.yanamix.ui.foundation.resources.person_details_movies
-import me.paxton.yanamix.ui.foundation.resources.person_details_no_works
-import me.paxton.yanamix.ui.foundation.resources.person_details_open_link_failed
-import me.paxton.yanamix.ui.foundation.resources.person_details_series
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -101,7 +92,7 @@ fun PersonDetailsScreen(
     }
     when (state) {
         is PersonDetailsUiState.Loading -> LoadingState(
-            message = appStringResource(Res.string.person_details_loading),
+            message = "正在加载人物详情…",
             visibilityDelay = PageEntryLoadingIndicatorDelay,
         )
         is PersonDetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
@@ -191,14 +182,14 @@ private fun PersonDetailsContent(
 
             if (detail.movies.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionHeader(title = appStringResource(Res.string.person_details_movies), modifier = horizontal)
+                SectionHeader(title = "参与电影", modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 WorkRail(items = detail.movies, onMediaClick = onMediaClick, contentPadding = railPadding)
             }
 
             if (detail.series.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
-                SectionHeader(title = appStringResource(Res.string.person_details_series), modifier = horizontal)
+                SectionHeader(title = "参与剧集", modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 WorkRail(items = detail.series, onMediaClick = onMediaClick, contentPadding = railPadding)
             }
@@ -207,7 +198,7 @@ private fun PersonDetailsContent(
             if (detail.movies.isEmpty() && detail.series.isEmpty()) {
                 Spacer(Modifier.height(spacingL))
                 Text(
-                    text = appStringResource(Res.string.person_details_no_works),
+                    text = "暂无参与作品",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = horizontal,
@@ -322,7 +313,7 @@ private fun ExternalLinks(
     var linkError by remember { mutableStateOf<String?>(null) }
 
     Spacer(Modifier.height(spacingL))
-    SectionHeader(title = appStringResource(Res.string.person_details_external_links), modifier = modifier)
+    SectionHeader(title = "外部链接", modifier = modifier)
     Spacer(Modifier.height(spacingS))
     Column(modifier = modifier) {
         Row(
@@ -357,5 +348,5 @@ private fun openUri(uriHandler: UriHandler, url: String): String? = try {
     uriHandler.openUri(url)
     null
 } catch (error: Throwable) {
-    resolveAppString(Res.string.person_details_open_link_failed, error.message ?: url)
+    "无法打开链接：${error.message ?: url}"
 }

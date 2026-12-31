@@ -6,10 +6,6 @@ import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
-import me.paxton.yanamix.ui.foundation.i18n.resolveAppString
-import me.paxton.yanamix.ui.foundation.resources.Res
-import me.paxton.yanamix.ui.foundation.resources.nav_back_to_details_source
-import me.paxton.yanamix.ui.foundation.resources.nav_exit_player
 
 /** 设置/子页 chrome 标题（与返回同行）；文案与各 Screen 原 headline 对齐。 */
 internal fun subPageTitleAppearance(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
@@ -74,14 +70,14 @@ internal fun subPageTitleIconManagement(mode: IconManagementMode): String = when
 }
 
 internal fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) {
-    is AppRoute.Details -> resolveAppString(Res.string.nav_back_to_details_source)
-    is AppRoute.PersonDetails -> strings.back
+    is AppRoute.Details -> "返回详情来源"
+    is AppRoute.PersonDetails -> "返回"
     is AppRoute.LibraryBrowse -> strings.backToLibrary
     is AppRoute.MediaList -> strings.back
     is AppRoute.IconManagement -> strings.back
-    is AppRoute.Player -> resolveAppString(Res.string.nav_exit_player)
-    is AppRoute.Diagnostics -> strings.backToSettings
-    is AppRoute.AppearanceSettings -> strings.backToSettings
+    is AppRoute.Player -> "退出播放"
+    is AppRoute.Diagnostics -> "返回设置"
+    is AppRoute.AppearanceSettings -> "返回设置"
     is AppRoute.AggregationSettings -> strings.backToSettings
     is AppRoute.MediaLibrarySettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
