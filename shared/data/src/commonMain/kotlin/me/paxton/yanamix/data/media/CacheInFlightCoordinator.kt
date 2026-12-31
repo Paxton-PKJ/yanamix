@@ -140,13 +140,27 @@ class CacheInFlightCoordinator internal constructor(
         }
     }
 
-    internal suspend fun invalidateServer(serverId: String) {
+    internal suspend fun invalidateServer(serverId: String) = invalidateMatching { it.serverId == serverId }
+
+    internal suspend fun invalidateUser(serverId: String, userId: String) =
+        invalidateMatching { it.serverId == serverId && it.userId == userId }
+
+    internal suspend fun invalidateAll() = invalidateMatching { true }
+
+    private suspend fun invalidateMatching(predicate: (CacheIdentity) -> Boolean) {
         registryMutex.withLock {
             states.forEach { (identity, state) ->
-                if (identity.serverId == serverId) {
+                if (predicate(identity)) {
                     state.mutex.withLock {
                         state.generation += 1
-                        observer(CacheCoordinationEvent(identity, state.current?.intent ?: CacheRefreshIntent.DefaultMiss, state.generation, "invalidated"))
+                        observer(
+                            CacheCoordinationEvent(
+                                identity,
+                                state.current?.intent ?: CacheRefreshIntent.DefaultMiss,
+                                state.generation,
+                                "invalidated",
+                            ),
+                        )
                         state.current?.result?.cancel(CancellationException("Cache scope invalidated"))
                         state.current = null
                     }

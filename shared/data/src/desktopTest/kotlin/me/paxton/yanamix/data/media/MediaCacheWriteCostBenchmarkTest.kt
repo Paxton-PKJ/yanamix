@@ -186,14 +186,16 @@ class MediaCacheWriteCostBenchmarkTest {
     }
 
     private fun newWrites(cache: YanamixCache, driver: SqlDriver): MediaCacheWrites {
+        val sqlCacheLifecycle = SqlCacheLifecycle(cache)
         val commits = MediaCacheCommitPipeline(
+            sqlCacheLifecycle = sqlCacheLifecycle,
             inFlightCoordinator = CacheInFlightCoordinator(),
             monotonicClock = ::currentMonotonicNanos,
             logger = null,
             readSession = { null },
         )
         return MediaCacheWrites(
-            sqlCacheLifecycle = SqlCacheLifecycle(cache),
+            sqlCacheLifecycle = sqlCacheLifecycle,
             sharedScopeMediaGc = SharedScopeMediaGc(driver),
             clock = { 10_000L },
             logger = null,

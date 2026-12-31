@@ -28,6 +28,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainErrorCode
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -120,6 +121,7 @@ internal class MediaCacheMembership(
                     commitIfCurrent = commitIfCurrent,
                     kind = CachedContentKind.Browse,
                     intent = CacheRefreshIntent.ForceRefresh,
+                    writeEpoch = writeEpoch,
                     participationTiming = participation,
                 ),
                 value = Unit,
@@ -283,23 +285,24 @@ internal class MediaCacheMembership(
             }
 
     private fun membershipProtocolFailure(reason: MembershipFailure): DomainResult.Failure =
-        DomainResult.Failure(DomainError.ResponseFailure(membershipFailureText(reason)))
+        DomainResult.Failure(
+            DomainError.ResponseFailure(
+                message = membershipFailureText(reason),
+                code = when (reason) {
+                    MembershipFailure.ActivityType -> DomainErrorCode.MembershipNonMediaItem
+                    MembershipFailure.ForeignRef -> DomainErrorCode.MembershipForeignMediaRef
+                    MembershipFailure.Details -> DomainErrorCode.MembershipIncompleteDetails
+                    MembershipFailure.Series -> DomainErrorCode.MembershipMissingSeriesContext
+                },
+            ),
+        )
 
-    private fun membershipFailureText(reason: MembershipFailure): String = when (AppLanguageSettings.lockedDisplayLanguage) {
-            AppDisplayLanguage.SimplifiedChinese -> when (reason) {
-                MembershipFailure.ActivityType -> "用户活动同步返回了非媒体条目。"
-                MembershipFailure.ForeignRef -> "成员同步返回了不属于当前服务器的媒体引用。"
-                MembershipFailure.Details -> "集详情补取未完整返回所请求的媒体引用。"
-                MembershipFailure.Series -> "集详情补取缺少完整且匹配的所属剧集上下文。"
-            }
-            // Follow the existing data-layer strings convention while display language is locked.
-            else -> when (reason) {
-                MembershipFailure.ActivityType -> "User activity synchronization returned a non-media item."
-                MembershipFailure.ForeignRef -> "Membership synchronization returned a media reference from another server."
-                MembershipFailure.Details -> "Episode detail hydration did not return the complete requested reference set."
-                MembershipFailure.Series -> "Episode hydration is missing complete matching series context."
-            }
-        }
+    private fun membershipFailureText(reason: MembershipFailure): String = when (reason) {
+        MembershipFailure.ActivityType -> "User activity synchronization returned a non-media item."
+        MembershipFailure.ForeignRef -> "Membership synchronization returned a media reference from another server."
+        MembershipFailure.Details -> "Episode detail hydration did not return the complete requested reference set."
+        MembershipFailure.Series -> "Episode hydration is missing complete matching series context."
+    }
 
     /**
      * Production session lifecycle hook. The work is launched in the repository refresh scope so
@@ -454,13 +457,19 @@ internal class MediaCacheMembership(
                     items += result.value.items
                     totalRecordCount = result.value.totalRecordCount ?: totalRecordCount
                     val date = result.serverDate ?: return DomainResult.Failure(
-                        DomainError.ResponseFailure("Membership response did not include HTTP Date."),
+                        DomainError.ResponseFailure(
+                            message = "Membership response did not include HTTP Date.",
+                            code = DomainErrorCode.MembershipMissingHttpDate,
+                        ),
                     )
                     serverDate = serverDate?.let { minOf(it, date) } ?: date
                     if (result.value.items.isEmpty()) {
                         if (totalRecordCount != null && items.size < totalRecordCount!!) {
                             return DomainResult.Failure(
-                                DomainError.ResponseFailure("Membership page ended before TotalRecordCount was reached."),
+                                DomainError.ResponseFailure(
+                                    message = "Membership page ended before TotalRecordCount was reached.",
+                                    code = DomainErrorCode.MembershipIncompletePage,
+                                ),
                             )
                         }
                         break
@@ -479,7 +488,10 @@ internal class MediaCacheMembership(
                 ),
             )
         } ?: DomainResult.Failure(
-            DomainError.ResponseFailure("Membership response did not include HTTP Date."),
+            DomainError.ResponseFailure(
+                message = "Membership response did not include HTTP Date.",
+                code = DomainErrorCode.MembershipMissingHttpDate,
+            ),
         )
     }
 

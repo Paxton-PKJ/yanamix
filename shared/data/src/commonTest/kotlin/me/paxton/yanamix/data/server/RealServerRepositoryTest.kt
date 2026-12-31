@@ -859,6 +859,64 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun logoutRollbackErrorCodeRedactsSensitiveExceptionMessagesWhileKeepingFailureStage() = runTest {
+        val sensitivePath = "C:\\Users\\alice\\AppData\\Local\\Yanamix\\session.db"
+        val sensitiveUrl = "https://emby.example.test/Users/Me?api_key=synth-key&X-Amz-Signature=synth-sig"
+        val tokenStore = object : me.paxton.yanamix.platform.api.storage.TokenStore {
+            private val values = mutableMapOf(RealServerRepository.tokenKey(ServerId("s1")) to "token-s1")
+            private var writeCount = 0
+            override suspend fun read(key: String): String? = values[key]
+            override suspend fun write(key: String, value: String?) {
+                writeCount += 1
+                if (writeCount == 1) {
+                    values.remove(key)
+                } else {
+                    throw IllegalStateException("rollback failed at $sensitivePath for $sensitiveUrl")
+                }
+            }
+        }
+        val settingsStore = object : me.paxton.yanamix.platform.api.storage.SettingsStore {
+            private val values = mutableMapOf(
+                "emby.servers" to """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}}]}""",
+            )
+            override suspend fun readString(key: String): String? = values[key]
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == "emby.servers") {
+                    throw IllegalStateException("write failed at $sensitivePath for $sensitiveUrl")
+                }
+                if (value == null) values.remove(key) else values[key] = value
+            }
+            override suspend fun readBoolean(key: String): Boolean? = null
+            override suspend fun writeBoolean(key: String, value: Boolean?) {}
+        }
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+
+        val failure = assertIs<DomainResult.Failure>(repository.logout(ServerId("s1")))
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        val code = assertIs<me.paxton.yanamix.domain.error.DomainErrorCode.ServerLogoutLocalClearFailed>(error.code)
+        assertEquals("IllegalStateException", code.primaryErrorType)
+        assertEquals(
+            listOf(
+                me.paxton.yanamix.domain.error.ServerStorageRollbackFailure(
+                    target = me.paxton.yanamix.domain.error.ServerStorageRollbackTarget.Token,
+                    errorType = "IllegalStateException",
+                ),
+                me.paxton.yanamix.domain.error.ServerStorageRollbackFailure(
+                    target = me.paxton.yanamix.domain.error.ServerStorageRollbackTarget.ServerRecord,
+                    errorType = "IllegalStateException",
+                ),
+            ),
+            code.rollbackFailures,
+        )
+        assertFalse(code.primaryErrorType.orEmpty().contains("session.db"))
+        assertFalse(code.primaryErrorType.orEmpty().contains("synth-sig"))
+        code.rollbackFailures.forEach { rollback ->
+            assertFalse(rollback.errorType.orEmpty().contains("session.db"))
+            assertFalse(rollback.errorType.orEmpty().contains("synth-sig"))
+        }
+    }
+
+    @Test
     fun loginTokenWriteFailureIncludesCauseAndDoesNotPersistServer() = runTest {
         val tokenStore = MemoryTokenStore(writeFailure = IllegalStateException("credential write denied"))
         val settingsStore = MemorySettingsStore()
@@ -992,6 +1050,385 @@ class RealServerRepositoryTest {
         ).value
         assertEquals(listOf(login.value.server.id), servers.map { it.id })
         assertNotNull(tokenStore.read(RealServerRepository.tokenKey(login.value.server.id)))
+    }
+
+    @Test
+    fun deleteServerClearsServerRecordsAndTokensBeforeCacheInvalidation() = runTest {
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        var tokenDuringCacheInvalidation: String? = "uninitialized"
+        var serversJsonDuringCacheInvalidation: String? = "uninitialized"
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateServerCache = { deletedId ->
+                tokenDuringCacheInvalidation = tokenStore.read(RealServerRepository.tokenKey(deletedId))
+                serversJsonDuringCacheInvalidation = settingsStore.readString("emby.servers")
+            },
+        )
+        val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://ordered-delete.example.test", "demo", "secret")),
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(login.value.server.id))
+
+        assertNull(tokenDuringCacheInvalidation, "token must be cleared before cache invalidation runs")
+        assertFalse(
+            serversJsonDuringCacheInvalidation.orEmpty().contains(login.value.server.id.value),
+            "server record must be removed before cache invalidation runs",
+        )
+    }
+
+    @Test
+    fun deleteServerQueueDiscardFailureRollsBackServerStorageAndRetryCleansUp() = runTest {
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        var failDiscard = true
+        var tokenDuringDiscard: String? = "uninitialized"
+        var serversDuringDiscard: String? = "uninitialized"
+        val discarded = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { serverId ->
+                tokenDuringDiscard = tokenStore.read(RealServerRepository.tokenKey(serverId))
+                serversDuringDiscard = settingsStore.readString("emby.servers")
+                if (failDiscard) error("pending queue discard failed")
+                discarded += serverId
+            },
+        )
+        val serverA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://alpha.example.test", "demo-a", "secret")),
+        ).value.server
+        val serverB = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://beta.example.test", "demo-b", "secret")),
+        ).value.server
+        assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(serverA.id, pinned = true))
+        assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(serverB.id, pinned = true))
+        assertIs<DomainResult.Success<Unit>>(repository.activateServer(serverA.id))
+
+        val firstDelete = repository.deleteServer(serverA.id)
+
+        val failure = assertIs<DomainResult.Failure>(firstDelete)
+        assertIs<DomainError.ExternalFailure>(failure.error)
+        assertTrue(failure.error.toString().contains("pending queue discard failed"))
+        assertNull(tokenDuringDiscard, "token should already be removed when queue discard is invoked")
+        assertFalse(
+            serversDuringDiscard.orEmpty().contains(serverA.id.value),
+            "server record should already be removed when queue discard is invoked",
+        )
+        assertTrue(discarded.isEmpty())
+        assertEquals(
+            listOf(serverA.id, serverB.id),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id },
+            "rollback must restore serverA while leaving serverB untouched",
+        )
+        assertEquals(
+            listOf(serverA.id, serverB.id),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.sidebarServers(),
+            ).value.map { it.id },
+        )
+        assertEquals(
+            serverA.id,
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(
+                repository.activeServer(),
+            ).value?.id,
+        )
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(serverA.id)))
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(serverB.id)))
+
+        failDiscard = false
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(serverA.id))
+        assertEquals(listOf(serverA.id), discarded)
+        assertEquals(
+            listOf(serverB.id),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id },
+        )
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(serverB.id)))
+    }
+
+    @Test
+    fun deleteServerQueueDiscardFailureWithRollbackFailureRetainsPendingCleanupAcrossRetryAndRestart() = runTest {
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        var failDiscard = true
+        var failRollbackOnce = true
+        val discarded = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { serverId ->
+                if (failDiscard) {
+                    // Inject rollback failure on emby.servers so server record remains removed while queue discard fails.
+                    if (failRollbackOnce) {
+                        failRollbackOnce = false
+                        settingsStore.failNextStringWrite("emby.servers")
+                    }
+                    error("pending queue discard failed")
+                }
+                discarded += serverId
+            },
+        )
+        val serverA = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://partial-delete.example.test", "demo", "secret")),
+        ).value.server
+        val serverB = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://untouched.example.test", "demo", "secret")),
+        ).value.server
+
+        val firstDelete = repository.deleteServer(serverA.id)
+        val firstFailure = assertIs<DomainResult.Failure>(firstDelete)
+        assertTrue(firstFailure.error.toString().contains("pending queue discard failed"))
+        assertFalse(
+            settingsStore.readString("emby.servers").orEmpty().contains(serverA.id.value),
+            "serverA record is absent after rollback failure",
+        )
+
+        // Retrying while discardPendingOperations still fails must NOT pretend to succeed.
+        val secondDelete = repository.deleteServer(serverA.id)
+        assertIs<DomainResult.Failure>(secondDelete, "retry must fail while pending queue cleanup still fails")
+        assertTrue(discarded.isEmpty())
+
+        // Simulate restart with a fresh repository instance on the same persistent stores.
+        failDiscard = false
+        val restartedRepository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { serverId -> discarded += serverId },
+        )
+        assertIs<DomainResult.Success<Unit>>(restartedRepository.deleteServer(serverA.id))
+        assertEquals(listOf(serverA.id), discarded, "restarted retry must complete pending queue discard")
+        assertEquals(
+            listOf(serverB.id),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                restartedRepository.servers(),
+            ).value.map { it.id },
+        )
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(serverB.id)))
+    }
+
+    @Test
+    fun deleteServerRecordWriteFailureDoesNotDiscardPendingOperations() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        settingsStore.failNextStringWrite("emby.servers")
+        val discarded = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { discarded += it },
+        )
+
+        val result = repository.deleteServer(ServerId("s1"))
+
+        assertIs<DomainResult.Failure>(result)
+        assertTrue(discarded.isEmpty(), "pending operations must not be discarded before server record removal succeeds")
+        assertEquals(
+            listOf(ServerId("s1")),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id },
+        )
+    }
+
+    @Test
+    fun deleteServerCancelledDuringPendingOperationDiscardCompletesLocalCleanupAndPropagatesCancellation() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val discardStarted = CompletableDeferred<Unit>()
+        val continueDiscard = CompletableDeferred<Unit>()
+        var discardCompleted = false
+        val datasource = FakeAuthDatasource()
+        val repository = newRepository(
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = {
+                discardStarted.complete(Unit)
+                continueDiscard.await()
+                discardCompleted = true
+            },
+        )
+
+        var result: DomainResult<Unit>? = null
+        val caller = async { result = repository.deleteServer(ServerId("s1")) }
+        discardStarted.await()
+        caller.cancel()
+        continueDiscard.complete(Unit)
+        assertFailsWith<CancellationException> { caller.await() }
+
+        assertNull(result, "cancelled caller must not receive a DomainResult")
+        assertTrue(discardCompleted, "pending operation discard inside NonCancellable must finish")
+        assertTrue(datasource.logoutCalls.isEmpty(), "remote logout must not run after cancellation")
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.isEmpty(),
+        )
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+    }
+
+    @Test
+    fun deleteServerRethrowsDirectCancellationExceptionFromPendingOperationDiscard() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { throw CancellationException("discard cancelled directly") },
+        )
+
+        assertFailsWith<CancellationException> {
+            repository.deleteServer(ServerId("s1"))
+        }
+        // Direct cancellation before queue discard completes must roll back all mutated state.
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"))
+        assertEquals("""{"serverIds":["s1"]}""", settingsStore.readString("emby.sidebarPinnedServers"))
+        assertEquals(
+            listOf(ServerId("s1")),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id },
+        )
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+        assertNull(settingsStore.readString(RealServerRepository.pendingDeletedServerCleanupsKey))
+    }
+
+    @Test
+    fun deleteServerStorageCancellationMidWriteRollsBackAllStateIncludingCleanupMarker() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = object : TokenStore {
+            private val delegate = seededTokenStore()
+            private var threw = false
+            override suspend fun read(key: String): String? = delegate.read(key)
+            override suspend fun write(key: String, value: String?) {
+                if (!threw && value == null) {
+                    threw = true
+                    throw CancellationException("token delete cancelled mid-write")
+                }
+                delegate.write(key, value)
+            }
+        }
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        val cancelled = assertFailsWith<CancellationException> {
+            repository.deleteServer(ServerId("s1"))
+        }
+        assertEquals("token delete cancelled mid-write", cancelled.message)
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "active server must be rolled back")
+        assertEquals("""{"serverIds":["s1"]}""", settingsStore.readString("emby.sidebarPinnedServers"), "pins must be rolled back")
+        assertEquals(
+            listOf(ServerId("s1")),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id },
+            "server record must be rolled back",
+        )
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))), "token must remain intact")
+        assertNull(settingsStore.readString(RealServerRepository.pendingDeletedServerCleanupsKey), "cleanup marker must be rolled back")
+    }
+
+    @Test
+    fun deleteServerStorageCancellationDuringRollbackCompletesRemainingStepsIncludingCleanupMarker() = runTest {
+        val settingsStore = seededServerStore()
+        val primaryFailure = IllegalStateException("token delete failed")
+        val tokenStore = object : TokenStore {
+            private val delegate = seededTokenStore()
+            private var writeCalls = 0
+            override suspend fun read(key: String): String? = delegate.read(key)
+            override suspend fun write(key: String, value: String?) {
+                writeCalls++
+                when (writeCalls) {
+                    1 -> throw primaryFailure
+                    2 -> throw CancellationException("token rollback cancelled")
+                    else -> delegate.write(key, value)
+                }
+            }
+        }
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        val cancelled = assertFailsWith<CancellationException> {
+            repository.deleteServer(ServerId("s1"))
+        }
+        assertEquals("token rollback cancelled", cancelled.message)
+        assertTrue(
+            cancelled.hasSuppressedMatching { it === primaryFailure },
+            "propagated cancellation must retain primary error as suppressed exception",
+        )
+        // Remaining rollback steps (records, pins, active, cleanup marker) must still have completed.
+        assertEquals("s1", settingsStore.readString("emby.lastActiveServer"), "active server must be restored")
+        assertEquals("""{"serverIds":["s1"]}""", settingsStore.readString("emby.sidebarPinnedServers"), "pins must be restored")
+        assertEquals(
+            listOf(ServerId("s1")),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id },
+            "server record must be restored",
+        )
+        assertNull(settingsStore.readString(RealServerRepository.pendingDeletedServerCleanupsKey), "cleanup marker must be restored")
+    }
+
+    @Test
+    fun deleteServerMarkerClearCancellationAfterQueueDiscardDoesNotReviveServer() = runTest {
+        val baseSettings = seededServerStore()
+        var failMarkerClear = true
+        val settingsStore = object : SettingsStore {
+            override suspend fun readString(key: String): String? = baseSettings.readString(key)
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == RealServerRepository.pendingDeletedServerCleanupsKey && value == null && failMarkerClear) {
+                    failMarkerClear = false
+                    throw CancellationException("marker clear cancelled after queue discard")
+                }
+                baseSettings.writeString(key, value)
+            }
+            override suspend fun readBoolean(key: String): Boolean? = baseSettings.readBoolean(key)
+            override suspend fun writeBoolean(key: String, value: Boolean?) = baseSettings.writeBoolean(key, value)
+        }
+        val tokenStore = seededTokenStore()
+        var discardCalls = 0
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { discardCalls++ },
+        )
+
+        assertFailsWith<CancellationException> {
+            repository.deleteServer(ServerId("s1"))
+        }
+        assertEquals(1, discardCalls)
+        // Queue was already irreversibly discarded: server MUST stay deleted (no fake-complete revival).
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.isEmpty(),
+            "deleted server must not be revived after queue discard",
+        )
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+        assertNotNull(baseSettings.readString(RealServerRepository.pendingDeletedServerCleanupsKey), "marker must remain for idempotent retry")
+
+        // Idempotent retry finishes clearing the marker cleanly.
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(ServerId("s1")))
+        assertNull(baseSettings.readString(RealServerRepository.pendingDeletedServerCleanupsKey))
     }
 
     @Test
@@ -1966,6 +2403,115 @@ class RealServerRepositoryTest {
         assertEquals(UserId("user-b"), current?.profile?.id)
     }
 
+    @Test
+    fun logoutInvokesOnSessionClearedAfterLocalCommitWithoutDiscardingQueue() = runTest {
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val cleared = mutableListOf<ServerId>()
+        val discarded = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            discardPendingOperations = { discarded += it },
+            onSessionCleared = { cleared += it },
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.logout(ServerId("s1")))
+        assertEquals(listOf(ServerId("s1")), cleared)
+        assertTrue(discarded.isEmpty(), "Ordinary logout must not discard pending operations")
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+    }
+
+    @Test
+    fun failedLogoutAndDeleteDoNotFireOnSessionIdentityChangedDespiteEarlyInFlightInvalidation() = runTest {
+        val serverId = ServerId("s1")
+        val backing = seededServerStore()
+        val settingsStore = object : SettingsStore by backing {
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == "emby.servers") error("disk full")
+                backing.writeString(key, value)
+            }
+        }
+        val tokenStore = seededTokenStore()
+        val inFlightInvalidations = mutableListOf<ServerId>()
+        val identityChanges = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            invalidateInFlightCache = { inFlightInvalidations += it },
+            onSessionIdentityChanged = { identityChanges += it },
+        )
+
+        assertIs<DomainResult.Failure>(repository.logout(serverId))
+        assertIs<DomainResult.Failure>(repository.deleteServer(serverId))
+
+        assertEquals(listOf(serverId, serverId), inFlightInvalidations)
+        assertTrue(identityChanges.isEmpty(), "Failed logout/delete must not fire onSessionIdentityChanged")
+    }
+
+    @Test
+    fun successfulLogoutAndDeleteFireOnSessionIdentityChangedOnceOutsideStorageLock() = runTest {
+        val serverId = ServerId("s1")
+        val settingsStore = seededServerStore()
+        val tokenStore = seededTokenStore()
+        val identityChanges = mutableListOf<Pair<ServerId, Boolean>>()
+        lateinit var repository: RealServerRepository
+        repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionIdentityChanged = { id ->
+                // Calling servers() acquires sidebarStorageMutex; succeeds only if notification is outside the lock.
+                val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                    repository.servers(),
+                ).value
+                identityChanges += id to (servers.find { it.id == id }?.loggedIn == true)
+            },
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.logout(serverId))
+        assertEquals(listOf(serverId to false), identityChanges)
+
+        // Second logout on already-logged-out server should not fire duplicate session identity change.
+        assertIs<DomainResult.Success<Unit>>(repository.logout(serverId))
+        assertEquals(1, identityChanges.size)
+
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(serverId))
+        assertEquals(2, identityChanges.size)
+        assertEquals(serverId to false, identityChanges[1])
+    }
+
+    @Test
+    fun failedLoginRollbackDoesNotFireOnSessionIdentityChanged() = runTest {
+        val backing = MemorySettingsStore()
+        val settingsStore = object : SettingsStore by backing {
+            override suspend fun writeString(key: String, value: String?) {
+                if (key == "emby.servers") error("disk full")
+                backing.writeString(key, value)
+            }
+        }
+        val tokenStore = MemoryTokenStore()
+        val identityChanges = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            onSessionIdentityChanged = { identityChanges += it },
+        )
+
+        val result = repository.login(
+            ServerLoginRequest(
+                serverUrl = "https://one.test",
+                username = "demo",
+                password = "secret",
+            ),
+        )
+        assertIs<DomainResult.Failure>(result)
+        assertTrue(identityChanges.isEmpty(), "Failed login rollback must not fire onSessionIdentityChanged")
+    }
+
     private fun Throwable.hasSuppressedMatching(predicate: (Throwable) -> Boolean): Boolean {
         var current: Throwable? = this
         while (current != null) {
@@ -1996,7 +2542,9 @@ class RealServerRepositoryTest {
         invalidateServerCache: suspend (ServerId) -> Unit = {},
         invalidateInFlightCache: suspend (ServerId) -> Unit = {},
         discardPendingOperations: suspend (ServerId) -> Unit = {},
+        onSessionCleared: suspend (ServerId) -> Unit = {},
         onSessionUpdated: suspend (ServerId) -> Unit = {},
+        onSessionIdentityChanged: suspend (ServerId) -> Unit = {},
     ): RealServerRepository = RealServerRepository(
         datasource = datasource,
         settingsStore = settingsStore,
@@ -2005,7 +2553,9 @@ class RealServerRepositoryTest {
         invalidateInFlightCache = invalidateInFlightCache,
         discardPendingOperations = discardPendingOperations,
         cpuDispatcher = StandardTestDispatcher(testScheduler),
+        onSessionCleared = onSessionCleared,
         onSessionUpdated = onSessionUpdated,
+        onSessionIdentityChanged = onSessionIdentityChanged,
     )
 
     private class FakeAuthDatasource(
