@@ -1,6 +1,8 @@
 package me.paxton.yanamix.data
 
 import app.cash.sqldelight.db.SqlDriver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -8,11 +10,25 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 /** Owns the data workers and their driver together, independently of Koin's definition close order. */
-internal class DataResources {
+internal class DataResources(
+    private val logger: AppLogger? = null,
+) {
     private val job = SupervisorJob()
-    val scope = CoroutineScope(job + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, failure ->
+        if (failure !is CancellationException) {
+            logger?.log(
+                level = LogLevel.Error,
+                tag = LOG_TAG,
+                message = "Uncaught failure in DataResources background scope.",
+                cause = failure,
+            )
+        }
+    }
+    val scope = CoroutineScope(job + Dispatchers.IO + exceptionHandler)
     private var driver: SqlDriver? = null
     private val driverMutex = Mutex()
 
@@ -33,5 +49,9 @@ internal class DataResources {
                 driver?.also { driver = null }?.close()
             }
         }
+    }
+
+    private companion object {
+        const val LOG_TAG = "DataResources"
     }
 }

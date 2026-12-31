@@ -694,6 +694,130 @@ class EmbyDatasourceAuthTest {
         assertEquals(4, requestedUrls.count { it.contains("StartIndex=1") })
     }
 
+    @Test
+    fun searchResultsRunsMediaAndPersonRequestsConcurrentlyAndPreservesOrder() = runTest {
+        val mediaStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val peopleStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val datasource = EmbyDatasource(
+            clientProfile = profile,
+            clientFactory = { baseUrl, clientProfile, _ ->
+                EmbyHttpClient(
+                    rawBaseUrl = baseUrl,
+                    clientProfile = clientProfile,
+                    ktorClient = HttpClient(MockEngine) {
+                        install(ContentNegotiation) { json(embyJson) }
+                        engine {
+                            addHandler { request ->
+                                val url = request.url.toString()
+                                val body = when {
+                                    url.contains("/Users/user-1/Items") -> {
+                                        mediaStarted.complete(Unit)
+                                        peopleStarted.await()
+                                        itemsResponse
+                                    }
+                                    url.contains("/Persons?") -> {
+                                        peopleStarted.complete(Unit)
+                                        mediaStarted.await()
+                                        personsResponse
+                                    }
+                                    else -> error("Unexpected URL: $url")
+                                }
+                                respond(
+                                    content = body,
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        }
+                    },
+                )
+            },
+        )
+
+        val result = datasource.searchResults(
+            session(),
+            SearchQuery(
+                serverId = ServerId("server-1"),
+                keyword = "Example",
+                mediaTypes = setOf(MediaType.Movie),
+                includePeople = true,
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<SearchResult>>>(result)
+        assertEquals(2, success.value.items.size)
+        assertIs<SearchResult.Media>(success.value.items[0])
+        assertIs<SearchResult.Person>(success.value.items[1])
+    }
+
+    @Test
+    fun searchFilterOptionsRunsAllFourEndpointsConcurrently() = runTest {
+        val genresStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val tagsStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val yearsStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val ratingsStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        suspend fun awaitAllStarted() {
+            genresStarted.await()
+            tagsStarted.await()
+            yearsStarted.await()
+            ratingsStarted.await()
+        }
+
+        val datasource = EmbyDatasource(
+            clientProfile = profile,
+            clientFactory = { baseUrl, clientProfile, _ ->
+                EmbyHttpClient(
+                    rawBaseUrl = baseUrl,
+                    clientProfile = clientProfile,
+                    ktorClient = HttpClient(MockEngine) {
+                        install(ContentNegotiation) { json(embyJson) }
+                        engine {
+                            addHandler { request ->
+                                val url = request.url.toString()
+                                val body = when {
+                                    url.contains("/Genres") -> {
+                                        genresStarted.complete(Unit)
+                                        awaitAllStarted()
+                                        filterOptionResponse("Sci-Fi", "Drama", "Drama")
+                                    }
+                                    url.contains("/Tags") -> {
+                                        tagsStarted.complete(Unit)
+                                        awaitAllStarted()
+                                        filterOptionResponse("Space", "Classic", "Space")
+                                    }
+                                    url.contains("/Years") -> {
+                                        yearsStarted.complete(Unit)
+                                        awaitAllStarted()
+                                        filterOptionResponse("1999", "2024", "1", "2024")
+                                    }
+                                    url.contains("/OfficialRatings") -> {
+                                        ratingsStarted.complete(Unit)
+                                        awaitAllStarted()
+                                        filterOptionResponse("TV-MA", "PG-13", "PG-13")
+                                    }
+                                    else -> error("Unexpected URL: $url")
+                                }
+                                respond(
+                                    content = body,
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        }
+                    },
+                )
+            },
+        )
+
+        val result = datasource.searchFilterOptions(session(), SearchFilterOptionsQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.SearchFilterOptions>>(result)
+        assertEquals(listOf("Drama", "Sci-Fi"), success.value.genres)
+        assertEquals(listOf("Classic", "Space"), success.value.tags)
+        assertEquals(listOf(2024, 1999), success.value.years)
+        assertEquals(listOf("PG-13", "TV-MA"), success.value.officialRatings)
+    }
+
     private fun datasourceWith(
         status: HttpStatusCode,
         content: String,

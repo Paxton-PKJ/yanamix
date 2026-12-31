@@ -10,9 +10,9 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
+import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
 import me.paxton.yanamix.data.danmaku.FakeDanmakuSettingsRepository
-import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -68,7 +68,7 @@ class DanmakuSettingsStateHolderTest {
         advanceUntilIdle()
         assertTrue(
             repository.getSources().any {
-                it.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID
+                it.providerId == DanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID
             },
         )
     }

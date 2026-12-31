@@ -172,7 +172,9 @@ class SearchStateHolder(
     private val _state = MutableStateFlow<SearchUiState>(SearchUiState.Idle())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
     private var activeSearchJob: Job? = null
+    private var activeFilterOptionsJob: Job? = null
     private var activeSearchRequestId: Long = 0L
+    private var activeFilterOptionsRequestId: Long = 0L
     private var activeSuggestionsJob: Job? = null
     private var activeSuggestionsRequestId: Long = 0L
     private var activeSessionIdentity: String? = null
@@ -297,10 +299,72 @@ class SearchStateHolder(
         scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
     }
 
-    private fun cancelActiveSearch() {
+    private fun cancelActiveFilterOptions() {
+        activeFilterOptionsRequestId += 1L
+        activeFilterOptionsJob?.cancel()
+        activeFilterOptionsJob = null
+    }
+
+    private fun cancelActiveSearch(cancelFilterOptions: Boolean = true) {
         activeSearchRequestId += 1L
         activeSearchJob?.cancel()
         activeSearchJob = null
+        if (cancelFilterOptions) {
+            cancelActiveFilterOptions()
+        }
+    }
+
+    private fun launchFilterOptionsLoad(
+        suggestionsRequestIdAtStart: Long,
+        query: String,
+        options: SearchOptions,
+        originSession: SessionIdentityRead,
+        preserveOnError: SearchUiState.Content?,
+    ) {
+        cancelActiveFilterOptions()
+        val filterRequestId = activeFilterOptionsRequestId
+        activeFilterOptionsJob = scope.launch {
+            val resolution = loadFilterOptions(options, originSession)
+            if (activeFilterOptionsRequestId != filterRequestId) return@launch
+            when (resolution) {
+                FilterOptionsResolution.Superseded -> {
+                    handleSupersededSearch(activeSearchRequestId, suggestionsRequestIdAtStart)
+                }
+                is FilterOptionsResolution.SessionReadFailed -> {
+                    handleSearchSessionReadFailure(
+                        requestId = activeSearchRequestId,
+                        query = query,
+                        options = options,
+                        preserveOnError = preserveOnError,
+                        message = resolution.message,
+                    )
+                }
+                is FilterOptionsResolution.Loaded -> {
+                    when (val check = checkSession(originSession)) {
+                        SessionCheckResult.Valid -> Unit
+                        SessionCheckResult.Superseded -> {
+                            handleSupersededSearch(activeSearchRequestId, suggestionsRequestIdAtStart)
+                            return@launch
+                        }
+                        is SessionCheckResult.Failed -> {
+                            handleSearchSessionReadFailure(
+                                requestId = activeSearchRequestId,
+                                query = query,
+                                options = options,
+                                preserveOnError = preserveOnError,
+                                message = check.message,
+                            )
+                            return@launch
+                        }
+                    }
+                    if (activeFilterOptionsRequestId != filterRequestId) return@launch
+                    val current = _state.value
+                    if (current is SearchUiState.Content) {
+                        _state.value = current.copy(filterOptions = resolution.state)
+                    }
+                }
+            }
+        }
     }
 
     private fun startSearch(
@@ -308,7 +372,9 @@ class SearchStateHolder(
         options: SearchOptions,
         preserveOnError: SearchUiState.Content? = null,
     ) {
-        cancelActiveSearch()
+        // forceRefresh 保留正在加载的筛选选项任务，直到新结果就绪后再替换，
+        // 避免刷新失败恢复旧 Content 时筛选选项永久卡在 Loading。
+        cancelActiveSearch(cancelFilterOptions = preserveOnError == null)
         val requestId = activeSearchRequestId
         activeSearchJob = scope.launch {
             load(
@@ -370,6 +436,7 @@ class SearchStateHolder(
 
     private fun handleSupersededSearch(requestId: Long, suggestionsRequestIdAtStart: Long) {
         if (activeSearchRequestId != requestId) return
+        cancelActiveFilterOptions()
         activeSessionIdentity = null
         val current = _state.value
         val nextSuggestions = if (activeSuggestionsRequestId == suggestionsRequestIdAtStart) {
@@ -395,14 +462,20 @@ class SearchStateHolder(
         message: String,
     ) {
         if (activeSearchRequestId != requestId) return
-        _state.value = preserveOnError?.copy(isRefreshing = false)
-            ?: SearchUiState.Error(
+        val current = _state.value
+        _state.value = when {
+            preserveOnError != null && current is SearchUiState.Content ->
+                current.copy(isRefreshing = false)
+            preserveOnError != null ->
+                preserveOnError.copy(isRefreshing = false)
+            else -> SearchUiState.Error(
                 query = query,
                 options = options,
-                displayStyle = _state.value.displayStyle,
-                suggestions = _state.value.suggestions,
+                displayStyle = current.displayStyle,
+                suggestions = current.suggestions,
                 message = message,
             )
+        }
     }
 
     private fun handleSupersededSuggestions(requestId: Long) {
@@ -462,6 +535,7 @@ class SearchStateHolder(
             activeSuggestionsSessionIdentity != null && originId != activeSuggestionsSessionIdentity
         val effectivePreserveOnError = if (sessionChangedFromPrevious) null else preserveOnError
         if (sessionChangedFromPrevious) {
+            cancelActiveFilterOptions()
             activeSessionIdentity = null
         }
         if (suggestionsSessionChanged) {
@@ -539,6 +613,7 @@ class SearchStateHolder(
                     }
                 }
                 if (visibleResults.isEmpty()) {
+                    cancelActiveFilterOptions()
                     activeSessionIdentity = originId
                     _state.value = SearchUiState.Empty(
                         query = query,
@@ -547,37 +622,22 @@ class SearchStateHolder(
                         suggestions = _state.value.suggestions,
                     )
                 } else {
-                    val filterOptions = when (val resolution = loadFilterOptions(options, originSession)) {
-                        FilterOptionsResolution.Superseded -> {
-                            handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
-                            return
-                        }
-                        is FilterOptionsResolution.SessionReadFailed -> {
-                            handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, resolution.message)
-                            return
-                        }
-                        is FilterOptionsResolution.Loaded -> resolution.state
-                    }
-                    if (activeSearchRequestId != requestId) return
-                    when (val check = checkSession(originSession)) {
-                        SessionCheckResult.Valid -> Unit
-                        SessionCheckResult.Superseded -> {
-                            handleSupersededSearch(requestId, suggestionsRequestIdAtStart)
-                            return
-                        }
-                        is SessionCheckResult.Failed -> {
-                            handleSearchSessionReadFailure(requestId, query, options, effectivePreserveOnError, check.message)
-                            return
-                        }
-                    }
+                    cancelActiveFilterOptions()
                     activeSessionIdentity = originId
                     _state.value = SearchUiState.Content(
                         query = query,
                         options = options,
                         rawResults = visibleResults,
-                        filterOptions = filterOptions,
+                        filterOptions = SearchFilterOptionsUiState.Loading,
                         displayStyle = _state.value.displayStyle,
                         suggestions = _state.value.suggestions,
+                    )
+                    launchFilterOptionsLoad(
+                        suggestionsRequestIdAtStart = suggestionsRequestIdAtStart,
+                        query = query,
+                        options = options,
+                        originSession = originSession,
+                        preserveOnError = effectivePreserveOnError,
                     )
                 }
             }
@@ -600,14 +660,20 @@ class SearchStateHolder(
                         return
                     }
                 }
-                _state.value = effectivePreserveOnError?.copy(isRefreshing = false)
-                    ?: SearchUiState.Error(
+                val current = _state.value
+                _state.value = when {
+                    effectivePreserveOnError != null && current is SearchUiState.Content ->
+                        current.copy(isRefreshing = false)
+                    effectivePreserveOnError != null ->
+                        effectivePreserveOnError.copy(isRefreshing = false)
+                    else -> SearchUiState.Error(
                         query = query,
                         options = options,
-                        displayStyle = _state.value.displayStyle,
-                        suggestions = _state.value.suggestions,
+                        displayStyle = current.displayStyle,
+                        suggestions = current.suggestions,
                         message = result.error.message,
                     )
+                }
             }
         }
     }

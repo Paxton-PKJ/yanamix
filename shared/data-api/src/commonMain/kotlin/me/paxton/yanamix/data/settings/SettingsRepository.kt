@@ -1,6 +1,9 @@
 package me.paxton.yanamix.data.settings
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,7 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
-import me.paxton.yanamix.data.serialization.DataJson
+import kotlinx.serialization.json.Json
 import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
 import me.paxton.yanamix.domain.settings.CrossServerHdrType
@@ -23,7 +26,6 @@ import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.storage.SettingsStore
-import me.paxton.yanamix.data.ownedChildScope
 
 // 主题设置仓库（ADR-0031 v1.1 方案 A）：在 SettingsStore 之上维护 StateFlow 缓存供 UI/组合层订阅，
 // 写入时先持久化再更新 flow。SettingsStore 接口本身不动，所有响应式能力集中在此。
@@ -32,7 +34,7 @@ class SettingsRepository(
     scope: CoroutineScope,
     private val logger: AppLogger? = null,
 ) {
-    private val scope = scope.ownedChildScope()
+    private val scope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
 
     fun close() = scope.cancel()
 
@@ -253,11 +255,13 @@ class SettingsRepository(
         }
 
     private suspend fun readCrossServerRecommendationPreferences(): CrossServerRecommendationPreferences {
-        val raw = store.readString(KeyCrossServerRecommendationPreferences)
-            ?: return CrossServerRecommendationPreferences()
-        // 损坏或字段漂移的推荐偏好 JSON 不得中断启动阶段 loadFromStore()，否则后续 mediaImageQuality 等设置无法加载。
+        // 损坏、字段漂移或读取失败的推荐偏好不得中断启动阶段 loadFromStore()，否则后续 mediaImageQuality 等设置无法加载。
         return try {
+            val raw = store.readString(KeyCrossServerRecommendationPreferences)
+                ?: return CrossServerRecommendationPreferences()
             json.decodeFromString(CrossServerRecommendationPreferencesDto.serializer(), raw).toDomain()
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: SerializationException) {
             logger?.log(
                 LogLevel.Warning,
@@ -271,6 +275,14 @@ class SettingsRepository(
                 LogLevel.Warning,
                 TAG,
                 "跨服推荐偏好枚举值无效，回退默认配置",
+                cause = error,
+            )
+            CrossServerRecommendationPreferences()
+        } catch (error: Exception) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "跨服推荐偏好读取失败，回退默认配置",
                 cause = error,
             )
             CrossServerRecommendationPreferences()
@@ -307,7 +319,10 @@ class SettingsRepository(
         const val FrostedBackdropBlurMin = 8f
         const val FrostedBackdropBlurMax = 96f
 
-        private val json = DataJson.preferencesWithDefaults
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
     }
 }
 

@@ -547,8 +547,13 @@ class DataModuleTest {
     @Test
     fun productionStorageWritesLeaveTheCallerThread() = runTest {
         val threads = java.util.concurrent.CopyOnWriteArrayList<String>()
-        val rawDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
-        YanamixCache.Schema.create(rawDriver)
+        // 驱动取生产桌面驱动而非单连接内存 JdbcSqliteDriver：dataRealServerModule 会随 createdAtStart
+        // 在 Dispatchers.IO 上启动 PendingOperationSynchronizer；store.enqueue 提交后立即唤醒同步器
+        // 在后台开事务（markBlocked），与下一行 lifecycle.invalidateServer 的清理事务并发。内存驱动所有
+        // 线程共享同一条无锁连接，并发开启事务会触发 SQLITE_ERROR (cannot start a transaction within a transaction)；
+        // 生产桌面驱动按事务串行化且不切线程（ADR-0073），既消除伪并发碰撞又保持线程名记录语义一致。
+        val directory = kotlin.io.path.createTempDirectory("datamodule-storage-")
+        val rawDriver = me.paxton.yanamix.data.cache.createDesktopCacheDriver(directory.toString(), TestLogger())
         val cacheDriver = RecordingStatementDriver(threads).wrap(rawDriver)
         val cache = YanamixCache(cacheDriver)
         val koin = startKoin {
@@ -566,12 +571,12 @@ class DataModuleTest {
             assertSame(
                 cache,
                 koin.get<YanamixCache>(),
-                "内存缓存替身必须覆盖生产文件库，否则本测试会写进 build/test-database",
+                "测试缓存替身必须覆盖默认文件库，否则本测试会写进 build/test-database",
             )
             assertSame(
                 cacheDriver,
                 koin.get<SqlDriver>(),
-                "SqlDriver 绑定必须同步覆盖：线程断言必须经过这一个被记录的内存 driver",
+                "SqlDriver 绑定必须同步覆盖：线程断言必须经过这一个被记录的 driver",
             )
             val store = koin.get<PendingOperationStore>()
             val lifecycle = koin.get<SqlCacheLifecycle>()
@@ -629,6 +634,12 @@ class DataModuleTest {
             koin.get<PendingOperationSynchronizer>().stop()
             callerExecutor.shutdown()
             stopKoin()
+            // 显式关闭生产桌面驱动，释放其持有的 WAL 锚连接后再清理临时目录。
+            try {
+                rawDriver.close()
+            } finally {
+                directory.toFile().deleteRecursively()
+            }
         }
     }
 
