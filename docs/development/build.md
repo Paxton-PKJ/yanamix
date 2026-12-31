@@ -8,7 +8,9 @@
 
 2026-12-29 用户要求编译、测试优先使用项目远端 Actions。本机仅补验远端缺少硬件、受控素材或其他确需本地条件的项目。清理限本项目已确认可再生的产物，先核实工作树归属、实际路径和独有证据，保留原始资料与其他项目的缓存。
 
-[验证入口](../../.github/workflows/verify.yml) 对 PR、公开 `dev` 推送和手动触发运行[共享回归](../../.github/workflows/_verify.yml)。托管 Windows 使用 Corretto 21 和 `gradlew.bat`。保守文档白名单只适用于 PR。桌面运行 `desktopTest :app:desktop:test` 和独立的图集冷启动测试。Android 运行平台与 MediaMP 的 `testAndroidHostTest`，编译并检查手机和 TV 的 Debug APK、清单和依赖。已移除独立 mpv 工程及其本地 ZIP 输入。
+[验证入口](../../.github/workflows/verify.yml) 对 PR、公开 `dev` 推送和手动触发调用[共享验证](../../.github/workflows/_verify.yml)。草稿只运行预检并返回 `draft-preview`，转正式时按当前差异重新验证。正式 PR 仅对保守文档白名单免跑 Gradle，结果由 `verify` 汇总。单端路径预测仅供观察。推送到 `dev`、手动完整验证和发布均运行双端回归。
+
+Gradle 继续在托管 Windows 使用 Corretto 21 和 `gradlew.bat`。可仅对指定 PR 在 Ubuntu 试验辅助作业，操作及恢复方式见 [Actions 说明](../../tools/ci/README.md)。桌面运行 `desktopTest :app:desktop:test` 和独立的图集冷启动测试。Android 运行平台与 MediaMP 的 `testAndroidHostTest`，编译并检查手机和 TV 的 Debug APK、清单和依赖。已移除独立 mpv 工程及其本地 ZIP 输入。
 
 按实际 Gradle 退出标记、任务状态和本轮 XML 核对结果。仅有精确匹配的公开 `dev` 推送基线才自动比较。托管虚拟显示不证明真实 Direct3D 显示同步，主机测试与 APK 校验也不证明设备播放。手动构建、专项测试、签名草稿和环境配置见 [Actions 说明](../../tools/ci/README.md)。原 Windows 工作流的前提和反证见[首批记录（归档索引）](../history/archive.md#source-33168bae7460553a7c3af431ec10f6be93c94365)。
 

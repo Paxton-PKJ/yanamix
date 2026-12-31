@@ -4,13 +4,22 @@ GitHub 托管的 Windows 2025 作业使用 Corretto 21 和仓库的 `gradlew.bat
 
 ## 验证与合并
 
-在 [Verification](../../.github/workflows/verify.yml) 中查看固定名称的 `verify` 检查。维护者可以在 `dev` 的分支规则中将它设为必需检查。工作流本身不会更改仓库规则。
+在 [Verification](../../.github/workflows/verify.yml) 中查看最新正式 PR 的 `verify` 检查。维护者可以在 `dev` 的分支规则中将它设为必需检查。工作流本身不会更改仓库规则。
 
-- 每个 PR 都有检查。同一 PR 更新后取消过期运行。仅命中 [文档白名单](fetch_baseline.py) 的 PR 跳过 Gradle，仍运行 CI 脚本测试并记录范围。手动运行、推送到 `dev` 和版本验证均运行完整回归。
+- 每个 PR 都检查 CI 工具、国际化、提交对象、文档及变更范围。同一 PR 更新时取消过期运行，不取消其他 PR 或 `dev` 推送。批量开发时尽量在同一轮评审修订完成后一起推送，按冲突、依赖与合并规则决定何时同步 `dev`，避免逐次合并后更新所有分支。
+- 草稿只给出 `draft-preview`，跳过本工作流的 Gradle 和报告比较，不能作为合并依据。转为正式、退回草稿、重开或更新时都会重新判定，即使提交未变。打包工作流有独立路径规则。工具不支持草稿时，可先在开发分支完成准备再开 PR。
+- 正式 PR 仅在整个差异都命中[文档白名单](fetch_baseline.py)时免跑 Gradle。其余正式 PR、手动运行、推送到 `dev` 和版本验证均运行完整回归。合并前确认最新版本的 `verify` 通过，若 `dev` 失败，先核实影响再合并依赖它的改动。
+- 查看预检摘要中的 `full`、`docs` 或 `draft` 与原因。预检日志记录经过 URL 编码的变更路径。`Prediction only` 表示按路径预测的目标，只统计明确的单端 Kotlin 目录，混合、未知或空差异保留双端。预测不改变矩阵或报告校验。
 - 桌面运行 `desktopTest`、`:app:desktop:test` 和独立冷启动测试。仅 GitHub 托管且未发现物理显示适配器时标记虚拟显示环境。Android 运行平台和 MediaMP 主机测试，检查手机及 TV 的编译、合并清单、直接依赖与 Debug APK 内容。
 - 两组使用 `--rerun-tasks --no-build-cache --continue`。仅 `dev` 推送允许写入 Gradle 依赖缓存。原始日志、JUnit XML 和构建模型归档在 `verify-evidence-*`，摘要和实际检出身份在 `verify-report-*`。
 - `verify-comparison-*` 按模块、任务、完整类名和方法比较测试结果。仅采用匹配提交与 Git 树的成功 `dev` 推送结果。首次部署、依赖其他 PR 的分支或产物过期时会显示未比较。新增跳过、删除和重命名需要人工复核。失败、缺少必需任务或结果错配都会阻止检查通过。
 - 运行失败后，如需重新生成完整比较，请选择 **Re-run all jobs**。不同 attempt 的产物不会拼成同一轮验收。
+
+### Ubuntu 辅助作业试验
+
+默认使用 Windows。需要试验时，维护者可将仓库 Actions 变量 `CI_UBUNTU_HELPERS_PR` 设为一个 PR 的十进制编号（不含 `#`）。该 PR 下次自然触发时，只有预检、报告比较和共享结果汇总使用 `ubuntu-latest`。外层检查、Gradle、打包、签名及其他事件保持原有环境。不复制任务，设置变量本身不触发构建。删除变量即可让后续运行恢复默认。
+
+对照相同代码树的任务、测试身份、跳过、报告身份和耗时。若结果不一致，保留异常证据并恢复默认。未完成等价验证前不扩大范围。
 
 ## 专项检查
 
@@ -30,4 +39,6 @@ GitHub 托管的 Windows 2025 作业使用 Corretto 21 和仓库的 `gradlew.bat
 4. [受保护标签工作流](../../.github/workflows/release.yml) 检查提交在 `dev` 历史中、版本、已有发行和分发批准，再执行回归、打包、签名及校验。仅最后创建草稿的作业有 `contents: write`。Windows 验证 MSI 外层和免安装包启动器的签名。Android 验证签名、证书指纹和对齐。
 5. 人工核对草稿、四个包、校验和及验证回执后再决定是否公开。上传中断会保留草稿，重跑前核实同标签原有草稿。工作流不自动覆盖或删除已有发布。
 
-Python 工具测试使用标准库，可在 Python 3.11 及以上运行 `python -m unittest discover -s tools/ci -v`。测试使用临时夹具，不要求签名密钥。
+## 离线检查
+
+按 CI 版本使用 Python 3.11 运行 `python -m unittest discover -s tools/ci -v`。工具测试仅使用标准库和 Git，临时夹具不需要签名密钥。执行 `actionlint` 检查工作流语法。另可在有 PyYAML 和 PowerShell 7 的环境运行 `python tools/tests/verify_workflow_smoke.py`，对实际工作流的结果判定脚本传入成功、失败、取消和跳过组合。此检查仅用于离线复核，托管作业不新增 Python 依赖。
