@@ -11,7 +11,10 @@ data class PlayerBackendDiagnosticsConfig(
     companion object {
         fun fake(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
             playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
-            stageDescription = "预览/测试装配使用假播放器。",
+            stageDescription = resolveAppString(
+                AppLanguageSettings.lockedDisplayLanguage,
+                AppStrings.diagnostics_fake_player_stage_description,
+            ),
         )
 
         fun mediamp(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
@@ -74,7 +77,10 @@ data class PlatformDiagnosticsConfig(
 ) {
     companion object {
         fun fake(): PlatformDiagnosticsConfig = PlatformDiagnosticsConfig(
-            platformType = "内存假实现 (PlatformFakes)",
+            platformType = resolveAppString(
+                AppLanguageSettings.lockedDisplayLanguage,
+                AppStrings.diagnostics_platform_fake,
+            ),
             tokenStoreType = "FakeTokenStore",
             settingsStoreType = "FakeSettingsStore",
             secureStorageType = "FakeSecureStorage",
@@ -82,7 +88,12 @@ data class PlatformDiagnosticsConfig(
             fileSystemType = "FakeAppFileSystem",
         )
 
-        fun android(platformType: String = "Android 实现 (shared/platform/android)"): PlatformDiagnosticsConfig =
+        fun android(
+            platformType: String = resolveAppString(
+                AppLanguageSettings.lockedDisplayLanguage,
+                AppStrings.diagnostics_platform_android,
+            ),
+        ): PlatformDiagnosticsConfig =
             PlatformDiagnosticsConfig(
                 platformType = platformType,
                 tokenStoreType = "AndroidTokenStore",
@@ -100,7 +111,10 @@ data class PlatformDiagnosticsConfig(
         )
 
         fun desktop(): PlatformDiagnosticsConfig = PlatformDiagnosticsConfig(
-            platformType = "Desktop 实现 (shared/platform/desktop)",
+            platformType = resolveAppString(
+                AppLanguageSettings.lockedDisplayLanguage,
+                AppStrings.diagnostics_platform_desktop,
+            ),
             tokenStoreType = "DesktopTokenStore",
             settingsStoreType = "DesktopSettingsStore",
             secureStorageType = "DesktopSecureStorage",

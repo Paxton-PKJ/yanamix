@@ -166,10 +166,12 @@ internal fun SideNavigation(
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val baseLabelStyle = LocalTextStyle.current
+    val collapseLabel = appStringResource(AppStrings.log_viewer_collapse)
     val effectiveMaxExpandedWidth = maxExpandedWidth.coerceAtLeast(SideNavigationExpandedWidth)
     val expandedWidth = remember(
         items,
         backLabel,
+        collapseLabel,
         contentOverlap,
         effectiveMaxExpandedWidth,
         density,
@@ -179,7 +181,7 @@ internal fun SideNavigation(
         // 服务器长名称统一由单行省略号收尾。
         val labelTexts = buildList {
             if (backLabel != null) add(backLabel)
-            add("收起")
+            add(collapseLabel)
             items.forEach { add(it.label) }
         }
         val maxLabelWidth = with(density) {
