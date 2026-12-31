@@ -126,6 +126,8 @@ internal class AndroidMediampMediaPlayer(
             val merged = androidMediampTracks(media, source)
             val headerValidation = validateHttpHeaders(source.requiredHttpHeaders)
             if (headerValidation is HttpHeaderValidationResult.Invalid) {
+                delegate.stopPlayback()
+                tracks.clear()
                 return@command fail(
                     PlayerError.MediaLoadFailed(
                         "MediaMP rejected invalid HTTP headers.",
@@ -133,7 +135,13 @@ internal class AndroidMediampMediaPlayer(
                     ),
                 )
             }
-            val data = tracks.mediaData(source, merged)
+            val data = try {
+                tracks.mediaData(source, merged)
+            } catch (error: IllegalArgumentException) {
+                delegate.stopPlayback()
+                tracks.clear()
+                return@command fail(PlayerError.MediaLoadFailed("Media source URI failed validation.", error.message))
+            }
             val next = Session(epoch.begin(), media, source, merged, data, source.selectedTracks.copy(sourceId = source.id))
             request = next
             session = next

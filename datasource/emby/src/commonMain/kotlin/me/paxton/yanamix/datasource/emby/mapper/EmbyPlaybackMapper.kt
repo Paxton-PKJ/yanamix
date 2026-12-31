@@ -11,20 +11,22 @@ import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.datasource.emby.dto.EmbyMediaSourceInfoDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyMediaStreamDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoResponseDto
+import me.paxton.yanamix.datasource.emby.http.scopeEmbySensitiveHeaders
 import me.paxton.yanamix.domain.http.HttpHeaderValidationResult
 import me.paxton.yanamix.domain.http.validateHttpHeaders
 import me.paxton.yanamix.domain.id.MediaRef
 
 internal fun EmbyPlaybackInfoResponseDto.toDatasourcePlayback(
     ref: MediaRef,
-    resolveUrl: (String) -> String,
+    resolveUrl: (String) -> String?,
+    originUrl: String? = null,
 ): DatasourceResult<DatasourcePlayback> {
     errorCode?.takeIf { it.isNotBlank() }?.let { code ->
         return DatasourceResult.Failure(DatasourceError.ResponseFailure("Emby PlaybackInfo returned error code: $code"))
     }
     val sources = mutableListOf<DatasourcePlaybackSource>()
     for (source in mediaSources) {
-        when (val mapped = source.toDatasourceSources(resolveUrl)) {
+        when (val mapped = source.toDatasourceSources(resolveUrl, originUrl)) {
             is DatasourceResult.Failure -> return mapped
             is DatasourceResult.Success -> sources += mapped.value
         }
@@ -39,12 +41,14 @@ internal fun EmbyPlaybackInfoResponseDto.toDatasourcePlayback(
             sources = sources,
             duration = mediaSources.firstNotNullOfOrNull { it.runTimeTicks.toDuration() },
             playSessionId = playSessionId?.takeIf { it.isNotBlank() },
+            originUrl = originUrl,
         ),
     )
 }
 
 private fun EmbyMediaSourceInfoDto.toDatasourceSources(
-    resolveUrl: (String) -> String,
+    resolveUrl: (String) -> String?,
+    originUrl: String?,
 ): DatasourceResult<List<DatasourcePlaybackSource>> {
     val mediaSourceId = id?.takeIf { it.isNotBlank() } ?: return DatasourceResult.Success(emptyList())
     val validatedHeaders = when (val validation = validateHttpHeaders(requiredHttpHeaders)) {
@@ -57,33 +61,36 @@ private fun EmbyMediaSourceInfoDto.toDatasourceSources(
             )
         }
     }
-    val directSource = directStreamUrl?.takeIf { it.isNotBlank() }?.let { url ->
+    val directSource = directStreamUrl?.takeIf { it.isNotBlank() }?.let(resolveUrl)?.let { resolvedUri ->
         toDatasourceSource(
             id = "$mediaSourceId:direct",
             mediaSourceId = mediaSourceId,
-            uri = resolveUrl(url),
+            uri = resolvedUri,
             delivery = PlaybackDelivery.Direct,
             resolveUrl = resolveUrl,
+            originUrl = originUrl,
             validatedHeaders = validatedHeaders,
         )
     }
-    val transcodedSource = transcodingUrl?.takeIf { it.isNotBlank() }?.let { url ->
+    val transcodedSource = transcodingUrl?.takeIf { it.isNotBlank() }?.let(resolveUrl)?.let { resolvedUri ->
         toDatasourceSource(
             id = "$mediaSourceId:transcoded",
             mediaSourceId = mediaSourceId,
-            uri = resolveUrl(url),
+            uri = resolvedUri,
             delivery = PlaybackDelivery.Transcoded,
             resolveUrl = resolveUrl,
+            originUrl = originUrl,
             validatedHeaders = validatedHeaders,
         )
     }
-    val httpPathSource = path?.takeIf { it.isHttpLikeUrl() }?.let { url ->
+    val httpPathSource = path?.takeIf { it.isHttpLikeUrl() }?.let(resolveUrl)?.let { resolvedUri ->
         toDatasourceSource(
             id = "$mediaSourceId:direct",
             mediaSourceId = mediaSourceId,
-            uri = resolveUrl(url),
+            uri = resolvedUri,
             delivery = PlaybackDelivery.Direct,
             resolveUrl = resolveUrl,
+            originUrl = originUrl,
             validatedHeaders = validatedHeaders,
         )
     }
@@ -95,7 +102,8 @@ private fun EmbyMediaSourceInfoDto.toDatasourceSource(
     mediaSourceId: String,
     uri: String,
     delivery: PlaybackDelivery,
-    resolveUrl: (String) -> String,
+    resolveUrl: (String) -> String?,
+    originUrl: String?,
     validatedHeaders: Map<String, String>,
 ): DatasourcePlaybackSource = DatasourcePlaybackSource(
     id = id,
@@ -108,7 +116,11 @@ private fun EmbyMediaSourceInfoDto.toDatasourceSource(
     videoTracks = mediaStreams.mapNotNull { it.toVideoTrack() },
     audioTracks = mediaStreams.mapNotNull { it.toAudioTrack() },
     subtitleTracks = mediaStreams.mapNotNull { it.toSubtitleTrack(resolveUrl) },
-    requiredHttpHeaders = validatedHeaders,
+    requiredHttpHeaders = scopeEmbySensitiveHeaders(
+        headers = validatedHeaders,
+        targetUrl = uri,
+        allowedOriginUrl = originUrl,
+    ),
 )
 
 private fun EmbyMediaStreamDto.toVideoTrack(): DatasourceVideoTrack? {
@@ -160,10 +172,15 @@ private fun EmbyMediaStreamDto.toAudioTrack(): DatasourceAudioTrack? {
     )
 }
 
-private fun EmbyMediaStreamDto.toSubtitleTrack(resolveUrl: (String) -> String): DatasourceSubtitleTrack? {
+private fun EmbyMediaStreamDto.toSubtitleTrack(resolveUrl: (String) -> String?): DatasourceSubtitleTrack? {
     if (type != "Subtitle") return null
     val streamId = index?.toString() ?: return null
-    val subtitleUrl = deliveryUrl?.takeIf { it.isNotBlank() }?.let(resolveUrl)
+    val rawDeliveryUrl = deliveryUrl?.takeIf { it.isNotBlank() }
+    val subtitleUrl = if (rawDeliveryUrl != null) {
+        resolveUrl(rawDeliveryUrl) ?: return null
+    } else {
+        null
+    }
     return DatasourceSubtitleTrack(
         id = streamId,
         codec = codec,

@@ -71,6 +71,7 @@ internal class EmbyPlaybackResource(private val runtime: EmbyDatasourceRuntime) 
                     result.value.toDatasourcePlayback(
                         ref = ref,
                         resolveUrl = client::resolveUrl,
+                        originUrl = client.originUrl,
                     )
                 }
                 is DatasourceResult.Failure -> result

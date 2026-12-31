@@ -27,6 +27,7 @@ internal enum class AndroidMediampTrackProblem {
     DifferentSource,
     MissingTrack,
     MissingSubtitleUri,
+    InvalidSubtitleUri,
     UnsupportedSubtitleFormat,
     MissingNativeTrack,
     AmbiguousTrackMapping,
@@ -58,9 +59,12 @@ internal class AndroidMediampTrackMapping(
     private val source: PlayerMediaSource,
     tracks: PlayerTracks,
 ) {
+    private val sourceOrigin = parseMediampHttpOrigin(source.uri)
     private val externalSubtitles = tracks.subtitles.filter { it.isExternal || it.url != null }
     private val attachedSubtitles = externalSubtitles.mapNotNull { track ->
         val uri = track.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val origin = sourceOrigin ?: return@mapNotNull null
+        if (parseMediampHttpOrigin(uri) != origin) return@mapNotNull null
         val mime = androidMediampSubtitleMimeType(track) ?: return@mapNotNull null
         track to Subtitle(
             uri = uri,
@@ -71,6 +75,9 @@ internal class AndroidMediampTrackMapping(
     }
 
     fun mediaData(): UriMediaData {
+        if (sourceOrigin == null) {
+            throw IllegalArgumentException("Playback source URI must be a valid http or https URL without userinfo.")
+        }
         val validatedHeaders = when (val validation = validateHttpHeaders(source.requiredHttpHeaders)) {
             is HttpHeaderValidationResult.Valid -> validation.headers
             is HttpHeaderValidationResult.Invalid -> throw IllegalArgumentException(validation.failure.safeReason)
@@ -103,7 +110,11 @@ internal class AndroidMediampTrackMapping(
                 tracks.subtitles.firstOrNull { it.id == id && (it.isExternal || it.url != null) }
             } else null
             val group = if (external != null) {
-                if (external.url.isNullOrBlank()) return reject(AndroidMediampTrackProblem.MissingSubtitleUri)
+                val externalUrl = external.url?.takeIf { it.isNotBlank() }
+                    ?: return reject(AndroidMediampTrackProblem.MissingSubtitleUri)
+                if (sourceOrigin == null || parseMediampHttpOrigin(externalUrl) != sourceOrigin) {
+                    return reject(AndroidMediampTrackProblem.InvalidSubtitleUri)
+                }
                 if (androidMediampSubtitleMimeType(external) == null) {
                     return reject(AndroidMediampTrackProblem.UnsupportedSubtitleFormat)
                 }

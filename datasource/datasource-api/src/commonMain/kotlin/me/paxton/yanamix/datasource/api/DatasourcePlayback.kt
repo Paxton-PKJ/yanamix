@@ -10,6 +10,7 @@ data class DatasourcePlayback(
     val sources: List<DatasourcePlaybackSource>,
     val duration: Duration? = null,
     val playSessionId: String? = null,
+    val originUrl: String? = null,
 )
 
 data class DatasourcePlaybackSource(
