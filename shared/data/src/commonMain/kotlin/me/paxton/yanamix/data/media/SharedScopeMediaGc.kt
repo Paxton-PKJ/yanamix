@@ -20,7 +20,7 @@ internal class SharedScopeMediaGc(driver: SqlDriver) : TransacterImpl(driver) {
         timing: CacheCommitTiming? = null,
     ) {
         check(driver.currentTransaction() != null) {
-            when (AppLanguageSettings.currentDisplayLanguage) {
+            when (AppLanguageSettings.lockedDisplayLanguage) {
                 AppDisplayLanguage.SimplifiedChinese -> "共享保护根清理必须在已有数据库事务内执行。"
                 else -> "Shared-root cleanup requires an existing database transaction."
             }

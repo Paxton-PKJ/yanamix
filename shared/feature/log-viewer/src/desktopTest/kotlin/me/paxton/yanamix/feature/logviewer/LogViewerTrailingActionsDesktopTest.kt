@@ -4,7 +4,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -26,7 +26,7 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription(currentLocalizedAppText("打开日志目录", "Open log folder"))
+        composeRule.onNodeWithContentDescription(localizedAppText("打开日志目录", "Open log folder"))
             .assertExists()
             .performClick()
         assertEquals(1, clicked)
@@ -44,9 +44,9 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription(currentLocalizedAppText("打开日志目录", "Open log folder"))
+        composeRule.onNodeWithContentDescription(localizedAppText("打开日志目录", "Open log folder"))
             .assertDoesNotExist()
-        composeRule.onNodeWithContentDescription(currentLocalizedAppText("筛选日志等级", "Filter log level"))
+        composeRule.onNodeWithContentDescription(localizedAppText("筛选日志等级", "Filter log level"))
             .assertExists()
     }
 
@@ -68,7 +68,7 @@ class LogViewerTrailingActionsDesktopTest {
             )
         }
 
-        val clearLogsDescription = currentLocalizedAppText("清空日志", "Clear logs")
+        val clearLogsDescription = localizedAppText("清空日志", "Clear logs")
         composeRule.onNodeWithContentDescription(clearLogsDescription).performClick()
         composeRule.waitForIdle()
         assertEquals(0, cleared, "点清空按钮只应弹出确认，不应直接清空")

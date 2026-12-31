@@ -24,7 +24,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
@@ -83,7 +82,7 @@ private fun BoxScope.RatingTriangleBadge(rating: Double) {
         contentAlignment = Alignment.BottomStart,
     ) {
         Text(
-            text = LocaleFormatters.formatRating(rating, LocalAppDisplayLanguage.current),
+            text = LocaleFormatters.formatRating(rating),
             style = MaterialTheme.typography.labelLarge.badgeLine(),
             color = MaterialTheme.colorScheme.onPrimary,
             fontWeight = FontWeight.SemiBold,

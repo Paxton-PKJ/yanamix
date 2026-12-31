@@ -19,7 +19,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
  * 文件夹等无年份类型只显示类型标签（如「文件夹」）。
  */
 fun MediaItem.libraryMediaCardSubtitle(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String {
     val typeName = type.toMediaCardTypeLabel(language)
     val yearLabel = productionYearRangeLabel(language)
@@ -55,7 +55,7 @@ fun formatProductionYearRange(
     startYear: Int?,
     endYear: Int?,
     isSeries: Boolean,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String? = when {
     startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
     startYear != null && endYear == null && isSeries -> "$startYear-${language.ongoingYearLabel()}"

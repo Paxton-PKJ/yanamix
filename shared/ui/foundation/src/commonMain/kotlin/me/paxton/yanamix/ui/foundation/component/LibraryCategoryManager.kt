@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -246,9 +246,8 @@ private data class LibraryCategoryManagerStrings(
     val moveDown: String,
 )
 
-@Composable
 private fun libraryCategoryManagerStrings(): LibraryCategoryManagerStrings =
-    when (LocalAppDisplayLanguage.current) {
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> LibraryCategoryManagerStrings(
             dragHandle = "拖动手柄调整顺序",
             moveUp = "上移",

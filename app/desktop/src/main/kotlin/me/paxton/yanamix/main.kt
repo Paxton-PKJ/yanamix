@@ -4,8 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,7 +29,6 @@ import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
 import me.paxton.yanamix.appshell.createYanamixApplication
 import me.paxton.yanamix.data.dataRealServerModule
-import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.appshell.yanamixAppVersion
 import me.paxton.yanamix.appshell.diagnostics.DesktopLibraryStartupProbe
 import me.paxton.yanamix.appshell.diagnostics.LibraryStartupProbe
@@ -48,8 +45,6 @@ import me.paxton.yanamix.diagnostics.GC_CAPTURE_PROFILE
 import me.paxton.yanamix.diagnostics.GcCandidateCapture
 import me.paxton.yanamix.diagnostics.UNIFIED_CAPTURE_DIR
 import me.paxton.yanamix.appshell.LocalDiagnosticPlaybackScenario
-import me.paxton.yanamix.appshell.ProvideAppLocale
-import me.paxton.yanamix.appshell.rememberActiveAppLocaleTag
 import me.paxton.yanamix.diagnostics.DesktopPlaybackScenario
 import me.paxton.yanamix.diagnostics.UnifiedCapture
 import me.paxton.yanamix.diagnostics.StallTraceContext
@@ -72,7 +67,6 @@ import java.awt.event.WindowEvent
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.PrintStream
-import java.util.Locale
 
 private val DesktopMinimumWindowSize = Dimension(360, 480)
 private val DesktopMinimumWindowDpSize = DpSize(360.dp, 480.dp)
@@ -318,21 +312,12 @@ private fun launchDesktopApp(
                 exitApplication()
             }
         }
-        val settingsRepository = remember(container) { container.koin.get<SettingsRepository>() }
-        val activeLocaleTag = rememberActiveAppLocaleTag(settingsRepository)
-        val activeLocale = remember(activeLocaleTag) { Locale.forLanguageTag(activeLocaleTag) }
-        SideEffect {
-            if (Locale.getDefault() != activeLocale) {
-                Locale.setDefault(activeLocale)
-            }
-        }
-        ProvideAppLocale(activeLocaleTag) {
-            CompositionLocalProvider(
-                LocalDanmakuFrameSource provides danmakuFrameSource,
-                LocalDanmakuWidthPreparationResolver provides LocalFontFamilyResolver.current,
-                LocalDiagnosticPlaybackScenario provides playbackScenario,
-            ) {
-            YanamixApp(
+        CompositionLocalProvider(
+            LocalDanmakuFrameSource provides danmakuFrameSource,
+            LocalDanmakuWidthPreparationResolver provides LocalFontFamilyResolver.current,
+            LocalDiagnosticPlaybackScenario provides playbackScenario,
+        ) {
+        YanamixApp(
             application = container,
             platformModule = platformModule,
             dataModule = dataModule,
@@ -401,7 +386,6 @@ private fun launchDesktopApp(
                 )
             },
         )
-        }
         }
     }
 }

@@ -32,7 +32,7 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.FallbackNotice
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -438,12 +438,10 @@ private fun SearchResultRail(
     }
 }
 
-// region 文案（i18n：遵循 LocalAppDisplayLanguage，ADR-0042 / AGENTS.md）
+// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
 
-@Composable
-private fun aggregateSearchStrings(): AggregateSearchStrings {
-    val language = LocalAppDisplayLanguage.current
-    return when (language) {
+private fun aggregateSearchStrings(): AggregateSearchStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> AggregateSearchStrings(
             language = AppDisplayLanguage.SimplifiedChinese,
             idle = "输入关键词后跨已标记聚合的服务器搜索",
@@ -453,7 +451,7 @@ private fun aggregateSearchStrings(): AggregateSearchStrings {
             retry = "重试",
         )
         else -> AggregateSearchStrings(
-            language = language,
+            language = AppLanguageSettings.lockedDisplayLanguage,
             idle = "Enter a keyword to search across servers marked for aggregation",
             noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
@@ -461,7 +459,6 @@ private fun aggregateSearchStrings(): AggregateSearchStrings {
             retry = "Retry",
         )
     }
-}
 
 private data class AggregateSearchStrings(
     val language: AppDisplayLanguage,

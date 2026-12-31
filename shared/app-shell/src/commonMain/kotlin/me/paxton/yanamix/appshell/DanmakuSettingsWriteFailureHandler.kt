@@ -22,7 +22,7 @@ internal fun reportPlayerDanmakuSettingsWriteFailure(
     settingsWriteErrors: SettingsWriteErrors,
     appLogger: AppLogger?,
     onShowSafeSnackbar: (String) -> Unit,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ) {
     if (operation == DanmakuBindingSaveOperation) {
         logSanitizedDanmakuBindingWriteFailure(appLogger, operation, error)

@@ -52,7 +52,6 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.moved
 import me.paxton.yanamix.ui.foundation.component.rememberReorderableDraft
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -75,8 +74,7 @@ fun AggregationSettingsScreen(
     onAudioCodecOrderChanged: (List<CrossServerAudioCodec>?) -> Unit,
     onDismissError: () -> Unit,
 ) {
-    val displayLanguage = LocalAppDisplayLanguage.current
-    val strings = remember(displayLanguage) { aggregationSettingsStrings(displayLanguage) }
+    val strings = remember { aggregationSettingsStrings() }
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     // 拖拽草稿：正常结束且顺序变化才提交，取消恢复（见 ReorderableDraft）。writeError 变化也重新对齐，
@@ -513,10 +511,8 @@ internal data class AggregationSettingsStrings(
     fun audioCodec(codec: CrossServerAudioCodec): String = audioCodecs.getValue(codec)
 }
 
-internal fun aggregationSettingsStrings(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): AggregationSettingsStrings =
-    when (language) {
+internal fun aggregationSettingsStrings(): AggregationSettingsStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> AggregationSettingsStrings(
             title = "聚合与优选",
             aggregationMode = "聚合模式",

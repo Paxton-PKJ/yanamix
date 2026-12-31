@@ -1637,7 +1637,7 @@ class PendingOperationSynchronizer(
         -> LogDomain.Playback
     }
 
-    private fun PendingOperationKind.operationLabel(): String = when (AppLanguageSettings.currentDisplayLanguage) {
+    private fun PendingOperationKind.operationLabel(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> when (this) {
             PendingOperationKind.SetFavorite -> "同步收藏队列操作"
             PendingOperationKind.SetWatched -> "同步已看队列操作"
@@ -1652,7 +1652,7 @@ class PendingOperationSynchronizer(
         }
     }
 
-    private fun localized(simplifiedChinese: String, fallback: String) = when (AppLanguageSettings.currentDisplayLanguage) {
+    private fun localized(simplifiedChinese: String, fallback: String) = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> simplifiedChinese
         else -> fallback
     }

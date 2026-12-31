@@ -1,6 +1,5 @@
 package me.paxton.yanamix.appshell.diagnostics
 
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -11,13 +10,8 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 class AppDiagnosticsConfigLocalizationTest {
 
-    @AfterTest
-    fun tearDown() {
-        AppLanguageSettings.updateCurrentDisplayLanguage(AppDisplayLanguage.SimplifiedChinese)
-    }
-
     @Test
-    fun stageDescriptionResolvesLazilyAgainstActiveDisplayLanguage() {
+    fun stageDescriptionResolvesLazilyAgainstExplicitLanguageAndMatchesLockedDefault() {
         val desktopPlayer = PlayerBackendDiagnosticsConfig.mediamp()
         val androidPlayer = PlayerBackendDiagnosticsConfig.mediampAndroid()
         val embyData = DataDiagnosticsConfig.emby(desktopPlayer)
@@ -36,22 +30,28 @@ class AppDiagnosticsConfigLocalizationTest {
         val embyEn = embyData.resolveStageDescription(AppDisplayLanguage.English)
         assertNotEquals(embyZh, embyEn)
 
-        // Default parameter reflects runtime AppLanguageSettings.currentDisplayLanguage without recreating config
-        AppLanguageSettings.updateCurrentDisplayLanguage(AppDisplayLanguage.English)
-        assertEquals(desktopEn, desktopPlayer.resolveStageDescription())
-        assertEquals(embyEn, embyData.resolveStageDescription())
-        AppLanguageSettings.updateCurrentDisplayLanguage(AppDisplayLanguage.SimplifiedChinese)
+        // Default resolution agrees with both AppLanguageSettings.lockedDisplayLanguage and eager stageDescription
+        assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
         assertEquals(desktopZh, desktopPlayer.resolveStageDescription())
+        assertEquals(desktopZh, desktopPlayer.stageDescription)
+        assertEquals(androidZh, androidPlayer.resolveStageDescription())
+        assertEquals(androidZh, androidPlayer.stageDescription)
         assertEquals(embyZh, embyData.resolveStageDescription())
+        assertEquals(embyZh, embyData.stageDescription)
     }
 
     @Test
-    fun explicitStageDescriptionOverrideIsPreserved() {
+    fun explicitStageDescriptionOverrideAndCopyArePreserved() {
         val custom = PlayerBackendDiagnosticsConfig(
             playerBackend = "CustomBackend",
             stageDescription = "Custom stage description",
         )
         assertEquals("Custom stage description", custom.resolveStageDescription(AppDisplayLanguage.SimplifiedChinese))
         assertEquals("Custom stage description", custom.resolveStageDescription(AppDisplayLanguage.English))
+
+        val copied = PlayerBackendDiagnosticsConfig.mediamp().copy(stageDescription = "Overridden description")
+        assertEquals("Overridden description", copied.stageDescription)
+        assertEquals("Overridden description", copied.resolveStageDescription(AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("Overridden description", copied.resolveStageDescription(AppDisplayLanguage.English))
     }
 }

@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.seconds
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
@@ -33,7 +33,7 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  */
 @OptIn(ExperimentalTestApi::class)
 class PlayerOverlayScreenshotEntryTest {
-    private val label = currentLocalizedAppText(simplifiedChinese = "截图", english = "Screenshot")
+    private val label = localizedAppText(simplifiedChinese = "截图", english = "Screenshot")
 
     @Test
     fun entryIsAbsentWhenTheHostOffersNoScreenshotAction() {

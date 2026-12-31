@@ -41,7 +41,6 @@ import me.paxton.yanamix.domain.server.AuthenticatedUser
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.server.UserProfile
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
 
@@ -90,38 +89,6 @@ class ServerManagementStateHolderTest {
             ServerIconPresentation.Background,
             assertIs<ServerManagementUiState.Content>(restoredHolder.state.value).iconPresentation,
         )
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun errorMessagesResolveDynamicallyWhenDisplayLanguageChanges() = runTest {
-        var activeLanguage = AppDisplayLanguage.SimplifiedChinese
-        val holder = ServerManagementStateHolder(
-            serverRepo = MemoryServerRepository(listOf(server("s1", "第一台"))),
-            mediaRepo = FakeMediaRepository(),
-            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
-            cacheStore = MemoryServerCardDetailsCacheStore(),
-            scope = this,
-            readIconPresentation = { ServerIconPresentation.Leading },
-            writeIconPresentation = {},
-            readUsernameVisibleServerIds = { emptySet() },
-            writeUsernameVisibleServerIds = {},
-            displayLanguageProvider = { activeLanguage },
-        )
-        advanceUntilIdle()
-
-        holder.reorderServers(listOf(ServerId("unknown")))
-        advanceUntilIdle()
-        val zhMessage = assertIs<ServerManagementUiState.Content>(holder.state.value).message
-        assertNotNull(zhMessage)
-        assertTrue(zhMessage.contains("服务器顺序保存失败"))
-
-        activeLanguage = AppDisplayLanguage.English
-        holder.reorderServers(listOf(ServerId("unknown")))
-        advanceUntilIdle()
-        val enMessage = assertIs<ServerManagementUiState.Content>(holder.state.value).message
-        assertNotNull(enMessage)
-        assertTrue(enMessage.contains("Failed to save server order"))
     }
 
     @Test

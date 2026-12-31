@@ -112,7 +112,7 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
@@ -356,7 +356,7 @@ private data class LibraryRailPlaceholderStrings(
 
 @Composable
 private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
-    when (LocalAppDisplayLanguage.current) {
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> LibraryRailPlaceholderStrings(
             sectionEmpty = "此媒体库中没有内容",
             sectionFailed = "此媒体库加载失败",
@@ -378,7 +378,7 @@ private fun libraryRailPlaceholderStrings(): LibraryRailPlaceholderStrings =
  */
 @Composable
 private fun libraryPartialFailureNotice(): String =
-    when (LocalAppDisplayLanguage.current) {
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "部分内容刷新失败"
         else -> "Some content failed to refresh"
     }
@@ -935,7 +935,7 @@ private data class LibraryCategoryEntryStrings(
 
 @Composable
 private fun libraryCategoryEntryStrings(): LibraryCategoryEntryStrings =
-    when (LocalAppDisplayLanguage.current) {
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> LibraryCategoryEntryStrings(
             openManager = "管理媒体库分类",
             managerTitle = "媒体库管理",
@@ -1072,7 +1072,7 @@ private fun RecommendationEmptyPlaceholder(
     verticalParallaxScrollPx: Float = 0f,
     frostedPageBackgroundEnabled: Boolean = true,
 ) {
-    val message = when (LocalAppDisplayLanguage.current) {
+    val message = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "暂无可推荐的内容"
         else -> "No recommendations available"
     }
@@ -1871,7 +1871,7 @@ private fun RecommendationPageContent(
     val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.fullSizeUrl
     val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
     val logoBounds = recommendationLogoBounds(heroWidth = heroWidth, heroHeight = heroHeight)
-    val metaText = recommendationMetaLine(media, LocalAppDisplayLanguage.current)
+    val metaText = recommendationMetaLine(media, AppLanguageSettings.lockedDisplayLanguage)
     // 简介恒占 3 行槽位：有文案时 ellipsis 截断，无文案时以空串 + minLines 保留等高空行，翻页不跳动。
     val overviewText = media.overview?.trim().orEmpty()
 
@@ -2377,11 +2377,11 @@ private fun PagerIndicator(
     val isDarkChrome = isNeutralPageForegroundLight()
     val activeColor = neutralPageForegroundColor()
     val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
-    val pageLabelPrefix = when (LocalAppDisplayLanguage.current) {
+    val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "跳到第"
         else -> "Go to page "
     }
-    val pageLabelSuffix = when (LocalAppDisplayLanguage.current) {
+    val pageLabelSuffix = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "页"
         else -> ""
     }

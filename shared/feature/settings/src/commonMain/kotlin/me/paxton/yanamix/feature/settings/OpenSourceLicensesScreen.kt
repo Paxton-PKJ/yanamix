@@ -30,7 +30,6 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -48,8 +47,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXS
  */
 @Composable
 fun OpenSourceLicensesScreen() {
-    val displayLanguage = LocalAppDisplayLanguage.current
-    val strings = remember(displayLanguage) { openSourceLicensesStrings(displayLanguage) }
+    val strings = remember { openSourceLicensesStrings() }
     val uriHandler = LocalUriHandler.current
     var linkError by remember { mutableStateOf<String?>(null) }
 
@@ -191,10 +189,8 @@ internal data class OpenSourceLicensesStrings(
     val openFailed: String,
 )
 
-internal fun openSourceLicensesStrings(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): OpenSourceLicensesStrings =
-    when (language) {
+internal fun openSourceLicensesStrings(): OpenSourceLicensesStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> OpenSourceLicensesStrings(
             intro = "本应用界面字体采用 MiSans（小米公司版权所有），并使用了以下开源组件，谨此致谢。" +
                 "点击条目可打开对应项目主页。",

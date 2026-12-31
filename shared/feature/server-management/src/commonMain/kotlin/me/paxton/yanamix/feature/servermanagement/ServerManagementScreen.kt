@@ -58,7 +58,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
@@ -194,7 +194,7 @@ fun ServerManagementScreen(
                 val editorServer = state.servers.first { server -> server.id == editor.serverId }
                 ServerTagEditorPanel(
                     editor = editor,
-                    systemTags = serverCardLabels(editorServer, serverCardStatusStrings(LocalAppDisplayLanguage.current)),
+                    systemTags = serverCardLabels(editorServer, serverCardStatusStrings()),
                     onTagsChanged = { tags -> onServerCustomTagsChanged(editor.serverId, tags) },
                     onDismiss = onCloseTagEditor,
                 )
@@ -748,9 +748,8 @@ internal fun serverCardSharedBoundsTestTag(
 internal fun serverDisplayModeContentTestTag(displayMode: ServerDisplayMode): String =
     "server-display-mode-${displayMode.name}"
 
-@Composable
 private fun serverManagementIconStrings(): ServerManagementIconStrings =
-    when (LocalAppDisplayLanguage.current) {
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> ServerManagementIconStrings(
             iconManagement = "图标管理",
             customIcon = "自定义图标",
@@ -785,9 +784,8 @@ internal data class ServerSidebarPinStrings(
     val pinToSidebar: String,
 )
 
-@Composable
 private fun serverSidebarPinStrings(): ServerSidebarPinStrings =
-    when (LocalAppDisplayLanguage.current) {
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> ServerSidebarPinStrings(pinToSidebar = "钉在侧边栏")
         else -> ServerSidebarPinStrings(pinToSidebar = "Pin to sidebar")
     }

@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import org.junit.Rule
 import org.junit.Test
 
@@ -99,7 +99,7 @@ class ServerCardOptionsMenuDesktopTest {
             }
         }
 
-        val serverOptionsDescription = currentLocalizedAppText("服务器选项", "Server options")
+        val serverOptionsDescription = localizedAppText("服务器选项", "Server options")
         composeRule.onAllNodesWithContentDescription(
             serverOptionsDescription,
             useUnmergedTree = true,

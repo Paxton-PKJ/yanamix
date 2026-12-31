@@ -691,7 +691,6 @@ private val LogLevel.displayName: String
 
 /** 域标签文案：数据层只存 [LogDomain] 枚举 key，文案在此唯一映射（AGENTS：新增文本须走 i18n）。 */
 private val LogDomain.label: String
-    @Composable
     get() = when (this) {
         LogDomain.Server -> localizedAppText("服务器", "Server")
         LogDomain.Library -> localizedAppText("媒体库", "Library")
@@ -704,7 +703,6 @@ private val LogDomain.label: String
 
 /** 层标签文案：由 [deriveLayer] 派生，非调用方声明。 */
 private val LogLayer.label: String
-    @Composable
     get() = when (this) {
         LogLayer.Business -> localizedAppText("业务", "Business")
         LogLayer.Cache -> localizedAppText("缓存", "Cache")
@@ -718,7 +716,6 @@ private val LogLayer.label: String
  * 未知 key 按原样返回而非吞成空——与 `logPageLabel` 同一取舍：新增用途若忘记补映射，露出内部 key
  * 能被一眼发现，吞掉则会静默混作一团。
  */
-@Composable
 private fun requestKindLabel(kind: String): String = when (kind) {
     LogContext.REQUEST_KIND_DANMAKU_SEARCH -> localizedAppText("搜索番剧", "Search anime")
     LogContext.REQUEST_KIND_DANMAKU_BANGUMI -> localizedAppText("取分集列表", "Fetch episodes")

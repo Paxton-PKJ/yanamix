@@ -303,7 +303,7 @@ class IconManagementStateHolder(
 private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
 private fun iconManagementStateStrings(): IconManagementStateStrings =
-    when (AppLanguageSettings.currentDisplayLanguage) {
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> IconManagementStateStrings(
             imported = { packName -> "已导入图标包：$packName" },
             updated = { packName -> "已更新图标包：$packName" },

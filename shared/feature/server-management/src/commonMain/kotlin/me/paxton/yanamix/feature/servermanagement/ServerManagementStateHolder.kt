@@ -46,7 +46,6 @@ class ServerManagementStateHolder(
     private val writeDisplayMode: suspend (ServerDisplayMode) -> Unit = {},
     // 卡片详情刷新失败的一次性提示：卡片保留旧值，失败只经此回调提示；app-shell 接到全局 snackbar。
     private val notifyCardRefreshFailed: suspend (ServerCardRefreshFailure) -> Unit = {},
-    private val displayLanguageProvider: () -> AppDisplayLanguage = { AppLanguageSettings.currentDisplayLanguage },
 ) {
     private val _state = MutableStateFlow<ServerManagementUiState>(ServerManagementUiState.Loading)
     val state: StateFlow<ServerManagementUiState> = _state.asStateFlow()
@@ -222,10 +221,10 @@ class ServerManagementStateHolder(
                     val latest = currentContent() ?: previous
                     _state.value = latest?.copy(
                         operation = ServerManagementOperation.Idle,
-                        message = logoutFailedMessage(result.error, displayLanguageProvider()),
+                        message = logoutFailedMessage(result.error),
                     ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
-                        message = logoutFailedMessage(result.error, displayLanguageProvider()),
+                        message = logoutFailedMessage(result.error),
                     )
                 }
             }
@@ -265,7 +264,7 @@ class ServerManagementStateHolder(
                             if (profile.id == server.id) profile.copy(pinnedToSidebar = previousPinned) else profile
                         },
                         dialogMessage = ServerManagementDialogMessage(
-                            text = sidebarPinSaveFailedMessage(result.error, displayLanguageProvider()),
+                            text = sidebarPinSaveFailedMessage(result.error),
                             type = ServerManagementDialogMessageType.Error,
                         ),
                         sidebarPinUpdatesInProgress = latest.sidebarPinUpdatesInProgress - server.id,
@@ -312,7 +311,7 @@ class ServerManagementStateHolder(
                 _state.value = latest.copy(
                     usernameVisibility = ServerUsernameVisibilityState.Ready(rolledBackIds),
                     usernameVisibilityUpdatesInProgress = latest.usernameVisibilityUpdatesInProgress - serverId,
-                    message = usernameVisibilitySaveFailedMessage(error, displayLanguageProvider()),
+                    message = usernameVisibilitySaveFailedMessage(error),
                 )
             }
         }
@@ -356,7 +355,7 @@ class ServerManagementStateHolder(
                         null
                     } catch (error: Throwable) {
                         if (error is CancellationException) throw error
-                        serverCardCacheDeleteFailedMessage(error, displayLanguageProvider())
+                        serverCardCacheDeleteFailedMessage(error)
                     }
                     // 直接更新状态而不是走 load()→Loading→Content，
                     // 避免 Loading 闪烁中断 item 消失动画和网格重排动画。
@@ -423,7 +422,7 @@ class ServerManagementStateHolder(
                 _state.value = latest.copy(
                     lastPlayedVisibility = ServerLastPlayedVisibilityState.Ready(rolledBackIds),
                     lastPlayedVisibilityUpdatesInProgress = latest.lastPlayedVisibilityUpdatesInProgress - serverId,
-                    message = lastPlayedVisibilitySaveFailedMessage(error, displayLanguageProvider()),
+                    message = lastPlayedVisibilitySaveFailedMessage(error),
                 )
             }
         }
@@ -460,7 +459,6 @@ class ServerManagementStateHolder(
             _state.value = previous.copy(
                 message = serverOrderSaveFailedMessage(
                     DomainError.Validation("Server order does not match current servers."),
-                    displayLanguageProvider(),
                 ),
             )
             return
@@ -594,7 +592,7 @@ class ServerManagementStateHolder(
                     val rolledBackServers = latest.servers.map { server ->
                         if (server.id == serverId) server.copy(customTags = rollbackTags) else server
                     }
-                    val failureMessage = serverCustomTagsSaveFailedMessage(result.error, displayLanguageProvider())
+                    val failureMessage = serverCustomTagsSaveFailedMessage(result.error)
                     val latestEditor = latest.tagEditor
                     _state.value = if (latestEditor?.serverId == serverId) {
                         latest.copy(
@@ -792,14 +790,14 @@ class ServerManagementStateHolder(
         ServerUsernameVisibilityState.Ready(readUsernameVisibleServerIds())
     } catch (error: Throwable) {
         if (error is CancellationException) throw error
-        ServerUsernameVisibilityState.Failure(usernameVisibilityLoadFailedMessage(error, displayLanguageProvider()))
+        ServerUsernameVisibilityState.Failure(usernameVisibilityLoadFailedMessage(error))
     }
 
     private suspend fun readLastPlayedVisibilityState(): ServerLastPlayedVisibilityState = try {
         ServerLastPlayedVisibilityState.Ready(readLastPlayedVisibleServerIds())
     } catch (error: Throwable) {
         if (error is CancellationException) throw error
-        ServerLastPlayedVisibilityState.Failure(lastPlayedVisibilityLoadFailedMessage(error, displayLanguageProvider()))
+        ServerLastPlayedVisibilityState.Failure(lastPlayedVisibilityLoadFailedMessage(error))
     }
 
     /**
@@ -928,7 +926,7 @@ class ServerManagementStateHolder(
                 notifyCardRefreshFailed(
                     ServerCardRefreshFailure(
                         serverId = serverId,
-                        message = cardRefreshFailedMessage(server.name, failure.error, displayLanguageProvider()),
+                        message = cardRefreshFailedMessage(server.name, failure.error),
                     ),
                 )
             }
@@ -1023,7 +1021,7 @@ class ServerManagementStateHolder(
         error: DomainError,
     ) {
         val latest = currentContent() ?: return
-        val message = serverOrderSaveFailedMessage(error, displayLanguageProvider())
+        val message = serverOrderSaveFailedMessage(error)
         _state.value = if (latest.servers.map { it.id } == attemptedServerIds) {
             previous.copy(message = message)
         } else {
@@ -1038,102 +1036,69 @@ private fun ServerManagementUiState.Content?.displayModeOrDefault(): ServerDispl
 private fun ServerManagementUiState.Content?.iconPresentationOrDefault(): ServerIconPresentation =
     this?.iconPresentation ?: ServerIconPresentation.Leading
 
-private fun DomainError.toDisplayMessage(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String = presentDomainError(this, language)
+private fun DomainError.toDisplayMessage(): String = presentDomainError(this)
 
-private fun logoutFailedMessage(
-    error: DomainError,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String = presentDomainError(error, language)
+private fun logoutFailedMessage(error: DomainError): String = presentDomainError(error)
 
-private fun serverOrderSaveFailedMessage(
-    error: DomainError,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String {
-    val detail = error.toDisplayMessage(language)
-    return when (language) {
+private fun serverOrderSaveFailedMessage(error: DomainError): String {
+    val detail = error.toDisplayMessage()
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器顺序保存失败：$detail"
         else -> "Failed to save server order: $detail"
     }
 }
 
-private fun usernameVisibilityLoadFailedMessage(
-    error: Throwable,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String =
-    when (language) {
+private fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "读取“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
         else -> "Failed to read the show-username setting: ${error.message ?: error::class.simpleName}"
     }
 
-private fun usernameVisibilitySaveFailedMessage(
-    error: Throwable,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String =
-    when (language) {
+private fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "保存“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
         else -> "Failed to save the show-username setting: ${error.message ?: error::class.simpleName}"
     }
 
-private fun lastPlayedVisibilityLoadFailedMessage(
-    error: Throwable,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String =
-    when (language) {
+private fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "读取“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
         else -> "Failed to read the show-last-watched setting: ${error.message ?: error::class.simpleName}"
     }
 
-private fun lastPlayedVisibilitySaveFailedMessage(
-    error: Throwable,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String =
-    when (language) {
+private fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "保存“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
         else -> "Failed to save the show-last-watched setting: ${error.message ?: error::class.simpleName}"
     }
 
-private fun serverCustomTagsSaveFailedMessage(
-    error: DomainError,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String {
+private fun serverCustomTagsSaveFailedMessage(error: DomainError): String {
     val detail = error.toDisplayMessage()
-    return when (language) {
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器标签保存失败：$detail"
         else -> "Failed to save server tags: $detail"
     }
 }
 
-private fun cardRefreshFailedMessage(
-    serverName: String,
-    error: DomainError,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String {
+private fun cardRefreshFailedMessage(serverName: String, error: DomainError): String {
     val detail = error.toDisplayMessage()
-    return when (language) {
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "“$serverName”信息刷新失败：$detail"
         else -> "Failed to refresh \"$serverName\" info: $detail"
     }
 }
 
-private fun sidebarPinSaveFailedMessage(
-    error: DomainError,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String {
+private fun sidebarPinSaveFailedMessage(error: DomainError): String {
     val detail = error.toDisplayMessage()
-    return when (language) {
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "侧边栏钉选设置保存失败：$detail"
         else -> "Failed to save sidebar pin setting: $detail"
     }
 }
 
-private fun serverCardCacheDeleteFailedMessage(
-    error: Throwable,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String {
+private fun serverCardCacheDeleteFailedMessage(error: Throwable): String {
     val detail = error.message ?: error::class.simpleName.orEmpty()
-    return when (language) {
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器已删除，但本地服务器卡片缓存删除失败：$detail"
         else -> "The server was deleted, but its local card cache could not be removed: $detail"
     }

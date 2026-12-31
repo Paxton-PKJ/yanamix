@@ -19,7 +19,6 @@ import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -30,8 +29,7 @@ fun MediaLibrarySettingsScreen(
     onQualitySelected: (MediaImageQuality) -> Unit,
     onDismissError: () -> Unit,
 ) {
-    val displayLanguage = LocalAppDisplayLanguage.current
-    val strings = remember(displayLanguage) { mediaLibrarySettingsStrings(displayLanguage) }
+    val strings = remember { mediaLibrarySettingsStrings() }
     val listState = rememberLazyListState()
 
     // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
@@ -100,10 +98,8 @@ internal data class MediaLibrarySettingsStrings(
     }
 }
 
-internal fun mediaLibrarySettingsStrings(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): MediaLibrarySettingsStrings =
-    when (language) {
+internal fun mediaLibrarySettingsStrings(): MediaLibrarySettingsStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> MediaLibrarySettingsStrings(
             title = "媒体库",
             imageQuality = "媒体图片质量",

@@ -207,7 +207,6 @@ val dataRealServerModule get() = module {
         SettingsRepository(
             store = get<SettingsStore>(),
             scope = get<DataResources>().scope,
-            systemLanguageProvider = get<SystemLanguageProvider>(),
             logger = getOrNull(),
         )
     } onClose { it?.close() }

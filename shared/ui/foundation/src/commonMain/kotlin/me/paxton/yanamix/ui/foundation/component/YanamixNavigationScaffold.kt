@@ -465,7 +465,6 @@ fun YanamixNavigationScaffold(
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                val closeNavigationDescription = localizedAppText("关闭导航", "Close navigation")
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -478,7 +477,7 @@ fun YanamixNavigationScaffold(
                             }
                         }
                         .semantics {
-                            contentDescription = closeNavigationDescription
+                            contentDescription = localizedAppText("关闭导航", "Close navigation")
                         },
                 )
             }

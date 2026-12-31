@@ -48,7 +48,7 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.file.FileRef
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
@@ -339,7 +339,7 @@ class PlayerRouteSessionHandoverTest {
 
     @Test
     fun exitHandoverAfterSameEpisodeSourceSwitchBindsNewSnapshotEpochAndPersistsNewSourceState() = runComposeUiTest {
-        val sourceMenuLabel = currentLocalizedAppText(simplifiedChinese = "版本", english = "Version")
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val fixture = HandoverFixture(medias, startRef = ref("ep1"))
         setContent {
@@ -396,7 +396,7 @@ class PlayerRouteSessionHandoverTest {
 
     @Test
     fun sourceSwitchPrecheckFailurePreservesOldSourceSnapshotEpochForExitHandover() = runComposeUiTest {
-        val sourceMenuLabel = currentLocalizedAppText(simplifiedChinese = "版本", english = "Version")
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val fixture = HandoverFixture(medias, startRef = ref("ep1"))
         setContent {
@@ -450,7 +450,7 @@ class PlayerRouteSessionHandoverTest {
 
     @Test
     fun sourceSwitchReloadFailureOnSnapshotBackendRoutesToRecoveryBoundary() = runComposeUiTest {
-        val sourceMenuLabel = currentLocalizedAppText(simplifiedChinese = "版本", english = "Version")
+        val sourceMenuLabel = localizedAppText(simplifiedChinese = "版本", english = "Version")
         val medias = seriesMedias() + (ref("ep1") to episodeMediaWithTwoSources("ep1"))
         val fixture = HandoverFixture(medias, startRef = ref("ep1"))
         setContent {

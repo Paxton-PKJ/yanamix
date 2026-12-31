@@ -24,7 +24,6 @@ import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.TokenStore
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 /**
@@ -73,27 +72,15 @@ class DanmakuSettingsStateHolder(
             val matchingIndices = sources.indices.filter { matches(sources[it]) }
             // 无持久化行 ID 时，外部增删相同键会让出现次序失效；显式报错，不能把编辑转给另一个重复源。
             check(matchingIndices.size == expectedCount) {
-                localizedAppText(
-                    language = AppLanguageSettings.currentDisplayLanguage,
-                    simplifiedChinese = "弹幕源目标已变化，无法保存本次修改",
-                    english = "The danmaku source has changed; this edit could not be saved.",
-                )
+                localizedAppText("弹幕源目标已变化，无法保存本次修改", "The danmaku source has changed; this edit could not be saved.")
             }
             return checkNotNull(matchingIndices.getOrNull(ordinal)) {
-                localizedAppText(
-                    language = AppLanguageSettings.currentDisplayLanguage,
-                    simplifiedChinese = "弹幕源目标已变化，无法保存本次修改",
-                    english = "The danmaku source has changed; this edit could not be saved.",
-                )
+                localizedAppText("弹幕源目标已变化，无法保存本次修改", "The danmaku source has changed; this edit could not be saved.")
             }
         }
 
         fun storedOccurrence(): Int = checkNotNull(occurrence) {
-            localizedAppText(
-                language = AppLanguageSettings.currentDisplayLanguage,
-                simplifiedChinese = "弹幕源尚未保存或已被删除",
-                english = "The danmaku source has not been saved or has been deleted.",
-            )
+            localizedAppText("弹幕源尚未保存或已被删除", "The danmaku source has not been saved or has been deleted.")
         }
     }
 
@@ -154,7 +141,7 @@ class DanmakuSettingsStateHolder(
                 } catch (error: Throwable) {
                     // 读取失败时保留占位展示并显式提示，绝不把占位状态写回持久化存储，也不标为设置写入失败。
                     _state.value = _state.value.copy(
-                        loadError = currentLocalizedAppText(
+                        loadError = localizedAppText(
                             simplifiedChinese = "弹幕设置读取失败，当前仅显示默认占位，原始配置未改动",
                             english = "Failed to load danmaku settings. Showing placeholders; stored data was not modified.",
                         ),
@@ -302,7 +289,6 @@ class DanmakuSettingsStateHolder(
             edit { state ->
                 state.copy(
                     fontError = localizedAppText(
-                        language = AppLanguageSettings.currentDisplayLanguage,
                         simplifiedChinese = "仅支持 .ttf / .otf 字体文件",
                         english = "Only .ttf / .otf font files are supported.",
                     ),
@@ -313,7 +299,7 @@ class DanmakuSettingsStateHolder(
         // 解析 family name；解析失败（非合法字体/结构异常）回退到去扩展名的文件名，不阻塞导入。
         val displayName = FontNameTableParser.parseFamilyName(
             bytes,
-            preferredWindowsLanguageId = AppLanguageSettings.currentDisplayLanguage.preferredFontLanguageId(),
+            preferredWindowsLanguageId = AppLanguageSettings.lockedDisplayLanguage.preferredFontLanguageId(),
         ) ?: fileName.substringBeforeLast('.', fileName)
         // id 用 8 字节随机 hex；与既有条目碰撞的概率可忽略，命中再导入一次即可。
         val id = kotlin.random.Random.nextBytes(8).joinToString("") { "%02x".format(it) }
@@ -333,7 +319,6 @@ class DanmakuSettingsStateHolder(
                 _state.value = _state.value.copy(
                     fonts = _state.value.fonts.filterNot { it.id == id },
                     fontError = localizedAppText(
-                        language = AppLanguageSettings.currentDisplayLanguage,
                         simplifiedChinese = "字体文件写入失败",
                         english = "Failed to write the font file.",
                     ),

@@ -42,7 +42,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppDisplayLanguageSelection
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
@@ -53,7 +52,6 @@ import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
@@ -65,7 +63,6 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 fun SettingsScreen(
     state: SettingsUiState,
     onNavigateToAppearance: () -> Unit,
-    onAppDisplayLanguageSelected: (AppDisplayLanguageSelection) -> Unit = {},
     onPreferredAudioLanguageSelected: (String?) -> Unit,
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
@@ -80,11 +77,10 @@ fun SettingsScreen(
     onClearCache: () -> Unit,
 ) {
     val content = state as? SettingsUiState.Content ?: return
-    val displayLanguage = LocalAppDisplayLanguage.current
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
-    val appearanceStrings = remember(displayLanguage) {
-        appearanceStrings(displayLanguage)
+    val appearanceStrings = remember(content.appDisplayLanguage) {
+        appearanceStrings(content.appDisplayLanguage)
     }
 
     // 宽窗下设置项限宽居中，但标题不跟随居中：标题在 FormContentHost 外（全宽），
@@ -144,11 +140,8 @@ fun SettingsScreen(
             entry { pad ->
                 SettingsHomeEntryRow(
                     entry = SettingsHomeEntry.AppLanguage,
-                    title = localizedAppText(simplifiedChinese = "应用语言", english = "App language"),
-                    summary = appDisplayLanguageSummary(
-                        selection = content.appDisplayLanguageSelection,
-                        resolvedLanguage = content.appDisplayLanguage,
-                    ),
+                    title = "应用语言",
+                    summary = appDisplayLanguageSummary(content.appDisplayLanguage),
                     onClick = { languageDialog = LanguageDialogTarget.AppDisplay },
                     contentPadding = pad,
                 )
@@ -180,7 +173,7 @@ fun SettingsScreen(
                     SettingsHomeEntryRow(
                         entry = SettingsHomeEntry.Player,
                         title = localizedAppText(simplifiedChinese = "播放器", english = "Player"),
-                        summary = when (displayLanguage) {
+                        summary = when (AppLanguageSettings.lockedDisplayLanguage) {
                             AppDisplayLanguage.SimplifiedChinese -> "播放缓冲、画质与 mpv 参数"
                             AppDisplayLanguage.TraditionalChinese -> "播放緩衝、畫質與 mpv 參數"
                             else -> "Playback buffer, video quality, and mpv options"
@@ -352,22 +345,18 @@ fun SettingsScreen(
     languageDialog?.let { target ->
         LanguagePreferenceDialog(
             title = when (target) {
-                LanguageDialogTarget.AppDisplay -> localizedAppText(simplifiedChinese = "应用语言", english = "App language")
+                LanguageDialogTarget.AppDisplay -> "应用语言"
                 LanguageDialogTarget.Audio -> "默认音轨语言"
                 LanguageDialogTarget.Subtitle -> "默认字幕语言"
             },
             target = target,
-            appDisplayLanguageSelection = content.appDisplayLanguageSelection,
+            appDisplayLanguage = content.appDisplayLanguage,
             selectedPlaybackCode = when (target) {
                 LanguageDialogTarget.AppDisplay -> null
                 LanguageDialogTarget.Audio -> content.preferredAudioLanguage
                 LanguageDialogTarget.Subtitle -> content.preferredSubtitleLanguage
             },
             onDismiss = { languageDialog = null },
-            onAppDisplayLanguageSelected = { selection ->
-                onAppDisplayLanguageSelected(selection)
-                languageDialog = null
-            },
             onPlaybackSelected = { code ->
                 when (target) {
                     LanguageDialogTarget.AppDisplay -> Unit
@@ -429,10 +418,9 @@ private fun SettingsHomeEntryRow(
 private fun LanguagePreferenceDialog(
     title: String,
     target: LanguageDialogTarget,
-    appDisplayLanguageSelection: AppDisplayLanguageSelection,
+    appDisplayLanguage: AppDisplayLanguage,
     selectedPlaybackCode: String?,
     onDismiss: () -> Unit,
-    onAppDisplayLanguageSelected: (AppDisplayLanguageSelection) -> Unit,
     onPlaybackSelected: (String?) -> Unit,
 ) {
     YanamixDialog(
@@ -440,7 +428,7 @@ private fun LanguagePreferenceDialog(
         title = title,
         confirmButton = {
             YanamixDialogActions(
-                primaryText = localizedAppText(simplifiedChinese = "关闭", english = "Close"),
+                primaryText = "关闭",
                 onPrimaryClick = onDismiss,
             )
         },
@@ -450,19 +438,17 @@ private fun LanguagePreferenceDialog(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (target == LanguageDialogTarget.AppDisplay) {
-                YanamixSelectionRow(
-                    title = localizedAppText(simplifiedChinese = "跟随系统语言", english = "System default"),
-                    selected = appDisplayLanguageSelection == AppDisplayLanguageSelection.SystemDefault,
-                    onClick = { onAppDisplayLanguageSelected(AppDisplayLanguageSelection.SystemDefault) },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                Text(
+                    text = "当前锁定为简体中文",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
                     YanamixSelectionRow(
                         title = option.label,
-                        selected = appDisplayLanguageSelection == AppDisplayLanguageSelection.Explicit(option.language),
-                        onClick = {
-                            onAppDisplayLanguageSelected(AppDisplayLanguageSelection.Explicit(option.language))
-                        },
+                        selected = appDisplayLanguage == option.language,
+                        enabled = false,
+                        onClick = {},
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
                 }
@@ -494,21 +480,8 @@ private fun playbackLanguageSummary(value: String?): String =
         PlaybackLanguageSettings.commonLanguageOptions.firstOrNull { it.code == code }?.label ?: code
     } ?: "跟随系统语言"
 
-@Composable
-private fun appDisplayLanguageSummary(
-    selection: AppDisplayLanguageSelection,
-    resolvedLanguage: AppDisplayLanguage,
-): String {
-    val resolvedLabel = AppLanguageSettings.commonDisplayLanguageOptions
-        .firstOrNull { it.language == resolvedLanguage }?.label ?: resolvedLanguage.tag
-    return when (selection) {
-        AppDisplayLanguageSelection.SystemDefault -> localizedAppText(
-            simplifiedChinese = "跟随系统语言（$resolvedLabel）",
-            english = "System default ($resolvedLabel)",
-        )
-        is AppDisplayLanguageSelection.Explicit -> resolvedLabel
-    }
-}
+private fun appDisplayLanguageSummary(value: AppDisplayLanguage): String =
+    AppLanguageSettings.commonDisplayLanguageOptions.firstOrNull { it.language == value }?.label ?: value.tag
 
 internal const val SettingsScreenScrollTestTag = "settings-screen-scroll"
 
@@ -551,7 +524,6 @@ internal val SettingsHomeEntry.icon: ImageVector
         SettingsHomeEntry.About -> Icons.Outlined.Info
     }
 
-@Composable
 private fun aggregationSettingsSummary(content: SettingsUiState.Content): String {
     val preferences = content.crossServerRecommendationPreferences
     val enabled = if (content.aggregationEnabled) {

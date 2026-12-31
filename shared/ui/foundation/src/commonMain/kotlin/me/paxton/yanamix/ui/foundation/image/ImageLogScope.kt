@@ -2,8 +2,6 @@ package me.paxton.yanamix.ui.foundation.image
 
 import coil3.Extras
 import coil3.request.ImageRequest
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 /**
@@ -100,39 +98,36 @@ fun ImageRequest.imageLogPageVisit(): String? = extras[ImageLogScope.PageVisitKe
  * 未知标识按原样返回：宁可露出内部名让人一眼看出「这里漏了映射」，也不做「未知页面」式吞掉——
  * 新增路由若忘记补映射，前者能被发现，后者会静默混作一团。
  */
-fun logPageLabel(
-    page: String,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String = when (page) {
-    "Library" -> localizedAppText(language, "媒体库", "Library")
-    "LibraryBrowse" -> localizedAppText(language, "媒体库浏览", "Library browse")
-    "MediaList" -> localizedAppText(language, "媒体列表", "Media list")
-    "Details" -> localizedAppText(language, "媒体详情", "Details")
-    "PersonDetails" -> localizedAppText(language, "人物详情", "Person details")
-    "Search" -> localizedAppText(language, "搜索", "Search")
-    "Favorites" -> localizedAppText(language, "收藏", "Favorites")
-    "AggregateHistory" -> localizedAppText(language, "聚合历史", "Aggregate history")
-    "ServerManagement" -> localizedAppText(language, "服务器管理", "Servers")
-    "IconManagement" -> localizedAppText(language, "图标管理", "Icon management")
-    "Player" -> localizedAppText(language, "播放器", "Player")
-    "Settings" -> localizedAppText(language, "设置", "Settings")
-    "AppearanceSettings" -> localizedAppText(language, "外观设置", "Appearance")
-    "AggregationSettings" -> localizedAppText(language, "聚合设置", "Aggregation")
-    "PlayerInteractionSettings" -> localizedAppText(language, "播放交互设置", "Player interaction")
+fun logPageLabel(page: String): String = when (page) {
+    "Library" -> localizedAppText("媒体库", "Library")
+    "LibraryBrowse" -> localizedAppText("媒体库浏览", "Library browse")
+    "MediaList" -> localizedAppText("媒体列表", "Media list")
+    "Details" -> localizedAppText("媒体详情", "Details")
+    "PersonDetails" -> localizedAppText("人物详情", "Person details")
+    "Search" -> localizedAppText("搜索", "Search")
+    "Favorites" -> localizedAppText("收藏", "Favorites")
+    "AggregateHistory" -> localizedAppText("聚合历史", "Aggregate history")
+    "ServerManagement" -> localizedAppText("服务器管理", "Servers")
+    "IconManagement" -> localizedAppText("图标管理", "Icon management")
+    "Player" -> localizedAppText("播放器", "Player")
+    "Settings" -> localizedAppText("设置", "Settings")
+    "AppearanceSettings" -> localizedAppText("外观设置", "Appearance")
+    "AggregationSettings" -> localizedAppText("聚合设置", "Aggregation")
+    "PlayerInteractionSettings" -> localizedAppText("播放交互设置", "Player interaction")
     // 保留旧标识以显示已有日志；当前路由使用 PlayerSettings。
-    "PlayerBackendSettings", "PlayerSettings" -> localizedAppText(language, "播放器设置", "Player backend")
-    "DanmakuSettings" -> localizedAppText(language, "弹幕设置", "Danmaku")
-    "LogViewer" -> localizedAppText(language, "日志", "Logs")
-    "About" -> localizedAppText(language, "关于", "About")
-    "OpenSourceLicenses" -> localizedAppText(language, "开源许可", "Licenses")
-    "Diagnostics" -> localizedAppText(language, "诊断", "Diagnostics")
-    "Splash" -> localizedAppText(language, "启动", "Splash")
+    "PlayerBackendSettings", "PlayerSettings" -> localizedAppText("播放器设置", "Player backend")
+    "DanmakuSettings" -> localizedAppText("弹幕设置", "Danmaku")
+    "LogViewer" -> localizedAppText("日志", "Logs")
+    "About" -> localizedAppText("关于", "About")
+    "OpenSourceLicenses" -> localizedAppText("开源许可", "Licenses")
+    "Diagnostics" -> localizedAppText("诊断", "Diagnostics")
+    "Splash" -> localizedAppText("启动", "Splash")
     // 非页面发起方：值定义在 platform/api 的 `LogEntry` 伴生对象（PAGE_SCOPE_SYNC /
     // PAGE_SCOPE_SESSION_RESTORE）。此处写字面量而非引用常量——ui/foundation 不依赖 platform/api，
     // 上面 KDoc 提到 LogEntry 只是文档引用；故两处取值的一致靠「改任一处时同步改另一处」维护。
-    "Sync" -> localizedAppText(language, "同步", "Sync")
-    "SessionRestore" -> localizedAppText(language, "会话恢复", "Session restore")
-    ImageLogScope.UnknownPage -> localizedAppText(language, "未知页面", "Unknown page")
+    "Sync" -> localizedAppText("同步", "Sync")
+    "SessionRestore" -> localizedAppText("会话恢复", "Session restore")
+    ImageLogScope.UnknownPage -> localizedAppText("未知页面", "Unknown page")
     else -> page
 }
 
@@ -162,12 +157,9 @@ fun imageLogKindOf(url: String): String {
  * 未知值按原样返回而非吞成「未知类型」：与 [logPageLabel] 同一取舍——新增类型若忘记补映射，露出内部 key
  * 能被一眼发现，吞掉则会静默混作一团。
  */
-fun imageLogKindLabel(
-    kind: String,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String = when (kind) {
-    ImageLogScope.KindServerIcon -> localizedAppText(language, "服务器图标", "Server icon")
-    ImageLogScope.KindIconPack -> localizedAppText(language, "图标包", "Icon pack")
+fun imageLogKindLabel(kind: String): String = when (kind) {
+    ImageLogScope.KindServerIcon -> localizedAppText("服务器图标", "Server icon")
+    ImageLogScope.KindIconPack -> localizedAppText("图标包", "Icon pack")
     else -> kind
 }
 

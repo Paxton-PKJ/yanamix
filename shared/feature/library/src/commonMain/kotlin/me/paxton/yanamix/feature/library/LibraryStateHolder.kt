@@ -201,12 +201,12 @@ class LibraryStateHolder(
         }
     }
 
-    private fun sessionChangedMessage(): String = when (AppLanguageSettings.currentDisplayLanguage) {
+    private fun sessionChangedMessage(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "会话已切换，请重试。"
         else -> "Session changed. Please try again."
     }
 
-    private fun sessionIdentityReadFailedMessage(): String = when (AppLanguageSettings.currentDisplayLanguage) {
+    private fun sessionIdentityReadFailedMessage(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "读取当前会话失败，请重试。"
         else -> "Failed to read current session. Please try again."
     }

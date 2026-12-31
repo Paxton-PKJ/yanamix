@@ -50,7 +50,7 @@ import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.data.sync.PendingOperationKind
 import me.paxton.yanamix.data.sync.PendingOperationRecord
 import me.paxton.yanamix.domain.server.ServerProfile
@@ -212,7 +212,7 @@ private fun DetailsContent(
     val bottomInset = contentPadding.calculateBottomPadding()
     val coroutineScope = rememberCoroutineScope()
     val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
-    val appDisplayLanguage = LocalAppDisplayLanguage.current
+    val appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage
 
     var showOverviewSheet by remember { mutableStateOf(false) }
     var episodeRailSyncNonce by remember { mutableStateOf(0) }

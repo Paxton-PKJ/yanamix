@@ -79,7 +79,7 @@ import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.Resource
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
@@ -1438,32 +1438,29 @@ private fun BoxScope.posterBadges(result: SearchResult) {
 
 // endregion
 
-// region 文案（i18n：遵循 LocalAppDisplayLanguage，ADR-0037 / AGENTS.md）
+// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0037 / AGENTS.md）
 
-@Composable
-internal fun favoritesStrings(): FavoritesStrings {
-    val language = LocalAppDisplayLanguage.current
-    return when (language) {
-        AppDisplayLanguage.SimplifiedChinese -> FavoritesStrings(
-            language = AppDisplayLanguage.SimplifiedChinese,
-            title = "收藏",
-            loading = "正在加载收藏...",
-            empty = "当前筛选条件下没有收藏内容",
-            filter = "筛选",
-            display = "展示样式",
-            confirm = "确认",
-            resetDefaults = "恢复默认",
-            type = "类型",
-            tags = "标签",
-            years = "年份",
-            decades = "年代",
-            officialRating = "官方分级",
-            playbackStatus = "播放状态",
-            watched = "已播放",
-            resultCount = { count -> "$count 项" },
-        )
-        else -> FavoritesStrings(
-            language = language,
+internal fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> FavoritesStrings(
+        language = AppDisplayLanguage.SimplifiedChinese,
+        title = "收藏",
+        loading = "正在加载收藏...",
+        empty = "当前筛选条件下没有收藏内容",
+        filter = "筛选",
+        display = "展示样式",
+        confirm = "确认",
+        resetDefaults = "恢复默认",
+        type = "类型",
+        tags = "标签",
+        years = "年份",
+        decades = "年代",
+        officialRating = "官方分级",
+        playbackStatus = "播放状态",
+        watched = "已播放",
+        resultCount = { count -> "$count 项" },
+    )
+    else -> FavoritesStrings(
+        language = AppLanguageSettings.lockedDisplayLanguage,
         title = "Favorites",
         loading = "Loading favorites...",
         empty = "No favorites match the current filters",
@@ -1480,7 +1477,6 @@ internal fun favoritesStrings(): FavoritesStrings {
         watched = "Watched",
         resultCount = { count -> "$count items" },
     )
-    }
 }
 
 internal data class FavoritesStrings(

@@ -1,44 +1,14 @@
 package me.paxton.yanamix.domain.settings
 
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class AppDisplayLanguageTest {
 
-    @AfterTest
-    fun tearDown() {
-        AppLanguageSettings.updateCurrentDisplayLanguage(AppDisplayLanguage.SimplifiedChinese)
-    }
-
     @Test
-    fun storageRoundTripCoversSystemDefaultAndAllExplicitLanguages() {
-        assertEquals(
-            AppDisplayLanguageSelection.SystemDefault,
-            AppDisplayLanguageSelection.fromStorageValue(AppDisplayLanguageSelection.SystemDefault.toStorageValue()),
-        )
-        assertEquals(
-            AppDisplayLanguageSelection.SystemDefault,
-            AppDisplayLanguageSelection.fromStorageValue(null),
-        )
-        assertEquals(
-            AppDisplayLanguageSelection.SystemDefault,
-            AppDisplayLanguageSelection.fromStorageValue("   "),
-        )
-        assertEquals(
-            AppDisplayLanguageSelection.SystemDefault,
-            AppDisplayLanguageSelection.fromStorageValue("unsupported-tag"),
-        )
-
-        AppDisplayLanguage.entries.forEach { language ->
-            val selection = AppDisplayLanguageSelection.Explicit(language)
-            assertEquals(language.tag, selection.toStorageValue())
-            assertEquals(
-                selection,
-                AppDisplayLanguageSelection.fromStorageValue(selection.toStorageValue()),
-            )
-        }
+    fun lockedDisplayLanguageRemainsSimplifiedChinese() {
+        assertEquals(AppDisplayLanguage.SimplifiedChinese, AppLanguageSettings.lockedDisplayLanguage)
     }
 
     @Test
@@ -81,16 +51,5 @@ class AppDisplayLanguageTest {
         assertEquals(AppDisplayLanguage.English, AppDisplayLanguage.resolveFromLanguageTag("sv-SE"))
         assertEquals(AppDisplayLanguage.English, AppDisplayLanguage.resolveFromLanguageTag(""))
         assertEquals(AppDisplayLanguage.English, AppDisplayLanguage.resolveFromLanguageTag(null))
-    }
-
-    @Test
-    fun updateCurrentDisplayLanguageUpdatesFlowAndCurrentProperty() {
-        AppLanguageSettings.updateCurrentDisplayLanguage(AppDisplayLanguage.English)
-        assertEquals(AppDisplayLanguage.English, AppLanguageSettings.currentDisplayLanguage)
-        assertEquals(AppDisplayLanguage.English, AppLanguageSettings.currentDisplayLanguageFlow.value)
-
-        AppLanguageSettings.updateCurrentDisplayLanguage(AppDisplayLanguage.Japanese)
-        assertEquals(AppDisplayLanguage.Japanese, AppLanguageSettings.currentDisplayLanguage)
-        assertEquals(AppDisplayLanguage.Japanese, AppLanguageSettings.currentDisplayLanguageFlow.value)
     }
 }

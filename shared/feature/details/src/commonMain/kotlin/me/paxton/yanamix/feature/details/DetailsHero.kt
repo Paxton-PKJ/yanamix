@@ -53,7 +53,7 @@ import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
@@ -247,7 +247,7 @@ internal fun DetailsHeroBackdrop(
                     DetailsLogoText(detail.title)
                 }
                 // logo 下方一行：评分 · 年份 · 时长 · 分级，居中；缺失项自动跳过，全无则不占位。
-                DetailsMetaLine(detail = detail, appDisplayLanguage = LocalAppDisplayLanguage.current)
+                DetailsMetaLine(detail = detail, appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage)
                 // 元信息下再一行：流派文字链（无填充、字号与 meta 同行）；可点进入流派列表。
                 if (detail.genres.isNotEmpty()) {
                     Spacer(Modifier.height(spacingS))

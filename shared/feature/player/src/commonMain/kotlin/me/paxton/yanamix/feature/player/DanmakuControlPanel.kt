@@ -83,7 +83,6 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainError
 import me.paxton.yanamix.ui.foundation.i18n.presentDomainErrorCode
@@ -967,8 +966,7 @@ internal fun ManualSelectionSection(
             }
             // 结果区限高并独立滚动，避免某个源结果过多把整个弹窗撑得很长。用 LazyColumn 仅组合可见行，
             // 切 Tab 时不再一次性组合全部结果行（消除条目多时的切换卡顿）。
-            val displayLanguage = LocalAppDisplayLanguage.current
-            val activeError = active.errorCode?.let { presentDomainErrorCode(it, displayLanguage) } ?: active.error
+            val activeError = active.errorCode?.let { presentDomainErrorCode(it) } ?: active.error
             when {
                 activeError != null -> ManualSelectionHint(text = activeError, isError = true)
                 active.matches.isEmpty() -> ManualSelectionHint(
@@ -1040,7 +1038,7 @@ internal fun ManualSelectionSection(
         }
     }
 
-    val manualFetchErrorText = resolveManualFetchErrorText(state, LocalAppDisplayLanguage.current)
+    val manualFetchErrorText = resolveManualFetchErrorText(state)
     manualFetchErrorText?.let { error ->
         ManualSelectionHint(text = error, isError = true)
     }
@@ -1048,7 +1046,7 @@ internal fun ManualSelectionSection(
 
 internal fun resolveManualFetchErrorText(
     state: DanmakuPanelState,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String? = state.manualFetchDomainError?.let { presentDomainError(it, language) } ?: state.manualFetchError
 
 /**

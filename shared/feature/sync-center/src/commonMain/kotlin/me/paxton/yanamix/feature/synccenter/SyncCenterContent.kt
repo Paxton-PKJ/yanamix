@@ -19,7 +19,6 @@ import me.paxton.yanamix.data.sync.PendingOperationState
 import me.paxton.yanamix.domain.error.SyncErrorKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.i18n.presentSyncFailure
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -214,7 +213,7 @@ private fun RowItem(
 private fun rowStatusText(row: RowUi): String? = when (row.state) {
     PendingOperationState.Pending -> if (row.backoffUntilEpochMs != null) waitingRetryText else null
     PendingOperationState.InFlight -> inFlightStatusText
-    PendingOperationState.Failed -> presentSyncFailure(row.lastErrorKind ?: SyncErrorKind.Unknown, LocalAppDisplayLanguage.current)
+    PendingOperationState.Failed -> presentSyncFailure(row.lastErrorKind ?: SyncErrorKind.Unknown)
 }
 
 /** 行内动作：用户能做什么**只由行状态决定**（Pending 可取消 / Failed 可重试丢弃 / InFlight 只读）。 */
@@ -287,25 +286,24 @@ private fun ClearQueueDialog(inFlightCount: Int, onConfirm: () -> Unit, onDismis
 
 // ── 文案（全部经 AppDisplayLanguage 分支；本模块无任何硬编码单一语言文案） ──
 
-private val syncTitleText: String @Composable get() = localizedAppText(simplifiedChinese = "同步", english = "Sync")
-private val clearText: String @Composable get() = localizedAppText(simplifiedChinese = "清空", english = "Clear")
-private val cancelText: String @Composable get() = localizedAppText(simplifiedChinese = "取消", english = "Cancel")
-private val retryText: String @Composable get() = localizedAppText(simplifiedChinese = "重试", english = "Retry")
-private val discardText: String @Composable get() = localizedAppText(simplifiedChinese = "丢弃", english = "Discard")
-private val reLoginText: String @Composable get() = localizedAppText(simplifiedChinese = "重新登录", english = "Sign in again")
-private val blockedServerText: String @Composable get() = localizedAppText(simplifiedChinese = "登录失效", english = "Signed out")
-private val loadingText: String @Composable get() = localizedAppText(simplifiedChinese = "正在读取…", english = "Loading…")
-private val emptyQueueText: String @Composable get() = localizedAppText(simplifiedChinese = "没有待同步的更改", english = "No pending changes")
-private val missingSummaryText: String @Composable get() = localizedAppText(simplifiedChinese = "摘要不可用", english = "Summary unavailable")
-private val waitingRetryText: String @Composable get() = localizedAppText(simplifiedChinese = "等待重试", english = "Waiting to retry")
-private val clearConfirmTitleText: String @Composable get() = localizedAppText(simplifiedChinese = "清空待同步更改", english = "Clear pending changes")
-private val clearConfirmBodyText: String @Composable get() = localizedAppText(simplifiedChinese = "将清除所有待同步与失败的更改。", english = "This clears every pending and failed change.")
+private val syncTitleText: String get() = localizedAppText(simplifiedChinese = "同步", english = "Sync")
+private val clearText: String get() = localizedAppText(simplifiedChinese = "清空", english = "Clear")
+private val cancelText: String get() = localizedAppText(simplifiedChinese = "取消", english = "Cancel")
+private val retryText: String get() = localizedAppText(simplifiedChinese = "重试", english = "Retry")
+private val discardText: String get() = localizedAppText(simplifiedChinese = "丢弃", english = "Discard")
+private val reLoginText: String get() = localizedAppText(simplifiedChinese = "重新登录", english = "Sign in again")
+private val blockedServerText: String get() = localizedAppText(simplifiedChinese = "登录失效", english = "Signed out")
+private val loadingText: String get() = localizedAppText(simplifiedChinese = "正在读取…", english = "Loading…")
+private val emptyQueueText: String get() = localizedAppText(simplifiedChinese = "没有待同步的更改", english = "No pending changes")
+private val missingSummaryText: String get() = localizedAppText(simplifiedChinese = "摘要不可用", english = "Summary unavailable")
+private val waitingRetryText: String get() = localizedAppText(simplifiedChinese = "等待重试", english = "Waiting to retry")
+private val clearConfirmTitleText: String get() = localizedAppText(simplifiedChinese = "清空待同步更改", english = "Clear pending changes")
+private val clearConfirmBodyText: String get() = localizedAppText(simplifiedChinese = "将清除所有待同步与失败的更改。", english = "This clears every pending and failed change.")
 
 /** `InFlight` 的状态词。**清空确认框正文复用同一份**（见 [retainedInFlightText]），不写第二份。 */
-private val inFlightStatusText: String @Composable get() = localizedAppText(simplifiedChinese = "正在发送", english = "Sending")
+private val inFlightStatusText: String get() = localizedAppText(simplifiedChinese = "正在发送", english = "Sending")
 
 /** 确认框正文第二句：「N 项正在发送，不会被清除」。 */
-@Composable
 private fun retainedInFlightText(count: Int): String = localizedAppText(simplifiedChinese = "$count 项$inFlightStatusText，不会被清除", english = "$count item(s) $inFlightStatusText, will not be cleared")
 
 /** 集数标记：`S2E3`（季集齐全）/ `E3`（只有集号）/ 无（构不成标记）。 */

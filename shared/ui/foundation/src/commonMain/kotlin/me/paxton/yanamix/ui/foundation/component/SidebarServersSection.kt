@@ -372,7 +372,6 @@ private data class SidebarServerStrings(
     val removeFromSidebar: String,
 )
 
-@Composable
 private fun sidebarServerStrings(): SidebarServerStrings = SidebarServerStrings(
     loggedOut = localizedAppText("未登录", "Signed out"),
     retry = localizedAppText("重试", "Retry"),

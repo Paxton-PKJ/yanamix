@@ -29,7 +29,6 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.i18n.LocaleFormatters
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.foundation.theme.cardTitleFontWeight
@@ -327,7 +326,7 @@ internal fun serverCardLastPlayedText(
 
 internal fun serverCardMovieCountText(
     state: ServerCardFieldState<ServerCardCollectionCounts>,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String =
     (state as? ServerCardFieldState.Ready)?.value?.movieCount?.let {
         LocaleFormatters.formatInteger(it, language)
@@ -335,7 +334,7 @@ internal fun serverCardMovieCountText(
 
 internal fun serverCardSeriesCountText(
     state: ServerCardFieldState<ServerCardCollectionCounts>,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String =
     (state as? ServerCardFieldState.Ready)?.value?.seriesCount?.let {
         LocaleFormatters.formatInteger(it, language)
@@ -347,9 +346,8 @@ internal fun ServerCollectionCountsRow(
     strings: ServerCardStatusStrings,
     layout: ServerCollectionCountsLayout = ServerCollectionCountsLayout.SpaceBetween,
 ) {
-    val displayLanguage = LocalAppDisplayLanguage.current
-    val movieCount = serverCardMovieCountText(state, displayLanguage)
-    val seriesCount = serverCardSeriesCountText(state, displayLanguage)
+    val movieCount = serverCardMovieCountText(state)
+    val seriesCount = serverCardSeriesCountText(state)
     val equalColumns = layout == ServerCollectionCountsLayout.EqualColumns
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -416,7 +414,7 @@ internal data class ServerCardStatusStrings(
 )
 
 internal fun serverCardStatusStrings(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): ServerCardStatusStrings =
     when (language) {
         AppDisplayLanguage.SimplifiedChinese -> ServerCardStatusStrings(

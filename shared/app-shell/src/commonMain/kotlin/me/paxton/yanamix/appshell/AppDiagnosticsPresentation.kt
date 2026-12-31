@@ -1,7 +1,5 @@
 package me.paxton.yanamix.appshell
 
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -10,7 +8,6 @@ internal fun PlatformServices.toDiagnosticsUiState(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
     dataDiagnosticsConfig: DataDiagnosticsConfig,
     networkState: NetworkState,
-    displayLanguage: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
 ): PlatformDiagnosticsUiState {
     val directories = fileSystem.directories
     return PlatformDiagnosticsUiState(
@@ -18,7 +15,7 @@ internal fun PlatformServices.toDiagnosticsUiState(
         mediaDataSource = dataDiagnosticsConfig.mediaDataSource,
         playbackHistorySource = dataDiagnosticsConfig.playbackHistorySource,
         playerBackend = dataDiagnosticsConfig.playerBackend,
-        stageDescription = dataDiagnosticsConfig.resolveStageDescription(displayLanguage),
+        stageDescription = dataDiagnosticsConfig.stageDescription,
         platformType = platformDiagnosticsConfig.platformType,
         tokenStoreType = platformDiagnosticsConfig.tokenStoreType,
         settingsStoreType = platformDiagnosticsConfig.settingsStoreType,

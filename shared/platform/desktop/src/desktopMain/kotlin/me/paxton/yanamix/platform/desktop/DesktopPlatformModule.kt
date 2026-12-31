@@ -165,9 +165,7 @@ class DesktopNetworkMonitor : NetworkMonitor {
 }
 
 object DesktopSystemLanguageProvider : SystemLanguageProvider {
-	private val initialSystemLocale: Locale = Locale.getDefault()
-
-	override fun currentLanguageTag(): String = initialSystemLocale.toLanguageTag()
+	override fun currentLanguageTag(): String = Locale.getDefault().toLanguageTag()
 }
 
 class DesktopAppFileSystem(paths: DesktopAppPaths) : JvmAppFileSystem() {

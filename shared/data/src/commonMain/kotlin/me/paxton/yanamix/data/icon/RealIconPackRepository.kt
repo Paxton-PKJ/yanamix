@@ -1138,7 +1138,7 @@ class RealIconPackRepository(
         logger?.log(
             level = level,
             tag = "RealIconPackRepository",
-            message = when (AppLanguageSettings.currentDisplayLanguage) {
+            message = when (AppLanguageSettings.lockedDisplayLanguage) {
                 AppDisplayLanguage.SimplifiedChinese -> "图标包诊断：$event; $details"
                 else -> "Icon pack diagnostic: $event; $details"
             },

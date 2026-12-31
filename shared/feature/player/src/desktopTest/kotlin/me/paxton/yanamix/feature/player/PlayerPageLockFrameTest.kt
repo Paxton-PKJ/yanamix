@@ -12,7 +12,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
 
@@ -25,11 +24,7 @@ import me.paxton.yanamix.videoplayer.ui.PlayerPageLockState
  */
 @OptIn(ExperimentalTestApi::class)
 class PlayerPageLockFrameTest {
-    private val unlockLabel = localizedAppText(
-        simplifiedChinese = "解除锁定",
-        english = "Unlock",
-        language = AppLanguageSettings.currentDisplayLanguage,
-    )
+    private val unlockLabel = localizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
     private val errorMessage = "播放器发生错误"
     private val retryLabel = "重试"
     private val videoMarker = "VIDEO-SURFACE"

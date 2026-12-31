@@ -55,12 +55,9 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
-import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withPageScope
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -931,30 +928,24 @@ private fun PlayerScreenshotNotice(
 
 private val PlayerScreenshotNoticeMaxWidth = 480.dp
 
-internal fun playerLoadingMessage(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String = localizedAppText(
-    language = language,
+internal fun playerLoadingMessage(): String = localizedAppText(
     simplifiedChinese = "正在加载播放器…",
     english = "Loading player…",
 )
 
-internal fun playerExitActionText(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): String = localizedAppText(
-    language = language,
+internal fun playerExitActionText(): String = localizedAppText(
     simplifiedChinese = "退出播放",
     english = "Exit player",
 )
 
 private fun Throwable.playerCreationErrorMessage(): String =
-    message?.takeIf { it.isNotBlank() } ?: currentLocalizedAppText(
+    message?.takeIf { it.isNotBlank() } ?: localizedAppText(
         simplifiedChinese = "播放器初始化失败",
         english = "Failed to initialize player",
     )
 
 private fun Throwable.playbackSessionErrorMessage(): String =
-    message?.takeIf { it.isNotBlank() } ?: currentLocalizedAppText(
+    message?.takeIf { it.isNotBlank() } ?: localizedAppText(
         simplifiedChinese = "播放会话加载失败",
         english = "Failed to load playback session",
     )

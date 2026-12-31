@@ -17,7 +17,7 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 /**
  * [PlayerPageLockOverlay] 解除按钮的**自动隐藏与唤醒**行为（用户反馈授权：解除＝锁定按钮的一体两态，
@@ -31,7 +31,7 @@ import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
  */
 @OptIn(ExperimentalTestApi::class)
 class PlayerPageLockAutoHideTest {
-    private val unlockLabel = currentLocalizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
+    private val unlockLabel = localizedAppText(simplifiedChinese = "解除锁定", english = "Unlock")
 
     @Test
     fun unlockButtonIsVisibleOnEntryHidesAfterIdleAndReturnsOnMouseMove() = runComposeUiTest {

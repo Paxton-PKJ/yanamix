@@ -37,7 +37,7 @@ import java.awt.image.BufferedImage
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import org.junit.Rule
 import org.junit.Test
 
@@ -370,9 +370,9 @@ class YanamixSideSheetDesktopTest {
 
         /** 导航壳内部既有的无障碍文案（foundation 自身的本地化文案）。 */
         val PortraitScrimDescription: String
-            get() = currentLocalizedAppText("关闭导航", "Close navigation")
+            get() = localizedAppText("关闭导航", "Close navigation")
         val OpenNavigationDescription: String
-            get() = currentLocalizedAppText("打开导航", "Open navigation")
+            get() = localizedAppText("打开导航", "Open navigation")
 
         /** 800×600 宿主下的相对采样点：面板在左缘 360dp（=0.45 宽）内。 */
         const val UnderPanelLeftX = 0.125f // 100dp：内容红段 + 面板

@@ -1,9 +1,5 @@
 package me.paxton.yanamix.domain.settings
 
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-
 data class AppDisplayLanguageOption(
     val language: AppDisplayLanguage,
     val label: String,
@@ -70,50 +66,8 @@ enum class AppDisplayLanguage(
     }
 }
 
-sealed interface AppDisplayLanguageSelection {
-    data object SystemDefault : AppDisplayLanguageSelection
-    data class Explicit(val language: AppDisplayLanguage) : AppDisplayLanguageSelection
-
-    fun toStorageValue(): String = when (this) {
-        SystemDefault -> SystemDefaultStorageValue
-        is Explicit -> language.tag
-    }
-
-    companion object {
-        const val SystemDefaultStorageValue: String = "system"
-
-        fun fromStorageValue(raw: String?): AppDisplayLanguageSelection {
-            if (raw.isNullOrBlank() || raw.equals(SystemDefaultStorageValue, ignoreCase = true)) {
-                return SystemDefault
-            }
-            val match = AppDisplayLanguage.fromTag(raw) ?: return SystemDefault
-            return Explicit(match)
-        }
-    }
-}
-
 object AppLanguageSettings {
-    private val _currentDisplayLanguage = MutableStateFlow(AppDisplayLanguage.SimplifiedChinese)
-
-    /**
-     * Reactive active display language for non-Composable layers (e.g. `shared/data` and state holders).
-     * Updated by `SettingsRepository` whenever persisted preferences hydrate or change at runtime.
-     */
-    val currentDisplayLanguageFlow: StateFlow<AppDisplayLanguage> = _currentDisplayLanguage.asStateFlow()
-
-    val currentDisplayLanguage: AppDisplayLanguage
-        get() = _currentDisplayLanguage.value
-
-    fun updateCurrentDisplayLanguage(language: AppDisplayLanguage) {
-        _currentDisplayLanguage.value = language
-    }
-
-    @Deprecated(
-        message = "Use LocalAppDisplayLanguage in Composables or AppLanguageSettings.currentDisplayLanguage / SettingsRepository.resolvedDisplayLanguage instead.",
-        replaceWith = ReplaceWith("AppLanguageSettings.currentDisplayLanguage"),
-    )
-    val lockedDisplayLanguage: AppDisplayLanguage
-        get() = _currentDisplayLanguage.value
+    val lockedDisplayLanguage: AppDisplayLanguage = AppDisplayLanguage.SimplifiedChinese
 
     val commonDisplayLanguageOptions: List<AppDisplayLanguageOption> = listOf(
         AppDisplayLanguageOption(AppDisplayLanguage.SimplifiedChinese, "简体中文"),

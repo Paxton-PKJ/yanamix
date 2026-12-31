@@ -17,7 +17,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
  */
 fun presentDomainError(
     error: DomainError,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String {
     error.code?.let { return presentDomainErrorCode(it, language) }
     val isChinese = language == AppDisplayLanguage.SimplifiedChinese
@@ -50,7 +50,7 @@ fun presentDomainError(
 
 fun presentDomainErrorCode(
     code: DomainErrorCode,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String {
     val isChinese = language == AppDisplayLanguage.SimplifiedChinese
     return when (code) {
@@ -145,7 +145,7 @@ fun presentDomainErrorCode(
 
 fun presentSyncErrorKind(
     kind: SyncErrorKind,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String {
     val isChinese = language == AppDisplayLanguage.SimplifiedChinese
     return when (kind) {
@@ -168,7 +168,7 @@ fun presentSyncErrorKind(
 
 fun presentSyncFailure(
     kind: SyncErrorKind,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String {
     val reason = presentSyncErrorKind(kind, language)
     return if (language == AppDisplayLanguage.SimplifiedChinese) {
@@ -180,7 +180,7 @@ fun presentSyncFailure(
 
 fun presentAggregatePartitionError(
     error: DomainError,
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
+    language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String {
     val reason = presentDomainError(error, language)
     return if (language == AppDisplayLanguage.SimplifiedChinese) {

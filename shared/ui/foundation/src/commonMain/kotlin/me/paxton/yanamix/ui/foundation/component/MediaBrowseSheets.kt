@@ -34,7 +34,6 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -88,8 +87,8 @@ data class MediaItemFilterOptions(
 fun MediaCardDisplayStyleSheet(
     selected: MediaCardDisplayStyle,
     onSelect: (MediaCardDisplayStyle) -> Unit,
-    title: String = mediaBrowseSheetStrings(LocalAppDisplayLanguage.current).display,
-    label: (MediaCardDisplayStyle) -> String = mediaBrowseSheetStrings(LocalAppDisplayLanguage.current)::displayStyleLabel,
+    title: String = mediaBrowseSheetStrings().display,
+    label: (MediaCardDisplayStyle) -> String = mediaBrowseSheetStrings()::displayStyleLabel,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(spacingXS)) {
         Text(
@@ -342,7 +341,7 @@ private fun MediaFilterPickerRow(
             if (selectedLabels.isNotEmpty()) {
                 Text(
                     text = selectedLabels.joinToString(
-                        if (LocalAppDisplayLanguage.current == AppDisplayLanguage.SimplifiedChinese) "、" else ", ",
+                        if (AppLanguageSettings.lockedDisplayLanguage == AppDisplayLanguage.SimplifiedChinese) "、" else ", ",
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -469,10 +468,7 @@ data class MediaBrowseSheetStrings(
     val styleBackdrop: String,
     val styleBanner: String,
 ) {
-    fun decadeLabel(
-        decade: Int,
-        language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-    ): String = when (language) {
+    fun decadeLabel(decade: Int): String = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "${decade}s"
         else -> "${decade}s"
     }
@@ -492,10 +488,8 @@ data class MediaBrowseSheetStrings(
     }
 }
 
-fun mediaBrowseSheetStrings(
-    language: AppDisplayLanguage = AppLanguageSettings.currentDisplayLanguage,
-): MediaBrowseSheetStrings =
-    when (language) {
+fun mediaBrowseSheetStrings(): MediaBrowseSheetStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> MediaBrowseSheetStrings(
             filter = "筛选",
             display = "样式",

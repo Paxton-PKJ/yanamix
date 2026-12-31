@@ -208,23 +208,21 @@ fun PlayerSettingsScreen(
                 )
                 SectionHint(localizedAppText("画质增强仅在视频小于播放区域时启用；参数在下次进入播放页时生效。", "Enhancement is enabled only when the video is smaller than the viewport; options apply next time you open the player."))
                 val defaultLabel = localizedAppText("关闭", "Off")
-                val performanceLabel = localizedAppText("性能", "Performance")
-                val qualityLabel = localizedAppText("质量", "Quality")
                 SettingsGroup {
                     entry { pad ->
                         YanamixDropdownSelectRow(
                             title = localizedAppText("Anime4K画质增强", "Anime4K video enhancement"),
                             summary = when (engineSettings.videoEnhancementMode) {
                                 VideoEnhancementMode.Off -> defaultLabel
-                                VideoEnhancementMode.Performance -> performanceLabel
-                                VideoEnhancementMode.Quality -> qualityLabel
+                                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
+                                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
                             },
                             options = VideoEnhancementMode.entries,
                             selected = engineSettings.videoEnhancementMode,
                             label = { mode -> when (mode) {
                                 VideoEnhancementMode.Off -> defaultLabel
-                                VideoEnhancementMode.Performance -> performanceLabel
-                                VideoEnhancementMode.Quality -> qualityLabel
+                                VideoEnhancementMode.Performance -> localizedAppText("性能", "Performance")
+                                VideoEnhancementMode.Quality -> localizedAppText("质量", "Quality")
                             } },
                             onSelected = onEnhancementSelected,
                             containerColor = Color.Transparent,

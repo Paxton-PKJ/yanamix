@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.runBlocking
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
@@ -69,7 +69,7 @@ import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
  */
 @OptIn(ExperimentalTestApi::class)
 class VideoPlayerUiPageLockTest {
-    private val anime4kLabel = currentLocalizedAppText(simplifiedChinese = "Anime4K画质增强", english = "Anime4K enhancement")
+    private val anime4kLabel = localizedAppText(simplifiedChinese = "Anime4K画质增强", english = "Anime4K enhancement")
 
     @Test
     fun fakeWithoutInjectedVideoSurfaceKeepsBindingAndControlsInCompose() {
@@ -275,7 +275,7 @@ class VideoPlayerUiPageLockTest {
     fun standaloneErrorStateExposesExitActionEvenWithoutRetry() {
         val player = ComposeCanvasFakePlayer()
         val lock = PlayerPageLockState()
-        val exitLabel = currentLocalizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
         var exitCount = 0
         runComposeUiTest {
             setContent {
@@ -306,7 +306,7 @@ class VideoPlayerUiPageLockTest {
     fun standaloneErrorStateExposesBothRetryAndExitWhenRetryProvided() {
         val player = ComposeCanvasFakePlayer()
         val lock = PlayerPageLockState()
-        val exitLabel = currentLocalizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
+        val exitLabel = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player")
         var retryCount = 0
         var exitCount = 0
         runComposeUiTest {
@@ -372,7 +372,7 @@ class VideoPlayerUiPageLockTest {
     fun staleSessionPositionTracksSeekPauseAndLoadingEventsDoNotOverwriteNewEpisodeUi() {
         val player = ComposeCanvasFakePlayer(supportsMultipleAudioTracks = true)
         val lock = PlayerPageLockState()
-        val audioTrackLabel = currentLocalizedAppText(simplifiedChinese = "音轨", english = "Audio track")
+        val audioTrackLabel = localizedAppText(simplifiedChinese = "音轨", english = "Audio track")
         val ep1 = PlayerMedia(
             id = "ep1",
             title = "第一集",

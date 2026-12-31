@@ -375,7 +375,7 @@ internal class MediaCacheMembership(
     )
 
     private fun membershipSyncMessage(status: String, serverId: ServerId): String =
-        when (AppLanguageSettings.currentDisplayLanguage) {
+        when (AppLanguageSettings.lockedDisplayLanguage) {
             AppDisplayLanguage.SimplifiedChinese -> "成员投影同步$status"
             else -> "Membership projection sync $status"
         }

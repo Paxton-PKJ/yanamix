@@ -71,7 +71,7 @@ import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -324,9 +324,8 @@ private data class ServerTagEditorStrings(
 
 internal const val ServerTagEditorDialogTestTag = "server-tag-editor-dialog"
 
-@Composable
 private fun serverTagEditorStrings(): ServerTagEditorStrings =
-    when (LocalAppDisplayLanguage.current) {
+    when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> ServerTagEditorStrings(
             title = { "编辑标签 · $it" },
             inputPlaceholder = "新标签",

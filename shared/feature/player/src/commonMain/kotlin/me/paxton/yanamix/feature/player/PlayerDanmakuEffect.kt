@@ -34,7 +34,6 @@ import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withNewTrace
-import me.paxton.yanamix.ui.foundation.i18n.currentLocalizedAppText
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -458,41 +457,41 @@ internal fun danmakuUiLogContext(): LogContext = LogContext(domain = LogDomain.D
  * 且按类型区分设置读取失败（[DomainError.StorageFailure]）与网络/响应/外部失败。
  */
 internal fun presentManualSearchFailure(error: DomainError): String = when (error) {
-    is DomainError.StorageFailure -> currentLocalizedAppText(
+    is DomainError.StorageFailure -> localizedAppText(
         simplifiedChinese = "弹幕源设置读取失败，原始配置未改动，请检查或修复弹幕设置后重试",
         english = "Failed to read danmaku source settings. Stored data was not modified; check danmaku settings and retry.",
     )
-    is DomainError.NetworkFailure -> currentLocalizedAppText(
+    is DomainError.NetworkFailure -> localizedAppText(
         simplifiedChinese = "网络异常，弹幕搜索失败，请稍后重试",
         english = "Network error while searching danmaku. Please try again.",
     )
     is DomainError.ResponseFailure -> {
         val status = error.statusCode
         if (status != null) {
-            currentLocalizedAppText(
+            localizedAppText(
                 simplifiedChinese = "弹幕源响应异常（HTTP $status），请稍后重试",
                 english = "Danmaku source returned an error (HTTP $status). Please try again.",
             )
         } else {
-            currentLocalizedAppText(
+            localizedAppText(
                 simplifiedChinese = "弹幕源响应异常，请稍后重试",
                 english = "Danmaku source returned an invalid response. Please try again.",
             )
         }
     }
-    is DomainError.Unauthorized, is DomainError.PermissionDenied -> currentLocalizedAppText(
+    is DomainError.Unauthorized, is DomainError.PermissionDenied -> localizedAppText(
         simplifiedChinese = "弹幕源鉴权失败，请检查弹幕源凭据",
         english = "Danmaku source authorization failed. Check your source credentials.",
     )
-    is DomainError.NotFound -> currentLocalizedAppText(
+    is DomainError.NotFound -> localizedAppText(
         simplifiedChinese = "未找到可用的弹幕源",
         english = "No matching danmaku source was found.",
     )
-    is DomainError.Unsupported, is DomainError.Validation -> currentLocalizedAppText(
+    is DomainError.Unsupported, is DomainError.Validation -> localizedAppText(
         simplifiedChinese = "当前弹幕搜索请求不受支持",
         english = "This danmaku search request is not supported.",
     )
-    is DomainError.ExternalFailure, is PlaybackError -> currentLocalizedAppText(
+    is DomainError.ExternalFailure, is PlaybackError -> localizedAppText(
         simplifiedChinese = "弹幕搜索失败，请检查弹幕源配置或稍后重试",
         english = "Danmaku search failed. Check your danmaku sources or try again later.",
     )

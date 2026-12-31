@@ -146,7 +146,7 @@ internal class MediaCacheCommitPipeline(
             logger?.log(
                 LogLevel.Verbose,
                 tag = cacheLogTag,
-                message = when (AppLanguageSettings.currentDisplayLanguage) {
+                message = when (AppLanguageSettings.lockedDisplayLanguage) {
                     AppDisplayLanguage.SimplifiedChinese -> when (totalMs) {
                         // total 不可得时显式说明，不显示 0ms——0 是一个真的测到的零耗时。
                         null -> "缓存协调器参与耗时：${snapshot.kindName} ${snapshot.outcome.logValue}（${snapshot.intentName}），耗时不可得"
@@ -240,7 +240,7 @@ internal class MediaCacheCommitPipeline(
                 LogLevel.Verbose,
                 tag = cacheLogTag,
                 // 同 logBackgroundRefreshCrashed：新文案经当前应用展示语言分支，不硬编码单一语言。
-                message = when (AppLanguageSettings.currentDisplayLanguage) {
+                message = when (AppLanguageSettings.lockedDisplayLanguage) {
                     AppDisplayLanguage.SimplifiedChinese ->
                         "后台刷新已取得服务器数据，进入缓存提交: ${context.kind.name}"
                     else -> "Background refresh obtained server data; entering cache commit: ${context.kind.name}"
@@ -416,7 +416,7 @@ internal class MediaCacheCommitPipeline(
             logger?.log(
                 LogLevel.Verbose,
                 tag = cacheLogTag,
-                message = when (AppLanguageSettings.currentDisplayLanguage) {
+                message = when (AppLanguageSettings.lockedDisplayLanguage) {
                     AppDisplayLanguage.SimplifiedChinese ->
                         "缓存提交阶段耗时：${context.kind.name} ${outcome.logValue}（${context.intent.name}），共 ${snapshot.totalMs}ms"
                     else ->
@@ -547,7 +547,7 @@ internal class MediaCacheCommitPipeline(
             logger?.log(
                 LogLevel.Verbose,
                 tag = cacheLogTag,
-                message = when (AppLanguageSettings.currentDisplayLanguage) {
+                message = when (AppLanguageSettings.lockedDisplayLanguage) {
                     AppDisplayLanguage.SimplifiedChinese -> if (snapshot.entered) {
                         "缓存业务写锁：${snapshot.operation.logValue}，等待 ${waited ?: "不可得"}，锁内 ${inLock ?: "不可得"}"
                     } else {

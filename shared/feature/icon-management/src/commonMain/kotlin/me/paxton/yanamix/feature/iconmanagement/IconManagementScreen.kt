@@ -55,7 +55,7 @@ import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackIcon
 import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import kotlinx.coroutines.flow.distinctUntilChanged
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
@@ -699,8 +699,7 @@ private fun ImportIconPackDialog(
     }
 }
 
-@Composable
-private fun iconManagementStrings(): IconManagementStrings = when (LocalAppDisplayLanguage.current) {
+private fun iconManagementStrings(): IconManagementStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> IconManagementStrings(
         loading = "正在加载图标包…",
         manageTitle = "图标管理",

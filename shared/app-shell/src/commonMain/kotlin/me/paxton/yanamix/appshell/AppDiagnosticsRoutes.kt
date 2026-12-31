@@ -17,7 +17,6 @@ import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
-import me.paxton.yanamix.ui.foundation.i18n.LocalAppDisplayLanguage
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.ui.adaptive.LayoutProfile
 import me.paxton.yanamix.ui.adaptive.InputProfile
@@ -62,7 +61,6 @@ internal fun DiagnosticsEntryContent(
                     platformDiagnosticsConfig = platformDiagnosticsConfig,
                     dataDiagnosticsConfig = dataDiagnosticsConfig,
                     networkState = networkState,
-                    displayLanguage = LocalAppDisplayLanguage.current,
                 ),
             )
         }

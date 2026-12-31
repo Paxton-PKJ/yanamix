@@ -21,7 +21,6 @@ import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
-import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -244,14 +243,7 @@ class PlayerScreenshotActionControllerTest {
 
         assertEquals(listOf("capture", "save"), calls, "a second click while busy must not start a second action")
         assertFalse(controller.busy.value)
-        assertEquals(
-            localizedAppText(
-                simplifiedChinese = "截图已保存",
-                english = "Screenshot saved",
-                language = AppLanguageSettings.currentDisplayLanguage,
-            ),
-            controller.notice.value,
-        )
+        assertEquals(localizedAppText("截图已保存", "Screenshot saved"), controller.notice.value)
     }
 
     @Test
@@ -314,14 +306,7 @@ class PlayerScreenshotActionControllerTest {
         advanceUntilIdle()
 
         val notice = controller.notice.value
-        assertEquals(
-            localizedAppText(
-                simplifiedChinese = "当前无法截图",
-                english = "Screenshot is unavailable right now",
-                language = AppLanguageSettings.currentDisplayLanguage,
-            ),
-            notice,
-        )
+        assertEquals(localizedAppText("当前无法截图", "Screenshot is unavailable right now"), notice)
         assertFalse(
             notice.orEmpty().contains("no video track"),
             "the raw backend message must not be spliced into the localized user notice",
@@ -347,14 +332,7 @@ class PlayerScreenshotActionControllerTest {
         advanceUntilIdle()
 
         val notice = controller.notice.value
-        assertEquals(
-            localizedAppText(
-                simplifiedChinese = "截图保存失败",
-                english = "Saving the screenshot failed",
-                language = AppLanguageSettings.currentDisplayLanguage,
-            ),
-            notice,
-        )
+        assertEquals(localizedAppText("截图保存失败", "Saving the screenshot failed"), notice)
         assertFalse(notice.orEmpty().contains("secret-target"), "technical detail belongs in the log, not the notice")
         assertTrue(logger.entries.any { it.contains("截图保存失败") })
     }
@@ -402,14 +380,7 @@ class PlayerScreenshotActionControllerTest {
         controller.start(player, saver, "one.png")
         advanceUntilIdle()
 
-        assertEquals(
-            localizedAppText(
-                simplifiedChinese = "截图失败",
-                english = "Screenshot failed",
-                language = AppLanguageSettings.currentDisplayLanguage,
-            ),
-            controller.notice.value,
-        )
+        assertEquals(localizedAppText("截图失败", "Screenshot failed"), controller.notice.value)
         assertFalse(
             controller.notice.value.orEmpty().contains("blew up"),
             "the raw exception message must not be spliced into the localized notice",
