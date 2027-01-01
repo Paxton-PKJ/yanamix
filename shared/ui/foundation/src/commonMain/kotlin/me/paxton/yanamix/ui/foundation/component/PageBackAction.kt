@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -158,7 +160,8 @@ private fun PageBackTopBar(
                 color = buttonTint,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = spacingS, end = if (trailingAction != null) spacingS else 0.dp),
+                    .padding(start = spacingS, end = if (trailingAction != null) spacingS else 0.dp)
+                    .semantics { heading() },
             )
         } else if (trailingAction != null) {
             Spacer(modifier = Modifier.weight(1f))

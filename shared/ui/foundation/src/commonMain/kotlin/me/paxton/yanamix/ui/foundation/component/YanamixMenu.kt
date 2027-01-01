@@ -9,6 +9,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 
 @Composable
 fun YanamixDropdownMenu(
@@ -32,6 +34,7 @@ fun YanamixDropdownMenuItem(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     enabled: Boolean = true,
+    selected: Boolean? = null,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
@@ -50,7 +53,11 @@ fun YanamixDropdownMenuItem(
             }
         },
         onClick = onClick,
-        modifier = modifier,
+        modifier = if (selected != null) {
+            modifier.semantics { this.selected = selected }
+        } else {
+            modifier
+        },
         enabled = enabled,
         leadingIcon = leadingIcon,
         trailingIcon = trailingContent,

@@ -50,6 +50,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -67,6 +72,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
 import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
+import me.paxton.yanamix.ui.strings.AppStrings
+import me.paxton.yanamix.ui.strings.appStringResource
 
 // 选集抽屉固定宽度（设计共识：右侧固定宽度抽屉，不随内容/视口伸缩）。360dp 容纳一行缩略图 + 集号/集名
 // 两行文字 + 已看角标，且在手机横屏下不至于压掉过多视频画面。
@@ -182,14 +189,18 @@ private fun EpisodeSelectionDrawer(
                     ),
             ) {
                 // 抽屉外遮罩：不压暗视频（透明），仅承接点击关闭。无涟漪。
+                val dismissLabel = appStringResource(AppStrings.a11y_player_episodes_dismiss)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .clickable(
+                            role = Role.Button,
+                            onClickLabel = dismissLabel,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onDismissRequest,
-                        ),
+                        )
+                        .semantics { contentDescription = dismissLabel },
                 )
                 AnimatedVisibility(
                     visibleState = transitionState,
@@ -255,7 +266,8 @@ private fun EpisodeDrawerPanel(
                         color = Color.White,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 4.dp, bottom = 2.dp),
+                            .padding(start = 4.dp, bottom = 2.dp)
+                            .semantics { heading() },
                     )
                 }
             }
@@ -308,6 +320,7 @@ private fun EpisodeSeasonCard(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.semantics { heading() },
                 )
                 episodes.forEachIndexed { rowInSeason, indexed ->
                     // 行级错峰基于「本卡内行号从 0 重计」而非绝对集号：延迟恒 ≤ 本季集数×55ms，
@@ -346,7 +359,8 @@ private fun EpisodeListItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { selected = isCurrent }
             .background(rowBackground)
             .padding(horizontal = spacingS, vertical = spacingS),
         verticalAlignment = Alignment.CenterVertically,

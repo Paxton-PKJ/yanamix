@@ -11,7 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
@@ -292,6 +294,71 @@ class IconPackTabStripDesktopTest {
         composeRule.runOnIdle { actions.single().action() }
         composeRule.waitForIdle()
         assertEquals(listOf(packB.id, packA.id, packC.id), commits.last())
+    }
+
+    @Test
+    fun tabExposesTabRoleSelectedStateAndMoveActionsOnSameNode() {
+        val packA = iconPack("pack-a", "包甲")
+        val packB = iconPack("pack-b", "包乙")
+        val selectedIds = mutableListOf<String>()
+        val commits = mutableListOf<List<IconPackId>>()
+        val uiState = mutableStateOf(
+            IconManagementUiState.Content(
+                packs = listOf(packA, packB),
+                selectedPackId = packA.id.value,
+            ),
+        )
+
+        composeRule.setContent {
+            MaterialTheme(colorScheme = TestColorScheme) {
+                Box(Modifier.width(500.dp).height(480.dp).background(PageBackground)) {
+                    IconManagementScreen(
+                        mode = IconManagementMode.ManageOnly,
+                        state = uiState.value,
+                        onRetry = {},
+                        onBack = {},
+                        onUpdatePack = {},
+                        onDeleteSelectedPack = {},
+                        onSelectPack = { pack ->
+                            selectedIds += pack.id.value
+                            uiState.value = uiState.value.copy(selectedPackId = pack.id.value)
+                        },
+                        onReorderPacks = { ids ->
+                            commits += ids
+                            val byId = uiState.value.packs.associateBy { it.id }
+                            uiState.value = uiState.value.copy(packs = ids.mapNotNull(byId::get))
+                        },
+                        onQueryChange = {},
+                        onPickIcon = {},
+                        onVisibleIconsChanged = { _, _ -> },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val selectedTabNode = composeRule.onNodeWithText("包甲").fetchSemanticsNode()
+        assertEquals(Role.Tab, selectedTabNode.config[SemanticsProperties.Role])
+        assertEquals(true, selectedTabNode.config[SemanticsProperties.Selected])
+        assertEquals(listOf(MoveRight), selectedTabNode.config[SemanticsActions.CustomActions].map { it.label })
+
+        val unselectedTabNode = composeRule.onNodeWithText("包乙").fetchSemanticsNode()
+        assertEquals(Role.Tab, unselectedTabNode.config[SemanticsProperties.Role])
+        assertEquals(false, unselectedTabNode.config[SemanticsProperties.Selected])
+        assertEquals(listOf(MoveLeft), unselectedTabNode.config[SemanticsActions.CustomActions].map { it.label })
+
+        // Same tab node can both be clicked to select and moved via its custom accessibility action.
+        composeRule.onNodeWithText("包乙").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(packB.id.value), selectedIds)
+        assertEquals(true, composeRule.onNodeWithText("包乙").fetchSemanticsNode().config[SemanticsProperties.Selected])
+
+        val moveLeftAction = composeRule.onNodeWithText("包乙").fetchSemanticsNode()
+            .config[SemanticsActions.CustomActions]
+            .single { it.label == MoveLeft }
+        composeRule.runOnIdle { moveLeftAction.action() }
+        composeRule.waitForIdle()
+        assertEquals(listOf(listOf(packB.id, packA.id)), commits)
     }
 
     private fun setContent(onReorderPacks: (List<IconPackId>) -> Unit = {}) {

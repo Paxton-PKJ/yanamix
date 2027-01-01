@@ -17,7 +17,11 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -30,6 +34,9 @@ fun YanamixActionSurface(
     focused: Boolean = false,
     role: Role = Role.Button,
     contentDescription: String? = null,
+    selected: Boolean? = null,
+    toggleableState: ToggleableState? = null,
+    stateDescription: String? = null,
     shape: Shape = MaterialTheme.shapes.medium,
     color: Color = MaterialTheme.colorScheme.surfaceVariant,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -54,6 +61,15 @@ fun YanamixActionSurface(
                 this.role = role
                 if (contentDescription != null) {
                     this.contentDescription = contentDescription
+                }
+                if (selected != null) {
+                    this.selected = selected
+                }
+                if (toggleableState != null) {
+                    this.toggleableState = toggleableState
+                }
+                if (stateDescription != null) {
+                    this.stateDescription = stateDescription
                 }
             },
         enabled = enabled,

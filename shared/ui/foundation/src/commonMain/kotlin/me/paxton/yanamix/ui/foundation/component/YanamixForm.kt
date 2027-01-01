@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
@@ -97,7 +98,7 @@ fun YanamixDialog(
     AlertDialog(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
-        title = titleContent ?: { Text(title) },
+        title = titleContent ?: { Text(text = title, modifier = Modifier.semantics { heading() }) },
         text = {
             androidx.compose.foundation.layout.Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -129,7 +130,7 @@ fun YanamixDialogTitle(
     ) {
         Text(
             text = title,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { heading() },
         )
         if (actionContentDescription != null && onAction != null && actionIcon != null) {
             YanamixIconButton(
@@ -265,7 +266,7 @@ fun YanamixPanelHeader(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
             if (actionContentDescription != null && onAction != null && actionIcon != null) {
                 YanamixIconButton(

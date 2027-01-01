@@ -1023,4 +1023,16 @@
     <string name="mpv_discard_changes">Discard</string>
     <string name="danmaku_source_changed">The danmaku source has changed; this edit could not be saved.</string>
     <string name="danmaku_source_not_saved">The danmaku source has not been saved or has been deleted.</string>
+    <string name="a11y_state_expanded">Expanded</string>
+    <string name="a11y_state_collapsed">Collapsed</string>
+    <string name="a11y_state_loading">Loading</string>
+    <string name="a11y_state_value_expanded">%1$s, expanded</string>
+    <string name="a11y_state_value_collapsed">%1$s, collapsed</string>
+    <string name="a11y_open_external_link">Open %1$s in external browser</string>
+    <string name="a11y_details_overview_expand">View full overview</string>
+    <string name="a11y_episode_jump_dismiss">Close episode jump picker</string>
+    <string name="a11y_player_episodes_dismiss">Close episode list</string>
+    <string name="a11y_player_timeline_label">Playback progress</string>
+    <string name="a11y_player_timeline_state">%1$s of %2$s</string>
+    <string name="mpv_options_editor_label">mpv options</string>
 </resources>

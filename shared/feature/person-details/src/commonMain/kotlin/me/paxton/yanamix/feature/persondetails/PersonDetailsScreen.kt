@@ -39,6 +39,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -281,7 +284,8 @@ private fun PersonHero(
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(horizontal = spacingL, vertical = spacingL),
+                .padding(horizontal = spacingL, vertical = spacingL)
+                .semantics { heading() },
         )
     }
 }
@@ -336,15 +340,19 @@ private fun ExternalLinks(
             horizontalArrangement = Arrangement.spacedBy(spacingS),
         ) {
             tmdbUrl?.let { url ->
+                val tmdbDescription = appStringResource(AppStrings.a11y_open_external_link, "TMDB")
                 YanamixButton(
                     text = "TMDB",
                     onClick = { linkError = openUri(uriHandler, url, openLinkFailedTemplate) },
+                    modifier = Modifier.semantics { contentDescription = tmdbDescription },
                 )
             }
             imdbUrl?.let { url ->
+                val imdbDescription = appStringResource(AppStrings.a11y_open_external_link, "IMDb")
                 YanamixButton(
                     text = "IMDb",
                     onClick = { linkError = openUri(uriHandler, url, openLinkFailedTemplate) },
+                    modifier = Modifier.semantics { contentDescription = imdbDescription },
                 )
             }
         }

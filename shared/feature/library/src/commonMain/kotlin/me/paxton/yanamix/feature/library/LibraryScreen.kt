@@ -826,6 +826,7 @@ internal fun ServerBadge(
             modifier = Modifier
                 .weight(if (hasPartialFailure) 1.2f else 1f, fill = false)
                 .clickable(
+                    role = Role.Button,
                     onClick = onManageClick,
                     onClickLabel = strings.openManager,
                 )

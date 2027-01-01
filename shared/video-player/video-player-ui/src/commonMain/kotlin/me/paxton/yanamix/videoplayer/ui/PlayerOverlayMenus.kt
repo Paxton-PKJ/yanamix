@@ -69,8 +69,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -176,7 +178,8 @@ private fun SourceMenuItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
             .padding(horizontal = spacingM, vertical = spacingS),
     ) {
         Text(
@@ -880,6 +883,7 @@ private fun PlayerMenuItem(
     YanamixDropdownMenuItem(
         text = text,
         subtitle = subtitle,
+        selected = selected,
         onClick = onClick,
         textColor = if (selected) {
             MaterialTheme.colorScheme.primary

@@ -53,6 +53,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -214,6 +217,13 @@ internal fun TimelineControl(
             ?.takeIf { durationMillis > 0 }
             ?.let { fraction -> (durationMillis * fraction.toDouble()).toLong().milliseconds }
 
+        val timelineLabel = appStringResource(AppStrings.a11y_player_timeline_label)
+        val timelineState = appStringResource(
+            AppStrings.a11y_player_timeline_state,
+            position.position.formatClock(),
+            duration?.formatClock() ?: "--:--",
+        )
+
         Column {
             Box {
                 Slider(
@@ -221,6 +231,10 @@ internal fun TimelineControl(
                     enabled = durationMillis > 0,
                     modifier = Modifier
                         .testTag(PlayerTimelineTestTag)
+                        .semantics {
+                            contentDescription = timelineLabel
+                            stateDescription = timelineState
+                        }
                         .onSizeChanged { trackWidthPx = it.width.toFloat() }
                         .onFocusChanged { focusState ->
                             isFocused = focusState.isFocused

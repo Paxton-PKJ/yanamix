@@ -31,6 +31,9 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -168,12 +171,14 @@ private val externalLinkLogoSize = 18.dp
 private fun ExternalLinkButton(link: ExternalLink, onClick: (String) -> Unit) {
     val logo = externalLinkLogo(link.name)
     val outline = readableNonTextOnPageBackground(MaterialTheme.colorScheme.outline)
+    val openLinkDescription = appStringResource(AppStrings.a11y_open_external_link, link.name)
     Row(
         modifier = Modifier
             .heightIn(min = externalLinkPillHeight)
             .clip(CircleShape)
             .border(width = 1.dp, color = outline, shape = CircleShape)
-            .clickable { onClick(link.url) }
+            .clickable(role = Role.Button) { onClick(link.url) }
+            .semantics { contentDescription = openLinkDescription }
             .padding(horizontal = spacingM, vertical = spacingXS),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacingS),
