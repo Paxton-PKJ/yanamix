@@ -34,7 +34,10 @@ class DiagnosticBundleBuilderTest {
 
             val mpvLog = File(logsDir, "mpv-log-20270101-100500.txt")
             mpvLog.writeText(
-                "10:05:00.000 [INFO] ffmpeg: Opening https://media.local/stream?token=MPV_SECRET_TOKEN\n",
+                buildString {
+                    appendLine("10:05:00.000 [INFO] ffmpeg: Opening https://media.local/stream?token=MPV_SECRET_TOKEN")
+                    appendLine("10:05:01.000 [INFO] ffmpeg: Opening rtsp://host/stream?auth=sampleA&ticket=sampleB")
+                },
                 StandardCharsets.UTF_8,
             )
 
@@ -86,6 +89,12 @@ class DiagnosticBundleBuilderTest {
                     .bufferedReader(StandardCharsets.UTF_8)
                     .readText()
                 assertFalse(zippedMpvLog.contains("MPV_SECRET_TOKEN"))
+                assertFalse(zippedMpvLog.contains("sampleA"))
+                assertFalse(zippedMpvLog.contains("sampleB"))
+                assertTrue(
+                    zippedMpvLog.contains("rtsp://host/stream?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"),
+                )
+                assertFalse(zippedMpvLog.contains("${LogRedactor.REDACTED}${LogRedactor.REDACTED}"))
                 assertTrue(zippedMpvLog.contains(LogRedactor.REDACTED))
             }
 

@@ -66,4 +66,56 @@ class LogRedactorTest {
         assertEquals(LogRedactor.REDACTED, decoded?.context?.extras?.get("Authorization"))
         assertEquals(LogRedactor.REDACTED, decoded?.context?.extras?.get("access_token"))
     }
+
+    @Test
+    fun redactsMediaUrlQueriesAuthAndTicketKeysIdempotently() {
+        val raw = buildString {
+            appendLine("Opening rtsp://host/stream?auth=sampleA&ticket=sampleB")
+            appendLine("Opening rtsps://user:pass@stream.example.com:322/live?auth=sampleA&ticket=sampleB#frag")
+            appendLine("Opening rtmp://cdn.example.com/app/live?sig=sigVal&token=tokVal")
+            appendLine("Opening srt://ingest.example.com:9000?streamid=secretStream&passphrase=srtPass")
+            appendLine("""{"auth":"jsonAuthVal","ticket":"jsonTicketVal","author":"keepMe"}""")
+            appendLine("auth=kvAuthVal ticket=kvTicketVal author=keepAuthor")
+        }
+
+        val redacted = LogRedactor.redactText(raw)
+
+        assertFalse(redacted.contains("sampleA"), "RTSP auth query value must be redacted")
+        assertFalse(redacted.contains("sampleB"), "RTSP ticket query value must be redacted")
+        assertFalse(redacted.contains("user:pass"), "RTSPS credentials must be redacted")
+        assertFalse(redacted.contains("sigVal"), "RTMP sig query value must be redacted")
+        assertFalse(redacted.contains("tokVal"), "RTMP token query value must be redacted")
+        assertFalse(redacted.contains("secretStream"), "SRT streamid query value must be redacted")
+        assertFalse(redacted.contains("srtPass"), "SRT passphrase query value must be redacted")
+        assertFalse(redacted.contains("jsonAuthVal"), "JSON auth value must be redacted")
+        assertFalse(redacted.contains("jsonTicketVal"), "JSON ticket value must be redacted")
+        assertFalse(redacted.contains("kvAuthVal"), "KV auth value must be redacted")
+        assertFalse(redacted.contains("kvTicketVal"), "KV ticket value must be redacted")
+
+        assertTrue(redacted.contains("rtsp://host/stream?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"))
+        assertTrue(redacted.contains("rtsps://${LogRedactor.REDACTED}@stream.example.com:322/live?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}#frag"))
+        assertTrue(redacted.contains("keepMe"), "Non-secret author field must remain intact")
+        assertTrue(redacted.contains("author=keepAuthor"), "Non-secret author KV must remain intact")
+
+        // Repeated redaction (e.g. mpv snapshot redaction followed by diagnostic ZIP redaction) must be idempotent.
+        assertEquals(redacted, LogRedactor.redactText(redacted))
+
+        val entry = LogEntry(
+            timestamp = 1_700_000_000_000L,
+            level = LogLevel.Info,
+            tag = "Player",
+            message = "Playing rtsp://host/stream?auth=sampleA&ticket=sampleB",
+            context = LogContext(
+                extras = mapOf(
+                    "auth" to "extraAuthVal",
+                    "ticket" to "extraTicketVal",
+                    "author" to "safeAuthor",
+                ),
+            ),
+        )
+        val redactedEntry = LogRedactor.redactLogEntry(entry)
+        assertEquals(LogRedactor.REDACTED, redactedEntry.context?.extras?.get("auth"))
+        assertEquals(LogRedactor.REDACTED, redactedEntry.context?.extras?.get("ticket"))
+        assertEquals("safeAuthor", redactedEntry.context?.extras?.get("author"))
+    }
 }

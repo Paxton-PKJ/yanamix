@@ -268,33 +268,43 @@ private fun writeRedactedSnapshotFile(
     if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
         throw IllegalStateException("Cannot create mpv log snapshot directory: ${directory.absolutePath}")
     }
-    val targetFile = resolveUniqueMpvSnapshotFile(directory, timestampMillis)
     val content = formatRedactedMpvSnapshot(snapshot)
-    val tempFile = File(directory, "${targetFile.name}.tmp")
+    val tempFile = File.createTempFile("mpv-log-", ".tmp", directory)
+    var targetFile: File? = null
+    var committed = false
     try {
         tempFile.writeText(content, StandardCharsets.UTF_8)
-        if (!tempFile.renameTo(targetFile)) {
-            tempFile.copyTo(targetFile, overwrite = true)
+        val reserved = reserveUniqueMpvSnapshotFile(directory, timestampMillis)
+        targetFile = reserved
+        if (!tempFile.renameTo(reserved)) {
+            tempFile.copyTo(reserved, overwrite = true)
             tempFile.delete()
         }
+        committed = true
+        return reserved
     } catch (cancellation: CancellationException) {
         tempFile.delete()
+        if (!committed) {
+            targetFile?.delete()
+        }
         throw cancellation
     } catch (error: Throwable) {
         tempFile.delete()
+        if (!committed) {
+            targetFile?.delete()
+        }
         throw error
     }
-    return targetFile
 }
 
-private fun resolveUniqueMpvSnapshotFile(directory: File, timestampMillis: Long): File {
+private fun reserveUniqueMpvSnapshotFile(directory: File, timestampMillis: Long): File {
     val baseName = "mpv-log-${formatLogFileTimestamp(timestampMillis)}"
     val primary = File(directory, "$baseName.txt")
-    if (!primary.exists()) return primary
+    if (primary.createNewFile()) return primary
     var suffix = 1
     while (true) {
         val candidate = File(directory, "$baseName-$suffix.txt")
-        if (!candidate.exists()) return candidate
+        if (candidate.createNewFile()) return candidate
         suffix++
     }
 }

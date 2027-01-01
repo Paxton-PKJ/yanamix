@@ -35,11 +35,12 @@ object LogRedactor {
         pattern = """([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@]+)@""",
     )
 
-    // URL query strings: redact all query parameter values while preserving parameter names.
-    // Matches ?... up to whitespace, fragment '#', quote, closing bracket/paren, or arrow.
+    // URL query strings across HTTP(S) and media/network schemes (rtsp://, rtmps://, rtp://,
+    // srt://, smb://, mms://, etc.): redact all query parameter values while preserving names.
+    // Matches ?... up to whitespace, fragment '#', quote, closing bracket/paren, or arrow,
+    // while tolerating existing `<redacted>` placeholders so repeated redaction is idempotent.
     private val URL_QUERY_REGEX = Regex(
-        pattern = """(https?://[^\s?#"'<>]+)\?([^\s#"'<>)\]]+)""",
-        option = RegexOption.IGNORE_CASE,
+        pattern = """([a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#"'<>]+)\?((?:<redacted>|[^\s#"'<>)\]])+)""",
     )
 
     // Sensitive key=value, key: value, or "key": "value" pairs in text/JSON/log messages.
@@ -62,6 +63,8 @@ object LogRedactor {
         "privateKey",
         "auth_token",
         "authToken",
+        "auth",
+        "ticket",
         "session_token",
         "sessionToken",
         "session_id",
@@ -83,7 +86,7 @@ object LogRedactor {
     )
 
     private val SENSITIVE_KV_PAIR_REGEX = Regex(
-        pattern = """(?i)\b($SENSITIVE_KEY_NAMES)(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,&;'"}\]]+))""",
+        pattern = """(?i)\b($SENSITIVE_KEY_NAMES)(\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|<redacted>|([^\s,&;'"}\]]+))""",
     )
 
     /**
@@ -209,6 +212,8 @@ object LogRedactor {
             lower.contains("apikey") ||
             lower.contains("authorization") ||
             lower.contains("cookie") ||
+            lower == "auth" ||
+            lower == "ticket" ||
             lower == "sig" ||
             lower == "signature"
     }

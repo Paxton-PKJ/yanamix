@@ -2,20 +2,26 @@ package me.paxton.yanamix.videoplayer.api.diagnostics
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import me.paxton.yanamix.platform.api.diagnostics.LogRedactor
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MpvLogStoreTest {
@@ -182,6 +188,12 @@ class MpvLogStoreTest {
                 "Opening https://user:pw123@media.local/stream?api_key=MPV_SECRET_KEY",
                 1L,
             )
+            store.write(
+                MpvLogLevels.INFO,
+                "ffmpeg",
+                "Opening rtsp://host/stream?auth=sampleA&ticket=sampleB",
+                1L,
+            )
 
             val file = store.flushSnapshotToDisk(tempDir)
             assertNotNull(file)
@@ -193,7 +205,74 @@ class MpvLogStoreTest {
             assertTrue(content.contains("ffmpeg"))
             assertFalse(content.contains("MPV_SECRET_KEY"))
             assertFalse(content.contains("user:pw123"))
+            assertFalse(content.contains("sampleA"))
+            assertFalse(content.contains("sampleB"))
+            assertTrue(
+                content.contains("rtsp://host/stream?auth=${LogRedactor.REDACTED}&ticket=${LogRedactor.REDACTED}"),
+            )
         } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentFlushesWithSameTimestampProduceDistinctIntactSnapshotFiles() = runTest {
+        val tempDir = Files.createTempDirectory("yanamix-mpv-concurrent-snapshot-test").toFile()
+        val fixedTimestamp = 1_700_000_000_000L
+        val concurrency = 8
+        val storeScopes = List(concurrency) { CoroutineScope(UnconfinedTestDispatcher(testScheduler)) }
+        try {
+            val stores = storeScopes.mapIndexed { index, scope ->
+                MpvLogStore(scope = scope).also { store ->
+                    store.beginSession("Session-$index")
+                    store.write(
+                        MpvLogLevels.INFO,
+                        "ffmpeg",
+                        "marker-$index opening rtsp://host/stream?auth=sampleA$index&ticket=sampleB$index",
+                        index.toLong(),
+                    )
+                }
+            }
+
+            val readyLatch = CountDownLatch(concurrency)
+            val startLatch = CountDownLatch(1)
+            val writtenFiles = withContext(Dispatchers.IO) {
+                val tasks = stores.map { store ->
+                    async(Dispatchers.IO) {
+                        readyLatch.countDown()
+                        startLatch.await()
+                        store.flushSnapshotToDisk(
+                            directory = tempDir,
+                            timestampMillis = fixedTimestamp,
+                        )
+                    }
+                }
+                readyLatch.await()
+                startLatch.countDown()
+                tasks.awaitAll()
+            }
+
+            val nonNullFiles = writtenFiles.map { file ->
+                assertNotNull(file)
+                assertTrue(file.isFile)
+                file
+            }
+            assertEquals(concurrency, nonNullFiles.map { it.name }.toSet().size)
+
+            val allContents = nonNullFiles.map { it.readText(StandardCharsets.UTF_8) }
+            repeat(concurrency) { index ->
+                assertTrue(
+                    allContents.any { it.contains("marker-$index") },
+                    "Expected snapshot content for marker-$index to survive concurrent flush",
+                )
+                assertTrue(allContents.none { it.contains("sampleA$index") })
+                assertTrue(allContents.none { it.contains("sampleB$index") })
+            }
+
+            val leftoverTmpFiles = tempDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTmpFiles.isEmpty(), "Expected no leftover .tmp files, found: $leftoverTmpFiles")
+        } finally {
+            storeScopes.forEach { it.cancel() }
             tempDir.deleteRecursively()
         }
     }
