@@ -61,6 +61,7 @@ import me.paxton.yanamix.ui.foundation.component.SeverityBadge
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.image.logPageLabel
 import me.paxton.yanamix.ui.foundation.image.imageLogKindLabel
+import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.theme.semanticColors
 import me.paxton.yanamix.ui.strings.AppPlurals
 import me.paxton.yanamix.ui.strings.AppStrings
@@ -72,6 +73,7 @@ fun LogViewerScreen(
     state: LogViewerUiState,
     onFilterLevelSelected: (LogLevel?) -> Unit,
     trailingActions: @Composable () -> Unit,
+    onRetry: () -> Unit = {},
 ) {
     // 渲染顶栏按钮（清空日志的确认对话框随清空按钮一起在 LogViewerTrailingActions 内）
     trailingActions()
@@ -181,27 +183,10 @@ fun LogViewerScreen(
             }
 
             is LogViewerUiState.Error -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Error,
-                            contentDescription = null,
-                            modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
+                ErrorState(
+                    message = state.message,
+                    onRetry = onRetry,
+                )
             }
         }
     }
