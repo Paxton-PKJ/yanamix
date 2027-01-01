@@ -110,11 +110,12 @@ class LinuxMediampPlatformTest {
                 libmpv.so (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libmpv.so
         """.trimIndent()
 
+        val expectedSo2 = File("/usr/lib/x86_64-linux-gnu/libmpv.so.2")
         val resolved = parseLibmpvFromLdconfig(
             ldconfigOutput = output,
-            fileExists = { it.path == "/usr/lib/x86_64-linux-gnu/libmpv.so.2" },
+            fileExists = { it == expectedSo2 },
         )
-        assertEquals(File("/usr/lib/x86_64-linux-gnu/libmpv.so.2"), resolved)
+        assertEquals(expectedSo2, resolved)
 
         val missing = parseLibmpvFromLdconfig(
             ldconfigOutput = output,
